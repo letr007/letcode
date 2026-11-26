@@ -91,7 +91,7 @@ flowchart TD
 
 ### [Model Runtime](components/model-runtime.md)
 
-负责大语言模型的底层网络通信与协议适配，内置 Responses、Completions 和 Anthropic 适配器，支持 WebSocket 传输与流式事件归一化。
+负责大语言模型的底层网络通信与协议适配，内置 Responses、Completions、Anthropic 与 Google Gemini 适配器，支持 WebSocket 传输与流式事件归一化。
 
 ### [Transcript](components/transcript.md)
 

@@ -176,7 +176,10 @@ fn codex_context(agent: &Agent) -> crate::fake::CodexRequestContext {
         .expect("codex fake context is available")
     {
         crate::fake::FakeRequestContext::Codex(context) => context,
-        crate::fake::FakeRequestContext::Claude(_) => panic!("expected the codex profile"),
+        crate::fake::FakeRequestContext::Claude(_)
+        | crate::fake::FakeRequestContext::Antigravity(_) => {
+            panic!("expected the codex profile")
+        }
     }
 }
 

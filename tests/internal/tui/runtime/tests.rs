@@ -6846,7 +6846,7 @@ fn config_editor_expands_and_applies_a_choice() {
         dialog.config_fields.get(dialog.config_expanded.expect("expanded field")),
         Some(ConfigFieldRef::Choice(path)) if path == &["providers", "alpha", "protocol"]
     ));
-    assert_eq!(dialog.config_detail_items.len(), 3);
+    assert_eq!(dialog.config_detail_items.len(), 4);
 
     runtime
         .handle_input_action(InputAction::DialogNext)
@@ -7505,7 +7505,7 @@ fn config_editor_invalid_draft_keeps_choices_and_arrays_editable() {
             .expect("dialog")
             .config_detail_items
             .len(),
-        3
+        4
     );
     runtime
         .handle_input_action(InputAction::ConfigCollapse)

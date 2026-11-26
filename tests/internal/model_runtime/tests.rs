@@ -53,7 +53,7 @@ fn protocol_id_is_extensible_and_validated() {
 #[test]
 fn builtins_register_responses_and_validation_only_adapters() {
     let registry = ProtocolRegistry::builtins();
-    assert_eq!(registry.len(), 3);
+    assert_eq!(registry.len(), 4);
     let responses = registry.lookup_str("responses").expect("built-in adapter");
     let response_binding = responses
         .bind(ProtocolBindInput::new(
@@ -105,6 +105,62 @@ fn builtins_register_responses_and_validation_only_adapters() {
         .expect("Anthropic adapter binds supported flavor");
     assert_eq!(anthropic_binding.protocol_id().as_str(), "anthropic");
     assert!(anthropic_binding.prepare_request(&model).is_ok());
+
+    let google = registry.lookup_str("google").expect("built-in adapter");
+    let google_binding = google
+        .bind(ProtocolBindInput::new(
+            binding("google", "profile", "route"),
+            "https://google.test/v1beta/models",
+            BindingFlavor::new("standard").expect("standard flavor"),
+            ProfileSettings::default(),
+            ProtocolSettings::default(),
+            RouteCapabilities::default(),
+            GenerationSupport::default(),
+        ))
+        .expect("Google adapter binds supported flavor");
+    assert_eq!(google_binding.protocol_id().as_str(), "google");
+    let request = google_binding
+        .prepare_request(&model)
+        .expect("Google adapter prepares a streaming request");
+    assert_eq!(
+        request.url,
+        "https://google.test/v1beta/models/model:streamGenerateContent?alt=sse"
+    );
+}
+
+#[test]
+fn google_endpoints_keep_the_host_root_for_versioned_paths() {
+    let endpoints = RuntimeEndpoints {
+        base_url: "https://gw.test/v1".to_string(),
+        responses: RuntimeEndpointOverride {
+            path: None,
+            query: Default::default(),
+        },
+        completions: RuntimeEndpointOverride {
+            path: None,
+            query: Default::default(),
+        },
+        anthropic: RuntimeEndpointOverride {
+            path: None,
+            query: Default::default(),
+        },
+        google: RuntimeEndpointOverride {
+            path: None,
+            query: Default::default(),
+        },
+        jev: RuntimeEndpointOverride {
+            path: None,
+            query: Default::default(),
+        },
+    };
+    let (google_url, _) = endpoints
+        .endpoint_for(&ProtocolId::new("google").unwrap(), "/v1beta/models")
+        .unwrap();
+    assert_eq!(google_url, "https://gw.test/v1beta/models");
+    let (responses_url, _) = endpoints
+        .endpoint_for(&ProtocolId::new("responses").unwrap(), "/responses")
+        .unwrap();
+    assert_eq!(responses_url, "https://gw.test/v1/responses");
 }
 
 #[test]

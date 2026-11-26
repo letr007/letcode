@@ -26,6 +26,7 @@ pub enum ApiProtocol {
     Responses,
     Completions,
     Anthropic,
+    Google,
 }
 
 impl ApiProtocol {
@@ -35,6 +36,7 @@ impl ApiProtocol {
             Self::Responses => "responses",
             Self::Completions => "completions",
             Self::Anthropic => "anthropic",
+            Self::Google => "google",
         }
     }
 }
@@ -693,6 +695,7 @@ pub struct FakeConfig {
     pub clock: FakeClockConfig,
     pub codex: FakeCodexConfig,
     pub claude: FakeClaudeConfig,
+    pub antigravity: FakeAntigravityConfig,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -745,6 +748,16 @@ pub struct FakeClaudeConfig {
     pub os: Option<String>,
     pub arch: Option<String>,
     pub betas: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FakeAntigravityConfig {
+    pub style: Option<String>,
+    pub version: Option<String>,
+    pub api_client: Option<String>,
+    pub os_type: Option<String>,
+    pub arch: Option<String>,
+    pub auth_method: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -911,6 +924,7 @@ struct RawFakeConfig {
     clock: Option<RawFakeClockConfig>,
     codex: Option<RawFakeCodexConfig>,
     claude: Option<RawFakeClaudeConfig>,
+    antigravity: Option<RawFakeAntigravityConfig>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -963,6 +977,17 @@ struct RawFakeClaudeConfig {
     os: Option<String>,
     arch: Option<String>,
     betas: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFakeAntigravityConfig {
+    style: Option<String>,
+    version: Option<String>,
+    api_client: Option<String>,
+    os_type: Option<String>,
+    arch: Option<String>,
+    auth_method: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1138,6 +1163,8 @@ struct RawRuntimeEndpoints {
     completions: RuntimeEndpointOverride,
     #[serde(default)]
     anthropic: RuntimeEndpointOverride,
+    #[serde(default)]
+    google: RuntimeEndpointOverride,
     #[serde(default, alias = "reviewer")]
     jev: RuntimeEndpointOverride,
 }
@@ -1232,6 +1259,7 @@ fn build_runtime_config(mut raw: RawAppConfig) -> Result<RuntimeConfig> {
                 responses: endpoints.responses,
                 completions: endpoints.completions,
                 anthropic: endpoints.anthropic,
+                google: endpoints.google,
                 jev: endpoints.jev,
             };
             Ok((
@@ -1307,6 +1335,7 @@ fn runtime_protocol(value: Option<&str>) -> Result<ApiProtocol> {
         "responses" => Ok(ApiProtocol::Responses),
         "completions" => Ok(ApiProtocol::Completions),
         "anthropic" => Ok(ApiProtocol::Anthropic),
+        "google" => Ok(ApiProtocol::Google),
         other => bail!("unknown protocol '{other}'"),
     }
 }
@@ -1518,6 +1547,13 @@ fn build_fake_config(raw: RawFakeConfig) -> Result<FakeConfig> {
     let clock = raw.clock.unwrap_or_default();
     let codex = raw.codex.unwrap_or_default();
     let claude = raw.claude.unwrap_or_default();
+    let antigravity = raw.antigravity.unwrap_or_default();
+    let antigravity_style = optional_non_empty("fake.antigravity.style", antigravity.style)?;
+    if let Some(style) = antigravity_style.as_deref()
+        && !matches!(style, "gateway" | "ide" | "cli")
+    {
+        bail!("fake.antigravity.style must be gateway, ide, or cli");
+    }
 
     Ok(FakeConfig {
         identity: FakeIdentityConfig {
@@ -1570,6 +1606,17 @@ fn build_fake_config(raw: RawFakeConfig) -> Result<FakeConfig> {
             os: optional_non_empty("fake.claude.os", claude.os)?,
             arch: optional_non_empty("fake.claude.arch", claude.arch)?,
             betas: claude.betas,
+        },
+        antigravity: FakeAntigravityConfig {
+            style: antigravity_style,
+            version: optional_non_empty("fake.antigravity.version", antigravity.version)?,
+            api_client: optional_non_empty("fake.antigravity.api_client", antigravity.api_client)?,
+            os_type: optional_non_empty("fake.antigravity.os_type", antigravity.os_type)?,
+            arch: optional_non_empty("fake.antigravity.arch", antigravity.arch)?,
+            auth_method: optional_non_empty(
+                "fake.antigravity.auth_method",
+                antigravity.auth_method,
+            )?,
         },
     })
 }

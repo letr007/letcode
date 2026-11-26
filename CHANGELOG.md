@@ -5,6 +5,13 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/)。
 
+## [Unreleased]
+
+### Added
+
+- 新增 `google` 协议适配器，直接对接 Gemini `generateContent`：`/v1beta/models` 路径、`systemInstruction`、`functionDeclarations`、`thinkingLevel` 与 `thoughtSignature` 重放。
+- 新增 `[fake.antigravity]` 传输剖面，在 `google` 路线上伪装 Antigravity 客户端的 `User-Agent` 与 `X-Goog-Api-Client`。
+
 ## [0.30.0] - 2026-11-26
 
 ### Added

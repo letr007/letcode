@@ -541,6 +541,10 @@ fake = "开启 /fake 时模拟的客户端请求特征。未声明字段由运�
 "providers/*/endpoints/anthropic/path" = "覆盖默认协议路径，可为绝对路径。"
 "providers/*/endpoints/anthropic/query" = "追加到端点的查询参数。"
 "providers/*/endpoints/anthropic/query/*" = "该查询参数的值。"
+"providers/*/endpoints/google" = "该协议端点的路径与查询重写。"
+"providers/*/endpoints/google/path" = "覆盖默认协议路径，可为绝对路径。"
+"providers/*/endpoints/google/query" = "追加到端点的查询参数。"
+"providers/*/endpoints/google/query/*" = "该查询参数的值。"
 "providers/*/endpoints/jev" = "该协议端点的路径与查询重写。"
 "providers/*/endpoints/jev/path" = "覆盖默认协议路径，可为绝对路径。"
 "providers/*/endpoints/jev/query" = "追加到端点的查询参数。"
@@ -681,6 +685,13 @@ fake = "开启 /fake 时模拟的客户端请求特征。未声明字段由运�
 "fake/claude/os" = "x-stainless-os 的值。省略时使用主机系统。"
 "fake/claude/arch" = "x-stainless-arch 的值。省略时使用主机架构。"
 "fake/claude/betas" = "anthropic-beta 的值。默认值取决于权限模式。"
+"fake/antigravity" = "Google Antigravity 客户端特征。未声明字段按客户端默认值补充。"
+"fake/antigravity/style" = "User-Agent 中的客户端形态：gateway、ide 或 cli。"
+"fake/antigravity/version" = "User-Agent 中的客户端版本。"
+"fake/antigravity/api_client" = "x-goog-api-client 的值。"
+"fake/antigravity/os_type" = "ide 与 cli 形态 User-Agent 中的系统标识。"
+"fake/antigravity/arch" = "ide 与 cli 形态 User-Agent 中的架构标识。"
+"fake/antigravity/auth_method" = "gateway 与 cli 形态 User-Agent 中的认证方式标识。"
 
 # 引擎提示的英文原文在代码中，这里只维护译文。
 [notice]

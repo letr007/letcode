@@ -16,17 +16,19 @@ pub(crate) fn default_endpoint_path(protocol: &str) -> Option<&'static str> {
         "responses" => Some("/responses"),
         "completions" => Some("/chat/completions"),
         "anthropic" => Some("/messages"),
+        "google" => Some("/v1beta/models"),
         "jev" => Some("/v1/systemone"),
         _ => None,
     }
 }
 
-/// All three built-in protocol adapters are executable.
+/// All built-in protocol adapters are executable.
 pub(crate) fn builtins() -> impl IntoIterator<Item = Arc<dyn ProtocolAdapter>> {
     [
         Arc::new(ResponsesAdapter::new()) as Arc<dyn ProtocolAdapter>,
         Arc::new(CompletionsAdapter::new()) as Arc<dyn ProtocolAdapter>,
         Arc::new(AnthropicAdapter::new()) as Arc<dyn ProtocolAdapter>,
+        Arc::new(GoogleAdapter::new()) as Arc<dyn ProtocolAdapter>,
     ]
 }
 
@@ -3528,6 +3530,973 @@ fn base64_encode(data: &[u8]) -> String {
         });
     }
     output
+}
+
+// ---------------------------------------------------------------------------
+// Google Gemini `generateContent`
+// ---------------------------------------------------------------------------
+
+/// Gemini selects the model in the request path, so the adapter path stops at
+/// the collection and the binding appends the model and method.
+const GOOGLE_MAX_STOP_SEQUENCES: usize = 5;
+
+pub(crate) struct GoogleAdapter;
+
+impl GoogleAdapter {
+    pub(crate) fn new() -> Self {
+        Self
+    }
+}
+
+/// Gemini declares no protocol settings yet; the table must stay empty so a
+/// misspelled key fails instead of being ignored.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GoogleSettings {}
+
+impl ProtocolAdapter for GoogleAdapter {
+    fn protocol_id(&self) -> ProtocolId {
+        ProtocolId::new("google").expect("built-in protocol id")
+    }
+
+    fn default_endpoint_path(&self) -> &str {
+        "/v1beta/models"
+    }
+
+    fn bind(&self, input: ProtocolBindInput) -> Result<Arc<dyn ProtocolBinding>, ModelFailure> {
+        if input.flavor.as_str() != "standard" {
+            return Err(
+                ModelFailure::new(FailurePhase::Bind, FailureKind::InvalidRequest)
+                    .with_code("unsupported_google_flavor"),
+            );
+        }
+        let _settings: GoogleSettings =
+            input
+                .protocol_settings
+                .value
+                .clone()
+                .try_into()
+                .map_err(|error| {
+                    ModelFailure::new(FailurePhase::Bind, FailureKind::InvalidRequest)
+                        .with_code("invalid_google_settings")
+                        .with_detail(error.to_string())
+                })?;
+        Ok(Arc::new(GoogleBinding {
+            identity: input.binding_identity,
+            flavor: input.flavor,
+            endpoint: input.endpoint,
+            capabilities: input.capabilities,
+            generation_support: input.generation_support,
+        }))
+    }
+}
+
+struct GoogleBinding {
+    identity: BindingIdentity,
+    flavor: BindingFlavor,
+    endpoint: String,
+    capabilities: super::RouteCapabilities,
+    generation_support: GenerationSupport,
+}
+
+impl ProtocolBinding for GoogleBinding {
+    fn binding_identity(&self) -> &BindingIdentity {
+        &self.identity
+    }
+    fn flavor(&self) -> &BindingFlavor {
+        &self.flavor
+    }
+    fn replay_scope(&self) -> ReplayScope {
+        ReplayScope::Protocol
+    }
+
+    fn prepare_request(
+        &self,
+        input: &ModelRequestInput,
+    ) -> Result<PreparedHttpRequest, ModelFailure> {
+        if !input.control.stream {
+            return Err(unsupported(
+                "stream",
+                "gemini routes streams through streamGenerateContent",
+            ));
+        }
+        require_generation(
+            input.generation.temperature.is_some(),
+            self.generation_support.temperature,
+            "temperature",
+        )?;
+        require_generation(
+            input.generation.top_p.is_some(),
+            self.generation_support.top_p,
+            "top_p",
+        )?;
+        require_generation(
+            input.generation.max_output_tokens.is_some(),
+            self.generation_support.max_output_tokens,
+            "max_output_tokens",
+        )?;
+        require_generation(
+            !input.generation.stop_sequences.is_empty(),
+            self.generation_support.stop_sequences,
+            "stop_sequences",
+        )?;
+        if input.generation.stop_sequences.len() > GOOGLE_MAX_STOP_SEQUENCES {
+            return Err(unsupported(
+                "stop_sequences",
+                "gemini accepts at most five stop sequences",
+            ));
+        }
+        if input.generation.parallel_tool_calls.is_some() {
+            return Err(unsupported(
+                "parallel_tool_calls",
+                "gemini selects the function calling mode internally",
+            ));
+        }
+        if input.generation.service_tier.is_some() {
+            return Err(unsupported(
+                "service_tier",
+                "gemini has no service tier field",
+            ));
+        }
+        if input.generation.summary.is_some() {
+            return Err(unsupported(
+                "reasoning_summary",
+                "gemini reports thought text only",
+            ));
+        }
+        if input.generation.verbosity.is_some() {
+            return Err(unsupported(
+                "text_verbosity",
+                "gemini has no verbosity field",
+            ));
+        }
+        if input.cache.retention.is_some() {
+            return Err(unsupported(
+                "prompt_cache_retention",
+                "gemini caches implicitly",
+            ));
+        }
+        if !input.tools.is_empty() && !self.capabilities.tools {
+            return Err(unsupported("tools", "capability disabled"));
+        }
+
+        let mut signatures = BTreeMap::new();
+        let mut tool_names = BTreeMap::new();
+        for message in &input.messages {
+            for part in &message.content {
+                match part {
+                    ContentPart::ToolCall { id, name, .. } => {
+                        tool_names.insert(id.clone(), name.clone());
+                    }
+                    ContentPart::Reasoning {
+                        replay: Some(replay),
+                        ..
+                    } if self.accepts_replay(replay) => {
+                        if let Some((id, signature)) = google_replay_signature(replay) {
+                            signatures.insert(id, signature);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut system = String::new();
+        for segment in &input.segments {
+            if matches!(
+                segment.kind,
+                ControlSegmentKind::System | ControlSegmentKind::Developer
+            ) {
+                if !system.is_empty() {
+                    system.push_str("\n\n");
+                }
+                system.push_str(&segment.text);
+            }
+        }
+
+        let mut contents = Vec::new();
+        let mut message_indices = Vec::new();
+        for (index, message) in input.messages.iter().enumerate() {
+            let role = match message.role {
+                MessageRole::Assistant => "model",
+                MessageRole::User | MessageRole::Tool => "user",
+            };
+            let mut parts = Vec::new();
+            let mut tool_calls = Vec::new();
+            for part in &message.content {
+                match part {
+                    ContentPart::Text(text) => {
+                        if !text.is_empty() {
+                            parts.push(serde_json::json!({ "text": text }));
+                        }
+                    }
+                    ContentPart::Image { media_type, data } => {
+                        if !self.capabilities.input_images {
+                            return Err(unsupported("input_images", "capability disabled"));
+                        }
+                        parts.push(serde_json::json!({
+                            "inlineData": {
+                                "mimeType": media_type,
+                                "data": base64_encode(data),
+                            }
+                        }));
+                    }
+                    ContentPart::ToolCall {
+                        id,
+                        name,
+                        arguments,
+                    } => {
+                        let mut call = serde_json::json!({
+                            "functionCall": { "name": name, "args": arguments }
+                        });
+                        if let Some(signature) = signatures.get(id) {
+                            call["thoughtSignature"] = Value::String(signature.clone());
+                        }
+                        tool_calls.push(call);
+                    }
+                    ContentPart::ToolResult { id, content } => {
+                        let name = tool_names.get(id).ok_or_else(|| {
+                            unsupported(
+                                "tool_result",
+                                "gemini needs the function name carried by its call",
+                            )
+                        })?;
+                        if content
+                            .iter()
+                            .any(|part| matches!(part, ContentPart::Image { .. }))
+                        {
+                            return Err(unsupported(
+                                "tool_result_images",
+                                "gemini function responses carry text only",
+                            ));
+                        }
+                        let text = content
+                            .iter()
+                            .filter_map(|part| match part {
+                                ContentPart::Text(text) => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        parts.push(serde_json::json!({
+                            "functionResponse": {
+                                "name": name,
+                                "response": { "content": text },
+                            }
+                        }));
+                    }
+                    // A replay carries the thought signature, which is emitted on
+                    // its function call instead of standing as a turn of its own.
+                    ContentPart::Reasoning { .. } => {}
+                }
+            }
+            parts.extend(tool_calls);
+            if parts.is_empty() {
+                continue;
+            }
+            message_indices.push(index);
+            contents.push(GoogleContent {
+                role: role.to_string(),
+                parts,
+            });
+        }
+
+        let mut generation_config = GoogleGenerationConfig {
+            max_output_tokens: input.generation.max_output_tokens,
+            temperature: input.generation.temperature,
+            top_p: input.generation.top_p,
+            stop_sequences: input.generation.stop_sequences.clone(),
+            thinking_config: None,
+            response_mime_type: None,
+            response_schema: None,
+        };
+        match input.generation.structured_output.as_ref() {
+            None => {}
+            Some(super::StructuredOutput::JsonObject) => {
+                require_declared_structured_output(
+                    super::StructuredOutputSupport::JsonObject,
+                    self.generation_support.structured_output,
+                )?;
+                generation_config.response_mime_type = Some("application/json".into());
+            }
+            Some(super::StructuredOutput::JsonSchema(schema)) => {
+                require_declared_structured_output(
+                    super::StructuredOutputSupport::JsonSchema,
+                    self.generation_support.structured_output,
+                )?;
+                generation_config.response_mime_type = Some("application/json".into());
+                generation_config.response_schema = Some(schema.schema.clone());
+            }
+        }
+        let thinking_level = input
+            .generation
+            .reasoning
+            .effort
+            .as_ref()
+            .map(google_thinking_level)
+            .transpose()?;
+        if thinking_level.is_some() || input.generation.reasoning.enabled {
+            if !self.capabilities.reasoning {
+                return Err(unsupported("reasoning", "capability disabled"));
+            }
+            generation_config.thinking_config = Some(GoogleThinkingConfig {
+                thinking_level,
+                include_thoughts: true,
+            });
+        }
+        let generation_config = (generation_config.max_output_tokens.is_some()
+            || generation_config.temperature.is_some()
+            || generation_config.top_p.is_some()
+            || !generation_config.stop_sequences.is_empty()
+            || generation_config.thinking_config.is_some()
+            || generation_config.response_mime_type.is_some())
+        .then_some(generation_config);
+
+        let tools = (!input.tools.is_empty()).then(|| {
+            vec![GoogleTool {
+                function_declarations: input
+                    .tools
+                    .iter()
+                    .map(|tool| GoogleFunctionDeclaration {
+                        name: tool.name.clone(),
+                        description: tool.description.clone(),
+                        parameters_json_schema: (!tool.parameters.is_null())
+                            .then(|| tool.parameters.clone()),
+                    })
+                    .collect(),
+            }]
+        });
+        let tool_config = tools.as_ref().map(|_| GoogleToolConfig {
+            function_calling_config: GoogleFunctionCallingConfig { mode: "AUTO" },
+        });
+
+        let request = GoogleRequest {
+            contents,
+            system_instruction: (!system.is_empty()).then(|| GoogleContent {
+                role: String::new(),
+                parts: vec![serde_json::json!({ "text": system })],
+            }),
+            tools: tools.unwrap_or_default(),
+            tool_config,
+            generation_config,
+        };
+        let body = serde_json::to_vec(&request).map_err(|error| {
+            ModelFailure::new(FailurePhase::Prepare, FailureKind::Internal)
+                .with_detail(error.to_string())
+        })?;
+        let mut headers = BTreeMap::new();
+        headers.insert("accept".into(), "text/event-stream".into());
+        headers.insert("content-type".into(), "application/json".into());
+        let model = input.control.model.trim_start_matches("models/");
+        let url = format!(
+            "{}/{model}:streamGenerateContent?alt=sse",
+            self.endpoint.trim_end_matches('/')
+        );
+        let mut prompt_unit_origins = Vec::new();
+        if !system.is_empty() {
+            prompt_unit_origins.push(
+                input
+                    .segments
+                    .iter()
+                    .zip(input.segment_origins.iter())
+                    .filter(|(segment, _)| {
+                        matches!(
+                            segment.kind,
+                            ControlSegmentKind::System | ControlSegmentKind::Developer
+                        )
+                    })
+                    .map(|(_, origin)| origin.clone())
+                    .collect(),
+            );
+        }
+        prompt_unit_origins.extend(
+            message_indices
+                .iter()
+                .filter_map(|index| input.message_origins.get(*index))
+                .map(|origin| vec![origin.clone()]),
+        );
+        Ok(PreparedHttpRequest {
+            method: super::HttpMethod::Post,
+            url,
+            protocol_headers: headers,
+            body,
+            prompt_unit_origins,
+        })
+    }
+
+    fn inspect_prepared_request(
+        &self,
+        request: &PreparedHttpRequest,
+        stable_request: Option<&PreparedHttpRequest>,
+    ) -> Result<PreparedRequestInspection, ModelFailure> {
+        let mut body = prepared_body(request)?;
+        let fields = body.as_object_mut().ok_or_else(|| {
+            ModelFailure::new(FailurePhase::Prepare, FailureKind::InvalidRequest)
+                .with_code("prepared_request_shape")
+        })?;
+        let mut prompt_units = Vec::new();
+        if let Some(system) = fields.remove("systemInstruction") {
+            prompt_units.push(system);
+        }
+        prompt_units.extend(
+            fields
+                .remove("contents")
+                .and_then(|value| value.as_array().cloned())
+                .unwrap_or_default(),
+        );
+        prepared_inspection(
+            body,
+            prompt_units,
+            &request.prompt_unit_origins,
+            PreparedRequestCacheInspection {
+                hint_serialized: false,
+                retention_sent: None,
+                local_prefix_fingerprint: stable_request_fingerprint(stable_request, false),
+                routing_key: None,
+            },
+        )
+    }
+
+    fn new_decoder(&self) -> Box<dyn ModelStreamDecoder> {
+        Box::new(GoogleDecoder::new())
+    }
+}
+
+impl GoogleBinding {
+    fn accepts_replay(&self, replay: &OpaqueReplayState) -> bool {
+        replay.namespace == "google.thought_signature"
+            && replay.version == 1
+            && replay.producer.scope == ReplayScope::Protocol
+            && replay.producer.protocol_id.as_str() == "google"
+            && replay.producer.profile_identity.is_none()
+            && replay.producer.route_identity.is_none()
+    }
+}
+
+fn google_replay_state(tool_call_id: &str, signature: &str) -> OpaqueReplayState {
+    OpaqueReplayState {
+        namespace: "google.thought_signature".into(),
+        version: 1,
+        producer: ReplayProducer {
+            scope: ReplayScope::Protocol,
+            protocol_id: ProtocolId::new("google").expect("built-in protocol id"),
+            profile_identity: None,
+            route_identity: None,
+        },
+        payload: serde_json::json!({
+            "tool_call_id": tool_call_id,
+            "signature": signature,
+        }),
+    }
+}
+
+fn google_replay_signature(replay: &OpaqueReplayState) -> Option<(String, String)> {
+    let id = replay.payload.get("tool_call_id")?.as_str()?.to_owned();
+    let signature = replay.payload.get("signature")?.as_str()?.to_owned();
+    (!id.is_empty() && !signature.is_empty()).then_some((id, signature))
+}
+
+fn google_thinking_level(effort: &super::ReasoningEffort) -> Result<String, ModelFailure> {
+    let level = match effort {
+        super::ReasoningEffort::Minimal => "MINIMAL",
+        super::ReasoningEffort::Low => "LOW",
+        super::ReasoningEffort::Medium => "MEDIUM",
+        super::ReasoningEffort::High => "HIGH",
+        super::ReasoningEffort::Xhigh => "XHIGH",
+        super::ReasoningEffort::None => {
+            return Err(unsupported(
+                "reasoning_effort",
+                "gemini has no level that disables thinking",
+            ));
+        }
+        super::ReasoningEffort::Max | super::ReasoningEffort::Custom(_) => {
+            let custom = match effort {
+                super::ReasoningEffort::Custom(value) => value.trim().to_ascii_uppercase(),
+                _ => {
+                    return Err(unsupported(
+                        "reasoning_effort",
+                        "gemini supports minimal, low, medium, high, and xhigh",
+                    ));
+                }
+            };
+            match custom.as_str() {
+                "MINIMAL" | "LOW" | "MEDIUM" | "HIGH" | "XHIGH" => return Ok(custom),
+                _ => {
+                    return Err(unsupported(
+                        "reasoning_effort",
+                        "gemini supports minimal, low, medium, high, and xhigh",
+                    ));
+                }
+            }
+        }
+    };
+    Ok(level.to_string())
+}
+
+#[derive(Debug, Serialize)]
+struct GoogleRequest {
+    contents: Vec<GoogleContent>,
+    #[serde(rename = "systemInstruction", skip_serializing_if = "Option::is_none")]
+    system_instruction: Option<GoogleContent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<GoogleTool>,
+    #[serde(rename = "toolConfig", skip_serializing_if = "Option::is_none")]
+    tool_config: Option<GoogleToolConfig>,
+    #[serde(rename = "generationConfig", skip_serializing_if = "Option::is_none")]
+    generation_config: Option<GoogleGenerationConfig>,
+}
+
+#[derive(Debug, Serialize)]
+struct GoogleContent {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    role: String,
+    parts: Vec<Value>,
+}
+
+#[derive(Debug, Serialize)]
+struct GoogleTool {
+    #[serde(rename = "functionDeclarations")]
+    function_declarations: Vec<GoogleFunctionDeclaration>,
+}
+
+#[derive(Debug, Serialize)]
+struct GoogleFunctionDeclaration {
+    name: String,
+    description: String,
+    #[serde(
+        rename = "parametersJsonSchema",
+        skip_serializing_if = "Option::is_none"
+    )]
+    parameters_json_schema: Option<Value>,
+}
+
+#[derive(Debug, Serialize)]
+struct GoogleToolConfig {
+    #[serde(rename = "functionCallingConfig")]
+    function_calling_config: GoogleFunctionCallingConfig,
+}
+
+#[derive(Debug, Serialize)]
+struct GoogleFunctionCallingConfig {
+    mode: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct GoogleGenerationConfig {
+    #[serde(rename = "maxOutputTokens", skip_serializing_if = "Option::is_none")]
+    max_output_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f32>,
+    #[serde(rename = "topP", skip_serializing_if = "Option::is_none")]
+    top_p: Option<f32>,
+    #[serde(rename = "stopSequences", skip_serializing_if = "Vec::is_empty")]
+    stop_sequences: Vec<String>,
+    #[serde(rename = "thinkingConfig", skip_serializing_if = "Option::is_none")]
+    thinking_config: Option<GoogleThinkingConfig>,
+    #[serde(rename = "responseMimeType", skip_serializing_if = "Option::is_none")]
+    response_mime_type: Option<String>,
+    #[serde(rename = "responseSchema", skip_serializing_if = "Option::is_none")]
+    response_schema: Option<Value>,
+}
+
+#[derive(Debug, Serialize)]
+struct GoogleThinkingConfig {
+    #[serde(rename = "thinkingLevel", skip_serializing_if = "Option::is_none")]
+    thinking_level: Option<String>,
+    #[serde(rename = "includeThoughts")]
+    include_thoughts: bool,
+}
+
+struct GoogleDecoder {
+    framer: IncrementalSseFramer,
+    usage: Option<GoogleUsage>,
+    finish_reason: Option<String>,
+    block_reason: Option<String>,
+    response_id: Option<String>,
+    tool_calls: usize,
+    last_tool_call: Option<(String, String)>,
+    thought: GoogleThought,
+    finished: bool,
+}
+
+#[derive(Default)]
+struct GoogleThought {
+    open: bool,
+    item_id: String,
+    text: String,
+    signature: Option<String>,
+}
+
+impl GoogleDecoder {
+    fn new() -> Self {
+        Self {
+            framer: IncrementalSseFramer::new(),
+            usage: None,
+            finish_reason: None,
+            block_reason: None,
+            response_id: None,
+            tool_calls: 0,
+            last_tool_call: None,
+            thought: GoogleThought::default(),
+            finished: false,
+        }
+    }
+
+    fn consume(&mut self, events: Vec<SseEvent>) -> Result<Vec<ModelEvent>, ModelFailure> {
+        let mut output = Vec::new();
+        for event in events {
+            if self.finished {
+                return Err(google_invalid("event received after terminal"));
+            }
+            let data = event.data.trim();
+            if data.is_empty() || data == "[DONE]" {
+                continue;
+            }
+            let chunk: GoogleChunk = serde_json::from_str(data).map_err(|error| {
+                ModelFailure::new(FailurePhase::Decode, FailureKind::MalformedResponse)
+                    .with_code("malformed_json")
+                    .with_detail(error.to_string())
+            })?;
+            if let Some(error) = chunk.error {
+                output.push(ModelEvent::Failure(google_provider_error(error)));
+                self.finished = true;
+                continue;
+            }
+            if let Some(response_id) = chunk.response_id.filter(|id| !id.is_empty())
+                && self.response_id.as_deref() != Some(response_id.as_str())
+            {
+                self.response_id = Some(response_id.clone());
+                output.push(ModelEvent::ResponseMetadata { response_id });
+            }
+            if let Some(usage) = chunk.usage_metadata {
+                self.usage
+                    .get_or_insert_with(GoogleUsage::default)
+                    .merge(usage);
+            }
+            if let Some(block) = chunk
+                .prompt_feedback
+                .and_then(|feedback| feedback.block_reason)
+                .filter(|reason| !reason.is_empty())
+            {
+                self.block_reason = Some(block);
+            }
+            let Some(candidate) = chunk.candidates.into_iter().next() else {
+                continue;
+            };
+            // A finished stream may replay the final candidate, and the trailing
+            // chunks carry usage only. Content that arrives after the finish
+            // reason is that replay, never new output.
+            if self.finish_reason.is_none()
+                && let Some(content) = candidate.content
+            {
+                for part in content.parts {
+                    self.append_part(part, &mut output)?;
+                }
+            }
+            if self.finish_reason.is_none()
+                && let Some(reason) = candidate.finish_reason.filter(|reason| !reason.is_empty())
+                && reason != "FINISH_REASON_UNSPECIFIED"
+            {
+                self.finish_reason = Some(reason);
+            }
+        }
+        Ok(output)
+    }
+
+    fn append_part(
+        &mut self,
+        part: GooglePart,
+        output: &mut Vec<ModelEvent>,
+    ) -> Result<(), ModelFailure> {
+        if let Some(call) = part.function_call {
+            let id = format!("google-call-{}", self.tool_calls + 1);
+            self.tool_calls += 1;
+            self.close_thought(output, Some(&id))?;
+            if call.name.trim().is_empty() {
+                return Err(google_invalid("function call without a name"));
+            }
+            let arguments = call.args.unwrap_or_else(|| serde_json::json!({}));
+            if !arguments.is_object() {
+                return Err(google_invalid("function call arguments must be an object"));
+            }
+            output.push(ModelEvent::ToolStarted {
+                id: id.clone(),
+                name: call.name.clone(),
+            });
+            output.push(ModelEvent::ToolArgumentsDelta {
+                id: id.clone(),
+                delta: arguments.to_string(),
+            });
+            self.last_tool_call = Some((id.clone(), call.name.clone()));
+            output.push(ModelEvent::ToolDone {
+                id,
+                name: call.name,
+                arguments,
+            });
+            return Ok(());
+        }
+        if let Some(text) = part.text {
+            if text.is_empty() {
+                return Ok(());
+            }
+            if part.thought.unwrap_or(false) {
+                if !self.thought.open {
+                    self.thought.open = true;
+                    self.thought.item_id = format!("google-thought-{}", self.tool_calls + 1);
+                    self.thought.text.clear();
+                    self.thought.signature = None;
+                    output.push(ModelEvent::ReasoningStarted {
+                        item_id: self.thought.item_id.clone(),
+                    });
+                }
+                self.thought.text.push_str(&text);
+                if let Some(signature) = part.thought_signature.filter(|value| !value.is_empty()) {
+                    self.thought.signature = Some(signature);
+                }
+                output.push(ModelEvent::ReasoningDelta {
+                    item_id: self.thought.item_id.clone(),
+                    text,
+                });
+                return Ok(());
+            }
+            self.close_thought(output, None)?;
+            output.push(ModelEvent::TextDelta { text });
+            return Ok(());
+        }
+        if let Some(signature) = part.thought_signature.filter(|value| !value.is_empty())
+            && let Some((id, _)) = self.last_tool_call.clone()
+        {
+            // Some models attach the signature to a trailing part instead of
+            // the call it signs. Bind it to the call already emitted.
+            output.push(ModelEvent::ReasoningDone {
+                item_id: format!("google-thought-{}", self.tool_calls.max(1)),
+                text: String::new(),
+                replay: Some(google_replay_state(&id, &signature)),
+            });
+        }
+        Ok(())
+    }
+
+    /// A thought closes when the model moves on to text or a function call. The
+    /// signature travels with the call it signs, so it replays on that part.
+    fn close_thought(
+        &mut self,
+        output: &mut Vec<ModelEvent>,
+        tool_call_id: Option<&str>,
+    ) -> Result<(), ModelFailure> {
+        if !self.thought.open {
+            return Ok(());
+        }
+        let signature = self.thought.signature.take();
+        let text = std::mem::take(&mut self.thought.text);
+        let item_id = std::mem::take(&mut self.thought.item_id);
+        self.thought.open = false;
+        let replay = match (signature, tool_call_id) {
+            (Some(signature), Some(tool_call_id)) => {
+                Some(google_replay_state(tool_call_id, &signature))
+            }
+            _ => None,
+        };
+        output.push(ModelEvent::ReasoningDone {
+            item_id,
+            text,
+            replay,
+        });
+        Ok(())
+    }
+
+    fn finish_stream(&mut self, output: &mut Vec<ModelEvent>) -> Result<(), ModelFailure> {
+        self.close_thought(output, None)?;
+        let status = match self.finish_reason.as_deref() {
+            Some("STOP") if self.tool_calls > 0 => TerminalStatus::ToolUse,
+            Some("STOP") => TerminalStatus::Completed,
+            Some("MAX_TOKENS") => TerminalStatus::Length,
+            Some(
+                "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII"
+                | "IMAGE_SAFETY",
+            ) => TerminalStatus::ContentFilter,
+            Some("MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL") => {
+                return Err(google_invalid("malformed function call finish reason"));
+            }
+            Some(_) => TerminalStatus::Incomplete,
+            None if self.block_reason.is_some() => TerminalStatus::ContentFilter,
+            None => {
+                return Err(ModelFailure::new(
+                    FailurePhase::Finish,
+                    FailureKind::MalformedResponse,
+                )
+                .with_code("missing_finish_reason")
+                .with_retry_hint(RetryHint::Retryable));
+            }
+        };
+        if let Some(usage) = &self.usage {
+            output.push(ModelEvent::Usage {
+                input_tokens: usage.prompt_tokens,
+                output_tokens: usage.candidates_tokens,
+                total_tokens: usage.total_tokens,
+                reasoning_tokens: usage.thoughts_tokens,
+                cached_input_tokens: usage.cached_tokens,
+            });
+        }
+        output.push(ModelEvent::Terminal { status });
+        self.finished = true;
+        Ok(())
+    }
+}
+
+impl ModelStreamDecoder for GoogleDecoder {
+    fn push(&mut self, chunk: &[u8]) -> Result<Vec<ModelEvent>, ModelFailure> {
+        let events = self
+            .framer
+            .push(chunk)
+            .map_err(|_| google_invalid("invalid_utf8"))?;
+        self.consume(events)
+    }
+
+    fn finish(&mut self) -> Result<Vec<ModelEvent>, ModelFailure> {
+        let events = self
+            .framer
+            .finish()
+            .map_err(|_| google_invalid("invalid_utf8"))?;
+        let mut output = self.consume(events)?;
+        if !self.finished {
+            self.finish_stream(&mut output)?;
+        }
+        Ok(output)
+    }
+}
+
+fn google_invalid(detail: &str) -> ModelFailure {
+    ModelFailure::new(FailurePhase::Decode, FailureKind::MalformedResponse)
+        .with_code("invalid_google_event")
+        .with_retry_hint(RetryHint::Retryable)
+        .with_detail(detail)
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GoogleChunk {
+    #[serde(default)]
+    candidates: Vec<GoogleCandidate>,
+    #[serde(default, rename = "usageMetadata")]
+    usage_metadata: Option<GoogleUsage>,
+    #[serde(default, rename = "responseId")]
+    response_id: Option<String>,
+    #[serde(default, rename = "promptFeedback")]
+    prompt_feedback: Option<GooglePromptFeedback>,
+    #[serde(default)]
+    error: Option<GoogleError>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GoogleCandidate {
+    #[serde(default)]
+    content: Option<GoogleResponseContent>,
+    #[serde(default, rename = "finishReason")]
+    finish_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GoogleResponseContent {
+    #[serde(default)]
+    parts: Vec<GooglePart>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GooglePart {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    thought: Option<bool>,
+    #[serde(default, rename = "thoughtSignature")]
+    thought_signature: Option<String>,
+    #[serde(default, rename = "functionCall")]
+    function_call: Option<GoogleFunctionCall>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GoogleFunctionCall {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    args: Option<Value>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GooglePromptFeedback {
+    #[serde(default, rename = "blockReason")]
+    block_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GoogleUsage {
+    #[serde(default, rename = "promptTokenCount")]
+    prompt_tokens: u64,
+    #[serde(default, rename = "candidatesTokenCount")]
+    candidates_tokens: u64,
+    #[serde(default, rename = "totalTokenCount")]
+    total_tokens: u64,
+    #[serde(default, rename = "thoughtsTokenCount")]
+    thoughts_tokens: Option<u64>,
+    #[serde(default, rename = "cachedContentTokenCount")]
+    cached_tokens: Option<u64>,
+}
+
+impl GoogleUsage {
+    fn merge(&mut self, other: Self) {
+        if other.prompt_tokens > 0 {
+            self.prompt_tokens = other.prompt_tokens;
+        }
+        if other.candidates_tokens > 0 {
+            self.candidates_tokens = other.candidates_tokens;
+        }
+        if other.total_tokens > 0 {
+            self.total_tokens = other.total_tokens;
+        }
+        if other.thoughts_tokens.is_some() {
+            self.thoughts_tokens = other.thoughts_tokens;
+        }
+        if other.cached_tokens.is_some() {
+            self.cached_tokens = other.cached_tokens;
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GoogleError {
+    #[serde(default)]
+    code: Option<u16>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+fn google_provider_error(error: GoogleError) -> ModelFailure {
+    let status = error.status.as_deref().unwrap_or_default();
+    let (kind, retry_hint) = match (error.code, status) {
+        (Some(401 | 403), _) | (_, "UNAUTHENTICATED" | "PERMISSION_DENIED") => {
+            (FailureKind::Authentication, RetryHint::Never)
+        }
+        (Some(429), _) | (_, "RESOURCE_EXHAUSTED") => {
+            (FailureKind::RateLimited, RetryHint::Retryable)
+        }
+        (_, "INVALID_ARGUMENT" | "FAILED_PRECONDITION") => {
+            (FailureKind::InvalidRequest, RetryHint::Never)
+        }
+        _ => (FailureKind::Http, RetryHint::Retryable),
+    };
+    let detail = error
+        .message
+        .filter(|message| !message.trim().is_empty())
+        .unwrap_or_else(|| "provider reported a Gemini error".into());
+    let failure = ModelFailure::new(FailurePhase::Decode, kind)
+        .with_code("google_provider_error")
+        .with_retry_hint(retry_hint)
+        .with_detail(detail);
+    match error.code {
+        Some(status) if (100..=599).contains(&status) => failure.with_status(status),
+        _ => failure,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -131,7 +131,7 @@ url = "https://example.com/mcp"
 # oauth = false                   # true 会被拒绝（暂不支持 OAuth）
 
 [providers.openai]
-protocol = "responses" # responses | completions | anthropic
+protocol = "responses" # responses | completions | anthropic | google
 flavor = "standard"    # standard | deepseek
 default_model = "gpt-5.5" # 当前必需，且必须引用已配置的 model
 
@@ -249,6 +249,9 @@ namespace = "my-cache"
 # os = "MacOS"
 # arch = "arm64"
 # betas = ["claude-code-20250219"]
+# [fake.antigravity]                     # Google Antigravity 剖面（用于 google 路线）
+# style = "gateway"                      # gateway | ide | cli
+# version = "1.2.15"
 ```
 
 形状说明：
@@ -260,7 +263,7 @@ namespace = "my-cache"
 - `run_timeout_secs` 是 swarm run 在请求与模板均未指定超时时的默认秒数，取值须在运行时截止期限范围内。
 - Provider 认证配置在 `[providers.<name>.auth]`。`credential_env` 可显式指定环境变量；未指定时默认读取按 provider 名生成的 `<PROVIDER>_API_KEY`，再回退到 `credential`。endpoint 不再通过 `<PROVIDER>_BASE_URL` 覆盖，必须配置在 `[providers.<name>.endpoints]`。
 - `type = "bearer"` 使用 `Authorization: Bearer ...`；`header` / `query` 必须配置合法的 `name`；`none` 不能携带 credential。
-- Provider 和 model 都可配置 `protocol` / `flavor`。`protocol` 支持 `responses`、`completions`、`anthropic`；`flavor = "deepseek"` 是显式 DeepSeek profile，不根据 provider/model 名猜测。
+- Provider 和 model 都可配置 `protocol` / `flavor`。`protocol` 支持 `responses`、`completions`、`anthropic`、`google`（Gemini `generateContent`，端点子表为 `[providers.<name>.endpoints.google]`，默认路径 `/v1beta/models`，不接受 `protocol_settings` 键）；`flavor = "deepseek"` 是显式 DeepSeek profile，不根据 provider/model 名猜测，且不与 `anthropic`/`google` 组合。
 - capability 省略时均为 false。`.generation` 中出现某个参数时，由协议和模型能力校验；reasoning 参数要求 `.capabilities.reasoning = true`，并行工具调用要求 `.capabilities.parallel_tool_calls = true`。
 - `.cache.enabled = true` 是缓存的唯一开关：它同时声明该路由支持 provider-native prompt cache hint 并发送它。`.cache.retention` 仅适用于 Responses，并要求 `enabled = true`。
 - `anthropic_betas` 和 `anthropic_thinking` 位于模型的 `.protocol_settings` table，仅适用于 `protocol = "anthropic"`。beta 会按配置顺序合并为 `anthropic-beta` header；thinking 支持 `disabled`、`adaptive`、`budget`，budget 模式至少 1024 token；配置 `reasoning_effort` 或 `reasoning_efforts` 时必须为 `adaptive`。
@@ -279,7 +282,7 @@ namespace = "my-cache"
   `reviewer = "jev"` 是旧版标记，仅用于兼容已有配置。
 - `generation.async_tools` 列出异步工具名，需同时满足 Astra 策略、`protocol = "responses"` 与 `capabilities.tools = true`；Astra 只支持 `low` 及以上的 reasoning effort。
 - `capabilities.structured_output` 声明该路由的强制能力（非布尔值）：`json_schema` 由上游在解码层约束 JSON 语法，`json_object` 只表达“输出 JSON”的意图。
-- `[fake.codex]` 与 `[fake.claude]` 省略的字段按真实主机或所模拟客户端的典型值推导；`identity.installation_id` 必须是 UUID，否则会被替换；`clock.timezone` 需为 IANA 名。
+- `[fake.codex]`、`[fake.claude]` 与 `[fake.antigravity]` 省略的字段按真实主机或所模拟客户端的典型值推导；`fake.antigravity.style` 仅接受 `gateway`、`ide`、`cli`；`identity.installation_id` 必须是 UUID，否则会被替换；`clock.timezone` 需为 IANA 名。
 - `[fake.codex.extra]` 的键不超过 64 字节且首字符为 ASCII 字母、只含字母数字与 `_` `.` `-`，值不超过 128 字节；不得使用 turn metadata 已占用的键（如 `session_id`、`thread_id`、`turn_id`、`agent_name`、`request_kind`）。
 - `global.redact` 默认开启。一段内容是否脱敏只由它产生时的开关决定：开启期间产生的内容在写入时换成占位符，回复、工具执行与本地显示时还原；关闭期间产生的内容保持原样，不追溯扫描。请求组装不做脱敏，切换开关不触发重新推理。系统提示、指令文件与 skills 不脱敏。检测只在本地。模型下载或加载期间不能发送消息。会话内用 `/redact` 切换。
 - `global.submit_while_running` 控制活动回合中新输入的处理时机，适用于本地提交与跨实例消息：`insert`（默认）在当前工具批次结束时关闭回合并作为下一回合执行，没有工具批次时在回合结束时执行，`queue` 等当前回合结束后按 FIFO 执行。

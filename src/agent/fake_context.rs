@@ -1,9 +1,10 @@
 use crate::config::FakeConfig;
 use crate::config::PermissionMode;
 use crate::model_runtime::fixture::{
-    ClaudeRequestContext, CodexRequestContext, ENVIRONMENT_CONTEXT_MARKER, FakeIdentity,
-    claude_defaults, command_output, date_in_timezone, defaults, host_arch, host_os, host_shell,
-    host_terminal, host_timezone, push_element, synthetic_uuid, unix_timestamp_ms,
+    AntigravityRequestContext, ClaudeRequestContext, CodexRequestContext,
+    ENVIRONMENT_CONTEXT_MARKER, FakeIdentity, antigravity_defaults, claude_defaults,
+    command_output, date_in_timezone, defaults, host_arch, host_os, host_shell, host_terminal,
+    host_timezone, push_element, synthetic_uuid, unix_timestamp_ms,
 };
 use serde_json::{Map, Value};
 use std::path::Path;
@@ -33,6 +34,45 @@ impl FakeIdentity {
         permissions: PermissionMode,
     ) -> ClaudeRequestContext {
         ClaudeRequestContext::resolve(self, config, permissions)
+    }
+
+    pub(crate) fn antigravity_turn_context(
+        &self,
+        config: &FakeConfig,
+    ) -> AntigravityRequestContext {
+        AntigravityRequestContext::resolve(config)
+    }
+}
+
+impl AntigravityRequestContext {
+    fn resolve(config: &FakeConfig) -> Self {
+        let antigravity = &config.antigravity;
+        Self {
+            style: antigravity
+                .style
+                .clone()
+                .unwrap_or_else(|| antigravity_defaults::STYLE.to_string()),
+            version: antigravity
+                .version
+                .clone()
+                .unwrap_or_else(|| antigravity_defaults::VERSION.to_string()),
+            api_client: antigravity
+                .api_client
+                .clone()
+                .unwrap_or_else(|| antigravity_defaults::API_CLIENT.to_string()),
+            os_type: antigravity
+                .os_type
+                .clone()
+                .unwrap_or_else(|| antigravity_defaults::OS_TYPE.to_string()),
+            arch: antigravity
+                .arch
+                .clone()
+                .unwrap_or_else(|| antigravity_defaults::ARCH.to_string()),
+            auth_method: antigravity
+                .auth_method
+                .clone()
+                .unwrap_or_else(|| antigravity_defaults::AUTH_METHOD.to_string()),
+        }
     }
 }
 

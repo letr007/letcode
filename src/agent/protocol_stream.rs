@@ -113,6 +113,7 @@ fn resolved_protocol(route: &crate::model_runtime::ResolvedModelRoute) -> Result
         "responses" => Ok(ApiProtocol::Responses),
         "completions" => Ok(ApiProtocol::Completions),
         "anthropic" => Ok(ApiProtocol::Anthropic),
+        "google" => Ok(ApiProtocol::Google),
         value => Err(anyhow!("unsupported resolved protocol '{value}'")),
     }
 }

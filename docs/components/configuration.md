@@ -197,7 +197,7 @@ headers = { Authorization = "Bearer YOUR_TOKEN" }
 
 ```toml
 [providers.openai]
-protocol = "responses" # responses | completions | anthropic
+protocol = "responses" # responses | completions | anthropic | google
 flavor = "standard"    # standard | deepseek
 default_model = "gpt-5.5"
 
@@ -209,7 +209,7 @@ credential_env = "OPENAI_API_KEY"
 base_url = "https://api.openai.com/v1"
 ```
 
-- `protocol`：传输协议类型，支持 `responses`、`completions` 与 `anthropic`。
+- `protocol`：传输协议类型，支持 `responses`、`completions`、`anthropic` 与 `google`。`google` 使用 Gemini `generateContent` 原生接口。
 - `flavor`：接口特征模式，支持 `standard` 或适配 DeepSeek 的 `deepseek`。
 - `default_model`：未显式指定模型时的默认模型标识。必须是该服务商 `[models]` 下已定义的键。
 - `reviewer`：旧版 Jev 标记，仅用于兼容已有配置。新配置改用 `[agents.reviewer] backend`。
@@ -256,7 +256,7 @@ query = { api_version = "2026-01-01" }
 ```
 
 - `base_url`：服务商 API 基础网关地址。
-- 子表重写：支持配置 `responses`、`completions`、`anthropic` 与 `jev`（别名 `reviewer`）子表。每个子表支持 `path`（覆盖默认协议路径，可为绝对路径）与 `query`（追加查询参数）。
+- 子表重写：支持配置 `responses`、`completions`、`anthropic`、`google` 与 `jev`（别名 `reviewer`）子表。Gemini 路径把模型名写在地址里，`google` 子表的 `path` 只需给到模型集合（默认 `/v1beta/models`）；`base_url` 以 `/v1` 结尾时，`v1beta` 路径会落在主机根上。每个子表支持 `path`（覆盖默认协议路径，可为绝对路径）与 `query`（追加查询参数）。
 
 ## 模型配置 `[providers.<name>.models."<model>"]`
 
@@ -349,6 +349,7 @@ anthropic_betas = ["context-1m-2025-08-07"]
 
 - `anthropic_thinking`：Anthropic 思考参数结构，包含 `mode`（`disabled`、`adaptive`、`budget`）与 `budget_tokens`。
 - `anthropic_betas`：发送给 Anthropic 接口的 Beta 特性请求头数组。
+- `google` 协议目前不接受任何 `protocol_settings` 键；思考档位由 `generation.reasoning_effort` 直接映射为 `thinkingLevel`。
 
 ## 子代理配置 `[subagents]`
 
@@ -425,12 +426,17 @@ shell = "zsh"
 version = "2.1.322"
 package_version = "0.128.0"
 timeout = "600"
+
+[fake.antigravity]
+style = "gateway" # gateway | ide | cli
+version = "1.2.15"
 ```
 
 - `[fake.identity]`：客户端安装 ID 与代理标识。
 - `[fake.clock]`：请求模拟使用的 IANA 时区名称。
 - `[fake.codex]`：Codex 桌面端环境剖面参数。`[fake.codex.extra]` 支持最多 16 个额外的请求元数据键。
 - `[fake.claude]`：Claude Code 命令行工具剖面参数。
+- `[fake.antigravity]`：Google Antigravity 客户端剖面参数，用于 Gemini `google` 协议路线的请求头伪装。
 
 未声明的字段由系统在运行时自动检测当前主机的真实环境补充。详细规范参见[客户端特征仿真](fake.md)。
 

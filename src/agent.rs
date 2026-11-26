@@ -1733,6 +1733,9 @@ impl Agent {
             crate::fake::FakeProfile::Codex => crate::fake::FakeRequestContext::Codex(
                 identity.turn_context(&self.fake_config, None),
             ),
+            crate::fake::FakeProfile::Antigravity => crate::fake::FakeRequestContext::Antigravity(
+                identity.antigravity_turn_context(&self.fake_config),
+            ),
         };
         *cache = Some((turn_id, context.clone()));
         Some(context)
@@ -5307,7 +5310,8 @@ fn fake_codex_context(
 ) -> Option<crate::fake::CodexRequestContext> {
     match agent.fake_context_for(protocol)? {
         crate::fake::FakeRequestContext::Codex(context) => Some(context),
-        crate::fake::FakeRequestContext::Claude(_) => None,
+        crate::fake::FakeRequestContext::Claude(_)
+        | crate::fake::FakeRequestContext::Antigravity(_) => None,
     }
 }
 

@@ -69,6 +69,9 @@ impl FakeRequestDecorator {
                 }
                 self.replace_headers(&mut request, context.headers())?;
             }
+            ("google", FakeRequestContext::Antigravity(context)) => {
+                self.replace_headers(&mut request, context.headers())?;
+            }
             _ => {
                 return Err(ModelFailure::new(
                     FailurePhase::Prepare,

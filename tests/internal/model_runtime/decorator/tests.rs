@@ -34,6 +34,38 @@ fn claude_context() -> FakeRequestContext {
 }
 
 #[test]
+fn antigravity_decorator_replaces_transport_headers_only() {
+    let protocol = ProtocolId::new("google").unwrap();
+    let context = FakeRequestContext::Antigravity(
+        FakeIdentity::new("fake-installation")
+            .antigravity_turn_context(&crate::config::FakeConfig::default()),
+    );
+    let decorator =
+        FakeRequestDecorator::new(FakeProfile::Antigravity, &protocol, context, false).unwrap();
+    let body = serde_json::json!({
+        "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+        "generationConfig": {"maxOutputTokens": 64}
+    });
+    let decorated = decorator
+        .decorate(&protocol, request("google", body.clone()))
+        .unwrap();
+
+    assert_eq!(
+        serde_json::from_slice::<Value>(&decorated.body).unwrap(),
+        body
+    );
+    assert!(
+        decorated.protocol_headers["user-agent"].starts_with("antigravity/"),
+        "{decorated:?}"
+    );
+    assert_eq!(
+        decorated.protocol_headers["x-goog-api-client"],
+        "gl-node/22.21.1"
+    );
+    assert_eq!(decorated.protocol_headers["accept"], "text/event-stream");
+}
+
+#[test]
 fn codex_decorator_carries_declared_metadata_without_credentials() {
     let protocol = ProtocolId::new("responses").unwrap();
     let decorator =

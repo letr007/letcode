@@ -9,6 +9,7 @@ use std::process::Command;
 pub enum FakeProfile {
     Codex,
     Anthropic,
+    Antigravity,
 }
 
 impl FakeProfile {
@@ -16,6 +17,7 @@ impl FakeProfile {
         match protocol.as_str() {
             "responses" => Some(Self::Codex),
             "anthropic" => Some(Self::Anthropic),
+            "google" => Some(Self::Antigravity),
             _ => None,
         }
     }
@@ -95,9 +97,46 @@ pub struct ClaudeRequestContext {
 /// Claude Code-typical values for attributes letcode has no equivalent for.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AntigravityRequestContext {
+    pub style: String,
+    pub version: String,
+    pub api_client: String,
+    pub os_type: String,
+    pub arch: String,
+    pub auth_method: String,
+}
+
+impl AntigravityRequestContext {
+    pub fn user_agent(&self) -> String {
+        match self.style.as_str() {
+            "ide" => format!(
+                "antigravity/ide/{} {}/{}",
+                self.version, self.os_type, self.arch
+            ),
+            "cli" => format!(
+                "antigravity/cli/{} (aidev_client; os_type={}; arch={}; auth_method={})",
+                self.version, self.os_type, self.arch, self.auth_method
+            ),
+            _ => format!(
+                "antigravity/{} (aidev_client; auth_method={})",
+                self.version, self.auth_method
+            ),
+        }
+    }
+
+    pub fn headers(&self) -> Vec<(String, String)> {
+        vec![
+            ("user-agent".into(), self.user_agent()),
+            ("x-goog-api-client".into(), self.api_client.clone()),
+        ]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FakeRequestContext {
     Codex(CodexRequestContext),
     Claude(ClaudeRequestContext),
+    Antigravity(AntigravityRequestContext),
 }
 
 impl FakeRequestContext {
@@ -105,6 +144,7 @@ impl FakeRequestContext {
         match self {
             Self::Codex(_) => FakeProfile::Codex,
             Self::Claude(_) => FakeProfile::Anthropic,
+            Self::Antigravity(_) => FakeProfile::Antigravity,
         }
     }
 }
@@ -459,4 +499,13 @@ pub(crate) mod claude_defaults {
         "thinking-token-count-2026-05-13",
         "advanced-tool-use-2025-11-20",
     ];
+}
+
+pub(crate) mod antigravity_defaults {
+    pub(crate) const STYLE: &str = "gateway";
+    pub(crate) const VERSION: &str = "1.2.15";
+    pub(crate) const API_CLIENT: &str = "gl-node/22.21.1";
+    pub(crate) const OS_TYPE: &str = "darwin";
+    pub(crate) const ARCH: &str = "arm64";
+    pub(crate) const AUTH_METHOD: &str = "gateway";
 }

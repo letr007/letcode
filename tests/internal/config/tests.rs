@@ -46,6 +46,39 @@ base_url = "https://example.invalid/v1"
 }
 
 #[test]
+fn google_protocol_endpoints_and_antigravity_fake_load() {
+    let text = r#"active_provider = "gemini"
+
+[providers.gemini]
+protocol = "google"
+default_model = "gemini-4-neon"
+
+[providers.gemini.auth]
+type = "header"
+name = "x-goog-api-key"
+credential = "test-key"
+
+[providers.gemini.endpoints]
+base_url = "https://gemini.test"
+
+[providers.gemini.endpoints.google]
+path = "/v1beta/models"
+
+[providers.gemini.models."gemini-4-neon"]
+display = "Gemini 4 Neon"
+
+[fake.antigravity]
+style = "cli"
+version = "1.3.0"
+"#;
+    let loaded = AppConfig::load_from_str_at_path(Path::new("letcode.toml"), text)
+        .expect("google protocol and antigravity fake are accepted");
+    assert_eq!(loaded.providers["gemini"].default_model, "gemini-4-neon");
+    assert_eq!(loaded.fake.antigravity.style.as_deref(), Some("cli"));
+    assert_eq!(loaded.fake.antigravity.version.as_deref(), Some("1.3.0"));
+}
+
+#[test]
 fn subagents_defaults_to_expert_and_preserves_expert_routing() {
     let expected = SubagentsConfig {
         mode: SubagentMode::Expert,

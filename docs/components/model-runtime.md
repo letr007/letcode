@@ -52,6 +52,16 @@ flowchart LR
 - 原生支持自适应思考模式（Adaptive Thinking）与专属 Beta 扩展请求头；
 - 原生支持显式断点缓存控制（`cache_control`），降低重复 Prompt 的调用开销。
 
+### 4. Google Gemini generateContent 协议
+
+面向 Gemini 原生 `/v1beta/models/<model>:generateContent` 接口规范设计：
+
+- 端点路径默认为 `/v1beta/models`，协议绑定再追加模型名与 `:streamGenerateContent?alt=sse`，基础地址以 `/v1` 结尾时回落到主机根；
+- 系统指令合并写入顶层 `systemInstruction`，历史消息映射为 `contents` 的 `user` / `model` 轮次；
+- 工具以 `functionDeclarations` 声明，历史调用与结果映射为 `functionCall` / `functionResponse`，工具名在两侧按调用 id 回填；
+- 思考档位映射为 `generationConfig.thinkingConfig.thinkingLevel`（`MINIMAL` / `LOW` / `MEDIUM` / `HIGH` / `XHIGH`）并开启 `includeThoughts`；
+- 工具调用携带的 `thoughtSignature` 作为不透明重放状态保存在路由上，下一轮重新附着到对应 `functionCall`。
+
 ## 响应流式解码
 
 各服务商返回的原始流格式不同，例如 Server-Sent Events、JSON 块与 WebSocket 数据帧。
@@ -86,7 +96,7 @@ flowchart LR
 ## 源码索引
 
 - `src/model_runtime/mod.rs`：定义模型运行时基础特征、已解析路由结构、事件枚举与协议绑定契约。
-- `src/model_runtime/adapters.rs`：实现 Responses、Completions 和 Anthropic 适配器与流解码器。
+- `src/model_runtime/adapters.rs`：实现 Responses、Completions、Anthropic 与 Google Gemini 适配器与流解码器。
 - `src/model_runtime/runtime.rs`：提供统一运行时执行器、单次纯文本调用与物理重试机制。
 - `src/model_runtime/websocket.rs`：提供 Responses 协议的 WebSocket 双向流式通信实现。
 - `src/model_runtime/strategy.rs`：实现 Astra 等特定服务商优化策略。

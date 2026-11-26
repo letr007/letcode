@@ -16,12 +16,13 @@ letcode 提供可选的客户端特征仿真机制（Fake / Request Disguise）�
 
 ## 传输剖面
 
-系统支持两种面向主流协议的传输剖面，各自模仿一个真实的编码客户端。
+系统支持三种面向主流协议的传输剖面，各自模仿一个真实的编码客户端。
 
 1. **Codex 剖面**：面向基于 Responses 协议的服务商，构造匹配的客户端版本标头与回合扩展元数据；
 2. **Claude Code 剖面**：面向 Anthropic Messages 协议，构造匹配的 Claude Code 客户端标头与 `/messages?beta=true` 端点形态，在系统块首位报告客户端归属行 `x-anthropic-billing-header` 与客户端声明行 `You are a Claude agent, built on Anthropic's Claude Agent SDK.`，并在请求体的 `metadata.user_id` 中报告当前会话。
+3. **Antigravity 剖面**：面向 Gemini `google` 协议，构造被模仿客户端的 `User-Agent` 与 `X-Goog-Api-Client`，不修改请求体与地址。`style` 决定 User-Agent 形态：`gateway` 为 `antigravity/<version> (aidev_client; auth_method=gateway)`，`ide` 为 `antigravity/ide/<version> <os>/<arch>`，`cli` 为 `antigravity/cli/<version> (aidev_client; os_type=<os>; arch=<arch>; auth_method=<method>)`。
 
-两个剖面模仿的客户端不同，可配置项各成一段。Codex 剖面读取 `[fake.codex]`，Claude Code 剖面读取 `[fake.claude]`。`auto` 模式下，系统按当前激活的服务商协议选择剖面。
+三个剖面模仿的客户端不同，可配置项各成一段。Codex 剖面读取 `[fake.codex]`，Claude Code 剖面读取 `[fake.claude]`，Antigravity 剖面读取 `[fake.antigravity]`。`auto` 模式下，系统按当前激活的服务商协议选择剖面。
 
 ## 宿主环境探测机制
 
@@ -42,7 +43,7 @@ letcode 提供可选的客户端特征仿真机制（Fake / Request Disguise）�
 
 启用仿真有两种方式：
 
-1. **配置文件声明**：在 `letcode.toml` 中配置 `[fake.codex]`、`[fake.claude]` 等字段；
+1. **配置文件声明**：在 `letcode.toml` 中配置 `[fake.codex]`、`[fake.claude]`、`[fake.antigravity]` 等字段；
 2. **会话动态切换**：在 TUI 交互界面中输入 `/fake` 命令，即可在当前会话中即时切换开启或关闭状态。
 
 未启用仿真时，网络请求使用标准协议格式，不添加额外的客户端元数据。

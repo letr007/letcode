@@ -1022,6 +1022,7 @@ impl TranscriptRecorder {
                 crate::config::ApiProtocol::Responses => "responses",
                 crate::config::ApiProtocol::Completions => "chat_completions",
                 crate::config::ApiProtocol::Anthropic => "anthropic_messages",
+                crate::config::ApiProtocol::Google => "google_generate_content",
             }
             .into(),
             context_window_tokens: telemetry.context_window_tokens,

@@ -437,7 +437,7 @@
       }
     },
     "protocol": {
-      "enum": ["responses", "completions", "anthropic"],
+      "enum": ["responses", "completions", "anthropic", "google"],
       "default": "completions",
       "description": "Wire protocol. Adapter defaults apply when omitted."
     },
@@ -482,6 +482,7 @@
         "responses": { "$ref": "#/definitions/endpointOverride" },
         "completions": { "$ref": "#/definitions/endpointOverride" },
         "anthropic": { "$ref": "#/definitions/endpointOverride" },
+        "google": { "$ref": "#/definitions/endpointOverride" },
         "jev": { "$ref": "#/definitions/endpointOverride" },
         "reviewer": {
           "$ref": "#/definitions/endpointOverride",
@@ -647,7 +648,8 @@
           }
         },
         "codex": { "$ref": "#/definitions/fakeCodex" },
-        "claude": { "$ref": "#/definitions/fakeClaude" }
+        "claude": { "$ref": "#/definitions/fakeClaude" },
+        "antigravity": { "$ref": "#/definitions/fakeAntigravity" }
       }
     },
     "fakeCodex": {
@@ -694,6 +696,19 @@
         "os": { "description": "Value of x-stainless-os. Host OS when omitted.", "type": "string" },
         "arch": { "description": "Value of x-stainless-arch. Host architecture when omitted.", "type": "string" },
         "betas": { "description": "Values of anthropic-beta. Defaults depend on the permission mode.", "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "fakeAntigravity": {
+      "description": "Antigravity transport profile reported while /fake antigravity is on. Unset fields use the imitated client's published values.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "style": { "enum": ["gateway", "ide", "cli"], "description": "Client surface named in the user agent." },
+        "version": { "description": "Client version in the user agent.", "type": "string" },
+        "api_client": { "description": "Value of x-goog-api-client.", "type": "string" },
+        "os_type": { "description": "OS token in the ide and cli user agents.", "type": "string" },
+        "arch": { "description": "Architecture token in the ide and cli user agents.", "type": "string" },
+        "auth_method": { "description": "Auth method token in the gateway and cli user agents.", "type": "string" }
       }
     }
   }

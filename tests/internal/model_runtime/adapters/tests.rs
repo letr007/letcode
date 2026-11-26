@@ -1992,6 +1992,402 @@ fn sse_framer_events_do_not_depend_on_chunk_boundaries_or_newline_style() {
     assert_eq!(once[1].data, "three");
 }
 
+fn google_binding() -> Arc<dyn ProtocolBinding> {
+    let (capabilities, generation) = all_support();
+    google_binding_with(capabilities, generation)
+}
+
+fn google_binding_with(
+    capabilities: RouteCapabilities,
+    generation: GenerationSupport,
+) -> Arc<dyn ProtocolBinding> {
+    GoogleAdapter::new()
+        .bind(ProtocolBindInput::new(
+            BindingIdentity::new(
+                ProtocolId::new("google").unwrap(),
+                super::super::ProfileIdentity::new("google-profile").unwrap(),
+                super::super::RouteIdentity::new("route").unwrap(),
+            ),
+            "https://gemini.test",
+            BindingFlavor::new("standard").unwrap(),
+            super::super::ProfileSettings::default(),
+            super::super::ProtocolSettings::default(),
+            capabilities,
+            generation,
+        ))
+        .unwrap()
+}
+
+fn google_input() -> ModelRequestInput {
+    let mut input = ModelRequestInput::new(
+        "gemini-4-neon",
+        vec![ModelMessage {
+            role: MessageRole::User,
+            content: vec![ContentPart::Text("hi".into())],
+        }],
+    );
+    input.segments = vec![ControlSegment {
+        kind: ControlSegmentKind::System,
+        text: "sys".into(),
+    }];
+    input.segment_origins = vec!["system".into()];
+    input.message_origins = vec!["user".into()];
+    input
+}
+
+fn google_stream(event: &str) -> Vec<u8> {
+    sse("", event)
+}
+
+#[test]
+fn google_adapter_prepares_streaming_generate_content_request() {
+    let binding = google_binding();
+    let mut input = google_input();
+    input.tools = vec![ToolDefinition::new(
+        "fs__read",
+        "read a file",
+        serde_json::json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+    )];
+    input.generation = GenerationSettings {
+        temperature: Some(0.2),
+        max_output_tokens: Some(4096),
+        reasoning: ReasoningIntent {
+            enabled: true,
+            effort: Some(super::super::ReasoningEffort::High),
+        },
+        ..GenerationSettings::default()
+    };
+
+    let request = binding.prepare_request(&input).unwrap();
+    assert_eq!(
+        request.url,
+        "https://gemini.test/gemini-4-neon:streamGenerateContent?alt=sse"
+    );
+    assert_eq!(
+        request.protocol_headers.get("accept").map(String::as_str),
+        Some("text/event-stream")
+    );
+    assert_eq!(
+        request
+            .protocol_headers
+            .get("content-type")
+            .map(String::as_str),
+        Some("application/json")
+    );
+    let body: Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(body["systemInstruction"]["parts"][0]["text"], "sys");
+    assert!(body["systemInstruction"].get("role").is_none());
+    assert_eq!(body["contents"][0]["role"], "user");
+    assert_eq!(body["contents"][0]["parts"][0]["text"], "hi");
+    assert_eq!(
+        body["tools"][0]["functionDeclarations"][0]["name"],
+        "fs__read"
+    );
+    assert_eq!(
+        body["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"]["type"],
+        "object"
+    );
+    assert_eq!(body["toolConfig"]["functionCallingConfig"]["mode"], "AUTO");
+    assert_eq!(body["generationConfig"]["maxOutputTokens"], 4096);
+    assert_eq!(
+        body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        "HIGH"
+    );
+    assert_eq!(
+        body["generationConfig"]["thinkingConfig"]["includeThoughts"],
+        true
+    );
+
+    let inspection = binding.inspect_prepared_request(&request, None).unwrap();
+    assert_eq!(inspection.prompt_units.len(), 2);
+    assert!(!inspection.cache.hint_serialized);
+}
+
+#[test]
+fn google_request_maps_tool_names_and_replays_thought_signature() {
+    let binding = google_binding();
+    let mut input = google_input();
+    input.messages.push(ModelMessage {
+        role: MessageRole::Assistant,
+        content: vec![
+            ContentPart::Reasoning {
+                item_id: "google-thought-1".into(),
+                text: String::new(),
+                replay: Some(google_replay_state("google-call-1", "SIG")),
+            },
+            ContentPart::ToolCall {
+                id: "google-call-1".into(),
+                name: "fs__read".into(),
+                arguments: serde_json::json!({"path": "/tmp/x"}),
+            },
+        ],
+    });
+    input.messages.push(ModelMessage {
+        role: MessageRole::Tool,
+        content: vec![ContentPart::ToolResult {
+            id: "google-call-1".into(),
+            content: vec![ContentPart::Text("body".into())],
+        }],
+    });
+    input.message_origins.push("assistant".into());
+    input.message_origins.push("tool".into());
+
+    let request = binding.prepare_request(&input).unwrap();
+    let body: Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(body["contents"][1]["role"], "model");
+    assert_eq!(
+        body["contents"][1]["parts"][0]["functionCall"]["name"],
+        "fs__read"
+    );
+    assert_eq!(body["contents"][1]["parts"][0]["thoughtSignature"], "SIG");
+    assert_eq!(body["contents"][2]["role"], "user");
+    assert_eq!(
+        body["contents"][2]["parts"][0]["functionResponse"]["name"],
+        "fs__read"
+    );
+    assert_eq!(
+        body["contents"][2]["parts"][0]["functionResponse"]["response"]["content"],
+        "body"
+    );
+}
+
+#[test]
+fn google_adapter_rejects_fields_it_cannot_encode() {
+    let binding = google_binding();
+    let mut input = google_input();
+    input.generation.parallel_tool_calls = Some(true);
+    let failure = binding.prepare_request(&input).unwrap_err();
+    assert_eq!(failure.code.as_deref(), Some("unsupported_request_field"));
+
+    let binding = google_binding();
+    let mut input = google_input();
+    input.generation.summary = Some(ReasoningSummary::Auto);
+    assert!(binding.prepare_request(&input).is_err());
+
+    let binding = google_binding();
+    let mut input = google_input();
+    input.control.stream = false;
+    assert!(binding.prepare_request(&input).is_err());
+}
+
+#[test]
+fn google_adapter_requires_standard_flavor_and_empty_settings() {
+    let (capabilities, generation) = all_support();
+    let flavor_error = GoogleAdapter::new()
+        .bind(ProtocolBindInput::new(
+            BindingIdentity::new(
+                ProtocolId::new("google").unwrap(),
+                super::super::ProfileIdentity::new("google-profile").unwrap(),
+                super::super::RouteIdentity::new("route").unwrap(),
+            ),
+            "https://gemini.test",
+            BindingFlavor::new("deepseek").unwrap(),
+            super::super::ProfileSettings::default(),
+            super::super::ProtocolSettings::default(),
+            capabilities.clone(),
+            generation.clone(),
+        ))
+        .err()
+        .expect("non-standard flavor is rejected");
+    assert_eq!(
+        flavor_error.code.as_deref(),
+        Some("unsupported_google_flavor")
+    );
+
+    let settings =
+        super::super::ProtocolSettings::new(toml::from_str::<toml::Value>("unknown = 1").unwrap());
+    let settings_error = GoogleAdapter::new()
+        .bind(ProtocolBindInput::new(
+            BindingIdentity::new(
+                ProtocolId::new("google").unwrap(),
+                super::super::ProfileIdentity::new("google-profile").unwrap(),
+                super::super::RouteIdentity::new("route").unwrap(),
+            ),
+            "https://gemini.test",
+            BindingFlavor::new("standard").unwrap(),
+            super::super::ProfileSettings::default(),
+            settings,
+            capabilities,
+            generation,
+        ))
+        .err()
+        .expect("unknown settings are rejected");
+    assert_eq!(
+        settings_error.code.as_deref(),
+        Some("invalid_google_settings")
+    );
+}
+
+#[test]
+fn google_decoder_streams_thought_text_usage_and_terminal() {
+    let binding = google_binding();
+    let mut decoder = binding.new_decoder();
+    let mut events = decoder
+        .push(&google_stream(
+            &serde_json::json!({
+                "candidates": [{"content": {"role": "model", "parts": [{"text": "plan", "thought": true}]}}]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    events.extend(
+        decoder
+            .push(&google_stream(
+                &serde_json::json!({
+                    "candidates": [{"content": {"role": "model", "parts": [{"text": "hello"}]}}]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    );
+    events.extend(
+        decoder
+            .push(&google_stream(
+                &serde_json::json!({
+                    "candidates": [{"content": {"role": "model", "parts": []}, "finishReason": "STOP"}],
+                    "usageMetadata": {"promptTokenCount": 11, "candidatesTokenCount": 3, "totalTokenCount": 14, "thoughtsTokenCount": 5}
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    );
+    // A repeated finish reason and trailing usage chunks do not reopen the stream.
+    events.extend(
+        decoder
+            .push(&google_stream(
+                &serde_json::json!({
+                    "candidates": [{"finishReason": "STOP"}],
+                    "usageMetadata": {"promptTokenCount": 11, "candidatesTokenCount": 3, "totalTokenCount": 14}
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    );
+    events.extend(decoder.finish().unwrap());
+
+    assert!(matches!(
+        &events[0],
+        ModelEvent::ReasoningStarted { item_id } if item_id == "google-thought-1"
+    ));
+    assert!(matches!(
+        &events[1],
+        ModelEvent::ReasoningDelta { text, .. } if text == "plan"
+    ));
+    assert!(matches!(
+        &events[2],
+        ModelEvent::ReasoningDone { text, replay: None, .. } if text == "plan"
+    ));
+    assert!(matches!(&events[3], ModelEvent::TextDelta { text } if text == "hello"));
+    assert!(matches!(
+        &events[4],
+        ModelEvent::Usage {
+            input_tokens: 11,
+            output_tokens: 3,
+            total_tokens: 14,
+            reasoning_tokens: Some(5),
+            cached_input_tokens: None,
+        }
+    ));
+    assert!(matches!(
+        &events[5],
+        ModelEvent::Terminal {
+            status: TerminalStatus::Completed
+        }
+    ));
+    assert_eq!(events.len(), 6);
+}
+
+#[test]
+fn google_decoder_binds_thought_signature_to_the_function_call() {
+    let binding = google_binding();
+    let mut decoder = binding.new_decoder();
+    let mut events = decoder
+        .push(&google_stream(
+            &serde_json::json!({
+                "candidates": [{"content": {"role": "model", "parts": [
+                    {"text": "look", "thought": true, "thoughtSignature": "SIG"},
+                    {"functionCall": {"name": "fs__read", "args": {"path": "/tmp/x"}}}
+                ]}}]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    events.extend(
+        decoder
+            .push(&google_stream(
+                &serde_json::json!({
+                    "candidates": [{"finishReason": "STOP"}],
+                    "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 2, "totalTokenCount": 9}
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    );
+    events.extend(decoder.finish().unwrap());
+
+    let replay = events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::ReasoningDone { replay, .. } => replay.clone(),
+            _ => None,
+        })
+        .expect("signature replay is retained");
+    assert_eq!(replay.namespace, "google.thought_signature");
+    assert_eq!(replay.payload["tool_call_id"], "google-call-1");
+    assert_eq!(replay.payload["signature"], "SIG");
+    assert!(matches!(
+        &events[3],
+        ModelEvent::ToolStarted { id, name } if id == "google-call-1" && name == "fs__read"
+    ));
+    assert!(matches!(
+        &events[4],
+        ModelEvent::ToolArgumentsDelta { id, delta }
+            if id == "google-call-1" && delta == "{\"path\":\"/tmp/x\"}"
+    ));
+    assert!(matches!(
+        &events[5],
+        ModelEvent::ToolDone { name, arguments, .. } if name == "fs__read" && arguments["path"] == "/tmp/x"
+    ));
+    assert!(matches!(
+        &events[7],
+        ModelEvent::Terminal {
+            status: TerminalStatus::ToolUse
+        }
+    ));
+}
+
+#[test]
+fn google_decoder_reports_provider_errors_and_missing_finish() {
+    let binding = google_binding();
+    let mut decoder = binding.new_decoder();
+    let events = decoder
+        .push(&google_stream(
+            &serde_json::json!({
+                "error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota"}
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    match events.as_slice() {
+        [ModelEvent::Failure(failure)] => {
+            assert_eq!(failure.kind, FailureKind::RateLimited);
+            assert_eq!(failure.status, Some(429));
+        }
+        other => panic!("unexpected events: {other:?}"),
+    }
+    assert!(decoder.finish().unwrap().is_empty());
+
+    let mut decoder = binding.new_decoder();
+    decoder
+        .push(&google_stream(
+            &serde_json::json!({"candidates": [{"content": {"parts": [{"text": "hi"}]}}]})
+                .to_string(),
+        ))
+        .unwrap();
+    let failure = decoder.finish().unwrap_err();
+    assert_eq!(failure.code.as_deref(), Some("missing_finish_reason"));
+}
+
 #[test]
 fn anthropic_replay_drops_thinking_blocks_without_signatures() {
     let blocks = parse_anthropic_replay(&serde_json::json!([

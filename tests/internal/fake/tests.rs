@@ -263,6 +263,40 @@ fn headers_expose_no_real_local_paths_unless_declared() {
 }
 
 #[test]
+fn antigravity_headers_report_the_client_profile() {
+    let context =
+        FakeIdentity::new("installation").antigravity_turn_context(&FakeConfig::default());
+    let headers = context.headers();
+    let value = |name: &str| {
+        headers
+            .iter()
+            .find(|(header, _)| header == name)
+            .map(|(_, value)| value.as_str())
+    };
+
+    assert_eq!(
+        value("user-agent"),
+        Some(
+            format!(
+                "antigravity/{} (aidev_client; auth_method=gateway)",
+                super::antigravity_defaults::VERSION
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(
+        value("x-goog-api-client"),
+        Some(super::antigravity_defaults::API_CLIENT)
+    );
+
+    let mut config = FakeConfig::default();
+    config.antigravity.style = Some("ide".into());
+    config.antigravity.version = Some("2.1.1".into());
+    let context = FakeIdentity::new("installation").antigravity_turn_context(&config);
+    assert_eq!(context.user_agent(), "antigravity/ide/2.1.1 darwin/arm64");
+}
+
+#[test]
 fn claude_headers_report_the_client_profile() {
     let context = FakeIdentity::new("installation")
         .claude_turn_context(&FakeConfig::default(), PermissionMode::Auto);

@@ -4,7 +4,8 @@
 //! prompt and tools, and the environment block letcode reports about itself. It
 //! deliberately does not replace the agent persona or the tool catalog.
 //!
-//! Declared values live in `[fake.codex]` and `[fake.claude]` in `letcode.toml`.
+//! Declared values live in `[fake.codex]`, `[fake.claude]` and
+//! `[fake.antigravity]` in `letcode.toml`.
 //! Absent values are derived rather than hardcoded wherever the real host can
 //! answer: OS, architecture, terminal, working directory, shell and repository
 //! state come from the machine running letcode, because a real client reports
@@ -13,16 +14,13 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Disguise mode selected by the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FakeClient {
-    /// Select the profile that matches the active provider protocol.
     Auto,
-    /// Apply the Codex Responses wire profile.
     Codex,
-    /// Apply the Claude Code Messages wire profile.
     Anthropic,
+    Antigravity,
 }
 
 impl FakeClient {
@@ -31,6 +29,7 @@ impl FakeClient {
             Self::Auto => "auto",
             Self::Codex => "codex",
             Self::Anthropic => "anthropic",
+            Self::Antigravity => "antigravity",
         }
     }
 
@@ -39,13 +38,11 @@ impl FakeClient {
             "auto" => Some(Self::Auto),
             "codex" => Some(Self::Codex),
             "anthropic" => Some(Self::Anthropic),
+            "antigravity" => Some(Self::Antigravity),
             _ => None,
         }
     }
 
-    /// Wire profile a request on `protocol` is shaped as. `Auto` follows the
-    /// route protocol; an explicit selection applies only to its own protocol.
-    /// `None` leaves the route undisguised.
     pub(crate) fn resolve(
         self,
         protocol: &crate::model_runtime::ProtocolId,
@@ -54,6 +51,7 @@ impl FakeClient {
             Self::Auto => FakeProfile::of_protocol(protocol),
             Self::Codex => Some(FakeProfile::Codex),
             Self::Anthropic => Some(FakeProfile::Anthropic),
+            Self::Antigravity => Some(FakeProfile::Antigravity),
         }
         .filter(|profile| profile.supports_protocol_id(protocol))
     }

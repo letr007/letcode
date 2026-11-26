@@ -98,6 +98,7 @@ fn targets() -> Result<Vec<Target>> {
                 ApiProtocol::Responses,
                 ApiProtocol::Completions,
                 ApiProtocol::Anthropic,
+                ApiProtocol::Google,
             ])?),
         },
         Target {

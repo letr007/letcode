@@ -1356,6 +1356,8 @@ pub struct RuntimeEndpoints {
     pub completions: RuntimeEndpointOverride,
     #[serde(default)]
     pub anthropic: RuntimeEndpointOverride,
+    #[serde(default)]
+    pub google: RuntimeEndpointOverride,
     #[serde(default, alias = "reviewer")]
     pub jev: RuntimeEndpointOverride,
 }
@@ -1388,6 +1390,7 @@ impl RuntimeEndpoints {
             "responses" => &self.responses,
             "completions" => &self.completions,
             "anthropic" => &self.anthropic,
+            "google" => &self.google,
             "jev" => &self.jev,
             _ => {
                 return Err(RuntimeConfigError::UnknownProtocol(protocol.to_string()));
@@ -1406,6 +1409,10 @@ impl RuntimeEndpoints {
             path.to_owned()
         } else if base.ends_with("/v1") && trimmed_path.starts_with("v1/") {
             format!("{base}/{}", &trimmed_path[3..])
+        } else if base.ends_with("/v1") && trimmed_path.starts_with("v1beta/") {
+            // A base that names the OpenAI-style version root still serves the
+            // Gemini versioned paths at the host root.
+            format!("{}/{trimmed_path}", base.trim_end_matches("/v1"))
         } else {
             format!("{base}/{trimmed_path}")
         };
@@ -1934,7 +1941,9 @@ impl RuntimeConfig {
                         ),
                         reason,
                     })?;
-                if effective_flavor == ProviderFlavor::Deepseek && protocol == "anthropic" {
+                if effective_flavor == ProviderFlavor::Deepseek
+                    && (protocol == "anthropic" || protocol == "google")
+                {
                     return Err(RuntimeConfigError::IncompatibleFlavor {
                         flavor: effective_flavor,
                         protocol: protocol.to_owned(),
@@ -2221,6 +2230,21 @@ fn validate_protocol_settings(
                     reason: "entries must be valid HTTP header values".into(),
                 });
             }
+        }
+        return Ok(());
+    }
+    if protocol == "google" {
+        let Some(table) = settings.value.as_table() else {
+            return Err(RuntimeConfigError::InvalidValue {
+                field: format!("providers.{provider}.models.{model}.protocol_settings"),
+                reason: "must be a table".into(),
+            });
+        };
+        if let Some(key) = table.keys().next() {
+            return Err(RuntimeConfigError::InvalidValue {
+                field: format!("providers.{provider}.models.{model}.protocol_settings.{key}"),
+                reason: "gemini declares no protocol settings".into(),
+            });
         }
         return Ok(());
     }
