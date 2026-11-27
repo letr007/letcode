@@ -3,6 +3,9 @@
 use crate::context_tree::{ContextNodeId, ContextTreeState};
 use crate::context_view::ContextViewProjection;
 use crate::protocol_frames::{ProtocolFrame, ProtocolFrameItem};
+pub(crate) use crate::protocol_frames::{
+    RuntimeFrameId, RuntimeFrameProvenance, RuntimeSource, SourceSpan,
+};
 use crate::request_builder::HistoryItem;
 use crate::workflow_state::WorkflowState;
 use anyhow::{Result, ensure};
@@ -17,21 +20,9 @@ fn retains_raw_sources() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct RuntimeFrameId(u64);
-
 impl RuntimeFrameId {
     pub(crate) fn from_seed(seed: &RuntimeFrameIdSeed<'_>) -> Self {
         Self(stable_fnv1a_64(&seed.canonical_key()))
-    }
-
-    pub(crate) fn as_u64(self) -> u64 {
-        self.0
-    }
-
-    pub(crate) fn from_persisted(value: u64) -> Self {
-        Self(value)
     }
 }
 
@@ -57,37 +48,6 @@ impl RuntimeFrameIdSeed<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub(crate) struct SourceSpan {
-    pub start_sequence: u64,
-    pub end_sequence: u64,
-}
-
-impl SourceSpan {
-    pub(crate) fn new(start_sequence: u64, end_sequence: u64) -> Result<Self> {
-        ensure!(
-            start_sequence <= end_sequence,
-            "source span start_sequence must be <= end_sequence"
-        );
-        Ok(Self {
-            start_sequence,
-            end_sequence,
-        })
-    }
-
-    pub(crate) fn overlaps(self, other: Self) -> bool {
-        self.start_sequence <= other.end_sequence && other.start_sequence <= self.end_sequence
-    }
-
-    pub(crate) fn contains(self, other: Self) -> bool {
-        self.start_sequence <= other.start_sequence && other.end_sequence <= self.end_sequence
-    }
-
-    pub(crate) fn covered_by_any(self, spans: &[Self]) -> bool {
-        spans.iter().copied().any(|span| span.contains(self))
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RuntimeFrameKind {
@@ -102,18 +62,6 @@ pub(crate) enum RuntimeFrameKind {
     Summary,
     PromptContributor,
     Metadata,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum RuntimeSource {
-    Transcript,
-    ContextView,
-    ContextTree,
-    SummaryArtifact,
-    PromptContributor,
-    SessionState,
-    Derived,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,46 +83,6 @@ pub(crate) enum RuntimePromptRole {
 pub(crate) struct RuntimePromptPayload {
     pub role: RuntimePromptRole,
     pub text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct RuntimeFrameProvenance {
-    pub source: RuntimeSource,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_span: Option<SourceSpan>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_id: Option<String>,
-    #[serde(default)]
-    pub redaction_eligible: bool,
-}
-
-impl RuntimeFrameProvenance {
-    pub(crate) fn new(source: RuntimeSource) -> Self {
-        Self {
-            source,
-            label: None,
-            source_span: None,
-            source_id: None,
-            redaction_eligible: false,
-        }
-    }
-
-    pub(crate) fn with_span(mut self, source_span: SourceSpan) -> Self {
-        self.source_span = Some(source_span);
-        self
-    }
-
-    pub(crate) fn with_source_id(mut self, source_id: impl Into<String>) -> Self {
-        self.source_id = Some(source_id.into());
-        self
-    }
-
-    pub(crate) fn with_redaction_eligible(mut self, eligible: bool) -> Self {
-        self.redaction_eligible = eligible;
-        self
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
