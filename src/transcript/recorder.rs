@@ -79,7 +79,7 @@ pub enum RecorderHealth {
     Poisoned,
 }
 
-pub const ROOT_CONTEXT_BRANCH_ID: &str = "main";
+pub(crate) use crate::context_tree::ROOT_CONTEXT_BRANCH_ID;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveContextExperiment {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::{AgentFactory, AgentTemplate};
+use crate::agent::{Agent, AgentFactory, AgentTemplate};
 use crate::peer::PeerRuntime;
 
 #[tokio::test]
@@ -42,7 +42,9 @@ async fn main_session_tools_discover_and_send_without_a_reply() {
     assert_eq!(message.message, "Review the interface");
 
     let mut parent = Agent::new("model", None, None);
-    register(&mut parent, first.client()).unwrap();
+    let (discover, send) = tools(first.client());
+    parent.try_register_tool(discover).unwrap();
+    parent.try_register_tool(send).unwrap();
     let child = AgentFactory::create_child(&parent, &AgentTemplate::general());
     let tools = child.tool_definitions_for_test();
     assert!(

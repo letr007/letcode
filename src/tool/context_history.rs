@@ -62,7 +62,7 @@ impl ToolHandler for HistoryTool {
             if same_session {
                 current.branch_id.clone()
             } else {
-                crate::transcript::ROOT_CONTEXT_BRANCH_ID.into()
+                crate::context_tree::ROOT_CONTEXT_BRANCH_ID.into()
             }
         });
         let leaf_sequence = if same_session && branch_id == current.branch_id {

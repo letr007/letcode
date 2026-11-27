@@ -1348,7 +1348,9 @@ async fn run_engine_loop(
             },
         )
         .await?;
-        crate::tool::peer::register(&mut agent, runtime.client())?;
+        let (discover, send) = crate::tool::peer::tools(runtime.client());
+        agent.try_register_tool(discover)?;
+        agent.try_register_tool(send)?;
         Ok::<_, anyhow::Error>(runtime)
     }
     .await

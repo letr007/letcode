@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub(crate) const DEFAULT_ROOT_CONTEXT_NODE_ID: &str = "root";
+pub(crate) const ROOT_CONTEXT_BRANCH_ID: &str = "main";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

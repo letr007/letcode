@@ -4,17 +4,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{ToolHandler, ToolParallelism};
-use crate::agent::Agent;
 use crate::peer::{PeerAddress, PeerClient};
 use crate::tool_names;
 
-pub(crate) fn register(agent: &mut Agent, client: PeerClient) -> Result<()> {
-    agent.try_register_tool(PeerDiscoverTool(client.clone()))?;
-    agent.try_register_tool(PeerSendTool(client))
+pub(crate) fn tools(client: PeerClient) -> (PeerDiscoverTool, PeerSendTool) {
+    (PeerDiscoverTool(client.clone()), PeerSendTool(client))
 }
 
-struct PeerDiscoverTool(PeerClient);
-struct PeerSendTool(PeerClient);
+pub(crate) struct PeerDiscoverTool(PeerClient);
+pub(crate) struct PeerSendTool(PeerClient);
 
 #[async_trait]
 impl ToolHandler for PeerDiscoverTool {
