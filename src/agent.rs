@@ -5429,3 +5429,39 @@ fn utc_date_from_unix_days(days: i64) -> String {
 
     format!("{year:04}-{month:02}-{day:02}")
 }
+
+impl crate::project_memory::MemoryAgent for Agent {
+    fn run_structured<'a>(
+        &'a mut self,
+        input: &'a crate::user_content::UserMessageContent,
+        contract: crate::project_memory::StructuredContract,
+    ) -> futures_util::future::BoxFuture<'a, Result<(String, Vec<crate::historian::UsageUpdate>)>>
+    {
+        Box::pin(async move {
+            Agent::run_structured_oneshot(self, input, contract, |_: &str| {
+                std::future::ready(Ok::<(), crate::model_runtime::ModelFailure>(()))
+            })
+            .await
+        })
+    }
+}
+
+impl crate::project_memory::MemoryHost for Agent {
+    fn create_memory_agent(
+        &self,
+        prompt: &str,
+        purpose: &str,
+    ) -> Result<Box<dyn crate::project_memory::MemoryAgent>> {
+        let mut template = AgentTemplate::historian();
+        template.system_prompt = prompt.into();
+        template.purpose = purpose.into();
+        let child = AgentFactory::create_child_with_route_and_max_tool_calls(
+            self,
+            &template,
+            None,
+            false,
+            Some(0),
+        )?;
+        Ok(Box::new(child))
+    }
+}

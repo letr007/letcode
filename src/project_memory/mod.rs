@@ -4,14 +4,31 @@ pub(crate) mod extract;
 pub(crate) mod store;
 pub(crate) mod tool;
 
-use crate::agent::{Agent, AgentFactory, AgentTemplate};
+use crate::user_content::UserMessageContent;
 use anyhow::{Context, Result, anyhow};
+use futures_util::future::BoxFuture;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use store::MemoryStore;
 
 static STORE: LazyLock<Mutex<Option<MemoryStore>>> = LazyLock::new(|| Mutex::new(None));
+
+pub(crate) type StructuredContract = fn(
+    Option<crate::model_runtime::StructuredOutputSupport>,
+) -> Option<crate::model_runtime::StructuredOutput>;
+
+pub(crate) trait MemoryAgent: Send {
+    fn run_structured<'a>(
+        &'a mut self,
+        input: &'a UserMessageContent,
+        contract: StructuredContract,
+    ) -> BoxFuture<'a, Result<(String, Vec<crate::historian::UsageUpdate>)>>;
+}
+
+pub(crate) trait MemoryHost: Send + Sync {
+    fn create_memory_agent(&self, prompt: &str, purpose: &str) -> Result<Box<dyn MemoryAgent>>;
+}
 
 pub(crate) fn configure(root: &Path, workspace: &Path) -> Result<()> {
     let store = MemoryStore::open(root, workspace)?;
@@ -47,7 +64,7 @@ pub(crate) struct MemoryWorker {
 }
 
 impl MemoryWorker {
-    pub(crate) async fn tick(&mut self, parent: &Agent) -> Result<()> {
+    pub(crate) async fn tick(&mut self, host: &dyn MemoryHost) -> Result<()> {
         if self.task.as_ref().is_some_and(|task| !task.is_finished()) {
             return Ok(());
         }
@@ -59,16 +76,12 @@ impl MemoryWorker {
         let Some(store) = configured_store()? else {
             return Ok(());
         };
-        let helper = historian_child(parent, extract::MEMORY_PROMPT, "后台项目记忆整理")?;
+        let helper = host.create_memory_agent(extract::MEMORY_PROMPT, "后台项目记忆整理")?;
         let curation_due = self
             .last_curation
             .is_none_or(|last| last.elapsed() >= CURATION_INTERVAL);
         let curation = if curation_due {
-            Some(historian_child(
-                parent,
-                curate::CURATION_PROMPT,
-                "后台项目记忆巩固",
-            )?)
+            Some(host.create_memory_agent(curate::CURATION_PROMPT, "后台项目记忆巩固")?)
         } else {
             None
         };
@@ -103,20 +116,6 @@ impl Drop for MemoryWorker {
     }
 }
 
-/// 记忆整理与巩固共用 historian 模板与模型路由，只是 system prompt 与职责不同。
-fn historian_child(parent: &Agent, prompt: &str, purpose: &str) -> Result<Agent> {
-    let mut template = AgentTemplate::historian();
-    template.system_prompt = prompt.into();
-    template.purpose = purpose.into();
-    AgentFactory::create_child_with_route_and_max_tool_calls(
-        parent,
-        &template,
-        None,
-        false,
-        Some(0),
-    )
-}
-
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tokio::task::spawn_blocking(f)
         .await
@@ -125,8 +124,8 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 
 async fn process_pending(
     store: MemoryStore,
-    helper: Agent,
-    curation: Option<Agent>,
+    mut helper: Box<dyn MemoryAgent>,
+    curation: Option<Box<dyn MemoryAgent>>,
 ) -> Result<bool> {
     use fs4::fs_std::FileExt;
     let lock_path = store.worker_lock_path();
@@ -178,11 +177,7 @@ async fn process_pending(
             batches += 1;
             let (text, usage) = tokio::time::timeout(
                 Duration::from_secs(180),
-                helper.run_structured_oneshot(
-                    &batch.input,
-                    extract::structured_output,
-                    |_: &str| std::future::ready(Ok::<(), crate::model_runtime::ModelFailure>(())),
-                ),
+                helper.run_structured(&batch.input, extract::structured_output),
             )
             .await
             .context("project memory extraction timed out")??;
@@ -207,16 +202,16 @@ async fn process_pending(
             .await?;
         }
     }
-    if let Some(helper) = curation
+    if let Some(mut helper) = curation
         && batches == 0
     {
-        return Ok(curate_pending(&store, helper).await);
+        return Ok(curate_pending(&store, &mut *helper).await);
     }
     Ok(false)
 }
 
 /// 巩固没有来源游标可推进，有候选时每次尝试都计入间隔。
-async fn curate_pending(store: &MemoryStore, helper: Agent) -> bool {
+async fn curate_pending(store: &MemoryStore, helper: &mut dyn MemoryAgent) -> bool {
     let candidate_store = store.clone();
     let batch = match blocking(move || {
         let memories = candidate_store.known_memories(10_000)?;
@@ -236,9 +231,7 @@ async fn curate_pending(store: &MemoryStore, helper: Agent) -> bool {
     let result = async {
         let (text, usage) = tokio::time::timeout(
             Duration::from_secs(180),
-            helper.run_structured_oneshot(&batch.input, curate::structured_output, |_: &str| {
-                std::future::ready(Ok::<(), crate::model_runtime::ModelFailure>(()))
-            }),
+            helper.run_structured(&batch.input, curate::structured_output),
         )
         .await
         .context("project memory curation timed out")??;
