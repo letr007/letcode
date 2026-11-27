@@ -56,7 +56,8 @@ pub(crate) mod event_journal;
 mod events;
 #[path = "agent/history_compact.rs"]
 mod history_compact;
-mod history_runtime;
+pub(crate) mod history_runtime;
+pub(crate) use history_runtime::{HistorianFailure, HistoryCoordinator, HistoryWork};
 #[path = "agent/protocol_stream.rs"]
 mod protocol_stream;
 #[path = "agent/tool_execution.rs"]
@@ -700,7 +701,7 @@ pub struct Agent {
     primary_route_factory: Option<Arc<dyn PrimaryRouteFactory>>,
     question_handler: Option<QuestionCallback>,
     auto_review_service: Option<Arc<dyn AutoReviewService>>,
-    pub(crate) historian_runtime: Option<Arc<crate::session::historian::HistorianRuntime>>,
+    pub(crate) historian_runtime: Option<Arc<dyn HistoryCoordinator>>,
     last_historian_work: Option<String>,
     history_budget_limit: Option<u64>,
     permission_session: Arc<Mutex<PermissionSessionState>>,

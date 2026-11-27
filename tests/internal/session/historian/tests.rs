@@ -1,4 +1,5 @@
 use super::*;
+use crate::historian::FailureClass;
 
 fn runtime(dir: &std::path::Path) -> HistorianRuntime {
     let recorder = TranscriptRecorder::create(dir).expect("recorder");

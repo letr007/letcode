@@ -1,8 +1,7 @@
 //! Session-owned, single-flight Historian. Uses the same pool and one-shot
 //! execution boundary as reviewer; only the host publishes validated artifacts.
-use crate::agent::{Agent, SubagentInvocation};
+use crate::agent::{Agent, HistorianFailure, HistoryCoordinator, HistoryWork, SubagentInvocation};
 use crate::context_history::HistoryPublication;
-use crate::historian::FailureClass;
 use crate::model_runtime::ModelFailure;
 use crate::session::runner::{
     SessionTransportEvent, SessionTransportEventSender, subagent_event_sender,
@@ -17,17 +16,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
-#[derive(Clone)]
-pub(crate) struct HistoryWork {
-    pub id: String,
-    pub session_id: String,
-    pub branch_id: String,
-    pub revision: u64,
-    pub source_ids: Vec<String>,
-    pub input: crate::user_content::UserMessageContent,
-    pub project_path: String,
-    pub external_fact_ids: Vec<String>,
-}
 struct Pending {
     run_id: String,
     first_source_id: Option<String>,
@@ -37,28 +25,6 @@ struct Pending {
     revision: u64,
     receiver: oneshot::Receiver<Result<HistoryPublication>>,
     cancelled: Arc<Mutex<bool>>,
-}
-
-/// Terminal outcome of the most recent Historian attempt. The host keeps this so
-/// an identical source prefix is not re-dispatched at every later request
-/// boundary, and so a prefix the provider refused can shrink instead of failing
-/// forever.
-#[derive(Clone)]
-pub(crate) struct HistorianFailure {
-    /// Source identity the failing attempt started at. New messages move the end
-    /// of the uncovered region but not its start, so attempts are counted per
-    /// start: a region that keeps failing stops being re-issued, while a
-    /// publication that retires part of it reopens the count.
-    pub first_source_id: Option<String>,
-    pub source_len: usize,
-    pub class: FailureClass,
-    /// Attempts spent on this region since the last publication.
-    pub attempts: u8,
-    /// When this attempt ended. A region that spent its attempts is parked for
-    /// the cooldown instead of for the rest of the session, so a provider that
-    /// recovers does not leave the session unable to compact.
-    pub failed_at: Instant,
-    pub message: String,
 }
 
 /// Attempts the host spends on one uncovered region within one cooldown window.
@@ -548,3 +514,42 @@ impl Drop for HistorianRuntime {
 #[cfg(test)]
 #[path = "../../tests/internal/session/historian/tests.rs"]
 mod tests;
+
+impl HistoryCoordinator for HistorianRuntime {
+    fn failure(&self) -> Option<HistorianFailure> {
+        HistorianRuntime::failure(self)
+    }
+
+    fn pass_limit(&self) -> Option<usize> {
+        HistorianRuntime::pass_limit(self)
+    }
+
+    fn exhausted(&self, first_source_id: Option<&str>) -> bool {
+        HistorianRuntime::exhausted(self, first_source_id)
+    }
+
+    fn reduce_pass_limit(&self, source_len: usize) {
+        HistorianRuntime::reduce_pass_limit(self, source_len);
+    }
+
+    fn is_running(&self) -> bool {
+        HistorianRuntime::is_running(self)
+    }
+
+    fn cancel(&self) {
+        HistorianRuntime::cancel(self);
+    }
+
+    fn start(&self, parent: &Agent, work: HistoryWork) -> Result<()> {
+        HistorianRuntime::start(self, parent, work)
+    }
+
+    fn poll(
+        &self,
+        session: &str,
+        branch: &str,
+        revision: u64,
+    ) -> Result<Option<HistoryPublication>> {
+        HistorianRuntime::poll(self, session, branch, revision)
+    }
+}

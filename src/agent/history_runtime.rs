@@ -3,7 +3,46 @@ use super::*;
 use crate::context_history::{
     HistoryApplication, HistoryCompartment, HistorySelection, HistoryTier, select_tiers,
 };
-use crate::session::historian::HistoryWork;
+use crate::historian::FailureClass;
+use std::time::Instant;
+
+#[derive(Clone)]
+pub(crate) struct HistoryWork {
+    pub(crate) id: String,
+    pub(crate) session_id: String,
+    pub(crate) branch_id: String,
+    pub(crate) revision: u64,
+    pub(crate) source_ids: Vec<String>,
+    pub(crate) input: crate::user_content::UserMessageContent,
+    pub(crate) project_path: String,
+    pub(crate) external_fact_ids: Vec<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct HistorianFailure {
+    pub first_source_id: Option<String>,
+    pub source_len: usize,
+    pub class: FailureClass,
+    pub attempts: u8,
+    pub failed_at: Instant,
+    pub message: String,
+}
+
+pub(crate) trait HistoryCoordinator: Send + Sync {
+    fn failure(&self) -> Option<HistorianFailure>;
+    fn pass_limit(&self) -> Option<usize>;
+    fn exhausted(&self, first_source_id: Option<&str>) -> bool;
+    fn reduce_pass_limit(&self, source_len: usize);
+    fn is_running(&self) -> bool;
+    fn cancel(&self);
+    fn start(&self, parent: &Agent, work: HistoryWork) -> Result<()>;
+    fn poll(
+        &self,
+        session: &str,
+        branch: &str,
+        revision: u64,
+    ) -> Result<Option<crate::transcript::HistoryPublication>>;
+}
 
 const HISTORIAN_CHUNK_MIN_TOKENS: u64 = 20_000;
 const HISTORIAN_CHUNK_MAX_TOKENS: u64 = 50_000;
