@@ -1,4 +1,3 @@
-use crate::agent::ConversationMessage;
 #[cfg(test)]
 use crate::context_view::{self, ContextViewProjection};
 use crate::protocol_frames::ProtocolFrame;
@@ -6,6 +5,7 @@ use crate::protocol_frames::ProtocolFrame;
 use crate::protocol_frames::history_items_to_frames;
 use crate::request_builder::HistoryItem;
 use crate::runtime_context::RuntimeSnapshot;
+use crate::transcript::ConversationMessage;
 use crate::transcript::{ChildSessionSummary, TranscriptEvent, TranscriptRecord};
 use crate::workflow_state::{AutoContinueState, WorkflowState};
 use anyhow::ensure;

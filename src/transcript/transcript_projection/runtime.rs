@@ -292,9 +292,7 @@ fn append_history_frames(
             },
         )
         .with_summary(summary)
-        .with_protocol(crate::agent::protocol_frame_item_from_history_item(
-            &entry.item,
-        ));
+        .with_protocol(crate::protocol_frames::protocol_frame_item_from_history_item(&entry.item));
         frame_ids.push(frame.id);
         snapshot.push_frame(frame);
     }

@@ -3,16 +3,30 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::{
-    AutoContinueState, ContextCompactionEvent, TodoItem, ToolExecutionSummaryEvent,
-    TurnFinalizedEvent, TurnStartedEvent, ValidationAdvisory,
+    ContextCompactionEvent, ToolExecutionSummaryEvent, TurnFinalizedEvent, TurnStartedEvent,
+    ValidationAdvisory,
 };
 use crate::context_tree::{ContextBlockRef, ContextNodeStatus, ContextSourceRef};
 use crate::model_runtime::OpaqueReplayState;
 use crate::request_builder::{HistoryToolCall, ModelReasoningEffort};
 use crate::tool::ToolResult;
 use crate::user_content::UserMessageContent;
+use crate::workflow_state::{AutoContinueState, TodoItem};
 
 use super::{InternalContinuationSource, LogicalCheckpointEventV1};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConversationRole {
+    User,
+    Assistant,
+    Summary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationMessage {
+    pub role: ConversationRole,
+    pub content: String,
+}
 
 fn default_usage_completeness() -> String {
     // Records written before completeness existed cannot distinguish an absent
@@ -325,7 +339,7 @@ pub enum TranscriptEvent {
         prompt_segment_count: usize,
         prompt_contributor_count: usize,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        prompt_composition: Vec<crate::agent::PromptCompositionEntry>,
+        prompt_composition: Vec<crate::request_builder::prompt_plan::PromptCompositionEntry>,
         #[serde(skip_serializing_if = "Option::is_none")]
         prompt_stable_prefix_hash: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]

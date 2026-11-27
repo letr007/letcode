@@ -1,6 +1,7 @@
 use super::*;
-use crate::agent::{AutoContinueState, ConversationMessage, ConversationRole, TodoItem};
 use crate::request_builder::{HistoryItem, HistoryToolCall};
+use crate::transcript::{ConversationMessage, ConversationRole};
+use crate::workflow_state::{AutoContinueState, TodoItem};
 #[cfg(test)]
 use anyhow::{Result, anyhow, ensure};
 #[cfg(test)]

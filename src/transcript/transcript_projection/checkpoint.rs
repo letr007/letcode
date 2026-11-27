@@ -15,8 +15,8 @@ use crate::transcript::{LogicalCheckpointAuditSourceV1, LogicalCheckpointEventV1
 #[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct CheckpointWorkflowProjection {
-    todos: Vec<crate::agent::TodoItem>,
-    auto_continue: crate::agent::AutoContinueState,
+    todos: Vec<crate::workflow_state::TodoItem>,
+    auto_continue: crate::workflow_state::AutoContinueState,
 }
 use crate::transcript::{
     TranscriptEvent, TranscriptRecord, render_checkpoint_continuation_v1, render_checkpoint_v1,

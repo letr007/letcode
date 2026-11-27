@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::agent::{
-    AutoContinueState, ContextCompactionEvent, LlmRequestTelemetry, LlmRequestTelemetryPhase,
-    TodoItem, ToolExecutionSummaryEvent, TurnFinalizedEvent, TurnStartedEvent, ValidationAdvisory,
+    ContextCompactionEvent, LlmRequestTelemetry, LlmRequestTelemetryPhase,
+    ToolExecutionSummaryEvent, TurnFinalizedEvent, TurnStartedEvent, ValidationAdvisory,
 };
 #[cfg(test)]
 use crate::context_tree::{
@@ -19,6 +19,7 @@ use crate::request_builder::HistoryToolCall;
 use crate::subagent::StructuredSubagentResult;
 use crate::tool::ToolResult;
 use crate::user_content::UserMessageContent;
+use crate::workflow_state::{AutoContinueState, TodoItem};
 
 use super::journal::{
     FileJournalSink, JOURNAL_SCHEMA_VERSION, JOURNAL_TRANSACTION_COMMIT, JournalRecordEnvelope,

@@ -587,18 +587,7 @@ pub struct SubagentInvocation {
     pub parent_tool_call_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConversationRole {
-    User,
-    Assistant,
-    Summary,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConversationMessage {
-    pub role: ConversationRole,
-    pub content: String,
-}
+pub use crate::transcript::{ConversationMessage, ConversationRole};
 
 const DEFAULT_AGENT_PRELUDE: &str = r#"你是运行在本地仓库中的编程代理。
 请基于项目真实状态工作。改代码前先检查相关文件。优先做符合现有模式、且最小正确的改动。
@@ -2880,7 +2869,7 @@ impl Agent {
         // RuntimeSnapshot is the single source of truth. Append via a derived
         // ProtocolFrame and rebuild the snapshot, preserving frame identity.
         let mut frame = crate::protocol_frames::ProtocolFrame::derived(
-            protocol_frame_item_from_history_item(&item),
+            crate::protocol_frames::protocol_frame_item_from_history_item(&item),
         );
         frame.source_provenance = Some(protocol_item_default_provenance(
             &frame.item,
@@ -2957,7 +2946,7 @@ impl Agent {
             )?;
         }
 
-        let next_item = protocol_frame_item_from_history_item(&item);
+        let next_item = crate::protocol_frames::protocol_frame_item_from_history_item(&item);
         if self.protocol_append_state.has_incomplete_tool_call_groups()
             && !matches!(
                 &next_item,
@@ -4918,44 +4907,6 @@ fn is_validation_command_text(command: &str) -> bool {
         || command.starts_with("yarn test ")
 }
 
-pub(crate) fn protocol_frame_item_from_history_item(
-    item: &HistoryItem,
-) -> crate::protocol_frames::ProtocolFrameItem {
-    match item {
-        HistoryItem::ContextSummary { text } => {
-            crate::protocol_frames::ProtocolFrameItem::ContextSummary { text: text.clone() }
-        }
-        HistoryItem::UserMessage { content } => {
-            crate::protocol_frames::ProtocolFrameItem::UserMessage {
-                content: content.clone(),
-            }
-        }
-        HistoryItem::InternalContinuation { text } => {
-            crate::protocol_frames::ProtocolFrameItem::InternalContinuation { text: text.clone() }
-        }
-        HistoryItem::AssistantTurn {
-            text,
-            reasoning_content,
-            replay,
-            calls,
-        } => crate::protocol_frames::ProtocolFrameItem::AssistantTurn {
-            text: text.clone(),
-            reasoning_content: reasoning_content.clone(),
-            replay: replay.clone(),
-            calls: calls.clone(),
-        },
-        HistoryItem::ToolOutput {
-            call_id,
-            output_json,
-            images,
-        } => crate::protocol_frames::ProtocolFrameItem::ToolOutput {
-            call_id: call_id.clone(),
-            output_json: output_json.clone(),
-            images: images.clone(),
-        },
-    }
-}
-
 fn runtime_frame_from_protocol_frame(
     frame: &crate::protocol_frames::ProtocolFrame,
     ordinal: u32,
@@ -5162,7 +5113,12 @@ pub(super) fn rebind_active_protocol_from_history(
     let payload_by_id = active_ids
         .into_iter()
         .zip(history.iter())
-        .map(|(id, item)| (id, protocol_frame_item_from_history_item(item)))
+        .map(|(id, item)| {
+            (
+                id,
+                crate::protocol_frames::protocol_frame_item_from_history_item(item),
+            )
+        })
         .collect::<HashMap<_, _>>();
     for frame in &mut snapshot.frames {
         if let Some(item) = payload_by_id.get(&frame.id) {

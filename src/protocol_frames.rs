@@ -52,6 +52,40 @@ pub enum ProtocolItem {
     },
 }
 
+pub(crate) fn protocol_frame_item_from_history_item(item: &ProtocolItem) -> ProtocolFrameItem {
+    match item {
+        ProtocolItem::ContextSummary { text } => {
+            ProtocolFrameItem::ContextSummary { text: text.clone() }
+        }
+        ProtocolItem::UserMessage { content } => ProtocolFrameItem::UserMessage {
+            content: content.clone(),
+        },
+        ProtocolItem::InternalContinuation { text } => {
+            ProtocolFrameItem::InternalContinuation { text: text.clone() }
+        }
+        ProtocolItem::AssistantTurn {
+            text,
+            reasoning_content,
+            replay,
+            calls,
+        } => ProtocolFrameItem::AssistantTurn {
+            text: text.clone(),
+            reasoning_content: reasoning_content.clone(),
+            replay: replay.clone(),
+            calls: calls.clone(),
+        },
+        ProtocolItem::ToolOutput {
+            call_id,
+            output_json,
+            images,
+        } => ProtocolFrameItem::ToolOutput {
+            call_id: call_id.clone(),
+            output_json: output_json.clone(),
+            images: images.clone(),
+        },
+    }
+}
+
 impl ProtocolItem {
     pub fn context_summary(text: impl Into<String>) -> Self {
         Self::ContextSummary { text: text.into() }

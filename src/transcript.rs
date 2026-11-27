@@ -9,9 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
 use crate::agent::{
-    AutoContinueState, ContextCompactionEvent, ConversationMessage, ConversationRole,
-    LlmRequestTelemetry, LlmRequestTelemetryPhase, TodoItem, ToolExecutionSummaryEvent,
-    TurnFinalizedEvent, TurnStartedEvent, ValidationAdvisory,
+    AutoContinueState, ContextCompactionEvent, LlmRequestTelemetry, LlmRequestTelemetryPhase,
+    TodoItem, ToolExecutionSummaryEvent, TurnFinalizedEvent, TurnStartedEvent, ValidationAdvisory,
 };
 #[cfg(test)]
 use crate::context_tree::{
@@ -36,8 +35,8 @@ mod session_index;
 
 pub(crate) use model::TranscriptFileFingerprint;
 pub use model::{
-    HistorianExchangeEvent, HistoryNavigationOperation, TranscriptAssistantTurn, TranscriptEvent,
-    TranscriptRecord,
+    ConversationMessage, ConversationRole, HistorianExchangeEvent, HistoryNavigationOperation,
+    TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
