@@ -2,19 +2,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Result, anyhow, ensure};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::transcript::{TranscriptEvent, TranscriptRecord};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SwarmMember {
-    pub root_session_id: String,
-    pub parent_session_id: String,
-    pub child_session_id: String,
-    pub depth: u32,
-    pub agent_name: String,
-    pub pool_ordinal: u32,
-}
+pub use crate::transcript::SwarmMember;
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct SwarmJob {

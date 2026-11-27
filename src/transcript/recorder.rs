@@ -16,7 +16,6 @@ use crate::context_tree::{
     ContextBlockRef, ContextNodeId, ContextNodeStatus, ContextSourceRef, ContextTreeOp,
 };
 use crate::request_builder::HistoryToolCall;
-use crate::subagent::StructuredSubagentResult;
 use crate::tool::ToolResult;
 use crate::user_content::UserMessageContent;
 use crate::workflow_state::{AutoContinueState, TodoItem};
@@ -904,7 +903,7 @@ impl TranscriptRecorder {
     pub(crate) fn record_subagent_activation(
         &mut self,
         run_id: String,
-        member: crate::subagent::SwarmMember,
+        member: SwarmMember,
     ) -> Result<()> {
         self.append_metadata(TranscriptEvent::SubagentActivated { run_id, member })
     }

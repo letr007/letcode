@@ -3,6 +3,8 @@ use serde_json::Value;
 
 use crate::tagged_text::{bounded, recover_blocks};
 
+pub use crate::transcript::StructuredSubagentResult;
+
 pub(crate) const REPORT_PROMPT: &str = r#"Return one <subagent_report> block and nothing else. Use these exact, case-sensitive tags:
 <subagent_report>
 <status>short task verdict</status>
@@ -79,31 +81,6 @@ pub struct SubagentRunSummary {
     pub failure_kind: Option<SubagentFailureKind>,
     pub summary: String,
     pub structured_result: StructuredSubagentResult,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StructuredSubagentResult {
-    pub status: String,
-    pub summary: String,
-    pub malformed: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub findings: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files_read: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files_changed: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub commands_run: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub validation: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub blockers: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub next_steps: Vec<String>,
-    pub run_id: String,
-    pub child_session_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub raw_excerpt: Option<String>,
 }
 
 impl StructuredSubagentResult {

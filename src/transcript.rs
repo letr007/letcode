@@ -36,7 +36,8 @@ mod session_index;
 pub(crate) use model::TranscriptFileFingerprint;
 pub use model::{
     ConversationMessage, ConversationRole, HistorianExchangeEvent, HistoryNavigationOperation,
-    TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord,
+    StructuredSubagentResult, SwarmMember, TranscriptAssistantTurn, TranscriptEvent,
+    TranscriptRecord,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

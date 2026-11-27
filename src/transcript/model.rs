@@ -28,6 +28,41 @@ pub struct ConversationMessage {
     pub content: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwarmMember {
+    pub root_session_id: String,
+    pub parent_session_id: String,
+    pub child_session_id: String,
+    pub depth: u32,
+    pub agent_name: String,
+    pub pool_ordinal: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructuredSubagentResult {
+    pub status: String,
+    pub summary: String,
+    pub malformed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files_read: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files_changed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands_run: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub validation: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blockers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub next_steps: Vec<String>,
+    pub run_id: String,
+    pub child_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_excerpt: Option<String>,
+}
+
 fn default_usage_completeness() -> String {
     // Records written before completeness existed cannot distinguish an absent
     // provider usage object from an older schema.
@@ -155,7 +190,7 @@ pub enum TranscriptEvent {
     },
     SubagentActivated {
         run_id: String,
-        member: crate::subagent::SwarmMember,
+        member: SwarmMember,
     },
     SubagentDelegation {
         run_id: String,
@@ -179,7 +214,7 @@ pub enum TranscriptEvent {
         status: String,
         summary: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        structured_result: Option<crate::subagent::StructuredSubagentResult>,
+        structured_result: Option<StructuredSubagentResult>,
     },
     HistorianExchange(HistorianExchangeEvent),
     ModelChanged {
