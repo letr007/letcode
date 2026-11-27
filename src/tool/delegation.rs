@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::permission::path_preview;
@@ -15,20 +14,7 @@ use super::{
     PreparedWritableLeaf,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NormalizedSubagentInput {
-    pub objective: String,
-    pub success_criteria: Vec<String>,
-    pub allowed_paths: Vec<String>,
-    pub forbidden_paths: Vec<String>,
-    pub owned_paths: Vec<String>,
-    pub timeout_secs: Option<u64>,
-    pub max_tool_calls: Option<usize>,
-    pub model: Option<String>,
-    pub target_child_session_id: Option<String>,
-    #[serde(default)]
-    pub background: bool,
-}
+pub use crate::transcript::NormalizedSubagentInput;
 
 impl NormalizedSubagentInput {
     pub fn render_for_delegate(&self, tool_name: &str) -> String {

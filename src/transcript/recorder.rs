@@ -12,7 +12,6 @@ use crate::context_tree::{
     ContextBlockRef, ContextNodeId, ContextNodeStatus, ContextSourceRef, ContextTreeOp,
 };
 use crate::request_builder::HistoryToolCall;
-use crate::tool::ToolResult;
 use crate::user_content::UserMessageContent;
 use crate::workflow_state::{AutoContinueState, TodoItem};
 
@@ -907,7 +906,7 @@ impl TranscriptRecorder {
     pub fn record_subagent_delegation(
         &mut self,
         run_id: String,
-        input: crate::tool::NormalizedSubagentInput,
+        input: NormalizedSubagentInput,
     ) -> Result<()> {
         self.append(TranscriptEvent::SubagentDelegation { run_id, input })
     }

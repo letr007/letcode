@@ -14,8 +14,6 @@ use crate::context_tree::{
 #[cfg(test)]
 use crate::request_builder::{HistoryItem, HistoryToolCall};
 #[cfg(test)]
-use crate::tool::ToolResult;
-#[cfg(test)]
 use crate::user_content::UserMessageContent;
 #[cfg(test)]
 use crate::workflow_state::{AutoContinueState, TodoItem};
@@ -37,10 +35,10 @@ pub use model::{
     ContextCompactionEvent, ConversationMessage, ConversationRole, HistorianExchangeEvent,
     HistoryApplication, HistoryArchive, HistoryCompartment, HistoryFact, HistoryFactCategory,
     HistoryNavigationOperation, HistoryPublication, HistorySelection, HistoryTier,
-    LlmRequestErrorClass, LlmRequestTelemetry, LlmRequestTelemetryPhase, ProviderUsageCompleteness,
-    StructuredSubagentResult, SwarmMember, TokenUsageEstimate, ToolExecutionSummaryEvent,
-    TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord, TurnFinalizedEvent,
-    TurnStartedEvent, ValidationAdvisory,
+    LlmRequestErrorClass, LlmRequestTelemetry, LlmRequestTelemetryPhase, NormalizedSubagentInput,
+    ProviderUsageCompleteness, StructuredSubagentResult, SwarmMember, TokenUsageEstimate,
+    ToolError, ToolExecutionSummaryEvent, ToolResult, TranscriptAssistantTurn, TranscriptEvent,
+    TranscriptRecord, TurnFinalizedEvent, TurnStartedEvent, ValidationAdvisory,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

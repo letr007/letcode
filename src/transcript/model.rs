@@ -7,7 +7,6 @@ use crate::config::ApiProtocol;
 use crate::context_tree::{ContextBlockRef, ContextNodeStatus, ContextSourceRef};
 use crate::model_runtime::OpaqueReplayState;
 use crate::request_builder::{HistoryToolCall, ModelReasoningEffort};
-use crate::tool::ToolResult;
 use crate::user_content::UserMessageContent;
 use crate::workflow_state::{AutoContinueState, TodoItem};
 
@@ -367,6 +366,39 @@ pub struct HistoryArchive {
     pub application: Option<HistoryApplication>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolResult {
+    pub ok: bool,
+    pub tool: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<crate::user_content::UserImageAttachment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<ToolError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolError {
+    pub message: String,
+    pub recoverable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NormalizedSubagentInput {
+    pub objective: String,
+    pub success_criteria: Vec<String>,
+    pub allowed_paths: Vec<String>,
+    pub forbidden_paths: Vec<String>,
+    pub owned_paths: Vec<String>,
+    pub timeout_secs: Option<u64>,
+    pub max_tool_calls: Option<usize>,
+    pub model: Option<String>,
+    pub target_child_session_id: Option<String>,
+    #[serde(default)]
+    pub background: bool,
+}
+
 fn is_zero(value: &usize) -> bool {
     *value == 0
 }
@@ -502,7 +534,7 @@ pub enum TranscriptEvent {
     },
     SubagentDelegation {
         run_id: String,
-        input: crate::tool::NormalizedSubagentInput,
+        input: NormalizedSubagentInput,
     },
     SubagentLifecycle {
         run_id: String,

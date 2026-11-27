@@ -99,26 +99,7 @@ const COMMAND_TIMEOUT_SECS: u64 = 300;
 const MAX_SUBAGENT_TEXT_FIELD_CHARS: usize = 16_000;
 const MAX_SUBAGENT_LIST_ITEMS: usize = 128;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ToolResult {
-    pub ok: bool,
-    pub tool: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<Value>,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub images: Vec<crate::user_content::UserImageAttachment>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<ToolError>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ToolError {
-    pub message: String,
-    pub recoverable: bool,
-}
+pub use crate::transcript::{ToolError, ToolResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
