@@ -36,9 +36,10 @@ pub use model::{
     HistoryApplication, HistoryArchive, HistoryCompartment, HistoryFact, HistoryFactCategory,
     HistoryNavigationOperation, HistoryPublication, HistorySelection, HistoryTier,
     LlmRequestErrorClass, LlmRequestTelemetry, LlmRequestTelemetryPhase, NormalizedSubagentInput,
-    ProviderUsageCompleteness, StructuredSubagentResult, SwarmMember, TokenUsageEstimate,
-    ToolError, ToolExecutionSummaryEvent, ToolResult, TranscriptAssistantTurn, TranscriptEvent,
-    TranscriptRecord, TurnFinalizedEvent, TurnStartedEvent, ValidationAdvisory,
+    ProviderUsageCompleteness, StructuredSubagentResult, SubagentFailureKind, SubagentRunSummary,
+    SubagentStatus, SwarmMember, TokenUsageEstimate, ToolError, ToolExecutionSummaryEvent,
+    ToolResult, TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord, TurnFinalizedEvent,
+    TurnStartedEvent, ValidationAdvisory,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

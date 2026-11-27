@@ -547,7 +547,7 @@ pub trait SubagentDelegate: Send + Sync {
         bail!("recursive delegation is unavailable in this subagent runtime")
     }
 
-    fn take_completed(&self) -> Result<Vec<crate::subagent::SubagentRunSummary>> {
+    fn take_completed(&self) -> Result<Vec<crate::transcript::SubagentRunSummary>> {
         Ok(Vec::new())
     }
 
@@ -676,7 +676,7 @@ impl TurnContinuationQueue {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PendingTurnContinuation {
-    pub result: Option<crate::subagent::SubagentRunSummary>,
+    pub result: Option<crate::transcript::SubagentRunSummary>,
 }
 
 pub(crate) type TurnContinuationProvider =
@@ -4384,13 +4384,16 @@ impl Agent {
 
     pub(crate) fn install_background_subagent_result(
         &mut self,
-        result: &crate::subagent::SubagentRunSummary,
+        result: &crate::transcript::SubagentRunSummary,
     ) -> Result<()> {
         self.record_background_subagent_effects(result);
         Ok(())
     }
 
-    fn record_background_subagent_effects(&mut self, result: &crate::subagent::SubagentRunSummary) {
+    fn record_background_subagent_effects(
+        &mut self,
+        result: &crate::transcript::SubagentRunSummary,
+    ) {
         let parent_tool = subagent_tool_name_for_agent_name(&result.agent_name)
             .map(ToString::to_string)
             .unwrap_or_else(|| format!("agent__{}", result.agent_name));
@@ -4454,7 +4457,7 @@ impl Agent {
             .and_then(|data| data.get("structured_result"))
             .cloned()
             .and_then(|value| {
-                serde_json::from_value::<crate::subagent::StructuredSubagentResult>(value).ok()
+                serde_json::from_value::<crate::transcript::StructuredSubagentResult>(value).ok()
             })
         else {
             return;

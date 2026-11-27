@@ -1,9 +1,10 @@
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::tagged_text::{bounded, recover_blocks};
 
-pub use crate::transcript::StructuredSubagentResult;
+pub use crate::transcript::{
+    StructuredSubagentResult, SubagentFailureKind, SubagentRunSummary, SubagentStatus,
+};
 
 pub(crate) const REPORT_PROMPT: &str = r#"Return one <subagent_report> block and nothing else. Use these exact, case-sensitive tags:
 <subagent_report>
@@ -33,23 +34,6 @@ const REPORT_TAGS: [(&str, &str); 9] = [
 ];
 const REPORT_OPEN: &str = "<subagent_report>";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SubagentStatus {
-    Running,
-    Completed,
-    Failed,
-    BudgetExhausted,
-    Cancelled,
-    TimedOut,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SubagentFailureKind {
-    Hard,
-    Logical,
-}
-
 impl SubagentFailureKind {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -70,17 +54,6 @@ impl SubagentStatus {
             Self::TimedOut => "timed_out",
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubagentRunSummary {
-    pub run_id: String,
-    pub child_session_id: String,
-    pub agent_name: String,
-    pub status: SubagentStatus,
-    pub failure_kind: Option<SubagentFailureKind>,
-    pub summary: String,
-    pub structured_result: StructuredSubagentResult,
 }
 
 impl StructuredSubagentResult {

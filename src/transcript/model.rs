@@ -399,6 +399,34 @@ pub struct NormalizedSubagentInput {
     pub background: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubagentStatus {
+    Running,
+    Completed,
+    Failed,
+    BudgetExhausted,
+    Cancelled,
+    TimedOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentFailureKind {
+    Hard,
+    Logical,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentRunSummary {
+    pub run_id: String,
+    pub child_session_id: String,
+    pub agent_name: String,
+    pub status: SubagentStatus,
+    pub failure_kind: Option<SubagentFailureKind>,
+    pub summary: String,
+    pub structured_result: StructuredSubagentResult,
+}
+
 fn is_zero(value: &usize) -> bool {
     *value == 0
 }
