@@ -3,7 +3,10 @@ use super::*;
 use crate::context_history::{
     HistoryApplication, HistoryCompartment, HistorySelection, HistoryTier, select_tiers,
 };
-use crate::historian::FailureClass;
+use crate::historian::{
+    FailureClass, HistorianAttempt, HistorianRun, parse_publication, payload_bytes, repair_input,
+};
+use crate::user_content::UserMessageContent;
 use std::time::Instant;
 
 #[derive(Clone)]
@@ -578,7 +581,7 @@ where
         )?;
         let crate::historian::HistorianRun {
             mut publication, ..
-        } = crate::historian::run_historian_with_repair(
+        } = run_historian_with_repair(
             &helper,
             &work.id,
             &work.source_ids,
@@ -616,3 +619,80 @@ mod wire_tests;
 #[cfg(test)]
 #[path = "../../tests/internal/agent/history_runtime/live_source_tests.rs"]
 mod live_source_tests;
+
+pub(crate) async fn run_historian_with_repair<F, Fut, A>(
+    agent: &Agent,
+    id: &str,
+    source_ids: &[String],
+    input: &UserMessageContent,
+    mut on_delta: F,
+    mut on_attempt: A,
+) -> Result<HistorianRun>
+where
+    F: FnMut(&str) -> Fut + Send,
+    Fut: std::future::Future<Output = Result<(), crate::model_runtime::ModelFailure>> + Send,
+    A: FnMut(HistorianAttempt<'_>) + Send,
+{
+    let chunk_bytes = payload_bytes(input);
+    let (raw, usage) = match agent.run_historian(input, &mut on_delta).await {
+        Ok(exchange) => exchange,
+        Err(error) => {
+            let error = format!("{error:#}");
+            on_attempt(HistorianAttempt {
+                response: None,
+                error: error.clone(),
+                usage: &[],
+                payload_bytes: chunk_bytes,
+            });
+            return Err(anyhow::Error::msg(error));
+        }
+    };
+    let error = match parse_publication(id, source_ids, &raw) {
+        Ok(publication) => {
+            return Ok(HistorianRun {
+                publication,
+                usage,
+                payload_bytes: chunk_bytes,
+            });
+        }
+        Err(error) => error.to_string(),
+    };
+    on_attempt(HistorianAttempt {
+        response: Some(&raw),
+        error: error.clone(),
+        usage: &usage,
+        payload_bytes: chunk_bytes,
+    });
+    let repair = repair_input(input, &raw, &error);
+    let repair_bytes = payload_bytes(&repair);
+    let (raw, usage) = match agent.run_historian(&repair, &mut on_delta).await {
+        Ok(exchange) => exchange,
+        Err(error) => {
+            let error = format!("{error:#}");
+            on_attempt(HistorianAttempt {
+                response: None,
+                error: error.clone(),
+                usage: &[],
+                payload_bytes: repair_bytes,
+            });
+            return Err(anyhow::Error::msg(error));
+        }
+    };
+    match parse_publication(id, source_ids, &raw) {
+        Ok(publication) => Ok(HistorianRun {
+            publication,
+            usage,
+            payload_bytes: repair_bytes,
+        }),
+        Err(error) => {
+            let error = error.to_string();
+            on_attempt(HistorianAttempt {
+                response: Some(&raw),
+                error: error.clone(),
+                usage: &usage,
+                payload_bytes: repair_bytes,
+            });
+            Err(anyhow::Error::msg(error))
+        }
+    }
+}

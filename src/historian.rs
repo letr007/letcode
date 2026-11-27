@@ -202,84 +202,7 @@ pub(crate) struct HistorianRun {
 /// rejected response. A response that breaks the output contract is usually a
 /// formatting slip inside an otherwise usable answer, so re-asking against the
 /// same chunk costs one call instead of a fresh summarization of the region.
-pub(crate) async fn run_historian_with_repair<F, Fut, A>(
-    agent: &crate::agent::Agent,
-    id: &str,
-    source_ids: &[String],
-    input: &UserMessageContent,
-    mut on_delta: F,
-    mut on_attempt: A,
-) -> Result<HistorianRun>
-where
-    F: FnMut(&str) -> Fut + Send,
-    Fut: std::future::Future<Output = Result<(), crate::model_runtime::ModelFailure>> + Send,
-    A: FnMut(HistorianAttempt<'_>) + Send,
-{
-    let chunk_bytes = payload_bytes(input);
-    let (raw, usage) = match agent.run_historian(input, &mut on_delta).await {
-        Ok(exchange) => exchange,
-        Err(error) => {
-            let error = format!("{error:#}");
-            on_attempt(HistorianAttempt {
-                response: None,
-                error: error.clone(),
-                usage: &[],
-                payload_bytes: chunk_bytes,
-            });
-            return Err(anyhow::Error::msg(error));
-        }
-    };
-    let error = match parse_publication(id, source_ids, &raw) {
-        Ok(publication) => {
-            return Ok(HistorianRun {
-                publication,
-                usage,
-                payload_bytes: chunk_bytes,
-            });
-        }
-        Err(error) => error.to_string(),
-    };
-    on_attempt(HistorianAttempt {
-        response: Some(&raw),
-        error: error.clone(),
-        usage: &usage,
-        payload_bytes: chunk_bytes,
-    });
-    let repair = repair_input(input, &raw, &error);
-    let repair_bytes = payload_bytes(&repair);
-    let (raw, usage) = match agent.run_historian(&repair, &mut on_delta).await {
-        Ok(exchange) => exchange,
-        Err(error) => {
-            let error = format!("{error:#}");
-            on_attempt(HistorianAttempt {
-                response: None,
-                error: error.clone(),
-                usage: &[],
-                payload_bytes: repair_bytes,
-            });
-            return Err(anyhow::Error::msg(error));
-        }
-    };
-    match parse_publication(id, source_ids, &raw) {
-        Ok(publication) => Ok(HistorianRun {
-            publication,
-            usage,
-            payload_bytes: repair_bytes,
-        }),
-        Err(error) => {
-            let error = error.to_string();
-            on_attempt(HistorianAttempt {
-                response: Some(&raw),
-                error: error.clone(),
-                usage: &usage,
-                payload_bytes: repair_bytes,
-            });
-            Err(anyhow::Error::msg(error))
-        }
-    }
-}
-
-fn payload_bytes(input: &UserMessageContent) -> u64 {
+pub(crate) fn payload_bytes(input: &UserMessageContent) -> u64 {
     serde_json::to_string(input)
         .map(|payload| payload.len() as u64)
         .unwrap_or_default()
@@ -287,7 +210,11 @@ fn payload_bytes(input: &UserMessageContent) -> u64 {
 
 /// Ask for a corrected response against the same chunk. The rejected response is
 /// quoted back by its tail, where the episode that broke the contract sits.
-fn repair_input(input: &UserMessageContent, previous: &str, error: &str) -> UserMessageContent {
+pub(crate) fn repair_input(
+    input: &UserMessageContent,
+    previous: &str,
+    error: &str,
+) -> UserMessageContent {
     let mut parts = input.parts();
     parts.push(UserMessagePart::Text {
         text: format!(

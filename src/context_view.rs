@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::context_tree::{ContextNodeId, ContextTreeOp, ContextTreeState};
-use crate::runtime_context::SourceSpan;
+use crate::protocol_frames::SourceSpan;
 use crate::transcript::{TranscriptEvent, TranscriptRecord};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

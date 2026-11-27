@@ -259,7 +259,7 @@ impl HistorianRuntime {
                             mut publication,
                             usage,
                             payload_bytes,
-                        } = crate::historian::run_historian_with_repair(
+                        } = crate::agent::history_runtime::run_historian_with_repair(
                             &agent,
                             &publication_id,
                             &source_ids,
