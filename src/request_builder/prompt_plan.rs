@@ -122,7 +122,7 @@ pub(crate) enum PromptSegmentContent {
         text: Option<String>,
         reasoning_content: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        replay: Option<crate::model_runtime::OpaqueReplayState>,
+        replay: Option<crate::protocol_frames::OpaqueReplayState>,
         calls: Vec<HistoryToolCall>,
     },
     ToolOutput {
