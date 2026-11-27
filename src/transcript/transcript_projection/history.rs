@@ -70,7 +70,7 @@ pub(super) struct HistoryProjectionState {
     redaction_enabled: bool,
     active_turn_id: Option<u64>,
     active_segment_id: Option<u64>,
-    archive: crate::context_history::HistoryArchive,
+    archive: crate::transcript::HistoryArchive,
     cancelled_call_ids: BTreeSet<String>,
 }
 
@@ -340,7 +340,7 @@ impl HistoryProjectionState {
     pub(super) fn snapshot(
         &self,
     ) -> (
-        crate::context_history::HistoryArchive,
+        crate::transcript::HistoryArchive,
         Vec<HistoryProjectionEntry>,
     ) {
         let mut history = self.history.clone();

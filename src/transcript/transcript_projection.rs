@@ -456,7 +456,7 @@ impl HistoryProjectionValidationCache {
         &mut self,
         records: &[TranscriptRecord],
     ) -> (
-        crate::context_history::HistoryArchive,
+        crate::transcript::HistoryArchive,
         Vec<HistoryProjectionEntry>,
     ) {
         let is_extension = self.processed_sequences.len() <= records.len()
@@ -577,13 +577,13 @@ pub(crate) fn validate_history_event_in_scope(
     event: &TranscriptEvent,
 ) -> anyhow::Result<()> {
     let records = scope.selected_history_records();
-    let mut archive = crate::context_history::HistoryArchive::from_records(records)?;
+    let mut archive = crate::transcript::HistoryArchive::from_records(records)?;
     let history = restore_history_projection(records);
     validate_history_event_projection(&mut archive, &history, event)
 }
 
 fn validate_history_event_projection(
-    archive: &mut crate::context_history::HistoryArchive,
+    archive: &mut crate::transcript::HistoryArchive,
     history: &[HistoryProjectionEntry],
     event: &TranscriptEvent,
 ) -> anyhow::Result<()> {

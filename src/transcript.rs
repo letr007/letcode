@@ -35,10 +35,12 @@ pub(crate) use model::TranscriptFileFingerprint;
 pub(crate) use model::{CompactionCheckpoint, CompactionFileOperations};
 pub use model::{
     ContextCompactionEvent, ConversationMessage, ConversationRole, HistorianExchangeEvent,
-    HistoryNavigationOperation, LlmRequestErrorClass, LlmRequestTelemetry,
-    LlmRequestTelemetryPhase, ProviderUsageCompleteness, StructuredSubagentResult, SwarmMember,
-    TokenUsageEstimate, ToolExecutionSummaryEvent, TranscriptAssistantTurn, TranscriptEvent,
-    TranscriptRecord, TurnFinalizedEvent, TurnStartedEvent, ValidationAdvisory,
+    HistoryApplication, HistoryArchive, HistoryCompartment, HistoryFact, HistoryFactCategory,
+    HistoryNavigationOperation, HistoryPublication, HistorySelection, HistoryTier,
+    LlmRequestErrorClass, LlmRequestTelemetry, LlmRequestTelemetryPhase, ProviderUsageCompleteness,
+    StructuredSubagentResult, SwarmMember, TokenUsageEstimate, ToolExecutionSummaryEvent,
+    TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord, TurnFinalizedEvent,
+    TurnStartedEvent, ValidationAdvisory,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

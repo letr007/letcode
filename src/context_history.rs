@@ -1,27 +1,14 @@
 //! Incremental history artifacts. The transcript owns publications and selections;
 //! rendering never rewrites a stored paraphrase or treats an archive as deletion.
 use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use serde::Serialize;
+use std::collections::BTreeSet;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HistoryTier {
-    Detailed,
-    Compact,
-    Anchor,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HistoryCompartment {
-    pub id: String,
-    pub title: String,
-    pub source_ids: Vec<String>,
-    pub importance: u8,
-    pub detailed: String,
-    pub compact: String,
-    pub anchor: String,
-}
+pub use crate::runtime_context::HistoryCursor;
+pub use crate::transcript::{
+    HistoryApplication, HistoryArchive, HistoryCompartment, HistoryFact, HistoryFactCategory,
+    HistoryPublication, HistorySelection, HistoryTier,
+};
 
 impl HistoryCompartment {
     pub fn text(&self, tier: HistoryTier) -> &str {
@@ -56,41 +43,6 @@ impl HistoryCompartment {
         // An empty anchor is meaningful: the title alone can identify the episode.
         Ok(())
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HistoryFactCategory {
-    ProjectRules,
-    Architecture,
-    Constraints,
-    ConfigValues,
-    Naming,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HistoryFact {
-    pub id: String,
-    pub category: HistoryFactCategory,
-    pub text: String,
-    pub source_ids: Vec<String>,
-    #[serde(default)]
-    pub supersedes: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HistoryPublication {
-    pub id: String,
-    #[serde(default)]
-    pub project_path: Option<String>,
-    #[serde(default)]
-    pub external_fact_ids: Vec<String>,
-    pub source_ids: Vec<String>,
-    pub compartments: Vec<HistoryCompartment>,
-    #[serde(default)]
-    pub facts: Vec<HistoryFact>,
-    #[serde(default)]
-    pub withdrawn_fact_ids: Vec<String>,
 }
 
 impl HistoryPublication {
@@ -137,41 +89,6 @@ impl HistoryPublication {
         }
         Ok(())
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HistorySelection {
-    pub compartment_id: String,
-    pub tier: HistoryTier,
-}
-
-/// Frozen selections, not provider cache state. Missing compartments are archived
-/// but remain available through their original publication and source references.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HistoryApplication {
-    pub publication_ids: Vec<String>,
-    pub baseline: Vec<HistorySelection>,
-    pub delta: Vec<HistorySelection>,
-    #[serde(default)]
-    pub baseline_fact_ids: Vec<String>,
-    #[serde(default)]
-    pub delta_fact_ids: Vec<String>,
-    #[serde(default)]
-    pub withdrawn_fact_ids: Vec<String>,
-    pub first_kept_entry_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub legacy_summary: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HistoryArchive {
-    pub publications: BTreeMap<String, HistoryPublication>,
-    #[serde(default)]
-    pub publication_order: Vec<String>,
-    pub applied_ids: BTreeSet<String>,
-    #[serde(default)]
-    pub withdrawn_fact_ids: BTreeSet<String>,
-    pub application: Option<HistoryApplication>,
 }
 
 impl HistoryArchive {
@@ -463,13 +380,6 @@ pub fn select_tiers(
 #[cfg(test)]
 #[path = "../tests/internal/context_history/tests.rs"]
 mod tests;
-
-#[derive(Debug, Clone)]
-pub struct HistoryCursor {
-    pub session_id: String,
-    pub branch_id: String,
-    pub leaf_sequence: Option<u64>,
-}
 
 pub fn read_sources(cursor: &HistoryCursor) -> Result<Vec<crate::transcript::TranscriptRecord>> {
     ensure!(

@@ -83,8 +83,7 @@ pub(super) fn runtime_snapshot_from_resolved_context_unbound(
     snapshot.set_context_tree(context.context_tree.clone());
     snapshot.set_context_view(context.context_view.clone());
 
-    snapshot.history_archive =
-        crate::context_history::HistoryArchive::from_records(&resolved.records)?;
+    snapshot.history_archive = crate::transcript::HistoryArchive::from_records(&resolved.records)?;
 
     let history_frame_ids = append_history_frames(&mut snapshot, &context.history_entries);
     append_context_frames(&mut snapshot, &context.context_view)?;

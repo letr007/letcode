@@ -6,6 +6,13 @@ use crate::protocol_frames::{ProtocolFrame, ProtocolFrameItem};
 pub(crate) use crate::protocol_frames::{
     RuntimeFrameId, RuntimeFrameProvenance, RuntimeSource, SourceSpan,
 };
+
+#[derive(Debug, Clone)]
+pub struct HistoryCursor {
+    pub session_id: String,
+    pub branch_id: String,
+    pub leaf_sequence: Option<u64>,
+}
 use crate::request_builder::HistoryItem;
 use crate::workflow_state::WorkflowState;
 use anyhow::{Result, ensure};
