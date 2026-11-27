@@ -1,5 +1,5 @@
 use super::*;
-use crate::project_memory::store::MemoryRecord;
+use crate::tool::memory::store::MemoryRecord;
 
 fn memory(id: &str, title: &str) -> MemoryRecord {
     MemoryRecord {

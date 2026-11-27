@@ -289,6 +289,7 @@ base_url = "http://127.0.0.1:1"
                 review_config(base_url, "test-key"),
                 Arc::clone(&transcript),
                 None,
+                None,
                 SubagentPool::new(),
                 sessions.path().to_path_buf(),
             )

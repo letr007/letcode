@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::model_runtime::{StructuredOutput, StructuredOutputSupport};
 use crate::user_content::UserMessageContent;
 
-use super::store::{CurationUpdate, MemoryRecord};
+use crate::tool::memory::store::{CurationUpdate, MemoryRecord};
 
 /// 单批送检与单次改动的上限。维护应当小步、可解释。
 const MAX_CURATION_MEMORIES: usize = 24;

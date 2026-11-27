@@ -38,6 +38,7 @@ pub(crate) use fold_artifact::is_trusted_artifact_path;
 mod context_history;
 mod fs;
 mod git;
+pub(crate) mod memory;
 mod paths;
 pub(crate) mod peer;
 pub(crate) mod process_tree;

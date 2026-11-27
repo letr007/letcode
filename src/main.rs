@@ -183,7 +183,7 @@ async fn main() -> Result<()> {
     agent.set_fast_mode(fast_mode);
     agent.auto_disable_fast_mode_for_model(agent.model())?;
     let workspace_dir = env::current_dir()?;
-    project_memory::configure(&config.config_dir.join("memory"), &workspace_dir)?;
+    tool::memory::configure(&config.config_dir.join("memory"), &workspace_dir)?;
     agent.load_instruction_files_from(&config.config_dir, &workspace_dir)?;
     agent.set_default_protocol(active_provider.protocol);
     let model_catalog = active_provider

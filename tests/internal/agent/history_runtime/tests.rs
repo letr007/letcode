@@ -123,7 +123,7 @@ max_output_tokens=4096
             agent.reload_runtime_snapshot_from_provider().unwrap();
             let (tx,_rx)=tokio::sync::mpsc::unbounded_channel();
             let pool=crate::subagent::SubagentPool::new();
-            let runtime=Arc::new(crate::session::historian::HistorianRuntime::new(pool.clone(),directory.path().into(),recorder.clone(),tx));
+            let runtime=Arc::new(crate::session::historian::historian_runtime(pool.clone(),directory.path().into(),recorder.clone(),tx,crate::session::child_view::ChildLiveText::default()));
             agent.historian_runtime=Some(runtime.clone());
             let first_work = work(&agent, true, None).unwrap().unwrap();
             let first_work_id = first_work.id.clone();

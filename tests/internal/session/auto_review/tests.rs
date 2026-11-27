@@ -1,4 +1,5 @@
 use super::*;
+use crate::transcript::SubagentRunSummary;
 
 fn test_model_config(protocol: crate::config::ApiProtocol) -> crate::config::ModelConfig {
     crate::config::ModelConfig {
@@ -296,6 +297,7 @@ mod integration_tests {
             dir.clone(),
             Arc::clone(&transcript),
             None,
+            None,
             Arc::new(Mutex::new(indexmap::IndexMap::from([(
                 route.display_name(),
                 false,
@@ -343,6 +345,7 @@ mod integration_tests {
             SubagentPool::new(),
             dir.clone(),
             Arc::clone(&transcript),
+            None,
             None,
             Arc::new(Mutex::new(indexmap::IndexMap::new())),
             Arc::new(Mutex::new(indexmap::IndexMap::new())),

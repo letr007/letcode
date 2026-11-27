@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+pub(crate) mod runtime;
+
+pub(crate) use runtime::{HistorianOutput, HistorianOutputSink, HistorianRuntime};
+
 /// Project journal items into readable material, not protocol replay. Images
 /// remain native attachments; their ordinal links them to the source occurrence
 /// even when several messages contain the same image ID.

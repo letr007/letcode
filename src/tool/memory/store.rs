@@ -756,5 +756,5 @@ fn memory_score(fields: &SearchFields, grams: &[String], weights: &[f64]) -> f64
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/project_memory/store/tests.rs"]
+#[path = "../../../tests/internal/tool/memory/store/store_tests.rs"]
 mod tests;

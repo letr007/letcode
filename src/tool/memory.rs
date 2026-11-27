@@ -1,11 +1,34 @@
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::{LazyLock, Mutex};
 
 use crate::memory as memory_domain;
 use crate::permission::ToolPermissionClass;
 use crate::tool::{ToolHandler, ToolParallelism, ToolRegistry};
 use crate::tool_names;
+
+pub(crate) mod store;
+
+pub(crate) use store::MemoryStore;
+
+static STORE: LazyLock<Mutex<Option<MemoryStore>>> = LazyLock::new(|| Mutex::new(None));
+
+pub(crate) fn configure(root: &Path, workspace: &Path) -> Result<()> {
+    let store = MemoryStore::open(root, workspace)?;
+    *STORE
+        .lock()
+        .map_err(|_| anyhow!("project memory configuration poisoned"))? = Some(store);
+    Ok(())
+}
+
+pub(crate) fn configured_store() -> Result<Option<MemoryStore>> {
+    Ok(STORE
+        .lock()
+        .map_err(|_| anyhow!("project memory configuration poisoned"))?
+        .clone())
+}
 
 struct MemoryRecallTool;
 
@@ -54,7 +77,7 @@ impl ToolHandler for MemoryRecallTool {
 
     async fn execute(&self, args: Value) -> Result<Value> {
         let query = memory_domain::validate_memory_recall_query(&args)?;
-        let store = super::configured_store()?
+        let store = configured_store()?
             .ok_or_else(|| anyhow::anyhow!("project memory is not configured"))?;
         tokio::task::spawn_blocking(move || {
             let memories = store.query(&query)?;

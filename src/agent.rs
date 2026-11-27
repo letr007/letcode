@@ -64,10 +64,10 @@ pub(crate) use history_runtime::{HistorianFailure, HistoryCoordinator, HistoryWo
 mod protocol_stream;
 #[path = "agent/tool_execution.rs"]
 mod tool_execution;
-pub(crate) use auto_review::{
-    AutoReviewOutcome, AutoReviewResolution, AutoReviewService, REVIEW_DECISION_VOCABULARY,
-    REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA,
+pub(crate) use crate::permission::{
+    AutoReviewOutcome, AutoReviewResolution, REVIEW_DECISION_VOCABULARY,
 };
+pub(crate) use auto_review::{AutoReviewService, REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA};
 
 #[cfg(test)]
 pub(crate) use crate::transcript::{CompactionCheckpoint, CompactionFileOperations};
@@ -1531,7 +1531,7 @@ impl Agent {
             protocol_append_state: crate::protocol_frames::ProtocolAppendState::empty(),
             tools: {
                 let mut tools = ToolRegistry::default_tools();
-                crate::project_memory::tool::register(&mut tools);
+                crate::tool::memory::register(&mut tools);
                 tools
             },
             skill_registry: None,

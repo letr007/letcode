@@ -1,13 +1,17 @@
+mod control;
 pub(crate) mod events;
+mod governance;
 mod pool;
 mod result;
 mod route_factory;
 pub(crate) mod swarm;
 pub use swarm::SwarmMember;
 
+pub(crate) use control::{ChildCompletions, SubagentControl};
+pub use governance::SubagentRunGovernance;
 pub(crate) use pool::generate_run_id as generate_message_id;
 pub(crate) use pool::{MessageDelegateFactory, MessageHost, SubagentCapacityExceeded};
-pub use pool::{SubagentJob, SubagentPool, SubagentRunGovernance};
+pub use pool::{SubagentJob, SubagentPool};
 pub(crate) use result::REPORT_PROMPT;
 pub use result::{
     StructuredSubagentResult, SubagentFailureKind, SubagentRunSummary, SubagentStatus,

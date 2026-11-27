@@ -274,7 +274,8 @@ impl SessionEngine {
                 crate::session::jev_review::JevReviewer::new(
                     jev,
                     Arc::clone(&transcript),
-                    Some(child_event_tx.clone()),
+                    crate::session::auto_review::review_transport(Some(child_event_tx.clone())).0,
+                    crate::session::auto_review::review_transport(Some(child_event_tx.clone())).1,
                     subagent_runtime.clone(),
                     config.sessions_dir.clone(),
                 )
@@ -1384,22 +1385,21 @@ async fn run_engine_loop(
                 subagent_runtime.clone(),
                 config.sessions_dir.clone(),
                 Arc::clone(&transcript),
-                Some(child_event_tx.clone()),
+                crate::session::auto_review::review_transport(Some(child_event_tx.clone())).0,
+                crate::session::auto_review::review_transport(Some(child_event_tx.clone())).1,
                 Arc::clone(&route_api_key_configured),
                 Arc::clone(&provider_api_key_hints),
                 config.api_key_hint.clone(),
             )),
         };
     agent.set_auto_review_service(Some(std::sync::Arc::clone(&auto_review_service)));
-    agent.historian_runtime = Some(Arc::new(
-        crate::session::historian::HistorianRuntime::new(
-            subagent_runtime.clone(),
-            config.sessions_dir.clone(),
-            Arc::clone(&transcript),
-            session_transport_tx.clone(),
-        )
-        .with_live_text(child_live_text.clone()),
-    ));
+    agent.historian_runtime = Some(Arc::new(crate::session::historian::historian_runtime(
+        subagent_runtime.clone(),
+        config.sessions_dir.clone(),
+        Arc::clone(&transcript),
+        session_transport_tx.clone(),
+        child_live_text.clone(),
+    )));
     let mut memory_worker = crate::project_memory::MemoryWorker::default();
     let memory_refresh_period = std::time::Duration::from_secs(30);
     let mut memory_refresh = tokio::time::interval_at(

@@ -10,6 +10,7 @@ use tokio::sync::oneshot;
 use tokio::time::{Duration, Instant, timeout_at};
 
 use super::events::{SubagentEventSender, emit_error, emit_status, run_child_prompt};
+use super::governance::SubagentRunGovernance;
 use crate::agent::{Agent, AgentFactory, AgentTemplate, SubagentInvocation};
 use crate::config::ModelRoute;
 use crate::tool::{NormalizedSubagentInput, SubagentPathScope};
@@ -29,29 +30,6 @@ mod messaging;
 pub(crate) use messaging::{MessageDelegateFactory, MessageHost};
 
 type BoxExecFuture = Pin<Box<dyn Future<Output = Result<String>> + Send>>;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubagentRunGovernance {
-    pub timeout_secs: Option<u64>,
-    pub max_tool_calls: Option<usize>,
-    pub model: Option<ModelRoute>,
-    pub input: NormalizedSubagentInput,
-}
-
-impl SubagentRunGovernance {
-    fn from_template_and_input(
-        template: &AgentTemplate,
-        input: NormalizedSubagentInput,
-        model: Option<ModelRoute>,
-    ) -> Self {
-        Self {
-            timeout_secs: input.effective_timeout_secs(template.timeout_secs),
-            max_tool_calls: input.effective_max_tool_calls(template.max_tool_calls),
-            model,
-            input,
-        }
-    }
-}
 
 #[derive(Clone)]
 pub struct SubagentPool {
@@ -1143,10 +1121,36 @@ impl SubagentPool {
             .ok_or_else(|| anyhow!("unknown subagent template: {agent_name}"))?;
         let governance = SubagentRunGovernance::from_template_and_input(
             &template,
-            invocation.input.clone(),
-            invocation.model.clone(),
+            invocation.input,
+            invocation.model,
         );
-        let task = invocation.prompt;
+        self.start_governed(
+            parent,
+            template,
+            invocation.prompt,
+            governance,
+            sessions_dir,
+            parent_session_id,
+            parent_turn_id,
+            parent_transcript,
+            event_sender
+                .map(|sender| sender.with_parent_tool_call_id(invocation.parent_tool_call_id)),
+        )
+    }
+
+    pub(crate) fn start_governed(
+        &self,
+        parent: &Agent,
+        template: AgentTemplate,
+        task: String,
+        governance: SubagentRunGovernance,
+        sessions_dir: impl AsRef<Path>,
+        parent_session_id: String,
+        parent_turn_id: String,
+        parent_transcript: Option<Arc<Mutex<TranscriptRecorder>>>,
+        event_sender: Option<SubagentEventSender>,
+    ) -> Result<StartedSubagentRun> {
+        let takeover_child_session_id = governance.input.target_child_session_id.clone();
         let run = self.start_run(
             parent,
             template,
@@ -1156,9 +1160,8 @@ impl SubagentPool {
             parent_session_id,
             parent_turn_id,
             parent_transcript,
-            event_sender
-                .map(|sender| sender.with_parent_tool_call_id(invocation.parent_tool_call_id)),
-            invocation.input.target_child_session_id.clone(),
+            event_sender,
+            takeover_child_session_id,
             false,
         )?;
         let receipt = run

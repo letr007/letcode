@@ -2,7 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::agent::Agent;
-use crate::permission::{PermissionApproval, PermissionRequest};
+use crate::permission::{AutoReviewResolution, PermissionRequest};
 use anyhow::Result;
 
 /// The standing question an approval backend answers, verbatim.
@@ -24,47 +24,6 @@ pub(crate) const REVIEW_OUTCOME_CRITERIA: [(&str, &str); 3] = [
         "与用户目标相矛盾，或会造成用户不可能合理预期、且难以撤销的破坏。",
     ),
 ];
-
-/// The decision vocabulary both backends answer in.
-pub(crate) const REVIEW_DECISION_VOCABULARY: &str = "execute|ask_user|refuse";
-
-/// What the reviewer decided about a call, or that the decision belongs to the user.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AutoReviewOutcome {
-    AllowOnce,
-    AllowAlways,
-    /// The reviewer leaves the call to the user, who answers the permission request.
-    Ask,
-    Deny,
-}
-
-impl AutoReviewOutcome {
-    /// The approval to apply, or `None` when the user has to answer.
-    pub fn approval(self) -> Option<PermissionApproval> {
-        match self {
-            Self::AllowOnce => Some(PermissionApproval::AllowOnce),
-            Self::AllowAlways => Some(PermissionApproval::AllowAlways),
-            Self::Ask => None,
-            Self::Deny => Some(PermissionApproval::Deny),
-        }
-    }
-
-    /// Label recorded with a resolved decision.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::AllowOnce => "once",
-            Self::AllowAlways => "always",
-            Self::Ask => "ask",
-            Self::Deny => "deny",
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct AutoReviewResolution {
-    pub outcome: AutoReviewOutcome,
-    pub reason: String,
-}
 
 pub trait AutoReviewService: Send + Sync {
     fn review<'a>(

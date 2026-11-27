@@ -1,18 +1,12 @@
 //! Persistent, workspace-scoped knowledge, independent of session compaction.
 pub(crate) mod curate;
 pub(crate) mod extract;
-pub(crate) mod store;
-pub(crate) mod tool;
 
+use crate::tool::memory::{MemoryStore, configured_store};
 use crate::user_content::UserMessageContent;
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use futures_util::future::BoxFuture;
-use std::path::Path;
-use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
-use store::MemoryStore;
-
-static STORE: LazyLock<Mutex<Option<MemoryStore>>> = LazyLock::new(|| Mutex::new(None));
 
 pub(crate) type StructuredContract = fn(
     Option<crate::model_runtime::StructuredOutputSupport>,
@@ -28,21 +22,6 @@ pub(crate) trait MemoryAgent: Send {
 
 pub(crate) trait MemoryHost: Send + Sync {
     fn create_memory_agent(&self, prompt: &str, purpose: &str) -> Result<Box<dyn MemoryAgent>>;
-}
-
-pub(crate) fn configure(root: &Path, workspace: &Path) -> Result<()> {
-    let store = MemoryStore::open(root, workspace)?;
-    *STORE
-        .lock()
-        .map_err(|_| anyhow!("project memory configuration poisoned"))? = Some(store);
-    Ok(())
-}
-
-pub(crate) fn configured_store() -> Result<Option<MemoryStore>> {
-    Ok(STORE
-        .lock()
-        .map_err(|_| anyhow!("project memory configuration poisoned"))?
-        .clone())
 }
 
 /// Register only the journal frontier observed on first use of this system.

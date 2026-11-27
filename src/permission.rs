@@ -5,7 +5,15 @@ use std::path::{Path, PathBuf};
 
 use crate::tool_names;
 
+pub(crate) mod review;
 mod tool_class;
+pub(crate) use review::{
+    AutoReviewOutcome, AutoReviewResolution, ParsedReview, REVIEW_DECISION_VOCABULARY,
+    ResolutionSink, ReviewOutput, StickyAutoReviewer, build_review_prompt, one_line,
+    parse_review_output, prepare_review_prompt, record_auto_decision,
+};
+#[cfg(test)]
+pub(crate) use review::{expert_review_prompt, parse_reviewer_output};
 pub(crate) use tool_class::{ToolEffectKind, tool_class};
 
 pub use crate::config::PermissionMode;

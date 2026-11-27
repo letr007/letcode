@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use crate::transcript::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord};
 use crate::user_content::UserMessageContent;
 
-use super::store::{MemoryRecord, MemoryUpdate, validate_draft};
+use crate::tool::memory::store::{MemoryRecord, MemoryUpdate, validate_draft};
 
 const MAX_BATCH_CHARS: usize = 64 * 1024;
 const MAX_ENTRY_CHARS: usize = 8 * 1024;

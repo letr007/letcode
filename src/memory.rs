@@ -6,8 +6,6 @@ use std::sync::{LazyLock, Mutex};
 const DEFAULT_MEMORY_RECALL_LIMIT: usize = 5;
 const MAX_MEMORY_RECALL_LIMIT: usize = 20;
 
-// The session root remains the source for explicit transcript history tools and
-// folded artifacts. Project-memory recall uses project_memory::MemoryStore.
 static MEMORY_SESSIONS_DIR: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
