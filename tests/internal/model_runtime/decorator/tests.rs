@@ -241,6 +241,6 @@ fn only_websocket_responses_requests_carry_the_beta_header() {
         .unwrap();
     assert_eq!(
         websocket.protocol_headers["openai-beta"],
-        crate::fake::CODEX_RESPONSES_WEBSOCKET_BETA
+        crate::model_runtime::fixture::CODEX_RESPONSES_WEBSOCKET_BETA
     );
 }

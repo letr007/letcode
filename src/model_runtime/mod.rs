@@ -9,6 +9,7 @@
 
 pub(crate) mod adapters;
 pub(crate) mod decorator;
+pub(crate) mod fixture;
 pub(crate) mod projection;
 pub(crate) mod runtime;
 pub(crate) mod strategy;

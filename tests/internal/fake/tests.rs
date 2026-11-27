@@ -1,4 +1,5 @@
 use super::*;
+use crate::fake::FakeClient;
 
 fn context() -> CodexRequestContext {
     FakeIdentity::new("installation").turn_context(&FakeConfig::default(), None)

@@ -1,5 +1,5 @@
+use super::fixture::{FakeProfile, FakeRequestContext};
 use super::{FailureKind, FailurePhase, ModelFailure, PreparedHttpRequest, ProtocolId};
-use crate::fake::{FakeProfile, FakeRequestContext};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -49,23 +49,23 @@ impl FakeRequestDecorator {
         match (protocol_id.as_str(), &self.context) {
             ("responses", FakeRequestContext::Codex(context)) => {
                 request.body = rewrite_body(&request.body, |body| {
-                    crate::fake::apply_codex_response_shape(body, context);
+                    super::fixture::apply_codex_response_shape(body, context);
                 })?;
                 let mut headers = context.headers();
                 if self.responses_websocket {
                     headers.push((
                         "openai-beta".into(),
-                        crate::fake::CODEX_RESPONSES_WEBSOCKET_BETA.to_string(),
+                        super::fixture::CODEX_RESPONSES_WEBSOCKET_BETA.to_string(),
                     ));
                 }
                 self.merge_headers(&mut request, headers)?;
             }
             ("anthropic", FakeRequestContext::Claude(context)) => {
                 request.body = rewrite_body(&request.body, |body| {
-                    crate::fake::apply_claude_body_shape(body, context);
+                    super::fixture::apply_claude_body_shape(body, context);
                 })?;
                 if !request.url.contains('?') {
-                    request.url.push_str(crate::fake::CLAUDE_MESSAGES_QUERY);
+                    request.url.push_str(super::fixture::CLAUDE_MESSAGES_QUERY);
                 }
                 self.replace_headers(&mut request, context.headers())?;
             }
