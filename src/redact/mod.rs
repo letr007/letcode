@@ -534,15 +534,6 @@ pub(crate) fn restore_text(values: &RestoreMap, text: &str) -> String {
     masker::restore_values(values, text)
 }
 
-pub(crate) fn restore_messages(
-    values: &RestoreMap,
-    messages: &mut [crate::transcript::ConversationMessage],
-) {
-    for message in messages {
-        message.content = restore_text(values, &message.content);
-    }
-}
-
 pub(crate) fn restore_value(values: &RestoreMap, value: &mut serde_json::Value) {
     match value {
         serde_json::Value::String(text) => *text = masker::restore_values(values, text),

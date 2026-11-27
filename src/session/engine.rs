@@ -3381,7 +3381,9 @@ fn restored_redacted_messages(
     if let Some(values) = crate::redact::installed()
         .and_then(|redactor| crate::redact::session_restore_map(&redactor, Some(session_id)))
     {
-        crate::redact::restore_messages(&values, &mut messages);
+        for message in &mut messages {
+            message.content = crate::redact::restore_text(&values, &message.content);
+        }
     }
     messages
 }
