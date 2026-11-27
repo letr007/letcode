@@ -3655,7 +3655,7 @@ impl Agent {
             text: (!turn_text.is_empty()).then(|| turn_text.to_string()),
             reasoning_content: reasoning_content.map(ToString::to_string),
             replay: replay.and_then(
-                crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json,
+                crate::protocol_frames::OpaqueReplayState::from_anthropic_thinking_blocks_json,
             ),
             calls: tool_calls.to_vec(),
         })

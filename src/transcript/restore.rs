@@ -133,7 +133,7 @@ pub(crate) fn append_history_item_from_transcript_record(
             text: text.clone(),
             reasoning_content: reasoning_content.clone(),
             replay: reasoning_wire.as_deref().and_then(
-                crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json,
+                crate::protocol_frames::OpaqueReplayState::from_anthropic_thinking_blocks_json,
             ),
             calls: calls.clone(),
         }),

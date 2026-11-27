@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::config::ApiProtocol;
 use crate::context_tree::{ContextBlockRef, ContextNodeStatus, ContextSourceRef};
-use crate::model_runtime::OpaqueReplayState;
+use crate::protocol_frames::OpaqueReplayState;
 use crate::request_builder::{HistoryToolCall, ModelReasoningEffort};
 use crate::runtime_context::{HistoryApplication, HistoryPublication};
 use crate::user_content::UserMessageContent;

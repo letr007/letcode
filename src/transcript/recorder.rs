@@ -1148,7 +1148,7 @@ impl TranscriptRecorder {
         let replay = reasoning_wire
             .as_deref()
             .map(|wire| {
-                crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(wire)
+                crate::protocol_frames::OpaqueReplayState::from_anthropic_thinking_blocks_json(wire)
                     .ok_or_else(|| anyhow!("invalid assistant replay state"))
             })
             .transpose()?;

@@ -35,7 +35,7 @@ fn assistant_history_parts(
 ) -> (
     String,
     String,
-    Option<crate::model_runtime::OpaqueReplayState>,
+    Option<crate::protocol_frames::OpaqueReplayState>,
     Vec<HistoryToolCall>,
 ) {
     assistant_history_parts_filtered(assistant, None)
@@ -47,7 +47,7 @@ fn assistant_history_parts_filtered(
 ) -> (
     String,
     String,
-    Option<crate::model_runtime::OpaqueReplayState>,
+    Option<crate::protocol_frames::OpaqueReplayState>,
     Vec<HistoryToolCall>,
 ) {
     let mut text = String::new();
