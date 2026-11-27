@@ -29,9 +29,9 @@ fn writable_templates_match_catalog_contracts() {
         assert_eq!(
             crate::tool::tool_class(entry.tool_name).unwrap().effect,
             if writable {
-                crate::tool::ToolEffectKind::Write
+                crate::permission::ToolEffectKind::Write
             } else {
-                crate::tool::ToolEffectKind::Read
+                crate::permission::ToolEffectKind::Read
             }
         );
     }

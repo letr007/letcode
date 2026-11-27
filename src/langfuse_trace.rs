@@ -4,9 +4,8 @@ use serde_json::json;
 use serde_json::{Map, Value};
 use tracing::{Span, field};
 
-#[cfg(test)]
-use crate::agent::CacheUsageReport;
-use crate::agent::{ToolEffectKind, ToolExecutionRecord, ToolExecutionStatus};
+use crate::permission::ToolEffectKind;
+use crate::transcript::ToolResult;
 pub const TARGET: &str = "letcode::langfuse";
 
 /// The cache-specific Langfuse metadata for one request iteration.  This
@@ -281,3 +280,63 @@ fn as_u64(value: usize) -> u64 {
 #[cfg(test)]
 #[path = "../tests/internal/langfuse_trace/tests.rs"]
 mod tests;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolExecutionStatus {
+    Executed,
+    Rejected,
+    TimedOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolExecutionRejection {
+    InvalidJsonArguments,
+    ToolScopeDenied,
+    DelegationScopeDenied,
+    /// The auto-reviewer asked the requester to explain the call, so it was
+    /// handed back instead of being decided.
+    ReturnedToRequester,
+    PermissionDeniedByPolicy,
+    PermissionDeniedByUser,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToolEffects {
+    pub kind: ToolEffectKind,
+    pub primary_path: Option<String>,
+    pub edited_paths: Vec<String>,
+    pub command: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ToolExecutionRecord {
+    pub call_id: String,
+    pub tool_name: String,
+    #[allow(dead_code)]
+    pub permission_class: crate::permission::ToolPermissionClass,
+    #[allow(dead_code)]
+    pub status: ToolExecutionStatus,
+    #[allow(dead_code)]
+    pub rejection: Option<ToolExecutionRejection>,
+    pub output: ToolResult,
+    pub history_output: Option<ToolResult>,
+    pub effects: ToolEffects,
+}
+
+/// Cache telemetry for the exact request represented by a token-usage event.
+/// Configuration and serialized hints describe request intent; only
+/// `actual_cached_tokens` describes a provider-reported cache hit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheUsageReport {
+    pub configured: bool,
+    pub hint_serialized: bool,
+    pub retention_sent: Option<crate::config::PromptCacheRetention>,
+    pub stable_prefix_segments: usize,
+    pub stable_prompt_tokens: u64,
+    pub volatile_prompt_tokens: u64,
+    pub cacheable_prefix_tokens: u64,
+    pub stable_after_boundary_tokens: u64,
+    pub local_prefix_fingerprint: Option<String>,
+    pub routing_key: Option<String>,
+    pub actual_cached_tokens: Option<u64>,
+}

@@ -90,49 +90,10 @@ pub use events::{
 #[cfg(test)]
 use compaction::default_preserve_recent_budget;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToolExecutionStatus {
-    Executed,
-    Rejected,
-    TimedOut,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToolExecutionRejection {
-    InvalidJsonArguments,
-    ToolScopeDenied,
-    DelegationScopeDenied,
-    /// The auto-reviewer asked the requester to explain the call, so it was
-    /// handed back instead of being decided.
-    ReturnedToRequester,
-    PermissionDeniedByPolicy,
-    PermissionDeniedByUser,
-}
-
-pub(crate) use crate::tool::ToolEffectKind;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ToolEffects {
-    pub kind: ToolEffectKind,
-    pub primary_path: Option<String>,
-    pub edited_paths: Vec<String>,
-    pub command: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct ToolExecutionRecord {
-    pub call_id: String,
-    pub tool_name: String,
-    #[allow(dead_code)]
-    pub permission_class: crate::permission::ToolPermissionClass,
-    #[allow(dead_code)]
-    pub status: ToolExecutionStatus,
-    #[allow(dead_code)]
-    pub rejection: Option<ToolExecutionRejection>,
-    pub output: ToolResult,
-    pub history_output: Option<ToolResult>,
-    pub effects: ToolEffects,
-}
+pub(crate) use crate::langfuse_trace::{
+    ToolEffects, ToolExecutionRecord, ToolExecutionRejection, ToolExecutionStatus,
+};
+pub(crate) use crate::permission::ToolEffectKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToolCallRecordOutcome {

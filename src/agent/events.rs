@@ -64,23 +64,7 @@ pub enum CompactionAttemptOutcome {
 /// Backwards-compatible name for the manual attempt outcome.
 pub type ManualCompactionOutcome = CompactionAttemptOutcome;
 
-/// Cache telemetry for the exact request represented by a token-usage event.
-/// Configuration and serialized hints describe request intent; only
-/// `actual_cached_tokens` describes a provider-reported cache hit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CacheUsageReport {
-    pub configured: bool,
-    pub hint_serialized: bool,
-    pub retention_sent: Option<crate::config::PromptCacheRetention>,
-    pub stable_prefix_segments: usize,
-    pub stable_prompt_tokens: u64,
-    pub volatile_prompt_tokens: u64,
-    pub cacheable_prefix_tokens: u64,
-    pub stable_after_boundary_tokens: u64,
-    pub local_prefix_fingerprint: Option<String>,
-    pub routing_key: Option<String>,
-    pub actual_cached_tokens: Option<u64>,
-}
+pub use crate::langfuse_trace::CacheUsageReport;
 
 pub type PromptCompositionEntry = crate::request_builder::prompt_plan::PromptCompositionEntry;
 

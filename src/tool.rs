@@ -47,7 +47,7 @@ mod search;
 mod web_fetch;
 mod workflow;
 
-pub(crate) use crate::permission::{ToolEffectKind, tool_class};
+pub(crate) use crate::permission::tool_class;
 pub(crate) use apply_patch::{PreparedApplyPatch, prepare_apply_patch_targets};
 pub use delegation::NormalizedSubagentInput;
 pub(crate) use delegation::{
