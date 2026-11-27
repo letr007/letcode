@@ -54,6 +54,8 @@ pub(crate) mod compaction;
 pub(crate) mod event_journal;
 #[path = "agent/events.rs"]
 mod events;
+#[path = "agent/fake_context.rs"]
+mod fake_context;
 #[path = "agent/history_compact.rs"]
 mod history_compact;
 pub(crate) mod history_runtime;

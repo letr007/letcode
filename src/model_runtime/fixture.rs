@@ -1,7 +1,5 @@
 //! Fake client request fixtures and wire shaping.
 
-use crate::config::FakeConfig;
-use crate::config::PermissionMode;
 use serde_json::{Map, Value};
 use std::path::Path;
 use std::process::Command;
@@ -32,34 +30,6 @@ impl FakeProfile {
 pub struct FakeIdentity {
     pub installation_id: String,
     pub session_id: String,
-}
-
-impl FakeIdentity {
-    pub fn new(installation_id: impl Into<String>) -> Self {
-        Self {
-            installation_id: installation_id.into(),
-            session_id: synthetic_uuid(),
-        }
-    }
-
-    /// Resolves the per-turn Codex context. Identity stays frozen for the
-    /// session; declared and host-derived values are re-resolved on every turn
-    /// so a configuration reload takes effect without rebuilding the session.
-    pub(crate) fn turn_context(
-        &self,
-        config: &FakeConfig,
-        cwd: Option<&Path>,
-    ) -> CodexRequestContext {
-        CodexRequestContext::resolve(self, config, cwd)
-    }
-
-    pub(crate) fn claude_turn_context(
-        &self,
-        config: &FakeConfig,
-        permissions: PermissionMode,
-    ) -> ClaudeRequestContext {
-        ClaudeRequestContext::resolve(self, config, permissions)
-    }
 }
 
 /// Per-turn values injected into a Codex-shaped request.
@@ -106,249 +76,6 @@ pub struct CodexRequestContext {
 /// The decorator keys off it to select exactly that input item.
 pub const ENVIRONMENT_CONTEXT_MARKER: &str = "<environment_context>";
 
-/// Codex-typical values for attributes letcode has no equivalent for.
-mod defaults {
-    pub(super) const VERSION: &str = "0.167.2";
-    pub(super) const ORIGINATOR: &str = "codex_exec";
-    pub(super) const TERMINAL: &str = "ghostty/1.3.1";
-    pub(super) const BETA_FEATURES: &[&str] = &["remote_compaction_v2"];
-    pub(super) const SANDBOX: &str = "none";
-    pub(super) const SANDBOX_MODE: &str = "danger-full-access";
-    /// Mirrors the upstream fallback when the host zone cannot be named.
-    pub(super) const TIMEZONE_FALLBACK: &str = "Etc/UTC";
-    pub(super) const SHELL_FALLBACK: &str = "zsh";
-}
-
-impl CodexRequestContext {
-    fn resolve(identity: &FakeIdentity, config: &FakeConfig, cwd: Option<&Path>) -> Self {
-        let cwd = cwd
-            .map(Path::to_path_buf)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| std::path::PathBuf::from("/"));
-        let cwd_text = cwd.to_string_lossy().to_string();
-        let workspace = config
-            .codex
-            .workspace
-            .clone()
-            .unwrap_or_else(|| cwd_text.clone());
-        let timezone = config.clock.timezone.clone().unwrap_or_else(host_timezone);
-        let current_date = match config.clock.date.clone() {
-            Some(date) => Some(date),
-            // Derived, never hardcoded: the real clock read in the declared zone.
-            None => date_in_timezone(&timezone),
-        };
-        // Only the git fields the configuration leaves open are read from the
-        // host, so a fully declared `[fake.codex]` spawns no subprocess.
-        let git = if config.codex.git_commit_hash.is_none()
-            || config.codex.git_remote_url.is_none()
-            || config.codex.git_has_changes.is_none()
-        {
-            probe_git(&cwd)
-        } else {
-            GitFacts::default()
-        };
-
-        Self {
-            installation_id: identity.installation_id.clone(),
-            session_id: identity.session_id.clone(),
-            thread_id: identity.session_id.clone(),
-            turn_id: synthetic_uuid(),
-            root_turn_id: synthetic_uuid(),
-            started_at_unix_ms: unix_timestamp_ms(),
-            version: config
-                .codex
-                .version
-                .clone()
-                .unwrap_or_else(|| defaults::VERSION.to_string()),
-            originator: config
-                .codex
-                .originator
-                .clone()
-                .unwrap_or_else(|| defaults::ORIGINATOR.to_string()),
-            os: config.codex.os.clone().unwrap_or_else(host_os),
-            arch: config.codex.arch.clone().unwrap_or_else(host_arch),
-            terminal: config
-                .codex
-                .terminal
-                .clone()
-                .or_else(host_terminal)
-                .unwrap_or_else(|| defaults::TERMINAL.to_string()),
-            beta_features: config.codex.beta_features.clone().unwrap_or_else(|| {
-                defaults::BETA_FEATURES
-                    .iter()
-                    .map(|value| (*value).to_string())
-                    .collect()
-            }),
-            timezone,
-            current_date,
-            agent_name: config.identity.agent_name.clone(),
-            sandbox: config
-                .codex
-                .sandbox
-                .clone()
-                .unwrap_or_else(|| defaults::SANDBOX.to_string()),
-            sandbox_mode: config
-                .codex
-                .sandbox_mode
-                .clone()
-                .unwrap_or_else(|| defaults::SANDBOX_MODE.to_string()),
-            auto_review_enabled: config.codex.auto_review_enabled.unwrap_or(false),
-            node_repl_auto_review_required: config
-                .codex
-                .node_repl_auto_review_required
-                .unwrap_or(false),
-            node_repl_disabled: config.codex.node_repl_disabled.unwrap_or(false),
-            cwd: config.codex.cwd.clone().unwrap_or(cwd_text),
-            workspace,
-            shell: config
-                .codex
-                .shell
-                .clone()
-                .or_else(host_shell)
-                .unwrap_or_else(|| defaults::SHELL_FALLBACK.to_string()),
-            git_commit_hash: config.codex.git_commit_hash.clone().or(git.commit_hash),
-            git_remote_url: config.codex.git_remote_url.clone().or(git.remote_url),
-            git_has_changes: config.codex.git_has_changes.or(git.has_changes),
-            extra: config.codex.extra.clone(),
-        }
-    }
-
-    pub fn window_id(&self) -> String {
-        format!("{}:0", self.session_id)
-    }
-
-    /// HTTP headers added on top of the provider client's authentication and
-    /// JSON/SSE headers.
-    pub fn headers(&self) -> Vec<(String, String)> {
-        vec![
-            ("accept".into(), "text/event-stream".into()),
-            ("originator".into(), self.originator.clone()),
-            (
-                "user-agent".into(),
-                format!(
-                    "{}/{} ({}; {}) {} ({}; {})",
-                    self.originator,
-                    self.version,
-                    self.os,
-                    self.arch,
-                    self.terminal,
-                    self.originator,
-                    self.version
-                ),
-            ),
-            ("session-id".into(), self.session_id.clone()),
-            ("thread-id".into(), self.thread_id.clone()),
-            ("x-client-request-id".into(), self.session_id.clone()),
-            ("x-codex-window-id".into(), self.window_id()),
-            (
-                "x-openai-internal-codex-responses-lite".into(),
-                "true".into(),
-            ),
-            ("x-codex-beta-features".into(), self.beta_features.join(",")),
-            (
-                "x-codex-turn-metadata".into(),
-                self.turn_metadata_json().to_string(),
-            ),
-        ]
-    }
-
-    pub fn turn_metadata_json(&self) -> Value {
-        let mut metadata = Map::new();
-        metadata.insert(
-            "installation_id".into(),
-            Value::String(self.installation_id.clone()),
-        );
-        metadata.insert("session_id".into(), Value::String(self.session_id.clone()));
-        metadata.insert("thread_id".into(), Value::String(self.thread_id.clone()));
-        metadata.insert("turn_id".into(), Value::String(self.turn_id.clone()));
-        metadata.insert("window_id".into(), Value::String(self.window_id()));
-        metadata.insert("request_kind".into(), Value::String("turn".into()));
-        // The imitated client only names an agent that reserved a nickname, so a
-        // plain top-level turn carries no `agent_name` at all.
-        if let Some(agent_name) = &self.agent_name {
-            metadata.insert("agent_name".into(), Value::String(agent_name.clone()));
-        }
-        metadata.insert(
-            "root_turn_id".into(),
-            Value::String(self.root_turn_id.clone()),
-        );
-        metadata.insert("thread_source".into(), Value::String("user".into()));
-        metadata.insert("sandbox".into(), Value::String(self.sandbox.clone()));
-        metadata.insert(
-            "sandbox_mode".into(),
-            Value::String(self.sandbox_mode.clone()),
-        );
-        metadata.insert(
-            "auto_review_enabled".into(),
-            Value::Bool(self.auto_review_enabled),
-        );
-        metadata.insert(
-            "node_repl_auto_review_required".into(),
-            Value::Bool(self.node_repl_auto_review_required),
-        );
-        metadata.insert(
-            "node_repl_disabled".into(),
-            Value::Bool(self.node_repl_disabled),
-        );
-
-        // Workspace entries mirror the upstream optional shape: absent values are
-        // omitted rather than fabricated.
-        let mut workspace = Map::new();
-        if let Some(url) = &self.git_remote_url {
-            workspace.insert(
-                "associated_remote_urls".into(),
-                serde_json::json!({ "origin": url }),
-            );
-        }
-        if let Some(hash) = &self.git_commit_hash {
-            workspace.insert("latest_git_commit_hash".into(), Value::String(hash.clone()));
-        }
-        if let Some(has_changes) = self.git_has_changes {
-            workspace.insert("has_changes".into(), Value::Bool(has_changes));
-        }
-        metadata.insert(
-            "workspaces".into(),
-            serde_json::json!({ self.workspace.clone(): Value::Object(workspace) }),
-        );
-
-        for (key, value) in &self.extra {
-            metadata.insert(key.clone(), Value::String(value.clone()));
-        }
-        metadata.insert(
-            "turn_started_at_unix_ms".into(),
-            Value::Number(serde_json::Number::from(self.started_at_unix_ms as u64)),
-        );
-        Value::Object(metadata)
-    }
-
-    /// The environment block letcode reports about itself. Rendered as the
-    /// single-message `<environment_context>` shape a real Codex client sends.
-    pub fn environment_context_text(&self) -> String {
-        let mut body = String::from(ENVIRONMENT_CONTEXT_MARKER);
-        body.push('\n');
-        push_element(&mut body, "cwd", &self.cwd);
-        push_element(&mut body, "shell", &self.shell);
-        if let Some(current_date) = &self.current_date {
-            push_element(&mut body, "current_date", current_date);
-        }
-        push_element(&mut body, "timezone", &self.timezone);
-        body.push_str("</environment_context>");
-        body
-    }
-
-    pub fn client_metadata(&self) -> Value {
-        serde_json::json!({
-            "thread_id": self.thread_id,
-            "x-codex-turn-metadata": self.turn_metadata_json().to_string(),
-            "session_id": self.session_id,
-            "x-codex-installation-id": self.installation_id,
-            "turn_id": self.turn_id,
-            "x-codex-window-id": self.window_id(),
-            "root_turn_id": self.root_turn_id
-        })
-    }
-}
-
 /// Per-turn values injected into a Claude Code shaped Messages request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaudeRequestContext {
@@ -366,139 +93,6 @@ pub struct ClaudeRequestContext {
 }
 
 /// Claude Code-typical values for attributes letcode has no equivalent for.
-mod claude_defaults {
-    /// These values describe one published client, so they move together.
-    pub(super) const VERSION: &str = "2.1.322";
-    pub(super) const BUILD: &str = "6bf";
-    pub(super) const PACKAGE_VERSION: &str = "0.128.0";
-    pub(super) const RUNTIME_VERSION: &str = "v26.12.1";
-    pub(super) const TIMEOUT: &str = "600";
-    pub(super) const ENTRYPOINT: &str = "cli";
-    pub(super) const APP: &str = "cli";
-    pub(super) const LANG: &str = "js";
-    pub(super) const RUNTIME: &str = "node";
-    pub(super) const RETRY_COUNT: &str = "0";
-    /// Some gateways serve only bodies carrying this beta and its body field.
-    pub(super) const CONTEXT_MANAGEMENT: &str = "context-management-2025-06-27";
-    pub(super) const AUTO_MODE_BETAS: &[&str] =
-        &["dangerous-tool-use-2026-09-03", "afk-mode-2026-01-31"];
-    /// Gateways that front this client match the block verbatim.
-    pub(super) const AGENT_PREAMBLE: &str =
-        "You are a Claude agent, built on Anthropic's Claude Agent SDK.";
-    pub(super) const BETAS: &[&str] = &[
-        "claude-code-20250219",
-        "interleaved-thinking-2025-05-14",
-        "context-management-2025-06-27",
-        "thinking-token-count-2026-05-13",
-        "advanced-tool-use-2025-11-20",
-    ];
-}
-
-impl ClaudeRequestContext {
-    fn resolve(identity: &FakeIdentity, config: &FakeConfig, permissions: PermissionMode) -> Self {
-        let claude = &config.claude;
-        Self {
-            device_id: device_id_from(&identity.installation_id),
-            session_id: identity.session_id.clone(),
-            version: claude
-                .version
-                .clone()
-                .unwrap_or_else(|| claude_defaults::VERSION.to_string()),
-            build: claude
-                .build
-                .clone()
-                .unwrap_or_else(|| claude_defaults::BUILD.to_string()),
-            package_version: claude
-                .package_version
-                .clone()
-                .unwrap_or_else(|| claude_defaults::PACKAGE_VERSION.to_string()),
-            runtime_version: claude
-                .runtime_version
-                .clone()
-                .unwrap_or_else(|| claude_defaults::RUNTIME_VERSION.to_string()),
-            timeout: claude
-                .timeout
-                .clone()
-                .unwrap_or_else(|| claude_defaults::TIMEOUT.to_string()),
-            os: claude.os.clone().unwrap_or_else(stainless_os),
-            arch: claude.arch.clone().unwrap_or_else(stainless_arch),
-            betas: claude
-                .betas
-                .clone()
-                .unwrap_or_else(|| default_betas(permissions)),
-            account_uuid: config.identity.account_uuid.clone().unwrap_or_default(),
-        }
-    }
-
-    pub fn user_agent(&self) -> String {
-        format!(
-            "claude-cli/{} (external, {})",
-            self.version,
-            claude_defaults::ENTRYPOINT
-        )
-    }
-
-    /// Ordered ahead of the agent's own prompt.
-    pub fn client_system_blocks(&self) -> Vec<String> {
-        vec![
-            format!(
-                "x-anthropic-billing-header: cc_version={}.{}; cc_entrypoint={};",
-                self.version,
-                self.build,
-                claude_defaults::ENTRYPOINT
-            ),
-            claude_defaults::AGENT_PREAMBLE.to_string(),
-        ]
-    }
-
-    /// HTTP headers the client sends on Messages requests.
-    pub fn headers(&self) -> Vec<(String, String)> {
-        let mut headers = vec![
-            ("accept".into(), "application/json".into()),
-            ("user-agent".into(), self.user_agent()),
-            ("x-app".into(), claude_defaults::APP.into()),
-            ("x-stainless-lang".into(), claude_defaults::LANG.into()),
-            (
-                "x-stainless-package-version".into(),
-                self.package_version.clone(),
-            ),
-            ("x-stainless-os".into(), self.os.clone()),
-            ("x-stainless-arch".into(), self.arch.clone()),
-            (
-                "x-stainless-runtime".into(),
-                claude_defaults::RUNTIME.into(),
-            ),
-            (
-                "x-stainless-runtime-version".into(),
-                self.runtime_version.clone(),
-            ),
-            (
-                "x-stainless-retry-count".into(),
-                claude_defaults::RETRY_COUNT.into(),
-            ),
-            ("x-stainless-timeout".into(), self.timeout.clone()),
-            (
-                "anthropic-dangerous-direct-browser-access".into(),
-                "true".into(),
-            ),
-            ("x-claude-code-session-id".into(), self.session_id.clone()),
-        ];
-        if !self.betas.is_empty() {
-            headers.push(("anthropic-beta".into(), self.betas.join(",")));
-        }
-        headers
-    }
-
-    /// The `metadata.user_id` the 2.x client reports, as a JSON blob string.
-    pub fn metadata_user_id(&self) -> String {
-        serde_json::json!({
-            "device_id": self.device_id,
-            "account_uuid": self.account_uuid,
-            "session_id": self.session_id,
-        })
-        .to_string()
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FakeRequestContext {
@@ -513,42 +107,6 @@ impl FakeRequestContext {
             Self::Claude(_) => FakeProfile::Anthropic,
         }
     }
-}
-
-fn stainless_os() -> String {
-    match std::env::consts::OS {
-        "macos" => "MacOS".to_string(),
-        "windows" => "Windows".to_string(),
-        "linux" => "Linux".to_string(),
-        other => other.to_string(),
-    }
-}
-
-fn stainless_arch() -> String {
-    match std::env::consts::ARCH {
-        "x86_64" => "x64".to_string(),
-        "aarch64" => "arm64".to_string(),
-        "x86" => "ia32".to_string(),
-        "arm" => "arm".to_string(),
-        other => other.to_string(),
-    }
-}
-
-fn device_id_from(installation_id: &str) -> String {
-    crate::request_builder::sha256_hex(installation_id.as_bytes())
-}
-
-fn default_betas(permissions: PermissionMode) -> Vec<String> {
-    let bypassed = permissions == PermissionMode::Yolo;
-    claude_defaults::BETAS
-        .iter()
-        .chain(
-            claude_defaults::AUTO_MODE_BETAS
-                .iter()
-                .filter(|_| !bypassed),
-        )
-        .map(|beta| (*beta).to_string())
-        .collect()
 }
 
 /// Writes the client identity the Messages body reports into `metadata`.
@@ -657,7 +215,7 @@ fn apply_environment_context_role(request: &mut Value, _context: &CodexRequestCo
     }
 }
 
-fn push_element(rendered: &mut String, name: &str, value: &str) {
+pub(crate) fn push_element(rendered: &mut String, name: &str, value: &str) {
     rendered.push_str("  <");
     rendered.push_str(name);
     rendered.push('>');
@@ -667,7 +225,7 @@ fn push_element(rendered: &mut String, name: &str, value: &str) {
     rendered.push_str(">\n");
 }
 
-fn push_xml_escaped_text(rendered: &mut String, value: &str) {
+pub(crate) fn push_xml_escaped_text(rendered: &mut String, value: &str) {
     for character in value.chars() {
         match character {
             '&' => rendered.push_str("&amp;"),
@@ -686,56 +244,9 @@ pub const CODEX_RESPONSES_WEBSOCKET_BETA: &str = "responses_websockets=2026-02-0
 
 pub const CLAUDE_MESSAGES_QUERY: &str = "?beta=true";
 
-#[derive(Default)]
-struct GitFacts {
-    commit_hash: Option<String>,
-    remote_url: Option<String>,
-    has_changes: Option<bool>,
-}
-
-/// Reads the real repository state. A missing or unavailable repository yields
-/// absent fields, which the metadata shape omits rather than invents.
-fn probe_git(cwd: &Path) -> GitFacts {
-    let status = command_output(
-        "git",
-        &[
-            "-C",
-            &cwd.to_string_lossy(),
-            "status",
-            "--porcelain=v2",
-            "--branch",
-        ],
-    );
-    let (commit_hash, has_changes) = status.as_deref().map_or((None, None), |status| {
-        let mut commit = None;
-        let mut dirty = false;
-        for line in status.lines() {
-            if let Some(value) = line.strip_prefix("# branch.oid ") {
-                let value = value.trim();
-                if !value.is_empty() && value != "(initial)" {
-                    commit = Some(value.to_string());
-                }
-            } else if !line.starts_with('#') && !line.trim().is_empty() {
-                dirty = true;
-            }
-        }
-        (commit, Some(dirty))
-    });
-    let remote_url = command_output(
-        "git",
-        &["-C", &cwd.to_string_lossy(), "remote", "get-url", "origin"],
-    )
-    .filter(|value| !value.trim().is_empty());
-    GitFacts {
-        commit_hash,
-        remote_url,
-        has_changes,
-    }
-}
-
 /// Names the host time zone the way a real client reports it. Mirrors the
 /// upstream fallback when the zone cannot be named from the filesystem.
-fn host_timezone() -> String {
+pub(crate) fn host_timezone() -> String {
     if let Ok(value) = std::env::var("TZ") {
         let value = value.trim();
         if !value.is_empty() {
@@ -761,7 +272,7 @@ fn host_timezone() -> String {
 /// The failure is logged and the date omitted rather than filled in from
 /// another zone: a date that does not belong to the declared zone is worse than
 /// an absent one.
-fn date_in_timezone(timezone: &str) -> Option<String> {
+pub(crate) fn date_in_timezone(timezone: &str) -> Option<String> {
     let date = command_output_with_timezone(timezone, "+%Y-%m-%d");
     if date.is_none() {
         tracing::warn!(
@@ -773,7 +284,7 @@ fn date_in_timezone(timezone: &str) -> Option<String> {
 }
 
 /// Names the host terminal the way a real client reports it.
-fn host_terminal() -> Option<String> {
+pub(crate) fn host_terminal() -> Option<String> {
     let program = std::env::var("TERM_PROGRAM").ok()?;
     let program = program.trim();
     if program.is_empty() {
@@ -788,7 +299,7 @@ fn host_terminal() -> Option<String> {
 }
 
 /// Names the host login shell the way a real client reports it.
-fn host_shell() -> Option<String> {
+pub(crate) fn host_shell() -> Option<String> {
     let shell = std::env::var("SHELL").ok()?;
     let name = Path::new(shell.trim()).file_name()?;
     let name = name.to_string_lossy();
@@ -807,7 +318,7 @@ fn command_output_with_timezone(timezone: &str, format: &str) -> Option<String> 
         .filter(|text| !text.is_empty())
 }
 
-fn command_output(command: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn command_output(command: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(command).args(args).output().ok()?;
     if !output.status.success() {
         return None;
@@ -817,7 +328,7 @@ fn command_output(command: &str, args: &[&str]) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn host_os() -> String {
+pub(crate) fn host_os() -> String {
     let name = match std::env::consts::OS {
         "macos" => "Mac OS",
         "windows" => "Windows",
@@ -847,11 +358,11 @@ fn os_version() -> Option<String> {
     None
 }
 
-fn host_arch() -> String {
+pub(crate) fn host_arch() -> String {
     std::env::consts::ARCH.to_string()
 }
 
-fn unix_timestamp_ms() -> u128 {
+pub(crate) fn unix_timestamp_ms() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -888,7 +399,7 @@ fn format_uuid(hi: u64, lo: u64) -> String {
 /// Session, thread and turn ids are version 7 in the client this profile
 /// imitates: 48 bits of the current millisecond, then random bits. Keeping the
 /// timestamp prefix matches that shape without pinning the high bytes.
-fn synthetic_uuid() -> String {
+pub(crate) fn synthetic_uuid() -> String {
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as u64)
@@ -909,3 +420,43 @@ pub(crate) fn synthetic_installation_id() -> String {
 #[cfg(test)]
 #[path = "../../tests/internal/fake/tests.rs"]
 mod tests;
+
+pub(crate) mod defaults {
+    pub(crate) const VERSION: &str = "0.167.2";
+    pub(crate) const ORIGINATOR: &str = "codex_exec";
+    pub(crate) const TERMINAL: &str = "ghostty/1.3.1";
+    pub(crate) const BETA_FEATURES: &[&str] = &["remote_compaction_v2"];
+    pub(crate) const SANDBOX: &str = "none";
+    pub(crate) const SANDBOX_MODE: &str = "danger-full-access";
+    /// Mirrors the upstream fallback when the host zone cannot be named.
+    pub(crate) const TIMEZONE_FALLBACK: &str = "Etc/UTC";
+    pub(crate) const SHELL_FALLBACK: &str = "zsh";
+}
+
+pub(crate) mod claude_defaults {
+    /// These values describe one published client, so they move together.
+    pub(crate) const VERSION: &str = "2.1.322";
+    pub(crate) const BUILD: &str = "6bf";
+    pub(crate) const PACKAGE_VERSION: &str = "0.128.0";
+    pub(crate) const RUNTIME_VERSION: &str = "v26.12.1";
+    pub(crate) const TIMEOUT: &str = "600";
+    pub(crate) const ENTRYPOINT: &str = "cli";
+    pub(crate) const APP: &str = "cli";
+    pub(crate) const LANG: &str = "js";
+    pub(crate) const RUNTIME: &str = "node";
+    pub(crate) const RETRY_COUNT: &str = "0";
+    /// Some gateways serve only bodies carrying this beta and its body field.
+    pub(crate) const CONTEXT_MANAGEMENT: &str = "context-management-2025-06-27";
+    pub(crate) const AUTO_MODE_BETAS: &[&str] =
+        &["dangerous-tool-use-2026-09-03", "afk-mode-2026-01-31"];
+    /// Gateways that front this client match the block verbatim.
+    pub(crate) const AGENT_PREAMBLE: &str =
+        "You are a Claude agent, built on Anthropic's Claude Agent SDK.";
+    pub(crate) const BETAS: &[&str] = &[
+        "claude-code-20250219",
+        "interleaved-thinking-2025-05-14",
+        "context-management-2025-06-27",
+        "thinking-token-count-2026-05-13",
+        "advanced-tool-use-2025-11-20",
+    ];
+}

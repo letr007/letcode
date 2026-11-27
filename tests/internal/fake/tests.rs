@@ -1,5 +1,7 @@
 use super::*;
+use crate::config::FakeConfig;
 use crate::fake::FakeClient;
+use crate::permission::PermissionMode;
 
 fn context() -> CodexRequestContext {
     FakeIdentity::new("installation").turn_context(&FakeConfig::default(), None)
