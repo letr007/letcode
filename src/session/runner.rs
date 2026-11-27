@@ -5,7 +5,7 @@ use anyhow::{Result, anyhow};
 use tokio::sync::oneshot;
 use tracing::warn;
 
-use super::agent_event_journal::{ContextProjection, JournalEffect, persist_agent_event};
+use crate::agent::event_journal::{ContextProjection, JournalEffect, persist_agent_event};
 use crate::agent::{Agent, AgentEvent, SubagentDelegate};
 use crate::permission::PermissionApproval;
 use crate::session::child_view::ChildLiveText;

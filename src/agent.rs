@@ -50,6 +50,8 @@ mod auto_review;
 mod catalog;
 #[path = "agent/compaction.rs"]
 pub(crate) mod compaction;
+#[path = "agent/event_journal.rs"]
+pub(crate) mod event_journal;
 #[path = "agent/events.rs"]
 mod events;
 #[path = "agent/history_compact.rs"]
