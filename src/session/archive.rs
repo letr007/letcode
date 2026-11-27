@@ -24,6 +24,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use serde::Deserialize;
 use tracing::warn;
 
+pub(crate) use crate::config::SessionArchiveConfig;
 use crate::transcript::archive_index::{self, ArchivedSession};
 use crate::transcript::{
     SessionSummary, TranscriptEvent, TranscriptRecord, TranscriptWriterLock, child_sessions_dir,
@@ -42,21 +43,6 @@ const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 /// lock before reporting the session as busy.
 const RESUME_LOCK_ATTEMPTS: usize = 5;
 const RESUME_LOCK_RETRY_DELAY: Duration = Duration::from_millis(250);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SessionArchiveConfig {
-    pub(crate) enabled: bool,
-    pub(crate) older_than_days: u64,
-}
-
-impl Default for SessionArchiveConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            older_than_days: 7,
-        }
-    }
-}
 
 /// Work a single pass may spend before returning, so a background pass stays
 /// quiet even when the sessions directory holds gigabytes of history.

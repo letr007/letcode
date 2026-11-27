@@ -5,7 +5,6 @@ mod history_budget;
 pub(crate) mod prompt_plan;
 #[path = "request_builder/runtime_projection.rs"]
 mod runtime_projection;
-use crate::config::PromptCacheConfig;
 #[cfg(test)]
 use crate::protocol_frames::ProtocolFrameItem;
 pub(crate) use crate::protocol_frames::history_items_from_frames;
@@ -50,6 +49,21 @@ pub struct AnthropicThinkingConfig {
     pub mode: AnthropicThinkingMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptCacheRetention {
+    InMemory,
+    #[serde(rename = "24h")]
+    TwentyFourHours,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PromptCacheConfig {
+    pub enabled: bool,
+    pub retention: Option<PromptCacheRetention>,
+    pub namespace: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

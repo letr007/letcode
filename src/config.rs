@@ -4,11 +4,10 @@ use crate::model_runtime::{
     RuntimeConfig, RuntimeEndpointOverride, RuntimeEndpoints, RuntimeModelConfig,
     RuntimeProviderConfig, RuntimeRetryConfig, RuntimeTransportConfig,
 };
-use crate::permission::PermissionMode;
 use crate::request_builder::{
     ModelReasoningEffort, ModelReasoningSummary, ModelRequestMetadata, ModelTextVerbosity,
 };
-use crate::session::archive::SessionArchiveConfig;
+pub use crate::request_builder::{PromptCacheConfig, PromptCacheRetention};
 use anyhow::{Context, Result, anyhow, bail};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -45,21 +44,6 @@ impl ApiProtocol {
 pub enum ProviderAuthMode {
     ApiKey,
     Bearer,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PromptCacheRetention {
-    InMemory,
-    #[serde(rename = "24h")]
-    TwentyFourHours,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PromptCacheConfig {
-    pub enabled: bool,
-    pub retention: Option<PromptCacheRetention>,
-    pub namespace: Option<String>,
 }
 
 const DEFAULT_CONFIG_HOME_RELATIVE_PATH: &str = ".config/letcode/letcode.toml";
@@ -579,6 +563,21 @@ pub struct AgentConfig {
     pub reasoning_effort: Option<ModelReasoningEffort>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SessionArchiveConfig {
+    pub(crate) enabled: bool,
+    pub(crate) older_than_days: u64,
+}
+
+impl Default for SessionArchiveConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            older_than_days: 7,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GlobalConfig {
     pub max_iterations: Option<usize>,
@@ -634,6 +633,17 @@ impl Default for RetryConfig {
             jitter_secs: 1,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PermissionMode {
+    Safe,
+    #[default]
+    Default,
+    Auto,
+    #[serde(alias = "solo")]
+    Yolo,
 }
 
 #[derive(Debug, Clone)]
@@ -736,9 +746,16 @@ pub struct FakeClaudeConfig {
     pub betas: Option<Vec<String>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolParallelism {
+    Parallel,
+    Exclusive,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ToolsConfig {
-    pub parallelism: IndexMap<String, crate::tool::ToolParallelism>,
+    pub parallelism: IndexMap<String, ToolParallelism>,
 }
 
 #[derive(Debug, Clone)]
@@ -1038,7 +1055,7 @@ const DEFAULT_JEV_REVIEW_TIMEOUT_SECS: u64 = 10;
 #[serde(deny_unknown_fields)]
 struct RawToolsConfig {
     #[serde(default)]
-    parallelism: IndexMap<String, crate::tool::ToolParallelism>,
+    parallelism: IndexMap<String, ToolParallelism>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -12,17 +12,14 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
-    ApiProtocol, PromptCacheRetention, RawMcpServerKind, ReviewerBackend, SubagentMode,
-    SubagentsConfig, SubmitWhileRunning,
+    ApiProtocol, PermissionMode, RawMcpServerKind, ReviewerBackend, SessionArchiveConfig,
+    SubagentMode, SubagentsConfig, SubmitWhileRunning, ToolParallelism,
 };
 use crate::model_runtime::strategy::ModelStrategyId;
 use crate::model_runtime::{
     AuthScheme, ProviderFlavor, ProviderReviewerBackend, StructuredOutputSupport,
 };
-use crate::permission::PermissionMode;
-use crate::request_builder::{ModelReasoningSummary, ModelTextVerbosity};
-use crate::session::archive::SessionArchiveConfig;
-use crate::tool::ToolParallelism;
+use crate::request_builder::{ModelReasoningSummary, ModelTextVerbosity, PromptCacheRetention};
 
 /// Repository-relative path of the published configuration schema.
 pub(crate) const SCHEMA_FILE: &str = "letcode.schema.json";

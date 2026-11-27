@@ -191,8 +191,10 @@ pub(crate) fn model_request_from_prompt_plan(
             .prompt_cache
             .retention
             .map(|retention| match retention {
-                crate::config::PromptCacheRetention::InMemory => super::CacheRetention::InMemory,
-                crate::config::PromptCacheRetention::TwentyFourHours => {
+                crate::request_builder::PromptCacheRetention::InMemory => {
+                    super::CacheRetention::InMemory
+                }
+                crate::request_builder::PromptCacheRetention::TwentyFourHours => {
                     super::CacheRetention::TwentyFourHours
                 }
             }),

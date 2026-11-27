@@ -5,16 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::tool_names;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PermissionMode {
-    Safe,
-    #[default]
-    Default,
-    Auto,
-    #[serde(alias = "solo")]
-    Yolo,
-}
+pub use crate::config::PermissionMode;
 
 impl PermissionMode {
     pub fn as_str(self) -> &'static str {
