@@ -1382,21 +1382,6 @@ impl OpaqueReplayState {
         }
     }
 
-    pub fn from_anthropic_thinking_blocks_json(raw: &str) -> Option<Self> {
-        let payload = serde_json::from_str(raw).ok()?;
-        Some(Self::new(
-            "anthropic.thinking_blocks",
-            1,
-            ReplayProducer {
-                scope: ReplayScope::Protocol,
-                protocol_id: ProtocolId::new("anthropic").ok()?,
-                profile_identity: None,
-                route_identity: None,
-            },
-            payload,
-        ))
-    }
-
     pub fn payload_json(&self) -> Option<String> {
         serde_json::to_string(&self.payload).ok()
     }
