@@ -5,7 +5,7 @@
 //! an effect kind is not a permission class. They are declared together here so
 //! consumers do not maintain parallel name lists.
 
-use crate::permission::ToolPermissionClass;
+use super::ToolPermissionClass;
 use crate::tool_names;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

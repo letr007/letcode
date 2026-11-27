@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 
 use crate::tool_names;
 
+mod tool_class;
+pub(crate) use tool_class::{ToolEffectKind, tool_class};
+
 pub use crate::config::PermissionMode;
 
 impl PermissionMode {
@@ -98,7 +101,7 @@ impl ToolScope {
 }
 
 fn is_read_only_explorer_tool(tool: &str) -> bool {
-    crate::tool::tool_class(tool).is_some_and(|class| class.explorer_allowed)
+    tool_class(tool).is_some_and(|class| class.explorer_allowed)
 }
 
 impl std::fmt::Display for ToolScope {
@@ -429,7 +432,7 @@ pub fn is_internal_tool(tool: &str) -> bool {
 }
 
 pub fn classify_tool(tool: &str) -> ToolPermissionClass {
-    crate::tool::tool_class(tool)
+    tool_class(tool)
         .map(|class| class.permission)
         .unwrap_or(ToolPermissionClass::Unknown)
 }

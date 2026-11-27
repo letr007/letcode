@@ -44,17 +44,16 @@ pub(crate) mod process_tree;
 mod question;
 mod registry;
 mod search;
-mod spec;
 mod web_fetch;
 mod workflow;
 
+pub(crate) use crate::permission::{ToolEffectKind, tool_class};
 pub(crate) use apply_patch::{PreparedApplyPatch, prepare_apply_patch_targets};
 pub use delegation::NormalizedSubagentInput;
 pub(crate) use delegation::{
     SubagentPathScope, delegation_scope_denial, is_delegation_path_scoped_tool,
     normalize_subagent_input, subagent_parameters_schema,
 };
-pub(crate) use spec::{ToolEffectKind, tool_class};
 
 pub(crate) fn workspace_root_for_subagent_lock() -> Result<PathBuf> {
     workspace_root()
