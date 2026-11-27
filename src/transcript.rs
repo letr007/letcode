@@ -36,10 +36,10 @@ pub use model::{
     HistoryApplication, HistoryArchive, HistoryCompartment, HistoryFact, HistoryFactCategory,
     HistoryNavigationOperation, HistoryPublication, HistorySelection, HistoryTier,
     LlmRequestErrorClass, LlmRequestTelemetry, LlmRequestTelemetryPhase, NormalizedSubagentInput,
-    ProviderUsageCompleteness, StructuredSubagentResult, SubagentFailureKind, SubagentRunSummary,
-    SubagentStatus, SwarmMember, TokenUsageEstimate, ToolError, ToolExecutionSummaryEvent,
-    ToolResult, TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord, TurnFinalizedEvent,
-    TurnStartedEvent, ValidationAdvisory,
+    ProviderUsageCompleteness, StructuredSubagentResult, SubagentFailureKind, SubagentJob,
+    SubagentRunSummary, SubagentStatus, SwarmMember, TokenUsageEstimate, ToolError,
+    ToolExecutionSummaryEvent, ToolResult, TranscriptAssistantTurn, TranscriptEvent,
+    TranscriptRecord, TurnFinalizedEvent, TurnStartedEvent, ValidationAdvisory,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,7 +230,7 @@ pub struct JobBoardEntry {
 pub(crate) fn project_subagent_jobs(
     base_dir: impl AsRef<Path>,
     parent_records: &[TranscriptRecord],
-) -> Result<Vec<crate::subagent::SubagentJob>> {
+) -> Result<Vec<SubagentJob>> {
     let ordinals = parent_records
         .iter()
         .filter_map(|record| match &record.event {
@@ -245,7 +245,7 @@ pub(crate) fn project_subagent_jobs(
     Ok(
         transcript_projection::project_job_board(&child_sessions_dir(base_dir), parent_records)?
             .into_iter()
-            .map(|job| crate::subagent::SubagentJob {
+            .map(|job| SubagentJob {
                 active: job.active,
                 pool_ordinal: ordinals.get(&job.run_id).copied().unwrap_or(0),
                 run_id: job.run_id,

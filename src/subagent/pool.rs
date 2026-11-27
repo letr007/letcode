@@ -80,16 +80,7 @@ impl std::fmt::Display for SubagentCapacityExceeded {
 
 impl std::error::Error for SubagentCapacityExceeded {}
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct SubagentJob {
-    pub active: bool,
-    pub run_id: String,
-    pub child_session_id: String,
-    pub agent_name: String,
-    pub status: String,
-    pub summary: String,
-    pub pool_ordinal: u32,
-}
+pub use crate::transcript::SubagentJob;
 
 pub struct ForegroundRunGuard {
     state: Arc<Mutex<SubagentPoolState>>,

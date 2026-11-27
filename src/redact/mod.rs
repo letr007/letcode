@@ -536,7 +536,7 @@ pub(crate) fn restore_text(values: &RestoreMap, text: &str) -> String {
 
 pub(crate) fn restore_messages(
     values: &RestoreMap,
-    messages: &mut [crate::agent::ConversationMessage],
+    messages: &mut [crate::transcript::ConversationMessage],
 ) {
     for message in messages {
         message.content = restore_text(values, &message.content);

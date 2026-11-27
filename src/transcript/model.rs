@@ -427,6 +427,17 @@ pub struct SubagentRunSummary {
     pub structured_result: StructuredSubagentResult,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SubagentJob {
+    pub active: bool,
+    pub run_id: String,
+    pub child_session_id: String,
+    pub agent_name: String,
+    pub status: String,
+    pub summary: String,
+    pub pool_ordinal: u32,
+}
+
 fn is_zero(value: &usize) -> bool {
     *value == 0
 }

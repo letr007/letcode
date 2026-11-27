@@ -12,7 +12,7 @@
 //! imitated client's typical values.
 
 use crate::config::FakeConfig;
-use crate::permission::PermissionMode;
+use crate::config::PermissionMode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::Path;
