@@ -232,13 +232,13 @@ impl CommandParseError {
         &self.args
     }
 
-    pub fn render(&self, translator: &crate::tui::i18n::Translator) -> String {
+    pub fn render_with(&self, format: impl Fn(&str, &[(&str, &str)]) -> String) -> String {
         let args = self
             .args
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect::<Vec<_>>();
-        translator.t_fmt(&self.key, &args)
+        format(&self.key, &args)
     }
 }
 

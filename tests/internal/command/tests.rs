@@ -6,15 +6,15 @@ fn renders_structured_parse_errors_for_each_language() {
     assert_eq!(error.key(), "parse.unknown_command");
     assert_eq!(error.args(), [("command".into(), "/bogus".into())]);
     assert_eq!(
-        error.render(&crate::tui::i18n::Translator::new(
-            crate::tui::i18n::Language::En,
-        )),
+        error.render_with(|key, args| {
+            crate::tui::i18n::Translator::new(crate::tui::i18n::Language::En).t_fmt(key, args)
+        }),
         "Unknown command: /bogus. Type /help for available local commands."
     );
     assert_eq!(
-        error.render(&crate::tui::i18n::Translator::new(
-            crate::tui::i18n::Language::ZhCn,
-        )),
+        error.render_with(|key, args| {
+            crate::tui::i18n::Translator::new(crate::tui::i18n::Language::ZhCn).t_fmt(key, args)
+        }),
         "未知命令：/bogus。输入 /help 查看可用的本地命令。"
     );
 }

@@ -356,9 +356,10 @@ pub async fn run_repl(
             ReplCommand::Invalid(error) => {
                 println!(
                     "{}",
-                    error.render(&crate::tui::i18n::Translator::new(
-                        crate::tui::i18n::Language::En,
-                    ))
+                    error.render_with(|key, args| {
+                        crate::tui::i18n::Translator::new(crate::tui::i18n::Language::En)
+                            .t_fmt(key, args)
+                    })
                 );
             }
             ReplCommand::NewSession => {

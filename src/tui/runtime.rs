@@ -2777,7 +2777,9 @@ impl TuiRuntime {
             Ok(intent) => intent,
             Err(error) => {
                 let translator = self.state.translator();
-                self.push_command_notice(error.render(&translator));
+                self.push_command_notice(
+                    error.render_with(|key, args| translator.t_fmt(key, args)),
+                );
                 return Ok(Some(SubmittedCommand::LocalOnly));
             }
         };
