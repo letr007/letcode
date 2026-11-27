@@ -8,11 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
-use crate::agent::{
-    AutoContinueState, ContextCompactionEvent, LlmRequestTelemetry, LlmRequestTelemetryPhase,
-    TodoItem, ToolExecutionSummaryEvent, TurnFinalizedEvent, TurnStartedEvent, ValidationAdvisory,
-};
-#[cfg(test)]
 use crate::context_tree::{
     ContextBlockRef, ContextNodeId, ContextNodeStatus, ContextSourceRef, ContextTreeOp,
 };
@@ -22,6 +17,8 @@ use crate::request_builder::{HistoryItem, HistoryToolCall};
 use crate::tool::ToolResult;
 #[cfg(test)]
 use crate::user_content::UserMessageContent;
+#[cfg(test)]
+use crate::workflow_state::{AutoContinueState, TodoItem};
 #[cfg(test)]
 use serde_json::Value;
 #[cfg(test)]
@@ -34,10 +31,14 @@ mod model;
 mod session_index;
 
 pub(crate) use model::TranscriptFileFingerprint;
+#[cfg(test)]
+pub(crate) use model::{CompactionCheckpoint, CompactionFileOperations};
 pub use model::{
-    ConversationMessage, ConversationRole, HistorianExchangeEvent, HistoryNavigationOperation,
-    StructuredSubagentResult, SwarmMember, TranscriptAssistantTurn, TranscriptEvent,
-    TranscriptRecord,
+    ContextCompactionEvent, ConversationMessage, ConversationRole, HistorianExchangeEvent,
+    HistoryNavigationOperation, LlmRequestErrorClass, LlmRequestTelemetry,
+    LlmRequestTelemetryPhase, ProviderUsageCompleteness, StructuredSubagentResult, SwarmMember,
+    TokenUsageEstimate, ToolExecutionSummaryEvent, TranscriptAssistantTurn, TranscriptEvent,
+    TranscriptRecord, TurnFinalizedEvent, TurnStartedEvent, ValidationAdvisory,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

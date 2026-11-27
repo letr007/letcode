@@ -66,6 +66,8 @@ pub(crate) use auto_review::{
     REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA,
 };
 
+#[cfg(test)]
+pub(crate) use crate::transcript::{CompactionCheckpoint, CompactionFileOperations};
 pub use crate::workflow_state::{AutoContinueState, TodoItem, TodoStatus};
 pub use catalog::{AgentFactory, AgentTemplate, SubagentCapabilityContract};
 pub(crate) use catalog::{
@@ -74,15 +76,15 @@ pub(crate) use catalog::{
 };
 #[allow(unused_imports)]
 pub(crate) use catalog::{SubagentCatalogEntry, subagent_catalog_entry_by_agent_name};
+#[cfg(test)]
+pub(crate) use events::ContextCompactionEvent;
 pub use events::{
     AgentEvent, CacheUsageReport, CompactionAttemptOutcome, CompactionBlocker,
-    CompactionNoProgress, CompactionTrigger, ContextCompactionEvent, LlmRequestErrorClass,
-    LlmRequestTelemetry, LlmRequestTelemetryPhase, LlmRetryLifecycle, ManualCompactionOutcome,
-    ModelStreamIssueKind, PromptCompositionEntry, ProviderUsageCompleteness, TokenUsageEstimate,
+    CompactionNoProgress, CompactionTrigger, LlmRequestErrorClass, LlmRequestTelemetry,
+    LlmRequestTelemetryPhase, LlmRetryLifecycle, ManualCompactionOutcome, ModelStreamIssueKind,
+    PromptCompositionEntry, ProviderUsageCompleteness, TokenUsageEstimate,
     ToolExecutionSummaryEvent, TurnFinalizedEvent, TurnStartedEvent, ValidationAdvisory,
 };
-#[cfg(test)]
-pub(crate) use events::{CompactionCheckpoint, CompactionFileOperations};
 
 #[cfg(test)]
 use compaction::default_preserve_recent_budget;

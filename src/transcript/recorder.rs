@@ -7,10 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::agent::{
-    ContextCompactionEvent, LlmRequestTelemetry, LlmRequestTelemetryPhase,
-    ToolExecutionSummaryEvent, TurnFinalizedEvent, TurnStartedEvent, ValidationAdvisory,
-};
 #[cfg(test)]
 use crate::context_tree::{
     ContextBlockRef, ContextNodeId, ContextNodeStatus, ContextSourceRef, ContextTreeOp,
@@ -1081,7 +1077,7 @@ impl TranscriptRecorder {
             // `cached_tokens == 0` is retained for UI compatibility when a
             // provider omits cache details, but it is not a provider fact.
             provider_cached_tokens: (telemetry.usage_completeness
-                == crate::agent::ProviderUsageCompleteness::Complete)
+                == ProviderUsageCompleteness::Complete)
                 .then(|| usage.map(|value| value.cached_tokens))
                 .flatten(),
             provider_input_tokens: usage.map(|value| value.input_tokens),

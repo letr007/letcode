@@ -2,10 +2,7 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::agent::{
-    ContextCompactionEvent, ToolExecutionSummaryEvent, TurnFinalizedEvent, TurnStartedEvent,
-    ValidationAdvisory,
-};
+use crate::config::ApiProtocol;
 use crate::context_tree::{ContextBlockRef, ContextNodeStatus, ContextSourceRef};
 use crate::model_runtime::OpaqueReplayState;
 use crate::request_builder::{HistoryToolCall, ModelReasoningEffort};
@@ -61,6 +58,229 @@ pub struct StructuredSubagentResult {
     pub child_session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_excerpt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValidationAdvisory {
+    pub write_effects: usize,
+    pub validation_effects: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failed_validation_effects: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnStartedEvent {
+    pub turn_id: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnFinalizedEvent {
+    pub turn_id: u64,
+    pub outcome: String,
+    pub tool_call_count: usize,
+    pub continuation_count: usize,
+    pub write_effects: usize,
+    pub validation_effects: usize,
+    pub failed_validation_effects: usize,
+    pub validation_advisory_emitted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolExecutionSummaryEvent {
+    pub turn_id: u64,
+    pub call_id: String,
+    pub name: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rejection: Option<String>,
+    pub effect_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionFileOperations {
+    pub read_files: Vec<String>,
+    pub modified_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionCheckpoint {
+    #[serde(default)]
+    pub next_action: String,
+    pub continuation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_turn_handoff: Option<String>,
+    #[serde(default)]
+    pub file_operations: CompactionFileOperations,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextCompactionEvent {
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_kept_entry_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_start_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<CompactionCheckpoint>,
+}
+
+impl ContextCompactionEvent {
+    #[cfg(test)]
+    pub fn succeeded(summary: impl Into<String>, tail_start_index: usize) -> Self {
+        Self {
+            summary: summary.into(),
+            first_kept_entry_id: None,
+            tail_start_index: Some(tail_start_index),
+            checkpoint: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn checkpointed(
+        summary: impl Into<String>,
+        tail_start_index: usize,
+        checkpoint: CompactionCheckpoint,
+    ) -> Self {
+        Self {
+            summary: summary.into(),
+            first_kept_entry_id: None,
+            tail_start_index: Some(tail_start_index),
+            checkpoint: Some(checkpoint),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn succeeded_at(summary: impl Into<String>, first_kept_entry_id: Option<String>) -> Self {
+        assert!(
+            first_kept_entry_id
+                .as_deref()
+                .is_none_or(|entry_id| !entry_id.trim().is_empty()),
+            "modern context compaction first_kept_entry_id must not be empty"
+        );
+        Self {
+            summary: summary.into(),
+            first_kept_entry_id,
+            tail_start_index: None,
+            checkpoint: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenUsageEstimate {
+    pub used_tokens: u64,
+    pub context_window_tokens: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderUsageCompleteness {
+    Complete,
+    UsageMissing,
+    CacheDetailsMissing,
+}
+
+impl ProviderUsageCompleteness {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::UsageMissing => "usage_missing",
+            Self::CacheDetailsMissing => "cache_details_missing",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LlmRequestTelemetry {
+    pub logical_request_id: String,
+    pub turn_id: u64,
+    pub iteration: usize,
+    pub attempt: usize,
+    pub phase: LlmRequestTelemetryPhase,
+    pub model: String,
+    pub protocol: ApiProtocol,
+    pub context_window_tokens: u64,
+    pub input_budget_tokens: u64,
+    pub estimated_request_tokens: u64,
+    pub estimated_prelude_tokens: u64,
+    pub estimated_protected_tokens: u64,
+    pub protected_safe_ceiling_tokens: u64,
+    pub protected_reserve_tokens: u64,
+    pub estimated_unaddressable_protected_tokens: u64,
+    pub estimated_retained_history_tokens: u64,
+    pub estimated_tools_tokens: u64,
+    pub estimated_required_fallback_tokens: u64,
+    pub original_history_items: usize,
+    pub retained_history_items: usize,
+    pub dropped_history_items: usize,
+    pub truncated: bool,
+    pub prompt_segment_count: usize,
+    pub prompt_contributor_count: usize,
+    pub prompt_composition: Vec<crate::request_builder::prompt_plan::PromptCompositionEntry>,
+    pub prompt_stable_prefix_hash: Option<String>,
+    pub cache_first_volatile_index: Option<usize>,
+    pub cache_configured: bool,
+    pub cache_hint_serialized: bool,
+    pub cache_retention_sent: Option<crate::config::PromptCacheRetention>,
+    pub cache_stable_prefix_segments: usize,
+    pub cache_stable_prompt_tokens: u64,
+    pub cache_volatile_prompt_tokens: u64,
+    pub cacheable_prefix_tokens: u64,
+    pub cache_stable_after_boundary_tokens: u64,
+    pub local_prefix_fingerprint: Option<String>,
+    pub routing_key: Option<String>,
+    pub tool_call_count_before: usize,
+    pub tool_definitions_count: usize,
+    pub adjacent_lcp_units: Option<usize>,
+    pub adjacent_lcp_bytes: Option<u64>,
+    pub adjacent_lcp_estimated_tokens: Option<u64>,
+    pub current_unit_count: usize,
+    pub first_breaker: Option<crate::request_builder::LogicalRequestBreaker>,
+    pub cohort_comparable: bool,
+    pub cohort_changed: bool,
+    pub usage: Option<TokenUsageEstimate>,
+    pub usage_completeness: ProviderUsageCompleteness,
+    pub cache_write_tokens: Option<u64>,
+    pub provider_response_id: Option<String>,
+    pub error_class: Option<LlmRequestErrorClass>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlmRequestTelemetryPhase {
+    Prepared,
+    Completed,
+    Failed,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlmRequestErrorClass {
+    RequestCreation,
+    StreamRead,
+    ProtocolValidation,
+    ProviderTerminal,
+}
+
+impl LlmRequestErrorClass {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::RequestCreation => "request_creation",
+            Self::StreamRead => "stream_read",
+            Self::ProtocolValidation => "protocol_validation",
+            Self::ProviderTerminal => "provider_terminal",
+        }
+    }
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 fn default_usage_completeness() -> String {

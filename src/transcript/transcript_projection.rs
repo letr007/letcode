@@ -542,7 +542,7 @@ fn validate_projection_events(
 }
 pub(crate) fn validate_context_compaction_event_in_scope(
     scope: &ContextCompactionValidationScope<'_>,
-    event: &crate::agent::ContextCompactionEvent,
+    event: &crate::transcript::ContextCompactionEvent,
 ) -> anyhow::Result<()> {
     ensure!(
         !event.summary.trim().is_empty(),
