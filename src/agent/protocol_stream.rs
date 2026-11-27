@@ -826,7 +826,7 @@ where
                 .route
                 .binding
                 .inspect_prepared_request(&request, stable_request.as_ref())?;
-            prepared.observation = crate::request_builder::observe_prepared_model_request(
+            prepared.observation = crate::model_runtime::observe_prepared_model_request(
                 &inspection,
                 &prepared.build.prompt_plan,
             )

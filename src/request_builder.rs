@@ -471,61 +471,13 @@ impl LogicalRequestUnitCategory {
 
 /// Converts protocol-owned prepared-wire inspection into semantic adjacent-request units.
 /// The request builder never parses protocol fields from the wire body.
-pub(crate) fn observe_prepared_model_request(
-    inspection: &crate::model_runtime::PreparedRequestInspection,
-    prompt_plan: &PromptPlan,
-) -> Result<LogicalRequestObservation> {
-    let semantic_categories = prompt_plan
-        .segments
-        .iter()
-        .map(|segment| (segment.id.as_str(), prompt_segment_category(segment)))
-        .collect::<std::collections::HashMap<_, _>>();
-    let units = inspection
-        .prompt_units
-        .iter()
-        .map(|unit| {
-            let categories = unit
-                .semantic_segment_ids
-                .iter()
-                .map(|id| {
-                    semantic_categories
-                        .get(id.as_str())
-                        .copied()
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "prepared request references unknown prompt segment '{id}'"
-                            )
-                        })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let category = match categories.first().copied() {
-                None => anyhow::bail!("prepared request unit has no semantic prompt origin"),
-                Some(category) if categories.iter().all(|candidate| *candidate == category) => {
-                    category
-                }
-                Some(_) => LogicalRequestUnitCategory::Composite,
-            };
-            Ok(LogicalRequestUnit {
-                category,
-                estimated_tokens: (unit.identity.len() as u64).div_ceil(4),
-                byte_count: unit.identity.len() as u64,
-                digest: sha256_hex(&unit.identity),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(LogicalRequestObservation {
-        cohort: LogicalRequestCohort {
-            request_shape_digest: sha256_hex(&inspection.request_shape),
-        },
-        units,
-    })
-}
-
 pub(crate) fn observe_logical_request(build: &BuildResult) -> LogicalRequestObservation {
     observe_prompt_segments(&build.prompt_plan.segments)
 }
 
-fn observe_prompt_segments(segments: &[prompt_plan::PromptSegment]) -> LogicalRequestObservation {
+pub(crate) fn observe_prompt_segments(
+    segments: &[prompt_plan::PromptSegment],
+) -> LogicalRequestObservation {
     let units = segments
         .iter()
         .map(|segment| {
@@ -536,7 +488,7 @@ fn observe_prompt_segments(segments: &[prompt_plan::PromptSegment]) -> LogicalRe
             }))
             .expect("prompt segment serializes");
             LogicalRequestUnit {
-                category: prompt_segment_category(segment),
+                category: crate::request_builder::prompt_segment_category(segment),
                 estimated_tokens: segment.tokens.budget_input_tokens.unwrap_or(0),
                 byte_count: serialized.len() as u64,
                 digest: sha256_hex(&serialized),
@@ -567,19 +519,9 @@ fn observe_prompt_segments(segments: &[prompt_plan::PromptSegment]) -> LogicalRe
     }
 }
 
-#[cfg(test)]
-pub(crate) fn provider_unit_prefix_digest(build: &BuildResult, segment_count: usize) -> String {
-    let end = segment_count.min(build.prompt_plan.segments.len());
-    observe_prompt_segments(&build.prompt_plan.segments[..end])
-        .units
-        .into_iter()
-        .fold(String::new(), |mut digest, unit| {
-            digest.push_str(&unit.digest);
-            digest
-        })
-}
-
-fn prompt_segment_category(segment: &prompt_plan::PromptSegment) -> LogicalRequestUnitCategory {
+pub(crate) fn prompt_segment_category(
+    segment: &prompt_plan::PromptSegment,
+) -> LogicalRequestUnitCategory {
     match segment.source.contributor_kind {
         PromptContributorKind::SystemPrelude
         | PromptContributorKind::DeveloperPrelude

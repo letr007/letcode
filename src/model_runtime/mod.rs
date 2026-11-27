@@ -3593,3 +3593,78 @@ mod tests;
 #[cfg(test)]
 #[path = "../../tests/internal/model_runtime/async_tools_tests.rs"]
 mod async_tools_tests;
+
+pub(crate) fn observe_prepared_model_request(
+    inspection: &PreparedRequestInspection,
+    prompt_plan: &crate::request_builder::prompt_plan::PromptPlan,
+) -> anyhow::Result<crate::request_builder::LogicalRequestObservation> {
+    use crate::request_builder::{
+        LogicalRequestCohort, LogicalRequestObservation, LogicalRequestUnit,
+        LogicalRequestUnitCategory, sha256_hex,
+    };
+
+    let semantic_categories = prompt_plan
+        .segments
+        .iter()
+        .map(|segment| {
+            (
+                segment.id.as_str(),
+                crate::request_builder::prompt_segment_category(segment),
+            )
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    let units = inspection
+        .prompt_units
+        .iter()
+        .map(|unit| {
+            let categories = unit
+                .semantic_segment_ids
+                .iter()
+                .map(|id| {
+                    semantic_categories
+                        .get(id.as_str())
+                        .copied()
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "prepared request references unknown prompt segment '{id}'"
+                            )
+                        })
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            let category = match categories.first().copied() {
+                None => anyhow::bail!("prepared request unit has no semantic prompt origin"),
+                Some(category) if categories.iter().all(|candidate| *candidate == category) => {
+                    category
+                }
+                Some(_) => LogicalRequestUnitCategory::Composite,
+            };
+            Ok(LogicalRequestUnit {
+                category,
+                estimated_tokens: (unit.identity.len() as u64).div_ceil(4),
+                byte_count: unit.identity.len() as u64,
+                digest: sha256_hex(&unit.identity),
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(LogicalRequestObservation {
+        cohort: LogicalRequestCohort {
+            request_shape_digest: sha256_hex(&inspection.request_shape),
+        },
+        units,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn provider_unit_prefix_digest(
+    build: &crate::request_builder::BuildResult,
+    segment_count: usize,
+) -> String {
+    let end = segment_count.min(build.prompt_plan.segments.len());
+    crate::request_builder::observe_prompt_segments(&build.prompt_plan.segments[..end])
+        .units
+        .into_iter()
+        .fold(String::new(), |mut digest, unit| {
+            digest.push_str(&unit.digest);
+            digest
+        })
+}
