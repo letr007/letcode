@@ -8,6 +8,7 @@ mod rules;
 
 use std::path::Path;
 
+use crate::protocol_frames::ProtocolItem as HistoryItem;
 use anyhow::Result;
 use tokenizers::Tokenizer;
 
@@ -471,7 +472,7 @@ pub(crate) fn session_restore_map(
 
 pub(crate) fn mask_item(
     redactor: &Redactor,
-    item: &mut crate::request_builder::HistoryItem,
+    item: &mut HistoryItem,
     session_id: Option<&str>,
 ) -> Result<()> {
     use crate::user_content::UserMessagePart;
@@ -482,11 +483,10 @@ pub(crate) fn mask_item(
     let mut masker = redactor.masker()?;
     let cancel = AtomicBool::new(false);
     match item {
-        crate::request_builder::HistoryItem::ContextSummary { text }
-        | crate::request_builder::HistoryItem::InternalContinuation { text } => {
+        HistoryItem::ContextSummary { text } | HistoryItem::InternalContinuation { text } => {
             *text = masker.mask_tracked(text, &cancel)?;
         }
-        crate::request_builder::HistoryItem::UserMessage { content } => {
+        HistoryItem::UserMessage { content } => {
             let skills = content.selected_skills.clone();
             let mut parts = Vec::with_capacity(content.parts().len());
             for part in content.parts() {
@@ -501,7 +501,7 @@ pub(crate) fn mask_item(
             *content = crate::user_content::UserMessageContent::from_parts(parts)
                 .with_selected_skills(skills);
         }
-        crate::request_builder::HistoryItem::AssistantTurn {
+        HistoryItem::AssistantTurn {
             text,
             reasoning_content,
             calls,
@@ -519,7 +519,7 @@ pub(crate) fn mask_item(
                 call.arguments_json = serde_json::to_string(&arguments)?;
             }
         }
-        crate::request_builder::HistoryItem::ToolOutput { output_json, .. } => {
+        HistoryItem::ToolOutput { output_json, .. } => {
             let mut output = serde_json::from_str(output_json)?;
             masker.mask_value(&mut output, &cancel)?;
             *output_json = serde_json::to_string(&output)?;

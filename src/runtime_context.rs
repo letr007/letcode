@@ -13,7 +13,7 @@ pub struct HistoryCursor {
     pub branch_id: String,
     pub leaf_sequence: Option<u64>,
 }
-use crate::request_builder::HistoryItem;
+use crate::protocol_frames::ProtocolItem as HistoryItem;
 use crate::workflow_state::WorkflowState;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
