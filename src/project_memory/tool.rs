@@ -2,14 +2,14 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::{ToolHandler, ToolParallelism, ToolRegistry};
 use crate::memory as memory_domain;
 use crate::permission::ToolPermissionClass;
+use crate::tool::{ToolHandler, ToolParallelism, ToolRegistry};
 use crate::tool_names;
 
 struct MemoryRecallTool;
 
-pub(super) fn register(registry: &mut ToolRegistry) {
+pub(crate) fn register(registry: &mut ToolRegistry) {
     registry.register(MemoryRecallTool);
 }
 
@@ -54,7 +54,7 @@ impl ToolHandler for MemoryRecallTool {
 
     async fn execute(&self, args: Value) -> Result<Value> {
         let query = memory_domain::validate_memory_recall_query(&args)?;
-        let store = crate::project_memory::configured_store()?
+        let store = super::configured_store()?
             .ok_or_else(|| anyhow::anyhow!("project memory is not configured"))?;
         tokio::task::spawn_blocking(move || {
             let memories = store.query(&query)?;

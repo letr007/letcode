@@ -2,6 +2,7 @@
 pub(crate) mod curate;
 pub(crate) mod extract;
 pub(crate) mod store;
+pub(crate) mod tool;
 
 use crate::agent::{Agent, AgentFactory, AgentTemplate};
 use anyhow::{Context, Result, anyhow};

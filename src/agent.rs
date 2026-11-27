@@ -1565,7 +1565,11 @@ impl Agent {
             prelude: default_agent_prelude(),
             runtime_snapshot: Agent::fresh_runtime_snapshot(&model),
             protocol_append_state: crate::protocol_frames::ProtocolAppendState::empty(),
-            tools: ToolRegistry::default_tools(),
+            tools: {
+                let mut tools = ToolRegistry::default_tools();
+                crate::project_memory::tool::register(&mut tools);
+                tools
+            },
             skill_registry: None,
             skill_cards: Vec::new(),
             subagent_delegate: None,

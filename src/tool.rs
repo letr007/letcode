@@ -38,7 +38,6 @@ pub(crate) use fold_artifact::is_trusted_artifact_path;
 mod context_history;
 mod fs;
 mod git;
-mod memory;
 mod paths;
 pub(crate) mod peer;
 pub(crate) mod process_tree;
@@ -487,7 +486,6 @@ impl ToolRegistry {
         registry.register(EchoTool);
         question::register(&mut registry);
         workflow::register(&mut registry);
-        memory::register(&mut registry);
         context_history::register(&mut registry);
         config_validate::register(&mut registry);
         registry.register(AgentExploreTool);
