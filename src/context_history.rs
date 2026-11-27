@@ -5,7 +5,7 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 
 pub use crate::runtime_context::HistoryCursor;
-pub use crate::transcript::{
+pub use crate::runtime_context::{
     HistoryApplication, HistoryArchive, HistoryCompartment, HistoryFact, HistoryFactCategory,
     HistoryPublication, HistorySelection, HistoryTier,
 };

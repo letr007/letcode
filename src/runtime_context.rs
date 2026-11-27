@@ -17,6 +17,7 @@ use crate::protocol_frames::ProtocolItem as HistoryItem;
 use crate::workflow_state::WorkflowState;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use tracing::warn;
 
 fn is_zero(value: &u64) -> bool {
@@ -279,7 +280,7 @@ pub(crate) struct RuntimeSnapshot {
     pub context_tree: ContextTreeState,
     pub context_view: ContextViewProjection,
     #[serde(default)]
-    pub history_archive: crate::transcript::HistoryArchive,
+    pub history_archive: HistoryArchive,
     pub active_context: ActiveContextMetadata,
     pub compaction: CompactionState,
     #[serde(default, skip_serializing_if = "WorkflowState::is_empty")]
@@ -302,7 +303,7 @@ impl RuntimeSnapshot {
             frames: Vec::new(),
             context_tree: ContextTreeState::with_default_root(),
             context_view: ContextViewProjection::default(),
-            history_archive: crate::transcript::HistoryArchive::default(),
+            history_archive: HistoryArchive::default(),
             active_context: ActiveContextMetadata::new(branch_id),
             compaction: CompactionState {
                 retired_source_spans: Vec::new(),
@@ -930,3 +931,90 @@ pub(crate) fn group_16_runtime_snapshot() -> RuntimeSnapshot {
 #[cfg(test)]
 #[path = "../tests/internal/runtime_context/tests.rs"]
 mod tests;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryTier {
+    Detailed,
+    Compact,
+    Anchor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryCompartment {
+    pub id: String,
+    pub title: String,
+    pub source_ids: Vec<String>,
+    pub importance: u8,
+    pub detailed: String,
+    pub compact: String,
+    pub anchor: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryFactCategory {
+    ProjectRules,
+    Architecture,
+    Constraints,
+    ConfigValues,
+    Naming,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryFact {
+    pub id: String,
+    pub category: HistoryFactCategory,
+    pub text: String,
+    pub source_ids: Vec<String>,
+    #[serde(default)]
+    pub supersedes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryPublication {
+    pub id: String,
+    #[serde(default)]
+    pub project_path: Option<String>,
+    #[serde(default)]
+    pub external_fact_ids: Vec<String>,
+    pub source_ids: Vec<String>,
+    pub compartments: Vec<HistoryCompartment>,
+    #[serde(default)]
+    pub facts: Vec<HistoryFact>,
+    #[serde(default)]
+    pub withdrawn_fact_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistorySelection {
+    pub compartment_id: String,
+    pub tier: HistoryTier,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryApplication {
+    pub publication_ids: Vec<String>,
+    pub baseline: Vec<HistorySelection>,
+    pub delta: Vec<HistorySelection>,
+    #[serde(default)]
+    pub baseline_fact_ids: Vec<String>,
+    #[serde(default)]
+    pub delta_fact_ids: Vec<String>,
+    #[serde(default)]
+    pub withdrawn_fact_ids: Vec<String>,
+    pub first_kept_entry_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryArchive {
+    pub publications: BTreeMap<String, HistoryPublication>,
+    #[serde(default)]
+    pub publication_order: Vec<String>,
+    pub applied_ids: BTreeSet<String>,
+    #[serde(default)]
+    pub withdrawn_fact_ids: BTreeSet<String>,
+    pub application: Option<HistoryApplication>,
+}

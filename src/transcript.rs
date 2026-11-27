@@ -28,18 +28,18 @@ pub(crate) mod archive_index;
 mod model;
 mod session_index;
 
+pub use crate::runtime_context::{HistoryArchive, HistoryPublication};
 pub(crate) use model::TranscriptFileFingerprint;
 #[cfg(test)]
 pub(crate) use model::{CompactionCheckpoint, CompactionFileOperations};
 pub use model::{
     ContextCompactionEvent, ConversationMessage, ConversationRole, HistorianExchangeEvent,
-    HistoryApplication, HistoryArchive, HistoryCompartment, HistoryFact, HistoryFactCategory,
-    HistoryNavigationOperation, HistoryPublication, HistorySelection, HistoryTier,
-    LlmRequestErrorClass, LlmRequestTelemetry, LlmRequestTelemetryPhase, NormalizedSubagentInput,
-    ProviderUsageCompleteness, StructuredSubagentResult, SubagentFailureKind, SubagentJob,
-    SubagentRunSummary, SubagentStatus, SwarmMember, TokenUsageEstimate, ToolError,
-    ToolExecutionSummaryEvent, ToolResult, TranscriptAssistantTurn, TranscriptEvent,
-    TranscriptRecord, TurnFinalizedEvent, TurnStartedEvent, ValidationAdvisory,
+    HistoryNavigationOperation, LlmRequestErrorClass, LlmRequestTelemetry,
+    LlmRequestTelemetryPhase, NormalizedSubagentInput, ProviderUsageCompleteness,
+    StructuredSubagentResult, SubagentFailureKind, SubagentJob, SubagentRunSummary, SubagentStatus,
+    SwarmMember, TokenUsageEstimate, ToolError, ToolExecutionSummaryEvent, ToolResult,
+    TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord, TurnFinalizedEvent,
+    TurnStartedEvent, ValidationAdvisory,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
