@@ -4,6 +4,9 @@
 //! [`SessionEngineIngress`], present [`SessionTransportEvent`] on stdout, and
 //! answer permission/question handles. No direct agent/runner ownership.
 
+mod render;
+
+use self::render::CliRenderer;
 use crate::command::{CommandIntent, command_metadata, parse_command};
 use crate::config::AppConfig;
 use crate::permission::{PermissionApproval, PermissionMode};
@@ -11,20 +14,19 @@ use crate::request_builder::{ModelReasoningEffort, ModelRequestMetadata};
 use crate::session::archive::merged_session_summaries;
 use crate::session::{
     PermissionRequestEvent, SessionCommand, SessionEngine, SessionEngineIngress,
-    SessionEngineProjection, SessionTransportEvent, ToolOutcome,
+    SessionEngineProjection, SessionTransportEvent,
 };
 use crate::tool::{QuestionRequest, QuestionResponse};
 use crate::user_content::{UserMessageContent, UserMessageSubmission};
 use anyhow::{Result, anyhow, bail};
 use serde_json::json;
-use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
 };
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
@@ -84,7 +86,11 @@ impl TerminalInput {
         thread::spawn(move || {
             loop {
                 let mut line = String::new();
-                let result = io::stdin().read_line(&mut line).map(|_| line);
+                let result = match io::stdin().read_line(&mut line) {
+                    Ok(_) => Ok(line),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => Err(error),
+                };
                 let finished = match &result {
                     Ok(line) => line.is_empty(),
                     Err(_) => true,
@@ -128,12 +134,12 @@ pub async fn run_repl(
     let mut events = engine.take_event_egress().into_receiver();
     let mut view = CliView::from_projection(projection, initial_reasoning);
     let input_reader = TerminalInput::new();
-    let mut spinners = HashMap::new();
+    let mut renderer = CliRenderer::new();
     let mut compaction_pending = false;
+    renderer.banner(&view.model_label, &view.session_id)?;
 
     loop {
-        print!("> ");
-        io::stdout().flush()?;
+        renderer.prompt()?;
 
         let input = loop {
             tokio::select! {
@@ -143,10 +149,15 @@ pub async fn run_repl(
                         bail!("session engine event stream closed");
                     };
                     present_transport_event(
-                        event, OutputMode::Streaming, true, &mut spinners,
+                        event, OutputMode::Streaming, true, &mut renderer,
                         &mut compaction_pending, &mut view, &mut String::new(),
                         &mut None, &mut Vec::new(), Some(&input_reader),
                     )?;
+                }
+                result = tokio::signal::ctrl_c() => {
+                    result?;
+                    renderer.clear_prompt_line()?;
+                    renderer.prompt()?;
                 }
             }
         };
@@ -172,6 +183,7 @@ pub async fn run_repl(
                     &ingress,
                     &mut events,
                     &mut view,
+                    &mut renderer,
                     SessionCommand::SetPermissionMode(mode),
                     CommandWait::UntilPermissionModeChanged,
                     OutputMode::Streaming,
@@ -196,6 +208,7 @@ pub async fn run_repl(
                         &ingress,
                         &mut events,
                         &mut view,
+                        &mut renderer,
                         SessionCommand::SetPermissionMode(PermissionMode::Yolo),
                         CommandWait::UntilPermissionModeChanged,
                         OutputMode::Streaming,
@@ -228,6 +241,7 @@ pub async fn run_repl(
                     &ingress,
                     &mut events,
                     &mut view,
+                    &mut renderer,
                     SessionCommand::SetFastMode(tier),
                     CommandWait::UntilFastMode,
                     OutputMode::Streaming,
@@ -240,6 +254,7 @@ pub async fn run_repl(
                     &ingress,
                     &mut events,
                     &mut view,
+                    &mut renderer,
                     SessionCommand::ToggleFastMode,
                     CommandWait::UntilFastMode,
                     OutputMode::Streaming,
@@ -271,6 +286,7 @@ pub async fn run_repl(
                     &ingress,
                     &mut events,
                     &mut view,
+                    &mut renderer,
                     SessionCommand::SetModel(route_display_name.clone()),
                     CommandWait::UntilModelChanged,
                     OutputMode::Streaming,
@@ -292,6 +308,7 @@ pub async fn run_repl(
                     &ingress,
                     &mut events,
                     &mut view,
+                    &mut renderer,
                     SessionCommand::ResumeSession(session_id),
                     CommandWait::UntilSessionResumed,
                     OutputMode::Streaming,
@@ -315,6 +332,7 @@ pub async fn run_repl(
                     &ingress,
                     &mut events,
                     &mut view,
+                    &mut renderer,
                     SessionCommand::SetReasoningEffort(effort.clone()),
                     CommandWait::UntilReasoningEffortChanged,
                     OutputMode::Streaming,
@@ -334,6 +352,7 @@ pub async fn run_repl(
                     &ingress,
                     &mut events,
                     &mut view,
+                    &mut renderer,
                     SessionCommand::Compact,
                     CommandWait::UntilManualCompaction,
                     OutputMode::Streaming,
@@ -346,6 +365,7 @@ pub async fn run_repl(
                     &ingress,
                     &mut events,
                     &mut view,
+                    &mut renderer,
                     SessionCommand::ShowHistoryTree,
                     CommandWait::UntilHistoryLoaded,
                     OutputMode::Streaming,
@@ -367,6 +387,7 @@ pub async fn run_repl(
                     &ingress,
                     &mut events,
                     &mut view,
+                    &mut renderer,
                     SessionCommand::NewSession,
                     CommandWait::UntilSessionStarted,
                     OutputMode::Streaming,
@@ -386,6 +407,7 @@ pub async fn run_repl(
                     &ingress,
                     &mut events,
                     &mut view,
+                    &mut renderer,
                     SessionCommand::SubmitPrompt(submission),
                     CommandWait::UntilDone,
                     OutputMode::Streaming,
@@ -395,12 +417,11 @@ pub async fn run_repl(
                 if let Some(error) = outcome.error {
                     return Err(anyhow!(error));
                 }
-                println!("\n");
             }
         }
     }
 
-    stop_tool_spinners(&mut spinners)?;
+    renderer.stop_activity()?;
     let _ = ingress.shutdown();
     engine.join().await?;
     Ok(())
@@ -415,6 +436,7 @@ pub async fn run_one_shot(
     let ingress = engine.take_ingress();
     let mut events = engine.take_event_egress().into_receiver();
     let mut view = CliView::from_projection(projection, None);
+    let mut renderer = CliRenderer::new();
     let started_at = Instant::now();
 
     let submission = UserMessageSubmission::new(
@@ -425,6 +447,7 @@ pub async fn run_one_shot(
         &ingress,
         &mut events,
         &mut view,
+        &mut renderer,
         SessionCommand::SubmitPrompt(submission),
         CommandWait::UntilDone,
         OutputMode::FinalOnly,
@@ -479,6 +502,7 @@ async fn submit_and_wait(
     ingress: &SessionEngineIngress,
     events: &mut mpsc::UnboundedReceiver<SessionTransportEvent>,
     view: &mut CliView,
+    renderer: &mut CliRenderer,
     command: SessionCommand,
     wait: CommandWait,
     output_mode: OutputMode,
@@ -491,20 +515,36 @@ async fn submit_and_wait(
     ingress
         .submit(command)
         .map_err(|_| anyhow!("session engine command ingress closed"))?;
-    wait_for_command(
+    let interactive = matches!(output_mode, OutputMode::Streaming);
+    let waiting = wait_for_command(
         events,
         view,
+        renderer,
         wait,
         output_mode,
         submission_id.as_deref(),
         input,
-    )
-    .await
+    );
+    tokio::pin!(waiting);
+    let mut interrupt_sent = false;
+    loop {
+        tokio::select! {
+            outcome = &mut waiting => return outcome,
+            result = tokio::signal::ctrl_c(), if interactive && !interrupt_sent => {
+                result?;
+                ingress
+                    .submit(SessionCommand::Interrupt)
+                    .map_err(|_| anyhow!("session engine command ingress closed"))?;
+                interrupt_sent = true;
+            }
+        }
+    }
 }
 
 async fn wait_for_command(
     events: &mut mpsc::UnboundedReceiver<SessionTransportEvent>,
     view: &mut CliView,
+    renderer: &mut CliRenderer,
     wait: CommandWait,
     output_mode: OutputMode,
     submission_id: Option<&str>,
@@ -512,7 +552,6 @@ async fn wait_for_command(
 ) -> Result<WaitOutcome> {
     let mut accepted = submission_id.is_none() && wait != CommandWait::UntilManualCompaction;
     let interactive = matches!(output_mode, OutputMode::Streaming);
-    let mut spinners = HashMap::new();
     let mut compaction_pending = false;
     let mut assistant = String::new();
     let mut error = None;
@@ -542,7 +581,7 @@ async fn wait_for_command(
             event,
             output_mode,
             interactive,
-            &mut spinners,
+            renderer,
             &mut compaction_pending,
             view,
             if accepted {
@@ -592,6 +631,7 @@ async fn wait_for_command(
                     output_mode,
                     interactive,
                     view,
+                    renderer,
                     &mut assistant,
                     &mut error,
                     &mut notices,
@@ -603,7 +643,7 @@ async fn wait_for_command(
         }
     }
 
-    stop_tool_spinners(&mut spinners)?;
+    renderer.stop_activity()?;
     Ok(WaitOutcome {
         assistant,
         error,
@@ -616,12 +656,12 @@ async fn drain_brief(
     output_mode: OutputMode,
     interactive: bool,
     view: &mut CliView,
+    renderer: &mut CliRenderer,
     assistant: &mut String,
     error: &mut Option<String>,
     notices: &mut Vec<String>,
     input: Option<&TerminalInput>,
 ) -> Result<()> {
-    let mut spinners = HashMap::new();
     let mut compaction_pending = false;
     let deadline = Instant::now() + Duration::from_millis(80);
     while Instant::now() < deadline {
@@ -636,7 +676,7 @@ async fn drain_brief(
                     event,
                     output_mode,
                     interactive,
-                    &mut spinners,
+                    renderer,
                     &mut compaction_pending,
                     view,
                     assistant,
@@ -648,7 +688,7 @@ async fn drain_brief(
             Ok(None) | Err(_) => break,
         }
     }
-    stop_tool_spinners(&mut spinners)?;
+    renderer.stop_activity()?;
     Ok(())
 }
 
@@ -670,7 +710,7 @@ fn present_transport_event(
     event: SessionTransportEvent,
     output_mode: OutputMode,
     interactive: bool,
-    spinners: &mut HashMap<String, ToolSpinner>,
+    renderer: &mut CliRenderer,
     compaction_pending: &mut bool,
     view: &mut CliView,
     assistant: &mut String,
@@ -679,79 +719,73 @@ fn present_transport_event(
     input: Option<&TerminalInput>,
 ) -> Result<EventMarker> {
     let mut marker = EventMarker::default();
+    let streaming = matches!(output_mode, OutputMode::Streaming);
     match event {
+        SessionTransportEvent::TurnStarted if streaming => {
+            renderer.turn_started()?;
+        }
         SessionTransportEvent::AssistantDelta(delta) => {
             assistant.push_str(&delta.delta);
-            if matches!(output_mode, OutputMode::Streaming) {
-                print!("{}", delta.delta);
-                io::stdout().flush()?;
+            if streaming {
+                renderer.begin_assistant()?;
+                renderer.write_assistant(&delta.delta)?;
             }
         }
-        SessionTransportEvent::ToolStarted(tool) => {
-            if matches!(output_mode, OutputMode::Streaming) {
-                stop_tool_spinners(spinners)?;
-                spinners.insert(tool.call_id, ToolSpinner::start(tool.summary)?);
-            }
+        SessionTransportEvent::AssistantDone { .. } if streaming => {
+            renderer.finish_assistant()?;
         }
-        SessionTransportEvent::ToolOutputDelta(delta) => {
-            if matches!(output_mode, OutputMode::Streaming) {
-                stop_tool_spinners(spinners)?;
-                print!("{}", delta.chunk);
-                io::stdout().flush()?;
-            }
+        SessionTransportEvent::ToolStarted(tool) if streaming => {
+            renderer.tool_started(&tool.call_id, &tool.summary)?;
         }
-        SessionTransportEvent::ToolFinished(tool) => {
-            let ok = matches!(tool.outcome, ToolOutcome::Success);
-            if let Some(active) = spinners.remove(&tool.call_id) {
-                active.finish(ok)?;
-            } else if matches!(output_mode, OutputMode::Streaming) {
-                stop_tool_spinners(spinners)?;
-                let status = if ok { "✓" } else { "✗" };
-                println!("-> {} {}", tool.name, status);
-            }
+        SessionTransportEvent::ToolOutputDelta(delta) if streaming => {
+            renderer.tool_output(&delta.call_id, delta.stream, &delta.chunk)?;
         }
-        SessionTransportEvent::CompactionStarted => {
-            if matches!(output_mode, OutputMode::Streaming)
-                && let Some(message) =
-                    cli_compaction_lifecycle_message(compaction_pending, CompactionSignal::Started)
+        SessionTransportEvent::ToolFinished(tool) if streaming => {
+            renderer.tool_finished(&tool.call_id, &tool.summary, tool.outcome)?;
+        }
+        SessionTransportEvent::ToolCancelled(tool) if streaming => {
+            renderer.tool_cancelled(&tool.call_id, &tool.name)?;
+        }
+        SessionTransportEvent::CompactionStarted if streaming => {
+            renderer.mark_turn_active();
+            if let Some(message) =
+                cli_compaction_lifecycle_message(compaction_pending, CompactionSignal::Started)
             {
-                println!("{message}");
+                renderer.notice(&message)?;
             }
         }
         SessionTransportEvent::CompactionNoProgress { blockers } => {
-            if matches!(output_mode, OutputMode::Streaming)
+            if streaming
                 && let Some(message) = cli_compaction_lifecycle_message(
                     compaction_pending,
                     CompactionSignal::NoProgress { blockers },
                 )
             {
-                println!("{message}");
+                renderer.warning(&message)?;
             }
         }
         SessionTransportEvent::CompactionFailed => {
             let _ = cli_compaction_lifecycle_message(compaction_pending, CompactionSignal::Failed);
         }
         SessionTransportEvent::CompactionCommitted { .. } => {
-            if matches!(output_mode, OutputMode::Streaming)
+            if streaming
                 && let Some(message) = cli_compaction_lifecycle_message(
                     compaction_pending,
                     CompactionSignal::Committed,
                 )
             {
-                println!("{message}");
+                renderer.notice(&message)?;
             }
         }
         SessionTransportEvent::Notice(notice) => {
             marker.notice = true;
             notices.push(notice.message.clone());
-            if matches!(output_mode, OutputMode::Streaming) {
-                println!("{}", notice.message);
+            if streaming {
+                renderer.notice(&notice.message)?;
             }
         }
-        SessionTransportEvent::ProcessIssue(issue) => {
-            if matches!(output_mode, OutputMode::Streaming) {
-                println!("{}", issue.message);
-            }
+        SessionTransportEvent::ProcessIssue(issue) if streaming => {
+            renderer.warning(&issue.message)?;
         }
         SessionTransportEvent::Error(err) => {
             marker.error = true;
@@ -762,12 +796,31 @@ fn present_transport_event(
                 _ => err.message.clone(),
             };
             *last_error = Some(rendered.clone());
-            if matches!(output_mode, OutputMode::Streaming) {
-                println!("{rendered}");
+            if streaming {
+                renderer.error(&rendered)?;
             }
         }
-        SessionTransportEvent::Done | SessionTransportEvent::TurnFinished { .. } => {
-            stop_tool_spinners(spinners)?;
+        SessionTransportEvent::TokenUsage(usage) if streaming => {
+            renderer.record_usage(
+                usage.used_tokens,
+                usage.context_window_tokens,
+                usage.input_tokens,
+                usage.output_tokens,
+            );
+        }
+        SessionTransportEvent::RetryScheduled(retry) if streaming => {
+            renderer.retry_scheduled(retry.attempt, retry.max_attempts, retry.delay_secs)?;
+        }
+        SessionTransportEvent::RetryStarted(_) if streaming => {
+            renderer.retry_started()?;
+        }
+        SessionTransportEvent::Done => {
+            marker.done = true;
+        }
+        SessionTransportEvent::TurnFinished { outcome } => {
+            if streaming {
+                renderer.finish_turn(Some(outcome))?;
+            }
             marker.done = true;
         }
         SessionTransportEvent::FastModeChanged { .. } => {
@@ -788,9 +841,9 @@ fn present_transport_event(
         }
         SessionTransportEvent::SessionHistoryLoaded { entries } => {
             marker.history_loaded = true;
-            if matches!(output_mode, OutputMode::Streaming) {
+            if streaming {
                 for entry in entries {
-                    println!("{} {}", entry.id, entry.label);
+                    renderer.line(&format!("{} {}", entry.id, entry.label))?;
                 }
             }
         }
@@ -805,37 +858,41 @@ fn present_transport_event(
             if let Some(model_id) = model_id {
                 view.model_id = model_id.clone();
             }
-            if matches!(output_mode, OutputMode::Streaming) {
-                match &view.model_id {
-                    model if !model.is_empty() => println!(
+            if streaming {
+                let line = match &view.model_id {
+                    model if !model.is_empty() => format!(
                         "resumed session {} ({} messages, model {})",
                         session_id,
                         messages.len(),
                         model
                     ),
-                    _ => println!(
+                    _ => format!(
                         "resumed session {} ({} messages)",
                         session_id,
                         messages.len()
                     ),
-                }
+                };
+                renderer.line(&line)?;
             }
         }
         SessionTransportEvent::SessionStarted { session_id, .. } => {
             marker.session_started = true;
             view.session_id = session_id.clone();
-            if matches!(output_mode, OutputMode::Streaming) {
-                println!("started new session {session_id}");
+            if streaming {
+                renderer.line(&format!("started new session {session_id}"))?;
             }
         }
         SessionTransportEvent::PermissionRequested { event, handle } if interactive => {
+            renderer.stop_activity()?;
             respond_permission(&event, &handle, input.expect("interactive terminal input"))?;
         }
         // Non-interactive: drop handle → runner fails with sender dropped.
         SessionTransportEvent::ChildPermissionRequested { event, handle, .. } if interactive => {
+            renderer.stop_activity()?;
             respond_permission(&event, &handle, input.expect("interactive terminal input"))?;
         }
         SessionTransportEvent::QuestionRequested { request, handle } if interactive => {
+            renderer.stop_activity()?;
             match ask_questions_in_terminal(&request, input.expect("interactive terminal input")) {
                 Ok(response) => handle.answer(response)?,
                 Err(error) => {
@@ -847,6 +904,7 @@ fn present_transport_event(
         SessionTransportEvent::ChildQuestionRequested {
             request, handle, ..
         } if interactive => {
+            renderer.stop_activity()?;
             match ask_questions_in_terminal(&request, input.expect("interactive terminal input")) {
                 Ok(response) => handle.answer(response)?,
                 Err(error) => {
@@ -858,13 +916,6 @@ fn present_transport_event(
         _ => {}
     }
     Ok(marker)
-}
-
-fn stop_tool_spinners(spinners: &mut HashMap<String, ToolSpinner>) -> Result<()> {
-    for (_, spinner) in spinners.drain() {
-        spinner.stop()?;
-    }
-    Ok(())
 }
 
 fn respond_permission(
@@ -1323,63 +1374,6 @@ fn ask_questions_in_terminal(
     }
 
     Ok(QuestionResponse { answers })
-}
-
-struct ToolSpinner {
-    label: String,
-    stop: Arc<AtomicBool>,
-    handle: JoinHandle<()>,
-}
-
-impl ToolSpinner {
-    fn start(label: String) -> Result<Self> {
-        println!();
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread_stop = Arc::clone(&stop);
-        let thread_label = label.clone();
-
-        let handle = thread::spawn(move || {
-            let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-            let mut index = 0;
-
-            while !thread_stop.load(Ordering::Relaxed) {
-                print!(
-                    "\r\x1b[2K-> {} {}",
-                    thread_label,
-                    frames[index % frames.len()]
-                );
-                let _ = io::stdout().flush();
-                index += 1;
-                thread::sleep(Duration::from_millis(90));
-            }
-        });
-
-        Ok(Self {
-            label,
-            stop,
-            handle,
-        })
-    }
-
-    fn stop(self) -> Result<()> {
-        self.stop.store(true, Ordering::Relaxed);
-        let _ = self.handle.join();
-        print!("\r\x1b[2K");
-        io::stdout().flush()?;
-        Ok(())
-    }
-
-    fn finish(self, ok: bool) -> Result<()> {
-        self.stop.store(true, Ordering::Relaxed);
-        let _ = self.handle.join();
-
-        let status = if ok { "✓" } else { "✗" };
-        println!("\r\x1b[2K-> {} {}", self.label, status);
-        io::stdout().flush()?;
-
-        Ok(())
-    }
 }
 
 #[cfg(test)]

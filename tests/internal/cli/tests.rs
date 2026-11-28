@@ -1,3 +1,4 @@
+use super::render::prefix_lines;
 use super::*;
 use crate::permission::PermissionApproval;
 
@@ -16,7 +17,7 @@ fn project_cli_event(view: &mut CliView, event: SessionTransportEvent) -> EventM
         event,
         OutputMode::FinalOnly,
         false,
-        &mut HashMap::new(),
+        &mut CliRenderer::new(),
         &mut false,
         view,
         &mut String::new(),
@@ -110,6 +111,7 @@ async fn prompt_wait_collects_only_the_accepted_submission() {
     let outcome = wait_for_command(
         &mut events,
         &mut cli_view(),
+        &mut CliRenderer::new(),
         CommandWait::UntilDone,
         OutputMode::FinalOnly,
         Some("user"),
@@ -152,7 +154,7 @@ async fn spontaneous_permission_request_uses_terminal_input() {
         },
         OutputMode::Streaming,
         true,
-        &mut HashMap::new(),
+        &mut CliRenderer::new(),
         &mut false,
         &mut cli_view(),
         &mut String::new(),
@@ -184,9 +186,11 @@ async fn manual_compaction_waits_for_its_accepted_result() {
             sender.send(event).unwrap();
         }
         let mut view = cli_view();
+        let mut renderer = CliRenderer::new();
         let waiting = wait_for_command(
             &mut events,
             &mut view,
+            &mut renderer,
             CommandWait::UntilManualCompaction,
             OutputMode::FinalOnly,
             None,
@@ -220,4 +224,18 @@ async fn manual_compaction_waits_for_its_accepted_result() {
         );
         assert!(outcome.notices.is_empty());
     }
+}
+
+#[test]
+fn tool_output_prefixes_each_line_once_across_chunks() {
+    let mut at_line_start = true;
+    assert_eq!(
+        prefix_lines(&mut at_line_start, "│ ", "first\nsecond"),
+        "│ first\n│ second"
+    );
+    assert_eq!(
+        prefix_lines(&mut at_line_start, "│ ", " continues\nthird\n"),
+        " continues\n│ third\n"
+    );
+    assert!(at_line_start);
 }
