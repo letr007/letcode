@@ -192,6 +192,7 @@ pub struct SessionEngineProjection {
     pub permission_mode_label: String,
     pub fast_mode_tier: Option<crate::fast_mode::FastModeTier>,
     pub api_key_configured: bool,
+    pub fake_client: Option<crate::fake::FakeClient>,
 }
 
 impl SessionEngine {
@@ -240,6 +241,7 @@ impl SessionEngine {
             permission_mode_label,
             fast_mode_tier,
             api_key_configured,
+            fake_client: agent.fake_client(),
         };
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();

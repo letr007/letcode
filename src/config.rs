@@ -104,7 +104,8 @@ use persistence::acquire_config_read_lock;
 pub use persistence::{
     ConfigEntry, ConfigEntryKind, ConfigScalar, config_array_in, config_entries_in,
     config_value_in, leaf_config_entry, persist_expert_allowed_models, persist_mcp_server_enabled,
-    remove_config_table, save_config_document, set_config_item, set_config_scalar,
+    persist_redact_switch, remove_config_table, save_config_document, set_config_item,
+    set_config_scalar,
 };
 pub(crate) use persistence::{acquire_config_lock, replace_file, resolve_config_target};
 #[cfg(test)]

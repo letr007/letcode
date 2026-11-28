@@ -3,6 +3,7 @@
 //! Output is append-only: status lines complete in place and are never redrawn
 //! as a block, so the terminal keeps a scrollable transcript.
 
+use crate::command::ToolsDisplayMode;
 use crate::session::{ToolOutcome, TurnOutcome};
 use crate::tool::ToolOutputStream;
 use std::collections::HashMap;
@@ -70,6 +71,7 @@ pub(super) struct CliRenderer {
     assistant_streaming: bool,
     turn_active: bool,
     error_printed: bool,
+    tools_display: ToolsDisplayMode,
     usage: Option<(u64, u64, u64, u64)>,
 }
 
@@ -91,8 +93,17 @@ impl CliRenderer {
             assistant_streaming: false,
             turn_active: false,
             error_printed: false,
+            tools_display: ToolsDisplayMode::Detailed,
             usage: None,
         }
+    }
+
+    pub(super) fn set_tools_display(&mut self, mode: ToolsDisplayMode) {
+        self.tools_display = mode;
+    }
+
+    pub(super) fn tools_display(&self) -> ToolsDisplayMode {
+        self.tools_display
     }
 
     pub(super) fn banner(&mut self, model: &str, session: &str) -> io::Result<()> {
@@ -165,6 +176,9 @@ impl CliRenderer {
     ) -> io::Result<()> {
         self.stop_activity()?;
         self.assistant_streaming = false;
+        if matches!(self.tools_display, ToolsDisplayMode::Compact) {
+            return Ok(());
+        }
 
         let (summary, header_printed) = match self.tools.get(call_id) {
             Some(tool) => (tool.summary.clone(), tool.header_printed),

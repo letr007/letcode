@@ -42,6 +42,23 @@ letcode repl
 
 回合运行中按 `Ctrl+C` 中断当前回合，终端回到提示符。需要退出时输入 `/exit` 或按 `Ctrl+D`。标准输出不是终端时，关闭颜色和动画，只输出文本。
 
+REPL 支持与 TUI 相同的会话命令：`/model`、`/permission`、`/reasoning`、`/fast`、`/compact`、`/tree`、`/resume`、`/new`。
+
+以下命令使用行式流程：
+
+- `/rename [title]`：无参数时提示输入标题。
+- `/undo`、`/redo`：按回合回退或恢复历史。
+- `/fake [auto|codex|anthropic|off]`：查看或切换请求伪装。
+- `/tools [compact|detailed]`：控制后续工具输出是否展开。
+- `/agents`：先选专家，再输入模型编号列表；不输入编号表示恢复默认路由。
+- `/mcp`：选择服务器并切换启用状态。
+- `/skill`：列出可用技能。
+- `/config`：输出配置文件、当前模型、权限模式、会话与 MCP 概况。
+- `/redact`：切换请求脱敏。
+- `/child list`：列出子会话。
+
+仍只在 TUI 中提供：`/thoughts`、`/scrollbar`、`/panel`、`/theme`、`/language`、`/context`，以及 `/child first|next|prev|<id>`。
+
 ### 2. 单次批处理执行
 
 使用 `-p` 或 `--prompt` 可以直接发起单次非交互调用。执行完毕后系统自动退出，适合与 Shell 管道或自动化脚本集成：

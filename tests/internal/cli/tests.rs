@@ -5,10 +5,14 @@ use crate::permission::PermissionApproval;
 fn cli_view() -> CliView {
     CliView {
         session_id: "session".into(),
+        session_title: None,
         model_id: "provider/model".into(),
         model_label: "Model".into(),
         permission_mode_label: "default".into(),
         reasoning_effort: None,
+        fake_client: None,
+        expert_allowed_models: IndexMap::new(),
+        mcp_servers: IndexMap::new(),
     }
 }
 
@@ -238,4 +242,86 @@ fn tool_output_prefixes_each_line_once_across_chunks() {
         " continues\n│ third\n"
     );
     assert!(at_line_start);
+}
+
+#[test]
+fn multi_selection_parses_indices_and_clears_on_blank() {
+    assert_eq!(parse_index_list("1, 3,3", 3), Some(vec![0, 2]));
+    assert_eq!(parse_index_list("  ", 3), Some(Vec::new()));
+    assert_eq!(parse_index_list("0", 3), None);
+    assert_eq!(parse_index_list("4", 3), None);
+    assert_eq!(parse_index_list("2,x", 3), None);
+}
+
+#[test]
+fn title_fake_expert_and_mcp_events_update_cli_state() {
+    let mut view = cli_view();
+    let title = project_cli_event(
+        &mut view,
+        SessionTransportEvent::SessionTitleUpdated {
+            session_id: "session".into(),
+            title: "Refactor CLI".into(),
+        },
+    );
+    assert!(title.session_title_changed);
+    assert_eq!(view.session_title.as_deref(), Some("Refactor CLI"));
+
+    let fake = project_cli_event(
+        &mut view,
+        SessionTransportEvent::FakeClientChanged {
+            client: Some(crate::fake::FakeClient::Codex),
+        },
+    );
+    assert!(fake.fake_client_changed);
+    assert_eq!(view.fake_client, Some(crate::fake::FakeClient::Codex));
+
+    let experts = project_cli_event(
+        &mut view,
+        SessionTransportEvent::ExpertAllowedModelsChanged {
+            agent_name: "reviewer".into(),
+            model_ids: vec!["provider/model".into()],
+        },
+    );
+    assert!(experts.expert_models_changed);
+    assert_eq!(
+        view.expert_allowed_models["reviewer"],
+        vec!["provider/model".to_string()]
+    );
+
+    let mcp = project_cli_event(
+        &mut view,
+        SessionTransportEvent::McpServerUpdated(crate::mcp::McpServerCatalogEntry {
+            name: "docs".into(),
+            enabled: true,
+            status: crate::mcp::McpServerStatus::Online { tool_count: 2 },
+        }),
+    );
+    assert!(mcp.mcp_server_changed);
+    assert_eq!(view.mcp_servers.get("docs").map(|s| s.enabled), Some(true));
+}
+
+#[test]
+fn repl_routes_line_capable_commands_to_cli_handlers() {
+    assert_eq!(parse_repl_command("/undo"), ReplCommand::Undo);
+    assert_eq!(parse_repl_command("/redo"), ReplCommand::Redo);
+    assert_eq!(
+        parse_repl_command("/rename nightly build"),
+        ReplCommand::Rename("nightly build".into())
+    );
+    assert_eq!(parse_repl_command("/rename"), ReplCommand::RenamePrompt);
+    assert_eq!(
+        parse_repl_command("/fake codex"),
+        ReplCommand::FakeSet(Some(crate::fake::FakeClient::Codex))
+    );
+    assert_eq!(parse_repl_command("/fake"), ReplCommand::FakeShow);
+    assert_eq!(
+        parse_repl_command("/tools compact"),
+        ReplCommand::ToolsSet(ToolsDisplayMode::Compact)
+    );
+    assert_eq!(parse_repl_command("/agents"), ReplCommand::AgentsShow);
+    assert_eq!(parse_repl_command("/mcp"), ReplCommand::McpShow);
+    assert_eq!(parse_repl_command("/skill"), ReplCommand::SkillsShow);
+    assert_eq!(parse_repl_command("/config"), ReplCommand::ConfigShow);
+    assert_eq!(parse_repl_command("/redact"), ReplCommand::ToggleRedact);
+    assert_eq!(parse_repl_command("/child list"), ReplCommand::ChildList);
 }

@@ -284,6 +284,7 @@ async fn main() -> Result<()> {
                     &config,
                     config.global.sessions_dir.clone(),
                     initial_reasoning,
+                    skill_registry.cards(),
                 )
                 .await?;
             }

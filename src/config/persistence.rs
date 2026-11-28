@@ -18,6 +18,23 @@ use super::{
 
 static CONFIG_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+pub fn persist_redact_switch(config_path: &Path, sessions_dir: &Path, enabled: bool) -> Result<()> {
+    let text = fs::read_to_string(config_path)?;
+    let mut document = text.parse::<DocumentMut>()?;
+    set_config_scalar(
+        &mut document,
+        &["global", "redact"],
+        ConfigScalar::Bool(enabled),
+    )?;
+    save_config_document(config_path, &document)?;
+    let config_dir = resolve_config_target(config_path)?
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| anyhow!("configuration file has no directory"))?;
+    crate::redact::install(enabled, &config_dir, sessions_dir);
+    Ok(())
+}
+
 /// Persist one expert's complete provider-qualified allowlist.
 pub fn persist_expert_allowed_models(
     config_path: &Path,
