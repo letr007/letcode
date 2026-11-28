@@ -744,6 +744,15 @@
 - TUI 主题、工具输出展开、滚动条与 `/` 本地命令补全
 
 [Unreleased]: https://github.com/letr007/letcode/compare/v0.25.0...HEAD
+[0.30.0]: https://github.com/letr007/letcode/compare/v0.29.1...v0.30.0
+[0.29.1]: https://github.com/letr007/letcode/compare/v0.29.0...v0.29.1
+[0.29.0]: https://github.com/letr007/letcode/compare/v0.28.0...v0.29.0
+[0.28.0]: https://github.com/letr007/letcode/compare/v0.27.0...v0.28.0
+[0.27.0]: https://github.com/letr007/letcode/compare/v0.26.3...v0.27.0
+[0.26.3]: https://github.com/letr007/letcode/compare/v0.26.2...v0.26.3
+[0.26.2]: https://github.com/letr007/letcode/compare/v0.26.1...v0.26.2
+[0.26.1]: https://github.com/letr007/letcode/compare/v0.26.0...v0.26.1
+[0.26.0]: https://github.com/letr007/letcode/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/letr007/letcode/compare/v0.24.1...v0.25.0
 [0.24.1]: https://github.com/letr007/letcode/compare/v0.24.0...v0.24.1
 [0.24.0]: https://github.com/letr007/letcode/compare/v0.23.0...v0.24.0
