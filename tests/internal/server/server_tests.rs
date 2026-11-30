@@ -707,6 +707,9 @@ fn history_projection_combines_assistant_turns_and_tools() {
     assert_eq!(projected[1].tools.len(), 1);
     assert_eq!(projected[1].tools[0].status, "success");
     assert!(projected[1].tools[0].output.is_some());
+    let serialized = serde_json::to_value(&projected[0]).unwrap();
+    assert_eq!(serialized["attachments"], json!([]));
+    assert_eq!(serialized["tools"], json!([]));
 }
 
 #[cfg(letcode_embedded_web)]

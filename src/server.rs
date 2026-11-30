@@ -6,12 +6,15 @@ mod push;
 mod routes;
 
 use std::env;
+use std::future::IntoFuture;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 
 use crate::config::ServerConfig;
 use crate::session::{SessionEngine, SessionEngineProjection};
@@ -167,26 +170,49 @@ pub async fn run(
         open_in_browser(&open_url);
     }
 
+    let (signal_tx, mut signal_rx) = watch::channel(false);
     let shutdown_bridge = bridge.clone();
-    let serve_result = axum::serve(
+    let server = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        shutdown_signal().await;
+        let _ = signal_rx.wait_for(|&stopped| stopped).await;
         shutdown_bridge.shutdown();
     })
-    .await
-    .context("HTTP server failed");
+    .into_future();
+    tokio::pin!(server);
+
+    let serve_result = tokio::select! {
+        result = &mut server => result.context("HTTP server failed"),
+        _ = shutdown_signal() => {
+            let _ = signal_tx.send(true);
+            bridge.shutdown();
+            tokio::select! {
+                result = &mut server => result.context("HTTP server failed"),
+                _ = tokio::time::sleep(GRACEFUL_SHUTDOWN_TIMEOUT) => Ok(()),
+                _ = shutdown_signal() => Ok(()),
+            }
+        }
+    };
 
     bridge.shutdown();
-    bridge.join().await;
-    if let Err(error) = engine.join().await {
-        tracing::warn!(%error, "session engine shutdown failed");
+    let teardown = async {
+        bridge.join().await;
+        if let Err(error) = engine.join().await {
+            tracing::warn!(%error, "session engine shutdown failed");
+        }
+    };
+    tokio::select! {
+        _ = teardown => {}
+        _ = tokio::time::sleep(GRACEFUL_SHUTDOWN_TIMEOUT) => {}
+        _ = shutdown_signal() => {}
     }
 
     serve_result
 }
+
+const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn print_startup_banner(
     local_addr: SocketAddr,

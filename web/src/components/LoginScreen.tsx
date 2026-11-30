@@ -27,13 +27,13 @@ export function LoginScreen() {
         <button
           type="button"
           onClick={() => setLocale(locale() === "zh-CN" ? "en" : "zh-CN")}
-          class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          class="press-scale rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
         >
           {locale() === "zh-CN" ? "English" : "中文"}
         </button>
       </div>
 
-      <div class="w-full max-w-[380px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-7 shadow-[var(--shadow-elevated)]">
+      <div class="anim-modal w-full max-w-[380px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-7 shadow-[var(--shadow-elevated)]">
         <div class="mb-6 flex items-center gap-3.5">
           <img
             src="/icon.svg"
@@ -50,7 +50,7 @@ export function LoginScreen() {
 
         <Show when={store.authError}>
           {(err) => (
-            <div class="mb-4 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--danger)]">
+            <div class="anim-fade-up mb-4 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--danger)]">
               {err()}
             </div>
           )}
@@ -100,7 +100,7 @@ export function LoginScreen() {
           <button
             type="submit"
             disabled={!token().trim() || submitting()}
-            class="w-full rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-ink)] transition hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+            class="press-scale w-full rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-40"
           >
             {submitting() ? t("login.connecting") : t("login.signIn")}
           </button>

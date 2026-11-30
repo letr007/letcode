@@ -12,7 +12,17 @@ import {
   initApp,
   store,
 } from "./store";
-import { initTheme } from "./theme";
+import { initTheme, setTheme, theme } from "./theme";
+
+const SIDEBAR_STORAGE_KEY = "letcode.sidebarCollapsed";
+
+function readSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) {
@@ -24,13 +34,84 @@ function formatTokens(n: number): string {
   return String(n);
 }
 
+function ContextRing(props: { used: number; windowTokens: number }) {
+  const pct = () =>
+    props.windowTokens > 0
+      ? Math.min(100, Math.round((props.used / props.windowTokens) * 100))
+      : 0;
+  const radius = 6.5;
+  const circumference = 2 * Math.PI * radius;
+  const dashOffset = () => circumference * (1 - pct() / 100);
+  const strokeColor = () =>
+    pct() >= 85
+      ? "var(--danger)"
+      : pct() >= 65
+        ? "var(--warn)"
+        : "var(--accent)";
+
+  return (
+    <div
+      class="hidden items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 sm:flex"
+      title={t("app.tokensTooltip", {
+        used: formatTokens(props.used),
+        window: formatTokens(props.windowTokens),
+        pct: pct(),
+      })}
+    >
+      <Show when={props.windowTokens > 0}>
+        <svg viewBox="0 0 18 18" class="h-4 w-4 -rotate-90">
+          <circle
+            cx="9"
+            cy="9"
+            r={radius}
+            fill="none"
+            stroke="var(--border-strong)"
+            stroke-width="2"
+          />
+          <circle
+            cx="9"
+            cy="9"
+            r={radius}
+            fill="none"
+            stroke={strokeColor()}
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-dasharray={`${circumference}`}
+            stroke-dashoffset={`${dashOffset()}`}
+            style={{ transition: "stroke-dashoffset 280ms ease" }}
+          />
+        </svg>
+      </Show>
+      <span class="font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
+        {props.windowTokens > 0 ? `${pct()}%` : formatTokens(props.used)}
+      </span>
+    </div>
+  );
+}
+
 export function App() {
+  const [sidebarCollapsed, setSidebarCollapsed] = createSignal(readSidebarCollapsed());
   const [drawerOpen, setDrawerOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [viewportHeight, setViewportHeight] = createSignal<string>("100dvh");
 
   initLocale();
   initTheme();
+
+  function toggleDesktopSidebar() {
+    const next = !sidebarCollapsed();
+    setSidebarCollapsed(next);
+    try {
+      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? "1" : "0");
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function toggleThemeQuick() {
+    const current = document.documentElement.dataset.theme;
+    setTheme(current === "dark" ? "light" : "dark");
+  }
 
   onMount(() => {
     void initApp();
@@ -44,6 +125,18 @@ export function App() {
       onCleanup(() => vv.removeEventListener("resize", syncHeight));
     }
   });
+
+  const isDarkResolved = () => {
+    const mode = theme();
+    if (mode === "dark") return true;
+    if (mode === "light") return false;
+    return (
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches
+    );
+  };
+
+  const sessionStatus = () => store.snapshot?.session.status ?? "idle";
 
   const connectionMeta = () => {
     switch (store.connectionStatus) {
@@ -74,29 +167,6 @@ export function App() {
     }
   };
 
-  const tokenRatio = () => {
-    const usage = store.snapshot?.token_usage;
-    if (!usage || !usage.context_window_tokens) {
-      return 0;
-    }
-    return Math.min(100, Math.round((usage.used_tokens / usage.context_window_tokens) * 100));
-  };
-
-  const permissionLabel = (mode: string) => {
-    switch (mode) {
-      case "safe":
-        return t("settings.permission.safe");
-      case "default":
-        return t("settings.permission.default");
-      case "auto":
-        return t("settings.permission.auto");
-      case "yolo":
-        return t("settings.permission.yolo");
-      default:
-        return mode;
-    }
-  };
-
   return (
     <Show
       when={store.authStatus === "authenticated"}
@@ -118,50 +188,69 @@ export function App() {
         style={{ height: viewportHeight() }}
         class="flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
       >
-        <aside class="hidden w-[272px] shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] lg:block">
-          <SessionSidebar />
+        <aside
+          class={`sidebar-shell hidden shrink-0 overflow-hidden bg-[var(--bg-sidebar)] lg:block ${
+            sidebarCollapsed()
+              ? "w-0 border-r-0 opacity-0"
+              : "w-[264px] border-r border-[var(--border-subtle)] opacity-100"
+          }`}
+        >
+          <div class="h-full w-[264px]">
+            <SessionSidebar onCollapseDesktop={toggleDesktopSidebar} />
+          </div>
         </aside>
 
         <Show when={drawerOpen()}>
           <div
-            class="fixed inset-0 z-40 flex bg-black/55 backdrop-blur-[1px] lg:hidden"
+            class="anim-backdrop fixed inset-0 z-40 flex bg-black/55 backdrop-blur-[2px] lg:hidden"
             onClick={(e) => {
               if (e.target === e.currentTarget) {
                 setDrawerOpen(false);
               }
             }}
           >
-            <div class="h-full w-[280px] max-w-[85vw] border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] shadow-[var(--shadow-elevated)]">
+            <div class="anim-drawer h-full w-[280px] max-w-[85vw] border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] shadow-[var(--shadow-elevated)]">
               <SessionSidebar onCloseMobile={() => setDrawerOpen(false)} />
             </div>
           </div>
         </Show>
 
         <div class="flex min-w-0 flex-1 flex-col">
-          <header class="flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 px-3.5 sm:px-5">
-            <div class="flex min-w-0 items-center gap-2.5">
+          <header class="flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 px-3.5 sm:px-5">
+            <div class="flex min-w-0 items-center gap-2">
               <button
                 type="button"
                 onClick={() => setDrawerOpen(true)}
-                class="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] lg:hidden"
+                class="press-scale flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] lg:hidden"
                 aria-label={t("app.openSessions")}
               >
-                <svg viewBox="0 0 20 20" fill="currentColor" class="h-5 w-5">
-                  <path
-                    fill-rule="evenodd"
-                    d="M2.75 4.75a.75.75 0 0 1 .75-.75h13a.75.75 0 0 1 0 1.5h-13a.75.75 0 0 1-.75-.75Zm0 5.25a.75.75 0 0 1 .75-.75h13a.75.75 0 0 1 0 1.5h-13a.75.75 0 0 1-.75-.75Zm0 5.25a.75.75 0 0 1 .75-.75h13a.75.75 0 0 1 0 1.5h-13a.75.75 0 0 1-.75-.75Z"
-                    clip-rule="evenodd"
-                  />
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" class="h-[18px] w-[18px]">
+                  <rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2.5" />
+                  <path d="M7.5 3.75v12.5" />
                 </svg>
               </button>
 
-              <span
-                class={`h-2 w-2 shrink-0 rounded-full ${connectionMeta().dot}`}
-                title={connectionMeta().label}
-              />
+              <Show when={sidebarCollapsed()}>
+                <button
+                  type="button"
+                  onClick={toggleDesktopSidebar}
+                  class="press-scale hidden h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] lg:flex"
+                  title={t("app.toggleSidebar")}
+                  aria-label={t("app.toggleSidebar")}
+                >
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" class="h-[18px] w-[18px]">
+                    <rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2.5" />
+                    <path d="M7.5 3.75v12.5" />
+                  </svg>
+                </button>
+              </Show>
 
-              <div class="flex min-w-0 items-center gap-2.5">
-                <h1 class="truncate text-[14px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+              <div class="flex min-w-0 items-center gap-2">
+                <span
+                  class={`h-2 w-2 shrink-0 rounded-full ${connectionMeta().dot}`}
+                  title={connectionMeta().label}
+                />
+                <h1 class="truncate text-[14px] font-semibold tracking-[-0.012em] text-[var(--text-primary)]">
                   {store.snapshot?.session.title ||
                     store.snapshot?.workspace_name ||
                     "letcode"}
@@ -172,63 +261,56 @@ export function App() {
                     {connectionMeta().label}
                   </span>
                 </Show>
+
+                <Show when={!connectionMeta().showBadge && sessionStatus() !== "idle"}>
+                  <span class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]">
+                    <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
+                    <span>
+                      {sessionStatus() === "compacting"
+                        ? t("app.status.compacting")
+                        : t("app.status.running")}
+                    </span>
+                  </span>
+                </Show>
               </div>
             </div>
 
-            <div class="flex shrink-0 items-center gap-2">
-              <Show when={store.snapshot?.settings.model_label}>
-                {(label) => (
-                  <button
-                    type="button"
-                    onClick={() => setSettingsOpen(true)}
-                    class="hidden max-w-[260px] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] md:inline-flex"
-                  >
-                    <span class="truncate font-mono text-[11.5px]">{label()}</span>
-                    <Show when={store.snapshot?.settings.permission_mode}>
-                      {(mode) => (
-                        <>
-                          <span class="text-[var(--text-muted)]">/</span>
-                          <span class="shrink-0 text-[11px] text-[var(--text-muted)]">
-                            {permissionLabel(mode())}
-                          </span>
-                        </>
-                      )}
-                    </Show>
-                  </button>
-                )}
-              </Show>
-
+            <div class="flex shrink-0 items-center gap-1.5">
               <Show when={store.snapshot?.token_usage}>
                 {(usage) => (
-                  <div
-                    class="hidden items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 sm:flex"
-                    title={t("app.tokensTooltip", {
-                      used: formatTokens(usage().used_tokens),
-                      window: formatTokens(usage().context_window_tokens),
-                    })}
-                  >
-                    <Show when={usage().context_window_tokens > 0}>
-                      <div class="h-1.5 w-10 overflow-hidden rounded-full bg-[var(--border-subtle)]">
-                        <div
-                          class="h-full rounded-full bg-[var(--accent)] transition-all"
-                          style={{ width: `${tokenRatio()}%` }}
-                        />
-                      </div>
-                    </Show>
-                    <span class="font-mono text-[11px] text-[var(--text-muted)]">
-                      {formatTokens(usage().used_tokens)}
-                      <Show when={usage().context_window_tokens > 0}>
-                        /{formatTokens(usage().context_window_tokens)}
-                      </Show>
-                    </span>
-                  </div>
+                  <ContextRing
+                    used={usage().used_tokens}
+                    windowTokens={usage().context_window_tokens}
+                  />
                 )}
               </Show>
 
               <button
                 type="button"
+                onClick={toggleThemeQuick}
+                title={t("app.toggleTheme")}
+                aria-label={t("app.toggleTheme")}
+                class="press-scale flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Show
+                  when={isDarkResolved()}
+                  fallback={
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" class="h-4 w-4">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M16.2 12.6A6.5 6.5 0 0 1 7.4 3.8a6.8 6.8 0 1 0 8.8 8.8Z" />
+                    </svg>
+                  }
+                >
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" class="h-4 w-4">
+                    <circle cx="10" cy="10" r="3.2" />
+                    <path stroke-linecap="round" d="M10 2.8v1.5M10 15.7v1.5M4.9 4.9l1.1 1.1M14 14l1.1 1.1M2.8 10h1.5M15.7 10h1.5M4.9 15.1 6 14M14 6l1.1-1.1" />
+                  </svg>
+                </Show>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setLocale(locale() === "zh-CN" ? "en" : "zh-CN")}
-                class="flex h-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                class="press-scale flex h-8 items-center justify-center rounded-lg px-2 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                 title={t("settings.language")}
               >
                 {locale() === "zh-CN" ? "EN" : "中文"}
@@ -237,7 +319,8 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
-                class="flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                class="press-scale flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                title={t("app.settings")}
                 aria-label={t("app.settings")}
               >
                 <svg
@@ -245,7 +328,7 @@ export function App() {
                   fill="none"
                   stroke="currentColor"
                   stroke-width="1.6"
-                  class="h-4 w-4"
+                  class="h-[17px] w-[17px]"
                 >
                   <path
                     stroke-linecap="round"
@@ -258,14 +341,13 @@ export function App() {
                     d="M16.17 12.14a1.38 1.38 0 0 0 .28 1.52l.05.05a1.67 1.67 0 1 1-2.36 2.36l-.05-.05a1.38 1.38 0 0 0-1.52-.28 1.38 1.38 0 0 0-.84 1.26v.14a1.67 1.67 0 1 1-3.34 0v-.07a1.38 1.38 0 0 0-.9-1.26 1.38 1.38 0 0 0-1.52.28l-.05.05a1.67 1.67 0 1 1-2.36-2.36l.05-.05a1.38 1.38 0 0 0 .28-1.52 1.38 1.38 0 0 0-1.26-.84h-.14a1.67 1.67 0 1 1 0-3.34h.07a1.38 1.38 0 0 0 1.26-.9 1.38 1.38 0 0 0-.28-1.52l-.05-.05a1.67 1.67 0 1 1 2.36-2.36l.05.05a1.38 1.38 0 0 0 1.52.28h.06a1.38 1.38 0 0 0 .84-1.26v-.14a1.67 1.67 0 1 1 3.34 0v.07a1.38 1.38 0 0 0 .84 1.26 1.38 1.38 0 0 0 1.52-.28l.05-.05a1.67 1.67 0 1 1 2.36 2.36l-.05.05a1.38 1.38 0 0 0-.28 1.52v.06a1.38 1.38 0 0 0 1.26.84h.14a1.67 1.67 0 1 1 0 3.34h-.07a1.38 1.38 0 0 0-1.26.84Z"
                   />
                 </svg>
-                <span class="hidden sm:inline">{t("app.settings")}</span>
               </button>
             </div>
           </header>
 
           <Show when={store.retryBanner}>
             {(banner) => (
-              <div class="flex items-center gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-soft)] px-4 py-2 text-xs text-[var(--warn)]">
+              <div class="anim-fade-up flex items-center gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-soft)] px-4 py-2 text-xs text-[var(--warn)]">
                 <span class="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--warn)]" />
                 <span>{banner()}</span>
               </div>
@@ -274,7 +356,7 @@ export function App() {
 
           <Show when={store.errorBanner}>
             {(banner) => (
-              <div class="flex items-center justify-between gap-3 border-b border-[var(--danger-border)] bg-[var(--danger-soft)] px-4 py-2 text-xs text-[var(--danger)]">
+              <div class="anim-fade-up flex items-center justify-between gap-3 border-b border-[var(--danger-border)] bg-[var(--danger-soft)] px-4 py-2 text-xs text-[var(--danger)]">
                 <span class="break-words">{banner().message}</span>
                 <button
                   type="button"
@@ -289,7 +371,7 @@ export function App() {
 
           <Show when={store.noticeBanner}>
             {(banner) => (
-              <div class="flex items-center justify-between gap-3 border-b border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2 text-xs text-[var(--text-primary)]">
+              <div class="anim-fade-up flex items-center justify-between gap-3 border-b border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2 text-xs text-[var(--text-primary)]">
                 <span class="break-words">{banner().message}</span>
                 <button
                   type="button"

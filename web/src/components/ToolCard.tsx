@@ -31,13 +31,13 @@ function StatusIcon(props: { status: string }) {
       );
     case "success":
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5 shrink-0 text-[var(--ok)]">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" class="h-3.5 w-3.5 shrink-0 text-[var(--ok)]">
           <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
         </svg>
       );
     case "failure":
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5 shrink-0 text-[var(--danger)]">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" class="h-3.5 w-3.5 shrink-0 text-[var(--danger)]">
           <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 4.5 7 7m0-7-7 7" />
         </svg>
       );
@@ -96,13 +96,13 @@ export function ToolCard(props: { tool: ToolCardItem }) {
   }
 
   return (
-    <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+    <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 transition-colors hover:border-[var(--border-strong)]">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        class="flex w-full items-center justify-between gap-2.5 px-3.5 py-2 text-left text-xs transition hover:bg-[var(--bg-surface-hover)]"
+        class="flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition hover:bg-[var(--bg-surface-hover)]/70"
       >
-        <div class="flex min-w-0 items-center gap-2.5">
+        <div class="flex min-w-0 items-center gap-2">
           <StatusIcon status={props.tool.status} />
           <span class="shrink-0 font-mono text-[12px] font-medium text-[var(--text-primary)]">
             {props.tool.name}
@@ -121,7 +121,7 @@ export function ToolCard(props: { tool: ToolCardItem }) {
           <svg
             viewBox="0 0 16 16"
             fill="currentColor"
-            class={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform ${
+            class={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-200 ${
               expanded() ? "rotate-90" : ""
             }`}
           >
@@ -130,58 +130,64 @@ export function ToolCard(props: { tool: ToolCardItem }) {
         </div>
       </button>
 
-      <Show when={expanded()}>
-        <div class="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 px-3.5 py-3 text-xs">
-          <Show when={formattedArgs()}>
-            <div>
-              <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
-                {t("tool.arguments")}
-              </div>
-              <pre class="max-h-56 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                {formattedArgs()}
-              </pre>
-            </div>
-          </Show>
-
-          <Show when={rawOutput()}>
-            <div>
-              <div class="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-muted)]">
-                <div class="flex items-center gap-2">
-                  <span>{t("tool.output")}</span>
-                  <Show when={rawOutput().length > OUTPUT_PREVIEW_LIMIT}>
-                    <span class="font-mono text-[10.5px]">
-                      {Math.round(rawOutput().length / 1024)} KB
-                    </span>
-                  </Show>
+      <div class="accordion-grid" data-open={expanded() ? "true" : "false"}>
+        <div class="accordion-inner">
+          <div class="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 px-3.5 py-3 text-xs">
+            <Show when={formattedArgs()}>
+              <div>
+                <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                  {t("tool.arguments")}
                 </div>
-                <button
-                  type="button"
-                  onClick={copyOutput}
-                  class="rounded px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
-                >
-                  {copiedOutput() ? t("messages.copied") : t("messages.copy")}
-                </button>
+                <pre class="max-h-56 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                  {formattedArgs()}
+                </pre>
               </div>
-              <pre class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                {visibleOutput()}
-              </pre>
-              <Show when={isTruncated()}>
-                <button
-                  type="button"
-                  onClick={() => setShowFullOutput(true)}
-                  class="mt-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent)] transition hover:border-[var(--accent-border)]"
-                >
-                  {t("tool.showFull", { kb: Math.round(rawOutput().length / 1024) })}
-                </button>
-              </Show>
-            </div>
-          </Show>
+            </Show>
 
-          <Show when={!formattedArgs() && !rawOutput()}>
-            <div class="text-[var(--text-muted)]">{t("tool.empty")}</div>
-          </Show>
+            <Show when={rawOutput()}>
+              <div>
+                <div class="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-muted)]">
+                  <div class="flex items-center gap-2">
+                    <span>{t("tool.output")}</span>
+                    <Show when={rawOutput().length > OUTPUT_PREVIEW_LIMIT}>
+                      <span class="font-mono text-[10.5px]">
+                        {Math.round(rawOutput().length / 1024)} KB
+                      </span>
+                    </Show>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={copyOutput}
+                    class={`press-scale rounded px-1.5 py-0.5 text-[11px] transition ${
+                      copiedOutput()
+                        ? "text-[var(--ok)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {copiedOutput() ? t("messages.copied") : t("messages.copy")}
+                  </button>
+                </div>
+                <pre class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                  {visibleOutput()}
+                </pre>
+                <Show when={isTruncated()}>
+                  <button
+                    type="button"
+                    onClick={() => setShowFullOutput(true)}
+                    class="press-scale mt-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent)] hover:border-[var(--accent-border)]"
+                  >
+                    {t("tool.showFull", { kb: Math.round(rawOutput().length / 1024) })}
+                  </button>
+                </Show>
+              </div>
+            </Show>
+
+            <Show when={!formattedArgs() && !rawOutput()}>
+              <div class="text-[var(--text-muted)]">{t("tool.empty")}</div>
+            </Show>
+          </div>
         </div>
-      </Show>
+      </div>
     </div>
   );
 }

@@ -322,7 +322,7 @@ async fn sse_events(
                     .event("connected")
                     .id(latest_seq.to_string())
                     .data(data);
-                if tx.send(Ok(event)).await.is_err() {
+                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, event).await {
                     return;
                 }
                 latest_seq
@@ -330,7 +330,7 @@ async fn sse_events(
             Some(ReplayResult::ResyncRequired { latest_seq, reason }) => {
                 let data = json!({ "latest_seq": latest_seq, "reason": reason }).to_string();
                 let event = Event::default().event("resync_required").data(data);
-                if tx.send(Ok(event)).await.is_err() {
+                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, event).await {
                     return;
                 }
                 latest_seq
@@ -344,7 +344,7 @@ async fn sse_events(
                             .event(envelope.event_type.as_str())
                             .id(envelope.seq.to_string())
                             .data(data);
-                        if tx.send(Ok(event)).await.is_err() {
+                        if !send_sse_or_shutdown(&tx, &mut shutdown_rx, event).await {
                             return;
                         }
                     }
@@ -354,7 +354,7 @@ async fn sse_events(
                     .event("connected")
                     .id(cursor.to_string())
                     .data(data);
-                if tx.send(Ok(event)).await.is_err() {
+                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, event).await {
                     return;
                 }
                 cursor
@@ -379,7 +379,7 @@ async fn sse_events(
                                     .event(envelope.event_type.as_str())
                                     .id(envelope.seq.to_string())
                                     .data(data);
-                                if tx.send(Ok(event)).await.is_err() {
+                                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, event).await {
                                     break;
                                 }
                             }
@@ -393,7 +393,7 @@ async fn sse_events(
                             })
                             .to_string();
                             let event = Event::default().event("resync_required").data(data);
-                            if tx.send(Ok(event)).await.is_err() {
+                            if !send_sse_or_shutdown(&tx, &mut shutdown_rx, event).await {
                                 break;
                             }
                         }
@@ -409,6 +409,20 @@ async fn sse_events(
             .interval(SSE_HEARTBEAT_INTERVAL)
             .text("ping"),
     )
+}
+
+async fn send_sse_or_shutdown(
+    tx: &mpsc::Sender<Result<Event, Infallible>>,
+    shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
+    event: Event,
+) -> bool {
+    tokio::select! {
+        biased;
+        _ = async {
+            let _ = shutdown_rx.wait_for(|&stopped| stopped).await;
+        } => false,
+        sent = tx.send(Ok(event)) => sent.is_ok(),
+    }
 }
 
 struct MpscEventStream(mpsc::Receiver<Result<Event, Infallible>>);

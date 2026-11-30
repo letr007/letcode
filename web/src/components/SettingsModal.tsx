@@ -69,14 +69,14 @@ export function SettingsModal(props: SettingsModalProps) {
   return (
     <Show when={props.open}>
       <div
-        class="fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-[2px] sm:items-center sm:p-4"
+        class="anim-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-[2px] sm:items-center sm:p-4"
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             props.onClose();
           }
         }}
       >
-        <div class="max-h-[88dvh] w-full max-w-[460px] overflow-y-auto rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:rounded-2xl">
+        <div class="anim-modal max-h-[88dvh] w-full max-w-[460px] overflow-y-auto rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:rounded-2xl">
           <div class="mb-5 flex items-center justify-between">
             <h2 class="text-[15px] font-semibold tracking-[-0.01em]">
               {t("settings.title")}
@@ -85,7 +85,7 @@ export function SettingsModal(props: SettingsModalProps) {
               type="button"
               onClick={() => props.onClose()}
               aria-label={t("settings.close")}
-              class="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+              class="press-scale flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
             >
               <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
                 <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
@@ -105,7 +105,7 @@ export function SettingsModal(props: SettingsModalProps) {
                       <button
                         type="button"
                         onClick={() => setLocale(item.value)}
-                        class={`rounded-lg py-1.5 text-xs font-medium transition ${
+                        class={`press-scale rounded-lg py-1.5 text-xs font-medium ${
                           locale() === item.value
                             ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
                             : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -128,7 +128,7 @@ export function SettingsModal(props: SettingsModalProps) {
                       <button
                         type="button"
                         onClick={() => setTheme(mode)}
-                        class={`rounded-lg py-1.5 text-[11.5px] font-medium transition ${
+                        class={`press-scale rounded-lg py-1.5 text-[11.5px] font-medium ${
                           theme() === mode
                             ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
                             : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -192,7 +192,7 @@ export function SettingsModal(props: SettingsModalProps) {
                               onClick={() =>
                                 void patchSettings({ reasoning_effort: level })
                               }
-                              class={`rounded-lg border px-2.5 py-1.5 font-mono text-[11.5px] transition ${
+                              class={`press-scale rounded-lg border px-2.5 py-1.5 font-mono text-[11.5px] ${
                                 s().reasoning_effort === level
                                   ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                                   : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
@@ -218,7 +218,7 @@ export function SettingsModal(props: SettingsModalProps) {
                             onClick={() =>
                               void patchSettings({ permission_mode: mode })
                             }
-                            class={`rounded-lg border py-1.5 text-xs font-medium transition ${
+                            class={`press-scale rounded-lg border py-1.5 text-xs font-medium ${
                               s().permission_mode === mode
                                 ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                                 : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
@@ -247,7 +247,7 @@ export function SettingsModal(props: SettingsModalProps) {
                                   fast_mode: mode === "off" ? null : mode,
                                 })
                               }
-                              class={`rounded-lg border py-1.5 text-xs font-medium transition ${
+                              class={`press-scale rounded-lg border py-1.5 text-xs font-medium ${
                                 active()
                                   ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                                   : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
@@ -279,7 +279,7 @@ export function SettingsModal(props: SettingsModalProps) {
                 type="button"
                 disabled={!store.pushEnabled || store.pushBusy}
                 onClick={() => void togglePushSubscription()}
-                class={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                class={`press-scale shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
                   store.pushSubscribed
                     ? "border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]"
                     : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent-border)]"
@@ -300,7 +300,7 @@ export function SettingsModal(props: SettingsModalProps) {
                   props.onClose();
                   void logout();
                 }}
-                class="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-1.5 text-xs font-medium text-[var(--danger)] transition hover:opacity-90"
+                class="press-scale rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-1.5 text-xs font-medium text-[var(--danger)] hover:opacity-90"
               >
                 {t("settings.signOut")}
               </button>

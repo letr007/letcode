@@ -361,9 +361,7 @@ pub(crate) struct HistoryMessageView {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<HistoryAttachmentView>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<HistoryToolView>,
 }
 

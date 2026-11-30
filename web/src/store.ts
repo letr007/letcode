@@ -111,6 +111,17 @@ function notifyIfHidden(title: string, body: string, tag: string): void {
   }
 }
 
+function normalizeHistoryMessage(raw: HistoryMessageView): HistoryMessageView {
+  return {
+    id: raw.id,
+    role: raw.role,
+    text: raw.text ?? "",
+    reasoning: raw.reasoning ?? null,
+    attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
+    tools: Array.isArray(raw.tools) ? raw.tools : [],
+  };
+}
+
 function ensureActiveTurn(s: AppStoreState): ActiveTurnView {
   if (!s.snapshot) {
     throw new Error("snapshot unavailable");
@@ -849,9 +860,9 @@ async function reloadCurrentSessionData(): Promise<void> {
       produce((s) => {
         s.snapshot = snapshot;
         s.latestSeq = Math.max(s.latestSeq, snapshot.latest_seq);
-        s.messages = history.messages;
+        s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
-        s.sessions = sessionsResp.sessions;
+        s.sessions = sessionsResp.sessions ?? [];
       }),
     );
   } catch (err) {
@@ -916,9 +927,9 @@ async function loadAuthenticatedWorkspace(): Promise<void> {
       s.authError = null;
       s.snapshot = snapshot;
       s.latestSeq = snapshot.latest_seq;
-      s.messages = history.messages;
+      s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
       s.nextBefore = history.next_before ?? null;
-      s.sessions = sessionsResp.sessions;
+      s.sessions = sessionsResp.sessions ?? [];
     }),
   );
   openEventStream();
@@ -1083,7 +1094,9 @@ export async function loadEarlierMessages(): Promise<void> {
     setStore(
       produce((s) => {
         const existingIds = new Set(s.messages.map((m) => m.id));
-        const older = resp.messages.filter((m) => !existingIds.has(m.id));
+        const older = (resp.messages ?? [])
+          .map(normalizeHistoryMessage)
+          .filter((m) => !existingIds.has(m.id));
         s.messages = [...older, ...s.messages];
         s.nextBefore = resp.next_before ?? null;
       }),

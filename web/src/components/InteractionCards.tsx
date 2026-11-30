@@ -25,7 +25,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
   }
 
   return (
-    <div class="rounded-2xl border border-[var(--warn-border)] bg-[var(--bg-surface)] p-4 text-xs shadow-[var(--shadow-composer)]">
+    <div class="anim-fade-up rounded-2xl border border-[var(--warn-border)] bg-[var(--bg-surface)] p-4 text-xs shadow-[var(--shadow-composer)]">
       <div class="mb-2 flex flex-wrap items-center gap-2">
         <span class="inline-flex items-center gap-1.5 rounded-md bg-[var(--warn-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--warn)]">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="h-3.5 w-3.5">
@@ -70,7 +70,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
           type="button"
           disabled={busy()}
           onClick={() => void decide("allow_once")}
-          class="rounded-lg bg-[var(--ok)] px-3.5 py-1.5 text-xs font-semibold text-[#06150f] transition hover:opacity-90 disabled:opacity-50"
+          class="press-scale rounded-lg bg-[var(--ok)] px-3.5 py-1.5 text-xs font-semibold text-[#06150f] hover:opacity-90 disabled:opacity-50"
         >
           {t("interaction.allowOnce")}
         </button>
@@ -79,7 +79,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
             type="button"
             disabled={busy()}
             onClick={() => void decide("allow_always")}
-            class="rounded-lg border border-[var(--ok-border)] bg-[var(--ok-soft)] px-3.5 py-1.5 text-xs font-medium text-[var(--ok)] transition hover:opacity-90 disabled:opacity-50"
+            class="press-scale rounded-lg border border-[var(--ok-border)] bg-[var(--ok-soft)] px-3.5 py-1.5 text-xs font-medium text-[var(--ok)] hover:opacity-90 disabled:opacity-50"
           >
             {props.perm.grant_summary ?? t("interaction.allowAlways")}
           </button>
@@ -88,7 +88,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
           type="button"
           disabled={busy()}
           onClick={() => void decide("deny")}
-          class="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-1.5 text-xs font-medium text-[var(--danger)] transition hover:opacity-90 disabled:opacity-50"
+          class="press-scale rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-1.5 text-xs font-medium text-[var(--danger)] hover:opacity-90 disabled:opacity-50"
         >
           {t("interaction.deny")}
         </button>
@@ -99,10 +99,10 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
 
 function QuestionCard(props: { question: PendingQuestionView }) {
   const [selected, setSelected] = createSignal<string[][]>(
-    props.question.questions.map(() => []),
+    (props.question.questions ?? []).map(() => []),
   );
   const [customText, setCustomText] = createSignal<string[]>(
-    props.question.questions.map(() => ""),
+    (props.question.questions ?? []).map(() => ""),
   );
   const [busy, setBusy] = createSignal(false);
 
@@ -136,7 +136,7 @@ function QuestionCard(props: { question: PendingQuestionView }) {
     if (busy()) {
       return;
     }
-    const answers = props.question.questions.map((_, index) => {
+    const answers = (props.question.questions ?? []).map((_, index) => {
       const picks = [...(selected()[index] ?? [])];
       const extra = (customText()[index] ?? "").trim();
       if (extra) {
@@ -170,7 +170,7 @@ function QuestionCard(props: { question: PendingQuestionView }) {
   return (
     <form
       onSubmit={(e) => void handleSubmit(e)}
-      class="rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-surface)] p-4 text-xs shadow-[var(--shadow-composer)]"
+      class="anim-fade-up rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-surface)] p-4 text-xs shadow-[var(--shadow-composer)]"
     >
       <div class="mb-3 flex items-center gap-2">
         <span class="rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
@@ -184,7 +184,7 @@ function QuestionCard(props: { question: PendingQuestionView }) {
       </div>
 
       <div class="space-y-4">
-        <For each={props.question.questions}>
+        <For each={props.question.questions ?? []}>
           {(spec, index) => (
             <div class="space-y-2">
               <div class="text-[13px] font-medium text-[var(--text-primary)]">
@@ -194,7 +194,7 @@ function QuestionCard(props: { question: PendingQuestionView }) {
                 {spec.question}
               </div>
               <div class="grid gap-1.5">
-                <For each={spec.options}>
+                <For each={spec.options ?? []}>
                   {(opt) => {
                     const isPicked = () =>
                       (selected()[index()] ?? []).includes(opt.label);
@@ -202,14 +202,14 @@ function QuestionCard(props: { question: PendingQuestionView }) {
                       <button
                         type="button"
                         onClick={() => toggleOption(index(), opt.label, spec.multiple)}
-                        class={`flex items-start gap-2.5 rounded-xl border px-3 py-2 text-left transition ${
+                        class={`press-scale flex items-start gap-2.5 rounded-xl border px-3 py-2 text-left transition ${
                           isPicked()
                             ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                         }`}
                       >
                         <span
-                          class={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center border ${
+                          class={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center border transition-colors ${
                             spec.multiple ? "rounded" : "rounded-full"
                           } ${
                             isPicked()
@@ -254,7 +254,7 @@ function QuestionCard(props: { question: PendingQuestionView }) {
         <button
           type="submit"
           disabled={busy()}
-          class="rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-ink)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+          class="press-scale rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
         >
           {t("interaction.submit")}
         </button>
@@ -262,7 +262,7 @@ function QuestionCard(props: { question: PendingQuestionView }) {
           type="button"
           disabled={busy()}
           onClick={() => void handleCancel()}
-          class="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] disabled:opacity-50"
+          class="press-scale rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
         >
           {t("interaction.cancel")}
         </button>
@@ -281,8 +281,8 @@ export function InteractionCards() {
 
   return (
     <Show when={hasAny()}>
-      <div class="px-4 pb-2 pt-1 sm:px-6">
-        <div class="mx-auto max-w-3xl space-y-2.5">
+      <div class="px-3.5 pb-2 pt-1 sm:px-6">
+        <div class="mx-auto max-w-[780px] space-y-2.5">
           <For each={permissions()}>
             {(perm) => <PermissionCard perm={perm} />}
           </For>
@@ -293,7 +293,7 @@ export function InteractionCards() {
             <div class="flex flex-wrap gap-1.5">
               <For each={queued()}>
                 {(item) => (
-                  <div class="inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-xs text-[var(--text-secondary)]">
+                  <div class="anim-fade-up inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-xs text-[var(--text-secondary)]">
                     <span class="text-[10.5px] font-medium text-[var(--accent)]">
                       {t("interaction.queued")}
                     </span>

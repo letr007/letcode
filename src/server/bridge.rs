@@ -1205,16 +1205,24 @@ impl ServerBridge {
             }
             SessionTransportEvent::SessionResumed {
                 session_id,
+                records,
                 model_id,
                 token_usage,
                 ..
             } => {
                 self.clear_pending_interactions();
+                let restored_title = records.iter().rev().find_map(|record| match &record.event {
+                    crate::transcript::TranscriptEvent::SessionTitle { title } => {
+                        let trimmed = title.trim();
+                        (!trimmed.is_empty()).then(|| trimmed.to_string())
+                    }
+                    _ => None,
+                });
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     state.session = SessionMetaView {
                         id: session_id.clone(),
-                        title: None,
+                        title: restored_title,
                         status: SessionRunStatus::Idle,
                     };
                     if let Some(model_id) = model_id {
