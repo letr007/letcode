@@ -1814,6 +1814,66 @@ fn initialize_config_writes_a_minimal_valid_config() {
     assert!(loaded.providers["default"].models["example-model"].supports_tools);
 }
 
+#[test]
+fn server_config_defaults_overrides_and_validation() {
+    let default_loaded = AppConfig::load_from_str_at_path(
+        Path::new("letcode.toml"),
+        &config("primary", "model-a", ""),
+    )
+    .expect("default config should load");
+    assert_eq!(
+        default_loaded.server.bind,
+        "127.0.0.1:8765".parse().unwrap()
+    );
+    assert!(default_loaded.server.token.is_none());
+    assert!(default_loaded.server.token_env.is_none());
+    assert!(default_loaded.server.public_url.is_none());
+    assert!(default_loaded.server.cors_origins.is_empty());
+    assert!(default_loaded.server.push_enabled);
+    assert_eq!(default_loaded.server.push_idle_delay_secs, 5);
+
+    let custom = format!(
+        r#"{}
+[server]
+bind = "0.0.0.0:9090"
+token_env = "LETCODE_SERVER_TOKEN"
+public_url = "https://dev.tailnet.ts.net/"
+cors_origins = ["https://app.example.com/"]
+push_enabled = false
+push_idle_delay_secs = 15
+"#,
+        config("primary", "model-a", "")
+    );
+    let loaded = AppConfig::load_from_str_at_path(Path::new("letcode.toml"), &custom)
+        .expect("custom server config should load");
+    assert_eq!(loaded.server.bind, "0.0.0.0:9090".parse().unwrap());
+    assert_eq!(
+        loaded.server.token_env.as_deref(),
+        Some("LETCODE_SERVER_TOKEN")
+    );
+    assert_eq!(
+        loaded.server.public_url.as_deref(),
+        Some("https://dev.tailnet.ts.net")
+    );
+    assert_eq!(loaded.server.cors_origins, vec!["https://app.example.com"]);
+    assert!(!loaded.server.push_enabled);
+    assert_eq!(loaded.server.push_idle_delay_secs, 15);
+
+    for invalid in [
+        "[server]\ntoken = \"a\"\ntoken_env = \"B\"\n",
+        "[server]\nbind = \"not-a-socket\"\n",
+        "[server]\npublic_url = \"ftp://example.com\"\n",
+        "[server]\npush_idle_delay_secs = 301\n",
+        "[server]\nunknown_key = true\n",
+    ] {
+        let text = format!("{}\n{}", config("primary", "model-a", ""), invalid);
+        assert!(
+            AppConfig::load_from_str_at_path(Path::new("letcode.toml"), &text).is_err(),
+            "expected failure for:\n{invalid}"
+        );
+    }
+}
+
 fn write_missing_config_path() -> PathBuf {
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
     let timestamp = SystemTime::now()

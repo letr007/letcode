@@ -1,0 +1,193 @@
+export type SessionRunStatus = "idle" | "running" | "compacting";
+
+export type ConnectionStatus =
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "reconnecting";
+
+export interface SessionMetaView {
+  id: string;
+  title?: string | null;
+  status: SessionRunStatus;
+}
+
+export interface ModelOptionView {
+  id: string;
+  label: string;
+  context_window_tokens?: number | null;
+  default_reasoning_effort?: string | null;
+  reasoning_efforts: string[];
+}
+
+export interface SettingsSnapshotView {
+  model_id: string;
+  model_label: string;
+  reasoning_effort?: string | null;
+  permission_mode: string;
+  fast_mode?: string | null;
+  models: ModelOptionView[];
+}
+
+export interface ActiveToolView {
+  call_id: string;
+  name: string;
+  summary: string;
+  arguments?: string | null;
+  status: string;
+  output: string;
+}
+
+export interface ActiveTurnView {
+  message_id?: string | null;
+  reasoning: string;
+  reasoning_done: boolean;
+  assistant_text: string;
+  tools: ActiveToolView[];
+}
+
+export interface QueuedPromptView {
+  submission_id: string;
+  text: string;
+  attachment_count: number;
+}
+
+export interface TodoItemView {
+  id: string;
+  content: string;
+  status: string;
+}
+
+export interface TokenUsageView {
+  used_tokens: number;
+  context_window_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+}
+
+export interface PendingPermissionView {
+  request_id: string;
+  call_id: string;
+  tool_name: string;
+  summary: string;
+  arguments?: string | null;
+  rationale?: string | null;
+  origin_label?: string | null;
+  can_allow_always: boolean;
+  grant_summary?: string | null;
+  child_session_id?: string | null;
+  agent_name?: string | null;
+}
+
+export interface QuestionOption {
+  label: string;
+  description: string;
+}
+
+export interface QuestionSpec {
+  question: string;
+  header: string;
+  options: QuestionOption[];
+  multiple: boolean;
+}
+
+export interface PendingQuestionView {
+  request_id: string;
+  questions: QuestionSpec[];
+  child_session_id?: string | null;
+}
+
+export interface ServerSnapshot {
+  protocol_version: number;
+  latest_seq: number;
+  oldest_seq: number;
+  workspace_dir: string;
+  workspace_name: string;
+  session: SessionMetaView;
+  settings: SettingsSnapshotView;
+  active_turn?: ActiveTurnView | null;
+  queued_prompts: QueuedPromptView[];
+  todos: TodoItemView[];
+  token_usage?: TokenUsageView | null;
+  pending_permissions: PendingPermissionView[];
+  pending_questions: PendingQuestionView[];
+}
+
+export interface ServerEventEnvelope<T = unknown> {
+  seq: number;
+  ts_ms: number;
+  session_id: string;
+  type: string;
+  payload: T;
+}
+
+export interface SessionSummaryView {
+  id: string;
+  title?: string | null;
+  model?: string | null;
+  workspace_root?: string | null;
+  updated_at_ms?: number | null;
+  archived: boolean;
+}
+
+export interface SessionListResponse {
+  sessions: SessionSummaryView[];
+}
+
+export interface HistoryAttachmentView {
+  id: string;
+  label: string;
+  mime: string;
+}
+
+export interface HistoryToolView {
+  call_id: string;
+  name: string;
+  summary: string;
+  arguments?: string | null;
+  status: string;
+  output?: string | null;
+}
+
+export interface HistoryMessageView {
+  id: string;
+  role: string;
+  text: string;
+  reasoning?: string | null;
+  attachments: HistoryAttachmentView[];
+  tools: HistoryToolView[];
+}
+
+export interface SessionMessagesResponse {
+  session_id: string;
+  messages: HistoryMessageView[];
+  next_before?: number | null;
+  total: number;
+}
+
+export interface AttachmentUploadResponse {
+  attachment_id: string;
+  label: string;
+  mime: string;
+  size_bytes: number;
+}
+
+export interface VapidPublicKeyResponse {
+  enabled: boolean;
+  public_key?: string | null;
+}
+
+export type PermissionDecisionKind = "allow_once" | "allow_always" | "deny";
+
+export interface UpdateSettingsRequest {
+  model_id?: string;
+  reasoning_effort?: string;
+  permission_mode?: string;
+  fast_mode?: string | null;
+}
+
+export interface BannerState {
+  message: string;
+  code?: string;
+}

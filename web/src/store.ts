@@ -1,0 +1,1291 @@
+import { createEffect } from "solid-js";
+import { createStore, produce } from "solid-js/store";
+import * as api from "./api";
+import { ApiClientError } from "./api";
+import type {
+  ActiveTurnView,
+  BannerState,
+  ConnectionStatus,
+  HistoryAttachmentView,
+  HistoryMessageView,
+  PendingPermissionView,
+  PendingQuestionView,
+  PermissionDecisionKind,
+  QueuedPromptView,
+  ServerEventEnvelope,
+  ServerSnapshot,
+  SessionSummaryView,
+  SettingsSnapshotView,
+  TodoItemView,
+  TokenUsageView,
+  UpdateSettingsRequest,
+} from "./types";
+
+export type AuthStatus = "checking" | "unauthenticated" | "authenticated";
+
+interface AppStoreState {
+  authStatus: AuthStatus;
+  authError: string | null;
+  snapshot: ServerSnapshot | null;
+  messages: HistoryMessageView[];
+  nextBefore: number | null;
+  loadingEarlier: boolean;
+  connectionStatus: ConnectionStatus;
+  latestSeq: number;
+  sessions: SessionSummaryView[];
+  pushEnabled: boolean;
+  pushSubscribed: boolean;
+  pushBusy: boolean;
+  errorBanner: BannerState | null;
+  noticeBanner: BannerState | null;
+  retryBanner: string | null;
+  compactionPreview: string | null;
+}
+
+const [store, setStore] = createStore<AppStoreState>({
+  authStatus: "checking",
+  authError: null,
+  snapshot: null,
+  messages: [],
+  nextBefore: null,
+  loadingEarlier: false,
+  connectionStatus: "disconnected",
+  latestSeq: 0,
+  sessions: [],
+  pushEnabled: false,
+  pushSubscribed: false,
+  pushBusy: false,
+  errorBanner: null,
+  noticeBanner: null,
+  retryBanner: null,
+  compactionPreview: null,
+});
+
+export { store };
+
+let eventSource: EventSource | null = null;
+let reconnectTimer: number | null = null;
+let reconnectAttempt = 0;
+let resyncInFlight = false;
+let wakeLockSentinel: WakeLockSentinel | null = null;
+let listenersBound = false;
+
+function clearReconnectTimer(): void {
+  if (reconnectTimer !== null) {
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function closeEventSource(): void {
+  clearReconnectTimer();
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+}
+
+function setError(message: string, code?: string): void {
+  setStore("errorBanner", { message, code });
+}
+
+export function clearErrorBanner(): void {
+  setStore("errorBanner", null);
+}
+
+export function clearNoticeBanner(): void {
+  setStore("noticeBanner", null);
+}
+
+function notifyIfHidden(title: string, body: string, tag: string): void {
+  if (!document.hidden || !("Notification" in window)) {
+    return;
+  }
+  if (Notification.permission === "granted") {
+    try {
+      new Notification(title, { body, tag, icon: "/pwa-192x192.png" });
+    } catch {
+      // Ignore notification construction failures on restricted browsers
+    }
+  }
+}
+
+function ensureActiveTurn(s: AppStoreState): ActiveTurnView {
+  if (!s.snapshot) {
+    throw new Error("snapshot unavailable");
+  }
+  if (!s.snapshot.active_turn) {
+    s.snapshot.active_turn = {
+      message_id: null,
+      reasoning: "",
+      reasoning_done: false,
+      assistant_text: "",
+      tools: [],
+    };
+  }
+  return s.snapshot.active_turn;
+}
+
+function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string): void {
+  const active = s.snapshot?.active_turn;
+  if (!active) {
+    return;
+  }
+  const hasContent =
+    active.assistant_text.trim().length > 0 ||
+    active.reasoning.trim().length > 0 ||
+    active.tools.length > 0;
+  if (!hasContent) {
+    return;
+  }
+  const msgId = active.message_id ?? fallbackId;
+  if (s.messages.some((m) => m.id === msgId)) {
+    return;
+  }
+  s.messages.push({
+    id: msgId,
+    role: "assistant",
+    text: active.assistant_text,
+    reasoning: active.reasoning.length > 0 ? active.reasoning : null,
+    attachments: [],
+    tools: active.tools.map((t) => ({
+      call_id: t.call_id,
+      name: t.name,
+      summary: t.summary,
+      arguments: t.arguments ?? null,
+      status: t.status,
+      output: t.output.length > 0 ? t.output : null,
+    })),
+  });
+}
+
+function applyEnvelope(envelope: ServerEventEnvelope): void {
+  if (envelope.seq <= store.latestSeq) {
+    return;
+  }
+  setStore("latestSeq", envelope.seq);
+
+  switch (envelope.type) {
+    case "turn_started": {
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          s.snapshot.session.status = "running";
+          s.snapshot.active_turn = {
+            message_id: null,
+            reasoning: "",
+            reasoning_done: false,
+            assistant_text: "",
+            tools: [],
+          };
+          s.retryBanner = null;
+        }),
+      );
+      break;
+    }
+
+    case "user_message": {
+      const p = envelope.payload as {
+        message_id?: string | null;
+        submission_id: string;
+        text: string;
+        attachments?: HistoryAttachmentView[];
+      };
+      const id = p.message_id || p.submission_id || `seq-${envelope.seq}`;
+      setStore(
+        produce((s) => {
+          if (s.snapshot) {
+            s.snapshot.queued_prompts = s.snapshot.queued_prompts.filter(
+              (item) => item.submission_id !== p.submission_id,
+            );
+          }
+          if (!s.messages.some((m) => m.id === id)) {
+            s.messages.push({
+              id,
+              role: "user",
+              text: p.text ?? "",
+              reasoning: null,
+              attachments: p.attachments ?? [],
+              tools: [],
+            });
+          }
+        }),
+      );
+      break;
+    }
+
+    case "reasoning_delta": {
+      const p = envelope.payload as { item_id: string; delta: string };
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          const active = ensureActiveTurn(s);
+          active.reasoning += p.delta ?? "";
+        }),
+      );
+      break;
+    }
+
+    case "reasoning_done": {
+      const p = envelope.payload as { item_id: string; text: string };
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          const active = ensureActiveTurn(s);
+          if (p.text) {
+            active.reasoning = p.text;
+          }
+          active.reasoning_done = true;
+        }),
+      );
+      break;
+    }
+
+    case "assistant_delta": {
+      const p = envelope.payload as { message_id?: string | null; delta: string };
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          const active = ensureActiveTurn(s);
+          if (p.message_id) {
+            active.message_id = p.message_id;
+          }
+          active.assistant_text += p.delta ?? "";
+        }),
+      );
+      break;
+    }
+
+    case "assistant_done": {
+      const p = envelope.payload as { message_id?: string | null };
+      setStore(
+        produce((s) => {
+          if (!s.snapshot?.active_turn) return;
+          if (p.message_id) {
+            s.snapshot.active_turn.message_id = p.message_id;
+          }
+        }),
+      );
+      break;
+    }
+
+    case "tool_pending": {
+      const p = envelope.payload as { call_id: string; name: string };
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          const active = ensureActiveTurn(s);
+          if (!active.tools.some((t) => t.call_id === p.call_id)) {
+            active.tools.push({
+              call_id: p.call_id,
+              name: p.name,
+              summary: p.name,
+              arguments: null,
+              status: "pending",
+              output: "",
+            });
+          }
+        }),
+      );
+      break;
+    }
+
+    case "tool_started": {
+      const p = envelope.payload as {
+        call_id: string;
+        name: string;
+        summary: string;
+        arguments?: string | null;
+      };
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          const active = ensureActiveTurn(s);
+          const existing = active.tools.find((t) => t.call_id === p.call_id);
+          if (existing) {
+            existing.name = p.name;
+            existing.summary = p.summary;
+            existing.arguments = p.arguments ?? null;
+            existing.status = "running";
+          } else {
+            active.tools.push({
+              call_id: p.call_id,
+              name: p.name,
+              summary: p.summary,
+              arguments: p.arguments ?? null,
+              status: "running",
+              output: "",
+            });
+          }
+        }),
+      );
+      break;
+    }
+
+    case "tool_output_delta": {
+      const p = envelope.payload as { call_id: string; stream: string; chunk: string };
+      setStore(
+        produce((s) => {
+          const tool = s.snapshot?.active_turn?.tools.find(
+            (t) => t.call_id === p.call_id,
+          );
+          if (tool) {
+            tool.output += p.chunk ?? "";
+          }
+        }),
+      );
+      break;
+    }
+
+    case "tool_finished": {
+      const p = envelope.payload as {
+        call_id: string;
+        name: string;
+        summary: string;
+        outcome: string;
+        output?: string | null;
+      };
+      setStore(
+        produce((s) => {
+          const tool = s.snapshot?.active_turn?.tools.find(
+            (t) => t.call_id === p.call_id,
+          );
+          if (tool) {
+            tool.summary = p.summary;
+            tool.status = p.outcome;
+            if (p.output && tool.output.length === 0) {
+              tool.output = p.output;
+            }
+          }
+        }),
+      );
+      break;
+    }
+
+    case "tool_cancelled": {
+      const p = envelope.payload as { call_id: string; name: string };
+      setStore(
+        produce((s) => {
+          const tool = s.snapshot?.active_turn?.tools.find(
+            (t) => t.call_id === p.call_id,
+          );
+          if (tool) {
+            tool.status = "cancelled";
+          }
+        }),
+      );
+      break;
+    }
+
+    case "queued_prompt_accepted": {
+      const p = envelope.payload as QueuedPromptView;
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          if (
+            !s.snapshot.queued_prompts.some(
+              (item) => item.submission_id === p.submission_id,
+            )
+          ) {
+            s.snapshot.queued_prompts.push(p);
+          }
+        }),
+      );
+      break;
+    }
+
+    case "prompt_cancelled": {
+      const p = envelope.payload as { submission_id: string };
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          s.snapshot.queued_prompts = s.snapshot.queued_prompts.filter(
+            (item) => item.submission_id !== p.submission_id,
+          );
+        }),
+      );
+      break;
+    }
+
+    case "permission_requested": {
+      const p = envelope.payload as PendingPermissionView;
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          if (
+            !s.snapshot.pending_permissions.some(
+              (item) => item.request_id === p.request_id,
+            )
+          ) {
+            s.snapshot.pending_permissions.push(p);
+          }
+        }),
+      );
+      const workspace = store.snapshot?.workspace_name ?? "workspace";
+      const body = p.agent_name
+        ? `${p.agent_name} requests permission: ${p.tool_name}`
+        : `Permission requested: ${p.tool_name}`;
+      notifyIfHidden(`letcode · ${workspace}`, body, p.request_id);
+      break;
+    }
+
+    case "permission_resolved": {
+      const p = envelope.payload as { request_id: string };
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          s.snapshot.pending_permissions = s.snapshot.pending_permissions.filter(
+            (item) => item.request_id !== p.request_id,
+          );
+        }),
+      );
+      break;
+    }
+
+    case "question_requested": {
+      const p = envelope.payload as PendingQuestionView;
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          if (
+            !s.snapshot.pending_questions.some(
+              (item) => item.request_id === p.request_id,
+            )
+          ) {
+            s.snapshot.pending_questions.push(p);
+          }
+        }),
+      );
+      const workspace = store.snapshot?.workspace_name ?? "workspace";
+      const firstQ = p.questions[0]?.question ?? "Agent has a question";
+      notifyIfHidden(`letcode · ${workspace}`, firstQ, p.request_id);
+      break;
+    }
+
+    case "question_resolved": {
+      const p = envelope.payload as { request_id: string };
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          s.snapshot.pending_questions = s.snapshot.pending_questions.filter(
+            (item) => item.request_id !== p.request_id,
+          );
+        }),
+      );
+      break;
+    }
+
+    case "todo_snapshot": {
+      const p = envelope.payload as { items: TodoItemView[] };
+      setStore("snapshot", "todos", p.items ?? []);
+      break;
+    }
+
+    case "token_usage": {
+      const p = envelope.payload as TokenUsageView;
+      setStore("snapshot", "token_usage", p);
+      break;
+    }
+
+    case "retry_lifecycle": {
+      const p = envelope.payload as {
+        phase: string;
+        attempt: number;
+        max_attempts: number;
+        delay_secs: number;
+      };
+      setStore(
+        "retryBanner",
+        `Retry ${p.attempt}/${p.max_attempts} (${p.phase}, ${p.delay_secs}s)`,
+      );
+      break;
+    }
+
+    case "compaction_state": {
+      const p = envelope.payload as {
+        phase: string;
+        delta?: string;
+        summary?: string;
+        blockers?: string[];
+      };
+      if (p.phase === "started") {
+        setStore(
+          produce((s) => {
+            if (s.snapshot) {
+              s.snapshot.session.status = "compacting";
+            }
+            s.compactionPreview = "";
+          }),
+        );
+      } else if (p.phase === "preview_delta") {
+        setStore("compactionPreview", (prev) => (prev ?? "") + (p.delta ?? ""));
+      } else if (p.phase === "committed") {
+        setStore(
+          produce((s) => {
+            if (s.snapshot && s.snapshot.session.status === "compacting") {
+              s.snapshot.session.status = "idle";
+            }
+            s.compactionPreview = null;
+            if (p.summary) {
+              s.messages.push({
+                id: `compact-${envelope.seq}`,
+                role: "summary",
+                text: p.summary,
+                reasoning: null,
+                attachments: [],
+                tools: [],
+              });
+            }
+          }),
+        );
+      } else if (p.phase === "no_progress") {
+        setStore(
+          produce((s) => {
+            if (s.snapshot && s.snapshot.session.status === "compacting") {
+              s.snapshot.session.status = "idle";
+            }
+            s.compactionPreview = null;
+            const detail =
+              p.blockers && p.blockers.length > 0
+                ? `: ${p.blockers.join("; ")}`
+                : "";
+            s.noticeBanner = { message: `Compaction made no progress${detail}` };
+          }),
+        );
+      } else if (p.phase === "failed" || p.phase === "cancelled") {
+        setStore(
+          produce((s) => {
+            if (s.snapshot && s.snapshot.session.status === "compacting") {
+              s.snapshot.session.status = "idle";
+            }
+            s.compactionPreview = null;
+          }),
+        );
+      }
+      break;
+    }
+
+    case "settings_changed": {
+      const p = envelope.payload as SettingsSnapshotView;
+      setStore("snapshot", "settings", p);
+      break;
+    }
+
+    case "session_switched": {
+      const p = envelope.payload as { session_id: string; kind: string };
+      setStore(
+        produce((s) => {
+          if (s.snapshot) {
+            s.snapshot.session = {
+              id: p.session_id,
+              title: null,
+              status: "idle",
+            };
+            s.snapshot.active_turn = null;
+            s.snapshot.queued_prompts = [];
+            s.snapshot.pending_permissions = [];
+            s.snapshot.pending_questions = [];
+            if (p.kind === "new") {
+              s.snapshot.todos = [];
+              s.snapshot.token_usage = null;
+            }
+          }
+          s.messages = [];
+          s.nextBefore = null;
+          s.retryBanner = null;
+          s.compactionPreview = null;
+        }),
+      );
+      void reloadCurrentSessionData();
+      break;
+    }
+
+    case "session_title_updated": {
+      const p = envelope.payload as { session_id: string; title: string };
+      setStore(
+        produce((s) => {
+          if (s.snapshot && s.snapshot.session.id === p.session_id) {
+            s.snapshot.session.title = p.title;
+          }
+          const found = s.sessions.find((item) => item.id === p.session_id);
+          if (found) {
+            found.title = p.title;
+          }
+        }),
+      );
+      break;
+    }
+
+    case "child_session_summary": {
+      const p = envelope.payload as {
+        agent_name?: string | null;
+        status: string;
+        summary: string;
+      };
+      const label = p.agent_name ? `${p.agent_name}` : "subagent";
+      setStore("noticeBanner", {
+        message: `${label} (${p.status}): ${p.summary}`,
+        code: "child_session_summary",
+      });
+      break;
+    }
+
+    case "notice": {
+      const p = envelope.payload as { message: string; kind?: string };
+      setStore("noticeBanner", { message: p.message, code: p.kind });
+      break;
+    }
+
+    case "error": {
+      const p = envelope.payload as { message: string; code?: string };
+      setStore("errorBanner", { message: p.message, code: p.code });
+      break;
+    }
+
+    case "interrupted": {
+      setStore(
+        produce((s) => {
+          if (s.snapshot) {
+            s.snapshot.session.status = "idle";
+          }
+          s.retryBanner = null;
+        }),
+      );
+      break;
+    }
+
+    case "turn_finished": {
+      const p = envelope.payload as { outcome: string };
+      setStore(
+        produce((s) => {
+          commitActiveTurnToMessages(s, `turn-${envelope.seq}`);
+          if (s.snapshot) {
+            s.snapshot.session.status = "idle";
+            s.snapshot.active_turn = null;
+            s.snapshot.pending_permissions = [];
+            s.snapshot.pending_questions = [];
+          }
+          s.retryBanner = null;
+        }),
+      );
+      const workspace = store.snapshot?.workspace_name ?? "workspace";
+      const outcomeLabel: Record<string, string> = {
+        completed: "Turn completed",
+        failed: "Turn failed",
+        interrupted: "Turn interrupted",
+        aborted: "Turn aborted",
+      };
+      notifyIfHidden(
+        `letcode · ${workspace}`,
+        outcomeLabel[p.outcome] ?? `Turn finished (${p.outcome})`,
+        `turn-${envelope.seq}`,
+      );
+      void refreshSessions();
+      break;
+    }
+  }
+}
+
+const SSE_ENVELOPE_EVENTS = [
+  "turn_started",
+  "user_message",
+  "reasoning_delta",
+  "reasoning_done",
+  "assistant_delta",
+  "assistant_done",
+  "tool_pending",
+  "tool_started",
+  "tool_output_delta",
+  "tool_finished",
+  "tool_cancelled",
+  "queued_prompt_accepted",
+  "prompt_cancelled",
+  "permission_requested",
+  "permission_resolved",
+  "question_requested",
+  "question_resolved",
+  "todo_snapshot",
+  "token_usage",
+  "retry_lifecycle",
+  "compaction_state",
+  "settings_changed",
+  "session_switched",
+  "session_title_updated",
+  "child_session_summary",
+  "notice",
+  "error",
+  "interrupted",
+  "turn_finished",
+] as const;
+
+function openEventStream(): void {
+  if (store.authStatus !== "authenticated") {
+    return;
+  }
+  closeEventSource();
+  setStore("connectionStatus", reconnectAttempt > 0 ? "reconnecting" : "connecting");
+
+  const url = `/v1/events?after_seq=${encodeURIComponent(String(store.latestSeq))}`;
+  const es = new EventSource(url, { withCredentials: true });
+  eventSource = es;
+
+  es.addEventListener("connected", (ev) => {
+    try {
+      const data = JSON.parse((ev as MessageEvent<string>).data) as {
+        latest_seq?: number;
+      };
+      if (typeof data.latest_seq === "number" && data.latest_seq > store.latestSeq) {
+        setStore("latestSeq", data.latest_seq);
+      }
+    } catch {
+      // Ignore malformed payload
+    }
+    reconnectAttempt = 0;
+    setStore("connectionStatus", "connected");
+  });
+
+  es.addEventListener("resync_required", () => {
+    void resyncFromServer();
+  });
+
+  for (const eventName of SSE_ENVELOPE_EVENTS) {
+    es.addEventListener(eventName, (ev) => {
+      try {
+        const envelope = JSON.parse(
+          (ev as MessageEvent<string>).data,
+        ) as ServerEventEnvelope;
+        reconnectAttempt = 0;
+        if (store.connectionStatus !== "connected") {
+          setStore("connectionStatus", "connected");
+        }
+        applyEnvelope(envelope);
+      } catch {
+        // Ignore malformed JSON frame
+      }
+    });
+  }
+
+  es.onerror = () => {
+    if (eventSource !== es) {
+      return;
+    }
+    es.close();
+    eventSource = null;
+    if (store.authStatus !== "authenticated") {
+      setStore("connectionStatus", "disconnected");
+      return;
+    }
+    setStore("connectionStatus", "reconnecting");
+    const delayMs = Math.min(15_000, 1000 * 2 ** Math.min(reconnectAttempt, 4));
+    reconnectAttempt += 1;
+    clearReconnectTimer();
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      void verifyAuthAndReconnect();
+    }, delayMs);
+  };
+}
+
+async function verifyAuthAndReconnect(): Promise<void> {
+  if (store.authStatus !== "authenticated") {
+    return;
+  }
+  try {
+    await resyncFromServer();
+  } catch (err) {
+    if (err instanceof ApiClientError && err.status === 401) {
+      handleUnauthorized();
+    } else {
+      openEventStream();
+    }
+  }
+}
+
+async function resyncFromServer(): Promise<void> {
+  if (resyncInFlight) {
+    return;
+  }
+  resyncInFlight = true;
+  closeEventSource();
+  try {
+    const [snapshot, history, sessionsResp] = await Promise.all([
+      api.fetchState(),
+      api.fetchSessionMessages("current"),
+      api.fetchSessions(),
+    ]);
+    setStore(
+      produce((s) => {
+        s.snapshot = snapshot;
+        s.latestSeq = snapshot.latest_seq;
+        s.messages = history.messages;
+        s.nextBefore = history.next_before ?? null;
+        s.sessions = sessionsResp.sessions;
+      }),
+    );
+    openEventStream();
+  } finally {
+    resyncInFlight = false;
+  }
+}
+
+async function reloadCurrentSessionData(): Promise<void> {
+  try {
+    const [snapshot, history, sessionsResp] = await Promise.all([
+      api.fetchState(),
+      api.fetchSessionMessages("current"),
+      api.fetchSessions(),
+    ]);
+    setStore(
+      produce((s) => {
+        s.snapshot = snapshot;
+        s.latestSeq = Math.max(s.latestSeq, snapshot.latest_seq);
+        s.messages = history.messages;
+        s.nextBefore = history.next_before ?? null;
+        s.sessions = sessionsResp.sessions;
+      }),
+    );
+  } catch (err) {
+    handleActionError(err);
+  }
+}
+
+function handleUnauthorized(): void {
+  closeEventSource();
+  releaseWakeLock();
+  setStore(
+    produce((s) => {
+      s.authStatus = "unauthenticated";
+      s.connectionStatus = "disconnected";
+      s.snapshot = null;
+      s.messages = [];
+      s.nextBefore = null;
+      s.sessions = [];
+      s.latestSeq = 0;
+    }),
+  );
+}
+
+function handleActionError(err: unknown): void {
+  if (err instanceof ApiClientError) {
+    if (err.status === 401) {
+      handleUnauthorized();
+      return;
+    }
+    setError(err.message, err.code);
+    return;
+  }
+  setError(err instanceof Error ? err.message : "Unexpected error");
+}
+
+async function syncPushStatus(): Promise<void> {
+  try {
+    const vapid = await api.fetchVapidPublicKey();
+    setStore("pushEnabled", vapid.enabled);
+    if (!vapid.enabled || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+      setStore("pushSubscribed", false);
+      return;
+    }
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    setStore("pushSubscribed", sub !== null);
+  } catch {
+    setStore("pushEnabled", false);
+    setStore("pushSubscribed", false);
+  }
+}
+
+async function loadAuthenticatedWorkspace(): Promise<void> {
+  const [snapshot, history, sessionsResp] = await Promise.all([
+    api.fetchState(),
+    api.fetchSessionMessages("current"),
+    api.fetchSessions(),
+  ]);
+  setStore(
+    produce((s) => {
+      s.authStatus = "authenticated";
+      s.authError = null;
+      s.snapshot = snapshot;
+      s.latestSeq = snapshot.latest_seq;
+      s.messages = history.messages;
+      s.nextBefore = history.next_before ?? null;
+      s.sessions = sessionsResp.sessions;
+    }),
+  );
+  openEventStream();
+  void syncPushStatus();
+}
+
+async function acquireWakeLock(): Promise<void> {
+  if (
+    wakeLockSentinel ||
+    document.hidden ||
+    !("wakeLock" in navigator) ||
+    store.snapshot?.session.status !== "running"
+  ) {
+    return;
+  }
+  try {
+    const sentinel = await navigator.wakeLock.request("screen");
+    wakeLockSentinel = sentinel;
+    sentinel.addEventListener("release", () => {
+      if (wakeLockSentinel === sentinel) {
+        wakeLockSentinel = null;
+      }
+    });
+  } catch {
+    // Ignore unsupported or low-power wake lock rejection
+  }
+}
+
+function releaseWakeLock(): void {
+  if (wakeLockSentinel) {
+    const sentinel = wakeLockSentinel;
+    wakeLockSentinel = null;
+    void sentinel.release().catch(() => undefined);
+  }
+}
+
+function bindGlobalListeners(): void {
+  if (listenersBound) {
+    return;
+  }
+  listenersBound = true;
+
+  createEffect(() => {
+    const running =
+      store.authStatus === "authenticated" &&
+      store.snapshot?.session.status === "running";
+    if (running) {
+      void acquireWakeLock();
+    } else {
+      releaseWakeLock();
+    }
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && store.authStatus === "authenticated") {
+      if (store.snapshot?.session.status === "running") {
+        void acquireWakeLock();
+      }
+      if (store.connectionStatus !== "connected") {
+        reconnectAttempt = 0;
+        void verifyAuthAndReconnect();
+      }
+    } else if (document.hidden) {
+      releaseWakeLock();
+    }
+  });
+
+  window.addEventListener("online", () => {
+    if (store.authStatus === "authenticated" && store.connectionStatus !== "connected") {
+      reconnectAttempt = 0;
+      void verifyAuthAndReconnect();
+    }
+  });
+}
+
+export async function initApp(): Promise<void> {
+  bindGlobalListeners();
+  const url = new URL(window.location.href);
+  const pairCode = url.pathname === "/pair" ? url.searchParams.get("code") : null;
+
+  if (url.pathname === "/pair") {
+    window.history.replaceState({}, "", "/");
+  }
+
+  if (pairCode) {
+    try {
+      await api.pairWithCode(pairCode);
+      await loadAuthenticatedWorkspace();
+      return;
+    } catch (err) {
+      setStore(
+        produce((s) => {
+          s.authStatus = "unauthenticated";
+          s.authError =
+            err instanceof ApiClientError
+              ? err.message
+              : "Pairing failed. Enter access token manually.";
+        }),
+      );
+      return;
+    }
+  }
+
+  try {
+    await loadAuthenticatedWorkspace();
+  } catch (err) {
+    if (err instanceof ApiClientError && err.status === 401) {
+      setStore("authStatus", "unauthenticated");
+    } else {
+      setStore(
+        produce((s) => {
+          s.authStatus = "unauthenticated";
+          s.authError =
+            err instanceof Error ? err.message : "Failed to connect to server";
+        }),
+      );
+    }
+  }
+}
+
+export async function login(token: string): Promise<boolean> {
+  setStore("authError", null);
+  try {
+    await api.loginWithToken(token.trim());
+    await loadAuthenticatedWorkspace();
+    return true;
+  } catch (err) {
+    setStore(
+      "authError",
+      err instanceof ApiClientError ? err.message : "Authentication failed",
+    );
+    return false;
+  }
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await api.logout();
+  } catch {
+    // Proceed with local cleanup even if request fails
+  }
+  handleUnauthorized();
+}
+
+export async function refreshSessions(): Promise<void> {
+  try {
+    const resp = await api.fetchSessions();
+    setStore("sessions", resp.sessions);
+  } catch (err) {
+    handleActionError(err);
+  }
+}
+
+export async function loadEarlierMessages(): Promise<void> {
+  const before = store.nextBefore;
+  if (before === null || store.loadingEarlier) {
+    return;
+  }
+  setStore("loadingEarlier", true);
+  try {
+    const resp = await api.fetchSessionMessages("current", before);
+    setStore(
+      produce((s) => {
+        const existingIds = new Set(s.messages.map((m) => m.id));
+        const older = resp.messages.filter((m) => !existingIds.has(m.id));
+        s.messages = [...older, ...s.messages];
+        s.nextBefore = resp.next_before ?? null;
+      }),
+    );
+  } catch (err) {
+    handleActionError(err);
+  } finally {
+    setStore("loadingEarlier", false);
+  }
+}
+
+export async function sendPrompt(
+  text: string,
+  attachmentIds: string[],
+): Promise<boolean> {
+  const submissionId = crypto.randomUUID();
+  try {
+    await api.submitPrompt(submissionId, text, attachmentIds);
+    return true;
+  } catch (err) {
+    handleActionError(err);
+    return false;
+  }
+}
+
+export async function cancelPrompt(submissionId: string): Promise<void> {
+  try {
+    await api.cancelQueuedPrompt(submissionId);
+  } catch (err) {
+    handleActionError(err);
+  }
+}
+
+export async function interrupt(): Promise<void> {
+  try {
+    await api.interruptTurn();
+  } catch (err) {
+    handleActionError(err);
+  }
+}
+
+export async function resolvePermission(
+  requestId: string,
+  decision: PermissionDecisionKind,
+): Promise<void> {
+  try {
+    await api.respondPermission(requestId, decision);
+  } catch (err) {
+    handleActionError(err);
+  }
+}
+
+export async function submitQuestion(
+  requestId: string,
+  answers: string[][],
+): Promise<void> {
+  try {
+    await api.answerQuestion(requestId, answers);
+  } catch (err) {
+    handleActionError(err);
+  }
+}
+
+export async function dismissQuestion(
+  requestId: string,
+  reason?: string,
+): Promise<void> {
+  try {
+    await api.cancelQuestion(requestId, reason);
+  } catch (err) {
+    handleActionError(err);
+  }
+}
+
+export async function startNewSession(): Promise<void> {
+  try {
+    await api.createSession();
+  } catch (err) {
+    handleActionError(err);
+  }
+}
+
+export async function switchSession(sessionId: string): Promise<void> {
+  try {
+    await api.resumeSession(sessionId);
+  } catch (err) {
+    handleActionError(err);
+  }
+}
+
+export async function renameCurrentSession(title: string): Promise<boolean> {
+  try {
+    await api.renameSession("current", title);
+    return true;
+  } catch (err) {
+    handleActionError(err);
+    return false;
+  }
+}
+
+export async function undo(): Promise<void> {
+  try {
+    await api.undoTurn();
+    await reloadCurrentSessionData();
+  } catch (err) {
+    handleActionError(err);
+  }
+}
+
+export async function redo(): Promise<void> {
+  try {
+    await api.redoTurn();
+    await reloadCurrentSessionData();
+  } catch (err) {
+    handleActionError(err);
+  }
+}
+
+export async function compact(): Promise<void> {
+  try {
+    await api.compactSession();
+  } catch (err) {
+    handleActionError(err);
+  }
+}
+
+export async function patchSettings(patch: UpdateSettingsRequest): Promise<void> {
+  try {
+    await api.updateSettings(patch);
+  } catch (err) {
+    handleActionError(err);
+  }
+}
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replaceAll("-", "+").replaceAll("_", "/");
+  const raw = window.atob(base64);
+  const buffer = new ArrayBuffer(raw.length);
+  const out = new Uint8Array(buffer);
+  for (let i = 0; i < raw.length; i++) {
+    out[i] = raw.charCodeAt(i);
+  }
+  return out;
+}
+
+function arrayBufferToBase64Url(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return window
+    .btoa(binary)
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "");
+}
+
+export async function togglePushSubscription(): Promise<void> {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+    setError("Web Push is not supported in this browser");
+    return;
+  }
+  setStore("pushBusy", true);
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const existing = await reg.pushManager.getSubscription();
+    if (existing) {
+      await api.unsubscribePush(existing.endpoint);
+      await existing.unsubscribe();
+      setStore("pushSubscribed", false);
+      return;
+    }
+
+    const vapid = await api.fetchVapidPublicKey();
+    if (!vapid.enabled || !vapid.public_key) {
+      setError("Web Push is disabled on the server");
+      return;
+    }
+
+    if ("Notification" in window && Notification.permission === "default") {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        setError("Notification permission was not granted");
+        return;
+      }
+    } else if ("Notification" in window && Notification.permission === "denied") {
+      setError("Notifications are blocked in browser settings");
+      return;
+    }
+
+    const sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(vapid.public_key),
+    });
+    const p256dh = sub.getKey("p256dh");
+    const auth = sub.getKey("auth");
+    if (!p256dh || !auth) {
+      throw new Error("Push subscription keys are missing");
+    }
+    await api.subscribePush({
+      endpoint: sub.endpoint,
+      keys: {
+        p256dh: arrayBufferToBase64Url(p256dh),
+        auth: arrayBufferToBase64Url(auth),
+      },
+    });
+    setStore("pushSubscribed", true);
+  } catch (err) {
+    handleActionError(err);
+  } finally {
+    setStore("pushBusy", false);
+  }
+}

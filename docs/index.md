@@ -17,6 +17,7 @@ flowchart TD
     TUI["TUI"]
     CLI["Line CLI"]
     ACP["ACP Server"]
+    Server["HTTP / Web Server"]
     Request["Request Building"]
     Runtime["ModelRuntime"]
     Binding["ProtocolBinding"]
@@ -41,6 +42,7 @@ flowchart TD
     Session --> TUI
     Session --> CLI
     Session --> ACP
+    Session --> Server
     Session --> Agent
     Agent --> Request
     Request --> PromptPlan
@@ -124,6 +126,10 @@ flowchart TD
 ### [ACP](components/acp.md)
 
 提供标准 Agent Client Protocol（ACP）协议服务端，支持外部编辑器（如 Zed）或自动化调度中心通过标准输入输出连接并驱动会话。
+
+### [Server / Web](components/server.md)
+
+提供基于 HTTP 与 SSE 的远程服务（`letcode serve`）以及内嵌 SolidJS Web/PWA 前端（`letcode web`），支持断线续传、二维码一次性配对、父子代理审批托管与 Web Push 离线通知。
 
 ### [TUI](components/tui.md)
 

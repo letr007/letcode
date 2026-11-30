@@ -250,6 +250,23 @@ fn targets() -> Result<Vec<Target>> {
             ],
             injection: Injection::Default(json!(archive.older_than_days)),
         },
+        Target {
+            pointer: &["definitions", "server", "properties", "bind"],
+            injection: Injection::Default(json!(super::DEFAULT_SERVER_BIND)),
+        },
+        Target {
+            pointer: &["definitions", "server", "properties", "push_enabled"],
+            injection: Injection::Default(json!(super::DEFAULT_SERVER_PUSH_ENABLED)),
+        },
+        Target {
+            pointer: &[
+                "definitions",
+                "server",
+                "properties",
+                "push_idle_delay_secs",
+            ],
+            injection: Injection::Default(json!(super::DEFAULT_SERVER_PUSH_IDLE_DELAY_SECS)),
+        },
     ])
 }
 

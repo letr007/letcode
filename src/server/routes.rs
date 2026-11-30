@@ -1,0 +1,883 @@
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll};
+use std::time::{Duration, Instant};
+
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, patch, post};
+use axum::{Json, Router};
+use futures_util::stream::Stream;
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc;
+
+use crate::session::archive::merged_session_summaries;
+use crate::session::resolve_session_prefix;
+use crate::transcript::{TranscriptEvent, TranscriptRecord, read_records};
+use crate::user_content::UserImageAttachment;
+
+use super::assets;
+use super::auth::{
+    AuthError, AuthManager, build_clear_cookie, build_session_cookie, is_secure_request,
+    random_token,
+};
+use super::bridge::{ReplayResult, ServerBridge};
+use super::protocol::{
+    ApiError, AttachmentUploadResponse, HealthResponse, HistoryAttachmentView, HistoryMessageView,
+    HistoryToolView, LoginRequest, PROTOCOL_VERSION, PairExchangeRequest,
+    PermissionDecisionRequest, PushSubscriptionRequest, PushUnsubscribeRequest,
+    QuestionAnswerRequest, RenameSessionRequest, SessionListResponse, SessionMessagesResponse,
+    SessionSummaryView, SubmitPromptRequest, UpdateSettingsRequest, VapidPublicKeyResponse,
+};
+use super::push::PushManager;
+
+const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+const MAX_STORED_ATTACHMENTS: usize = 32;
+const ATTACHMENT_TTL: Duration = Duration::from_secs(30 * 60);
+const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
+const DEFAULT_MESSAGES_LIMIT: usize = 50;
+const MAX_MESSAGES_LIMIT: usize = 200;
+
+#[derive(Clone)]
+pub(crate) struct AppState {
+    pub auth: Arc<AuthManager>,
+    pub bridge: Arc<ServerBridge>,
+    pub push: Arc<PushManager>,
+    pub attachments: Arc<AttachmentStore>,
+    pub sessions_dir: PathBuf,
+    pub workspace_dir: PathBuf,
+    pub web_enabled: bool,
+}
+
+struct StoredAttachment {
+    attachment: UserImageAttachment,
+    created_at: Instant,
+}
+
+#[derive(Default)]
+pub(crate) struct AttachmentStore {
+    items: Mutex<HashMap<String, StoredAttachment>>,
+}
+
+impl AttachmentStore {
+    fn insert(&self, attachment: UserImageAttachment) -> Result<String, ApiError> {
+        let id = format!(
+            "att-{}",
+            random_token(12).map_err(|error| ApiError::internal(error.to_string()))?
+        );
+        let now = Instant::now();
+        let mut items = self.items.lock().expect("attachments lock poisoned");
+        items.retain(|_, item| now.saturating_duration_since(item.created_at) <= ATTACHMENT_TTL);
+        while items.len() >= MAX_STORED_ATTACHMENTS {
+            if let Some(oldest) = items
+                .iter()
+                .min_by_key(|(_, item)| item.created_at)
+                .map(|(k, _)| k.clone())
+            {
+                items.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        items.insert(
+            id.clone(),
+            StoredAttachment {
+                attachment,
+                created_at: now,
+            },
+        );
+        Ok(id)
+    }
+
+    fn take_many(&self, ids: &[String]) -> Result<Vec<UserImageAttachment>, ApiError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let now = Instant::now();
+        let mut items = self.items.lock().expect("attachments lock poisoned");
+        items.retain(|_, item| now.saturating_duration_since(item.created_at) <= ATTACHMENT_TTL);
+        for id in ids {
+            if !items.contains_key(id) {
+                return Err(ApiError::bad_request(format!(
+                    "attachment '{id}' not found or expired"
+                )));
+            }
+        }
+        let mut resolved = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(entry) = items.remove(id) {
+                resolved.push(entry.attachment);
+            }
+        }
+        Ok(resolved)
+    }
+}
+
+pub(crate) fn build_router(state: AppState) -> Router {
+    let public_api = Router::new()
+        .route("/v1/health", get(health))
+        .route("/v1/auth/pair", post(auth_pair))
+        .route("/v1/auth/login", post(auth_login));
+
+    let protected_api = Router::new()
+        .route("/v1/auth/logout", post(auth_logout))
+        .route("/v1/state", get(get_state))
+        .route("/v1/events", get(sse_events))
+        .route(
+            "/v1/attachments",
+            post(upload_attachment).layer(DefaultBodyLimit::max(MAX_ATTACHMENT_BYTES + 256 * 1024)),
+        )
+        .route("/v1/prompts", post(submit_prompt))
+        .route("/v1/prompts/{submission_id}", delete(cancel_prompt))
+        .route("/v1/interrupt", post(interrupt_turn))
+        .route("/v1/permissions/{request_id}", post(respond_permission))
+        .route("/v1/questions/{request_id}", post(respond_question))
+        .route("/v1/sessions", get(list_sessions).post(create_session))
+        .route("/v1/sessions/{id}/resume", post(resume_session))
+        .route("/v1/sessions/{id}", patch(rename_session))
+        .route("/v1/sessions/{id}/messages", get(get_session_messages))
+        .route("/v1/sessions/current/undo", post(undo_turn))
+        .route("/v1/sessions/current/redo", post(redo_turn))
+        .route("/v1/sessions/current/compact", post(compact_session))
+        .route("/v1/settings", patch(update_settings))
+        .route("/v1/push/vapid-public-key", get(get_vapid_public_key))
+        .route(
+            "/v1/push/subscriptions",
+            post(subscribe_push).delete(unsubscribe_push),
+        )
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_auth_middleware,
+        ));
+
+    let mut router = Router::new().merge(public_api).merge(protected_api);
+    if state.web_enabled {
+        router = router.fallback(assets::serve_web_asset);
+    }
+
+    router
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            origin_and_cors_middleware,
+        ))
+        .with_state(state)
+}
+
+async fn origin_and_cors_middleware(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let method = request.method().clone();
+    let headers = request.headers().clone();
+    let allowed_cors = state.auth.allowed_cors_origin(&headers).map(str::to_string);
+
+    if method == Method::OPTIONS {
+        let Some(origin) = allowed_cors else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        apply_cors_headers(response.headers_mut(), &origin);
+        return response;
+    }
+
+    let is_mutating = matches!(
+        method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    );
+    if is_mutating && !state.auth.check_origin_allowed(&headers) {
+        return ApiError::forbidden("cross-origin state-changing request rejected").into_response();
+    }
+
+    let mut response = next.run(request).await;
+    if let Some(origin) = allowed_cors {
+        apply_cors_headers(response.headers_mut(), &origin);
+    }
+    response
+}
+
+fn apply_cors_headers(headers: &mut HeaderMap, origin: &str) {
+    if let Ok(value) = HeaderValue::from_str(origin) {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+            HeaderValue::from_static("true"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, PATCH, DELETE, OPTIONS"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("Authorization, Content-Type, Last-Event-ID"),
+        );
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    }
+}
+
+async fn require_auth_middleware(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if !state.auth.is_authorized(request.headers()) {
+        return ApiError::unauthorized("authentication required").into_response();
+    }
+    next.run(request).await
+}
+
+async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    Json(HealthResponse {
+        ok: true,
+        version: env!("CARGO_PKG_VERSION"),
+        protocol_version: PROTOCOL_VERSION,
+        web_enabled: state.web_enabled,
+    })
+}
+
+async fn auth_pair(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(payload): Json<PairExchangeRequest>,
+) -> Result<Response, ApiError> {
+    let session_id = state
+        .auth
+        .exchange_pair_code(&payload.code, addr.ip())
+        .map_err(map_auth_error)?;
+    let cookie = build_session_cookie(&session_id, is_secure_request(&headers));
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
+    Ok(response)
+}
+
+async fn auth_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(payload): Json<LoginRequest>,
+) -> Result<Response, ApiError> {
+    let session_id = state
+        .auth
+        .login_with_token(&payload.token, addr.ip())
+        .map_err(map_auth_error)?;
+    let cookie = build_session_cookie(&session_id, is_secure_request(&headers));
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
+    Ok(response)
+}
+
+async fn auth_logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    state.auth.logout(&headers);
+    let cookie = build_clear_cookie(is_secure_request(&headers));
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
+    response
+}
+
+async fn get_state(State(state): State<AppState>) -> Json<super::protocol::ServerSnapshot> {
+    Json(state.bridge.snapshot())
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    after_seq: Option<u64>,
+}
+
+async fn sse_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<EventsQuery>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let header_cursor = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.trim().parse::<u64>().ok());
+    let after_seq = header_cursor.or(query.after_seq);
+
+    let guard = state.bridge.register_sse_client();
+    let (latest_seq, replay, mut rx) = state.bridge.replay_and_subscribe(after_seq);
+    let (tx, stream_rx) = mpsc::channel::<Result<Event, Infallible>>(128);
+    let bridge = state.bridge.clone();
+
+    tokio::spawn(async move {
+        let _guard = guard;
+        let mut last_sent_seq = match replay {
+            None => {
+                let data = json!({ "latest_seq": latest_seq }).to_string();
+                let event = Event::default()
+                    .event("connected")
+                    .id(latest_seq.to_string())
+                    .data(data);
+                if tx.send(Ok(event)).await.is_err() {
+                    return;
+                }
+                latest_seq
+            }
+            Some(ReplayResult::ResyncRequired { latest_seq, reason }) => {
+                let data = json!({ "latest_seq": latest_seq, "reason": reason }).to_string();
+                let event = Event::default().event("resync_required").data(data);
+                if tx.send(Ok(event)).await.is_err() {
+                    return;
+                }
+                latest_seq
+            }
+            Some(ReplayResult::Events(events)) => {
+                let mut cursor = after_seq.unwrap_or(0);
+                for envelope in events {
+                    cursor = envelope.seq;
+                    if let Ok(data) = serde_json::to_string(envelope.as_ref()) {
+                        let event = Event::default()
+                            .event(envelope.event_type.as_str())
+                            .id(envelope.seq.to_string())
+                            .data(data);
+                        if tx.send(Ok(event)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+                cursor
+            }
+        };
+
+        loop {
+            tokio::select! {
+                _ = tx.closed() => break,
+                received = rx.recv() => {
+                    match received {
+                        Ok(envelope) => {
+                            if envelope.seq <= last_sent_seq {
+                                continue;
+                            }
+                            last_sent_seq = envelope.seq;
+                            if let Ok(data) = serde_json::to_string(envelope.as_ref()) {
+                                let event = Event::default()
+                                    .event(envelope.event_type.as_str())
+                                    .id(envelope.seq.to_string())
+                                    .data(data);
+                                if tx.send(Ok(event)).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => {
+                            let current_latest = bridge.snapshot().latest_seq;
+                            last_sent_seq = current_latest;
+                            let data = json!({
+                                "latest_seq": current_latest,
+                                "reason": "stream_lagged",
+                            })
+                            .to_string();
+                            let event = Event::default().event("resync_required").data(data);
+                            if tx.send(Ok(event)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            }
+        }
+    });
+
+    Sse::new(MpscEventStream(stream_rx)).keep_alive(
+        KeepAlive::new()
+            .interval(SSE_HEARTBEAT_INTERVAL)
+            .text("ping"),
+    )
+}
+
+struct MpscEventStream(mpsc::Receiver<Result<Event, Infallible>>);
+
+impl Stream for MpscEventStream {
+    type Item = Result<Event, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}
+
+async fn upload_attachment(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<(StatusCode, Json<AttachmentUploadResponse>), ApiError> {
+    if let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|error| ApiError::bad_request(format!("invalid multipart payload: {error}")))?
+    {
+        let label = field
+            .file_name()
+            .map(str::to_string)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "image".to_string());
+        let mime = field
+            .content_type()
+            .map(str::to_string)
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+        if !mime.starts_with("image/") {
+            return Err(ApiError::bad_request(format!(
+                "only image attachments are supported, got {mime}"
+            )));
+        }
+        let bytes = field
+            .bytes()
+            .await
+            .map_err(|error| ApiError::bad_request(format!("failed to read upload: {error}")))?;
+        if bytes.is_empty() {
+            return Err(ApiError::bad_request("uploaded image is empty"));
+        }
+        if bytes.len() > MAX_ATTACHMENT_BYTES {
+            return Err(ApiError::bad_request("image exceeds 10 MB limit"));
+        }
+        let size_bytes = bytes.len();
+        let attachment = UserImageAttachment::from_bytes(&label, &mime, &bytes);
+        let attachment_id = state.attachments.insert(attachment)?;
+        return Ok((
+            StatusCode::CREATED,
+            Json(AttachmentUploadResponse {
+                attachment_id,
+                label,
+                mime,
+                size_bytes,
+            }),
+        ));
+    }
+    Err(ApiError::bad_request("multipart form contained no file"))
+}
+
+async fn submit_prompt(
+    State(state): State<AppState>,
+    Json(payload): Json<SubmitPromptRequest>,
+) -> Result<StatusCode, ApiError> {
+    let attachments = state.attachments.take_many(&payload.attachment_ids)?;
+    state
+        .bridge
+        .submit_prompt(payload.submission_id, payload.text, attachments)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn cancel_prompt(
+    State(state): State<AppState>,
+    AxumPath(submission_id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    state.bridge.cancel_queued_prompt(submission_id)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn interrupt_turn(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    state.bridge.interrupt()?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn respond_permission(
+    State(state): State<AppState>,
+    AxumPath(request_id): AxumPath<String>,
+    Json(payload): Json<PermissionDecisionRequest>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .bridge
+        .respond_permission(&request_id, payload.decision)?;
+    Ok(StatusCode::OK)
+}
+
+async fn respond_question(
+    State(state): State<AppState>,
+    AxumPath(request_id): AxumPath<String>,
+    Json(payload): Json<QuestionAnswerRequest>,
+) -> Result<StatusCode, ApiError> {
+    match payload {
+        QuestionAnswerRequest::Answer { answers } => {
+            state
+                .bridge
+                .respond_question(&request_id, Some(answers), None)?;
+        }
+        QuestionAnswerRequest::Cancel { reason } => {
+            state.bridge.respond_question(&request_id, None, reason)?;
+        }
+    }
+    Ok(StatusCode::OK)
+}
+
+async fn list_sessions(
+    State(state): State<AppState>,
+) -> Result<Json<SessionListResponse>, ApiError> {
+    let sessions_dir = state.sessions_dir.clone();
+    let workspace_root = crate::transcript::workspace_root(&state.workspace_dir);
+    let summaries = tokio::task::spawn_blocking(move || merged_session_summaries(&sessions_dir))
+        .await
+        .map_err(|error| ApiError::internal(format!("session list join failed: {error}")))?
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+
+    let sessions = summaries
+        .into_iter()
+        .filter(|summary| {
+            summary
+                .workspace
+                .as_deref()
+                .is_none_or(|ws| ws == workspace_root)
+        })
+        .map(|summary| {
+            let live_path = state
+                .sessions_dir
+                .join(format!("{}.jsonl", summary.session_id));
+            SessionSummaryView {
+                id: summary.session_id,
+                title: summary.title,
+                model: summary.model,
+                workspace_root: summary.workspace,
+                updated_at_ms: summary.last_timestamp_ms.map(|ts| ts as u64),
+                archived: !live_path.exists(),
+            }
+        })
+        .collect();
+
+    Ok(Json(SessionListResponse { sessions }))
+}
+
+async fn create_session(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    state.bridge.new_session()?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn resume_session(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    state.bridge.resume_session(session_id)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn rename_session(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    Json(payload): Json<RenameSessionRequest>,
+) -> Result<StatusCode, ApiError> {
+    state.bridge.rename_session(&session_id, payload.title)?;
+    Ok(StatusCode::OK)
+}
+
+#[derive(Deserialize)]
+struct MessagesQuery {
+    before: Option<usize>,
+    limit: Option<usize>,
+}
+
+async fn get_session_messages(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    Query(query): Query<MessagesQuery>,
+) -> Result<Json<SessionMessagesResponse>, ApiError> {
+    let resolved_id = if session_id == "current" {
+        state.bridge.current_session_id()
+    } else {
+        session_id
+    };
+    let sessions_dir = state.sessions_dir.clone();
+    let id_for_task = resolved_id.clone();
+    let all_messages = tokio::task::spawn_blocking(move || {
+        load_session_history_messages(&sessions_dir, &id_for_task)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("history read join failed: {error}")))?
+    .map_err(|error| {
+        let message = error.to_string();
+        if message.contains("no session found") || message.contains("No such file") {
+            ApiError::not_found(message)
+        } else {
+            ApiError::internal(message)
+        }
+    })?;
+
+    let total = all_messages.len();
+    let limit = query
+        .limit
+        .unwrap_or(DEFAULT_MESSAGES_LIMIT)
+        .clamp(1, MAX_MESSAGES_LIMIT);
+    let end = query.before.unwrap_or(total).min(total);
+    let start = end.saturating_sub(limit);
+    let page = all_messages[start..end].to_vec();
+    let next_before = (start > 0).then_some(start);
+
+    Ok(Json(SessionMessagesResponse {
+        session_id: resolved_id,
+        messages: page,
+        next_before,
+        total,
+    }))
+}
+
+async fn undo_turn(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    state.bridge.undo()?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn redo_turn(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    state.bridge.redo()?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn compact_session(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    state.bridge.compact()?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn update_settings(
+    State(state): State<AppState>,
+    Json(payload): Json<UpdateSettingsRequest>,
+) -> Result<StatusCode, ApiError> {
+    state.bridge.update_settings(payload)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn get_vapid_public_key(State(state): State<AppState>) -> Json<VapidPublicKeyResponse> {
+    Json(VapidPublicKeyResponse {
+        enabled: state.push.enabled(),
+        public_key: state.push.public_key(),
+    })
+}
+
+async fn subscribe_push(
+    State(state): State<AppState>,
+    Json(payload): Json<PushSubscriptionRequest>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .push
+        .subscribe(payload.endpoint, payload.keys.p256dh, payload.keys.auth)
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    Ok(StatusCode::CREATED)
+}
+
+async fn unsubscribe_push(
+    State(state): State<AppState>,
+    Json(payload): Json<PushUnsubscribeRequest>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .push
+        .unsubscribe(&payload.endpoint)
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn load_session_history_messages(
+    sessions_dir: &Path,
+    session_id: &str,
+) -> anyhow::Result<Vec<HistoryMessageView>> {
+    let direct = sessions_dir.join(format!("{session_id}.jsonl"));
+    let path = if direct.is_file() {
+        direct
+    } else {
+        let resolved = resolve_session_prefix(sessions_dir, session_id)?;
+        sessions_dir.join(format!("{resolved}.jsonl"))
+    };
+    let records = read_records(&path)?;
+    Ok(project_history_messages(&records))
+}
+
+pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<HistoryMessageView> {
+    let mut messages: Vec<HistoryMessageView> = Vec::new();
+    let mut tool_index: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut pending_reasoning: Option<String> = None;
+
+    for record in records {
+        match &record.event {
+            TranscriptEvent::UserMessage { content } => {
+                pending_reasoning = None;
+                let attachments = content
+                    .attachments
+                    .iter()
+                    .map(|att| HistoryAttachmentView {
+                        id: att.id.clone(),
+                        label: att.label.clone(),
+                        mime: att.mime.clone(),
+                    })
+                    .collect();
+                messages.push(HistoryMessageView {
+                    id: format!("seq-{}", record.sequence),
+                    role: "user".to_string(),
+                    text: content.text.clone(),
+                    reasoning: None,
+                    attachments,
+                    tools: Vec::new(),
+                });
+            }
+            TranscriptEvent::ReasoningMessage { content, .. } => match &mut pending_reasoning {
+                Some(buf) => {
+                    if !buf.is_empty() {
+                        buf.push('\n');
+                    }
+                    buf.push_str(content);
+                }
+                None => pending_reasoning = Some(content.clone()),
+            },
+            TranscriptEvent::AssistantTurn(turn) => {
+                let reasoning = turn
+                    .reasoning_content
+                    .clone()
+                    .or_else(|| pending_reasoning.take());
+                let text = turn.text.clone().unwrap_or_default();
+                let mut tools = Vec::new();
+                let msg_idx = messages.len();
+                for call in &turn.calls {
+                    let tool_idx = tools.len();
+                    tool_index.insert(call.call_id.clone(), (msg_idx, tool_idx));
+                    tools.push(HistoryToolView {
+                        call_id: call.call_id.clone(),
+                        name: call.name.clone(),
+                        summary: call.name.clone(),
+                        arguments: Some(call.arguments_json.clone()),
+                        status: "pending".to_string(),
+                        output: None,
+                    });
+                }
+                if !text.is_empty() || reasoning.is_some() || !tools.is_empty() {
+                    messages.push(HistoryMessageView {
+                        id: format!("seq-{}", record.sequence),
+                        role: "assistant".to_string(),
+                        text,
+                        reasoning,
+                        attachments: Vec::new(),
+                        tools,
+                    });
+                }
+            }
+            TranscriptEvent::AssistantMessage { content } => {
+                let reasoning = pending_reasoning.take();
+                messages.push(HistoryMessageView {
+                    id: format!("seq-{}", record.sequence),
+                    role: "assistant".to_string(),
+                    text: content.clone(),
+                    reasoning,
+                    attachments: Vec::new(),
+                    tools: Vec::new(),
+                });
+            }
+            TranscriptEvent::AssistantToolCallBatch {
+                text,
+                reasoning_content,
+                calls,
+                ..
+            } => {
+                let reasoning = reasoning_content
+                    .clone()
+                    .or_else(|| pending_reasoning.take());
+                let msg_idx = messages.len();
+                let mut tools = Vec::new();
+                for call in calls {
+                    let tool_idx = tools.len();
+                    tool_index.insert(call.call_id.clone(), (msg_idx, tool_idx));
+                    tools.push(HistoryToolView {
+                        call_id: call.call_id.clone(),
+                        name: call.name.clone(),
+                        summary: call.name.clone(),
+                        arguments: Some(call.arguments_json.clone()),
+                        status: "pending".to_string(),
+                        output: None,
+                    });
+                }
+                messages.push(HistoryMessageView {
+                    id: format!("seq-{}", record.sequence),
+                    role: "assistant".to_string(),
+                    text: text.clone().unwrap_or_default(),
+                    reasoning,
+                    attachments: Vec::new(),
+                    tools,
+                });
+            }
+            TranscriptEvent::ToolCallStarted {
+                call_id,
+                name,
+                args,
+            } => {
+                let args_str = serde_json::to_string(args).ok();
+                if let Some(&(msg_idx, tool_idx)) = tool_index.get(call_id)
+                    && let Some(tool) = messages
+                        .get_mut(msg_idx)
+                        .and_then(|m| m.tools.get_mut(tool_idx))
+                {
+                    tool.status = "running".to_string();
+                    if tool.arguments.is_none() {
+                        tool.arguments = args_str;
+                    }
+                } else {
+                    let msg_idx = messages.len();
+                    tool_index.insert(call_id.clone(), (msg_idx, 0));
+                    messages.push(HistoryMessageView {
+                        id: format!("seq-{}", record.sequence),
+                        role: "assistant".to_string(),
+                        text: String::new(),
+                        reasoning: pending_reasoning.take(),
+                        attachments: Vec::new(),
+                        tools: vec![HistoryToolView {
+                            call_id: call_id.clone(),
+                            name: name.clone(),
+                            summary: name.clone(),
+                            arguments: args_str,
+                            status: "running".to_string(),
+                            output: None,
+                        }],
+                    });
+                }
+            }
+            TranscriptEvent::ToolCallFinished {
+                call_id,
+                ok,
+                output,
+                ..
+            } => {
+                if let Some(&(msg_idx, tool_idx)) = tool_index.get(call_id)
+                    && let Some(tool) = messages
+                        .get_mut(msg_idx)
+                        .and_then(|m| m.tools.get_mut(tool_idx))
+                {
+                    tool.status = if *ok { "success" } else { "failure" }.to_string();
+                    tool.output = serde_json::to_string_pretty(output).ok();
+                }
+            }
+            TranscriptEvent::ToolCallCancelled { call_id, .. } => {
+                if let Some(&(msg_idx, tool_idx)) = tool_index.get(call_id)
+                    && let Some(tool) = messages
+                        .get_mut(msg_idx)
+                        .and_then(|m| m.tools.get_mut(tool_idx))
+                {
+                    tool.status = "cancelled".to_string();
+                }
+            }
+            TranscriptEvent::ContextCompaction(compaction) => {
+                pending_reasoning = None;
+                messages.push(HistoryMessageView {
+                    id: format!("seq-{}", record.sequence),
+                    role: "summary".to_string(),
+                    text: compaction.summary.clone(),
+                    reasoning: None,
+                    attachments: Vec::new(),
+                    tools: Vec::new(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    messages
+}
+
+fn map_auth_error(error: AuthError) -> ApiError {
+    match error {
+        AuthError::InvalidCredentials => ApiError::unauthorized("invalid token"),
+        AuthError::ExpiredOrUsedCode => {
+            ApiError::unauthorized("pairing code expired or already used")
+        }
+        AuthError::RateLimited => {
+            ApiError::rate_limited("too many failed authentication attempts, try again later")
+        }
+    }
+}

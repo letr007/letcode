@@ -11,3 +11,5 @@
 .env
 /graphify-out
 /.codegraph/
+/web/node_modules
+/web/dist

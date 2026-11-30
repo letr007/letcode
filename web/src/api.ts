@@ -1,0 +1,222 @@
+import type {
+  AttachmentUploadResponse,
+  PermissionDecisionKind,
+  ServerSnapshot,
+  SessionListResponse,
+  SessionMessagesResponse,
+  UpdateSettingsRequest,
+  VapidPublicKeyResponse,
+} from "./types";
+
+export class ApiClientError extends Error {
+  status: number;
+  code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const response = await fetch(path, {
+    ...init,
+    headers,
+    credentials: "include",
+  });
+
+  if (response.status === 204 || response.status === 202 || response.status === 200) {
+    const contentLength = response.headers.get("content-length");
+    const contentType = response.headers.get("content-type") ?? "";
+    if (contentLength === "0" || !contentType.includes("application/json")) {
+      return undefined as T;
+    }
+  }
+
+  if (!response.ok) {
+    let code = "http_error";
+    let message = `Request failed (${response.status})`;
+    try {
+      const data = (await response.json()) as {
+        error?: { code?: string; message?: string };
+      };
+      if (data?.error) {
+        code = data.error.code ?? code;
+        message = data.error.message ?? message;
+      }
+    } catch {
+      // Non-JSON error body
+    }
+    throw new ApiClientError(response.status, code, message);
+  }
+
+  return (await response.json()) as T;
+}
+
+export async function pairWithCode(code: string): Promise<void> {
+  await request<void>("/v1/auth/pair", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
+}
+
+export async function loginWithToken(token: string): Promise<void> {
+  await request<void>("/v1/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ token }),
+  });
+}
+
+export async function logout(): Promise<void> {
+  await request<void>("/v1/auth/logout", { method: "POST" });
+}
+
+export async function fetchState(): Promise<ServerSnapshot> {
+  return request<ServerSnapshot>("/v1/state");
+}
+
+export async function fetchSessions(): Promise<SessionListResponse> {
+  return request<SessionListResponse>("/v1/sessions");
+}
+
+export async function fetchSessionMessages(
+  sessionId: string,
+  before?: number,
+  limit = 50,
+): Promise<SessionMessagesResponse> {
+  const params = new URLSearchParams();
+  if (before !== undefined) {
+    params.set("before", String(before));
+  }
+  params.set("limit", String(limit));
+  return request<SessionMessagesResponse>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/messages?${params.toString()}`,
+  );
+}
+
+export async function uploadAttachment(file: File): Promise<AttachmentUploadResponse> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return request<AttachmentUploadResponse>("/v1/attachments", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export async function submitPrompt(
+  submissionId: string,
+  text: string,
+  attachmentIds: string[],
+): Promise<void> {
+  await request<void>("/v1/prompts", {
+    method: "POST",
+    body: JSON.stringify({
+      submission_id: submissionId,
+      text,
+      attachment_ids: attachmentIds,
+    }),
+  });
+}
+
+export async function cancelQueuedPrompt(submissionId: string): Promise<void> {
+  await request<void>(`/v1/prompts/${encodeURIComponent(submissionId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function interruptTurn(): Promise<void> {
+  await request<void>("/v1/interrupt", { method: "POST" });
+}
+
+export async function respondPermission(
+  requestId: string,
+  decision: PermissionDecisionKind,
+): Promise<void> {
+  await request<void>(`/v1/permissions/${encodeURIComponent(requestId)}`, {
+    method: "POST",
+    body: JSON.stringify({ decision }),
+  });
+}
+
+export async function answerQuestion(
+  requestId: string,
+  answers: string[][],
+): Promise<void> {
+  await request<void>(`/v1/questions/${encodeURIComponent(requestId)}`, {
+    method: "POST",
+    body: JSON.stringify({ action: "answer", answers }),
+  });
+}
+
+export async function cancelQuestion(
+  requestId: string,
+  reason?: string,
+): Promise<void> {
+  await request<void>(`/v1/questions/${encodeURIComponent(requestId)}`, {
+    method: "POST",
+    body: JSON.stringify({ action: "cancel", reason }),
+  });
+}
+
+export async function createSession(): Promise<void> {
+  await request<void>("/v1/sessions", { method: "POST" });
+}
+
+export async function resumeSession(sessionId: string): Promise<void> {
+  await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}/resume`, {
+    method: "POST",
+  });
+}
+
+export async function renameSession(sessionId: string, title: string): Promise<void> {
+  await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ title }),
+  });
+}
+
+export async function undoTurn(): Promise<void> {
+  await request<void>("/v1/sessions/current/undo", { method: "POST" });
+}
+
+export async function redoTurn(): Promise<void> {
+  await request<void>("/v1/sessions/current/redo", { method: "POST" });
+}
+
+export async function compactSession(): Promise<void> {
+  await request<void>("/v1/sessions/current/compact", { method: "POST" });
+}
+
+export async function updateSettings(patch: UpdateSettingsRequest): Promise<void> {
+  await request<void>("/v1/settings", {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function fetchVapidPublicKey(): Promise<VapidPublicKeyResponse> {
+  return request<VapidPublicKeyResponse>("/v1/push/vapid-public-key");
+}
+
+export async function subscribePush(subscription: {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}): Promise<void> {
+  await request<void>("/v1/push/subscriptions", {
+    method: "POST",
+    body: JSON.stringify(subscription),
+  });
+}
+
+export async function unsubscribePush(endpoint: string): Promise<void> {
+  await request<void>("/v1/push/subscriptions", {
+    method: "DELETE",
+    body: JSON.stringify({ endpoint }),
+  });
+}

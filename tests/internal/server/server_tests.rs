@@ -1,0 +1,789 @@
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use axum::Router;
+use axum::http::StatusCode;
+use axum::routing::post;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot};
+use web_push_native::p256::SecretKey;
+
+use super::auth::AuthManager;
+use super::bridge::{ServerBridge, ServerInitialState};
+use super::protocol::ModelOptionView;
+use super::push::{PushManager, PushNotificationPayload};
+use super::routes::{AppState, AttachmentStore, build_router, project_history_messages};
+use crate::fast_mode::FastModeTier;
+use crate::permission::PermissionMode;
+use crate::request_builder::{HistoryToolCall, ModelReasoningEffort};
+use crate::session::engine::{SessionEngineCommand, SessionEngineControl};
+use crate::session::{
+    AssistantDeltaEvent, PermissionRequestEvent, PermissionResponse, RunnerPermissionRequest,
+    RunnerQuestionRequest, SessionEngine, SessionTransportEvent, ToolFinishedEvent, ToolOutcome,
+    ToolStartedEvent, TurnOutcome,
+};
+use crate::tool::{QuestionOption, QuestionRequest, QuestionSpec};
+use crate::transcript::{TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord};
+use crate::user_content::UserMessageContent;
+
+struct TestHarness {
+    base_url: String,
+    token: String,
+    auth: Arc<AuthManager>,
+    engine: SessionEngine,
+    event_tx: mpsc::UnboundedSender<SessionTransportEvent>,
+    _tmp: TempDir,
+    server_task: tokio::task::JoinHandle<()>,
+}
+
+impl TestHarness {
+    async fn start(cors_origins: Vec<String>, push_enabled: bool, push_delay_secs: u64) -> Self {
+        let tmp = TempDir::new().expect("temp dir");
+        let sessions_dir = tmp.path().join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        let workspace_dir = tmp.path().join("workspace");
+        std::fs::create_dir_all(&workspace_dir).unwrap();
+
+        let (engine, ingress, egress) = SessionEngine::new();
+        let event_tx = engine.event_sender();
+        let event_rx = egress.into_receiver();
+
+        let token = "test-master-token-123".to_string();
+        let auth = Arc::new(AuthManager::new(Some(token.clone()), cors_origins).unwrap());
+        let push = Arc::new(
+            PushManager::load_or_create(tmp.path(), push_enabled, push_delay_secs).unwrap(),
+        );
+        let initial = ServerInitialState {
+            workspace_dir: workspace_dir.clone(),
+            session_id: "sess-test-1".to_string(),
+            session_title: Some("Initial".to_string()),
+            model_id: "openai/gpt-5".to_string(),
+            model_label: "GPT-5".to_string(),
+            reasoning_effort: Some(ModelReasoningEffort::Medium),
+            permission_mode: "default".to_string(),
+            fast_mode_tier: None,
+            models: vec![ModelOptionView {
+                id: "openai/gpt-5".to_string(),
+                label: "GPT-5".to_string(),
+                context_window_tokens: Some(128_000),
+                default_reasoning_effort: Some("medium".to_string()),
+                reasoning_efforts: vec![
+                    "low".to_string(),
+                    "medium".to_string(),
+                    "high".to_string(),
+                ],
+            }],
+        };
+
+        let bridge = ServerBridge::start(ingress, event_rx, initial, push.clone());
+        let state = AppState {
+            auth: auth.clone(),
+            bridge,
+            push,
+            attachments: Arc::new(AttachmentStore::default()),
+            sessions_dir,
+            workspace_dir,
+            web_enabled: false,
+        };
+        let router = build_router(state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        Self {
+            base_url: format!("http://{addr}"),
+            token,
+            auth,
+            engine,
+            event_tx,
+            _tmp: tmp,
+            server_task,
+        }
+    }
+
+    fn client(&self) -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("http client")
+    }
+}
+
+impl Drop for TestHarness {
+    fn drop(&mut self) {
+        self.server_task.abort();
+    }
+}
+
+#[tokio::test]
+async fn auth_pairing_cookie_rate_limit_and_origin_guards() {
+    let harness = TestHarness::start(Vec::new(), false, 5).await;
+    let client = harness.client();
+
+    let health = client
+        .get(format!("{}/v1/health", harness.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+    let health_body: Value = health.json().await.unwrap();
+    assert_eq!(health_body["ok"], true);
+    assert_eq!(health_body["protocol_version"], 1);
+
+    let unauth = client
+        .get(format!("{}/v1/state", harness.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let authed = client
+        .get(format!("{}/v1/state", harness.base_url))
+        .bearer_auth(&harness.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(authed.status(), StatusCode::OK);
+
+    // Single-use 60s pairing code exchanges into HttpOnly cookie with Secure under HTTPS proxy
+    let code = harness.auth.issue_pair_code().unwrap();
+    let pair_resp = client
+        .post(format!("{}/v1/auth/pair", harness.base_url))
+        .header("x-forwarded-proto", "https")
+        .json(&json!({ "code": code }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pair_resp.status(), StatusCode::NO_CONTENT);
+    let set_cookie = pair_resp
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(set_cookie.contains("HttpOnly"));
+    assert!(set_cookie.contains("SameSite=Strict"));
+    assert!(set_cookie.contains("Secure"));
+    let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+
+    // Second use of the same code is rejected
+    let reuse = client
+        .post(format!("{}/v1/auth/pair", harness.base_url))
+        .json(&json!({ "code": code }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reuse.status(), StatusCode::UNAUTHORIZED);
+
+    // Cookie authorizes state, logout invalidates it
+    let by_cookie = client
+        .get(format!("{}/v1/state", harness.base_url))
+        .header("cookie", &cookie_pair)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(by_cookie.status(), StatusCode::OK);
+
+    let logout = client
+        .post(format!("{}/v1/auth/logout", harness.base_url))
+        .header("cookie", &cookie_pair)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+
+    let after_logout = client
+        .get(format!("{}/v1/state", harness.base_url))
+        .header("cookie", &cookie_pair)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_logout.status(), StatusCode::UNAUTHORIZED);
+
+    // Cross-origin mutating request rejected when not in cors_origins
+    let csrf = client
+        .post(format!("{}/v1/interrupt", harness.base_url))
+        .bearer_auth(&harness.token)
+        .header("origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(csrf.status(), StatusCode::FORBIDDEN);
+
+    // Expired pairing code fails
+    let expired = harness
+        .auth
+        .issue_pair_code_with_ttl(Duration::from_millis(1))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    assert!(
+        harness
+            .auth
+            .exchange_pair_code(&expired, IpAddr::from([127, 0, 0, 2]))
+            .is_err()
+    );
+
+    // Rate limit kicks in after 10 failures
+    let ip = IpAddr::from([10, 0, 0, 9]);
+    for _ in 0..10 {
+        assert_eq!(
+            harness.auth.login_with_token("wrong", ip),
+            Err(super::auth::AuthError::InvalidCredentials)
+        );
+    }
+    assert_eq!(
+        harness.auth.login_with_token(&harness.token, ip),
+        Err(super::auth::AuthError::RateLimited)
+    );
+}
+
+#[tokio::test]
+async fn sse_coalescing_order_replay_and_resync() {
+    let mut harness = TestHarness::start(Vec::new(), false, 5).await;
+    let client = harness.client();
+
+    harness
+        .event_tx
+        .send(SessionTransportEvent::TurnStarted)
+        .unwrap();
+    harness
+        .event_tx
+        .send(SessionTransportEvent::AssistantDelta(
+            AssistantDeltaEvent::with_message_id("m1", "hel"),
+        ))
+        .unwrap();
+    harness
+        .event_tx
+        .send(SessionTransportEvent::AssistantDelta(
+            AssistantDeltaEvent::with_message_id("m1", "lo"),
+        ))
+        .unwrap();
+    // Non-delta event must flush the pending coalesced assistant delta before itself
+    harness
+        .event_tx
+        .send(SessionTransportEvent::ToolStarted(ToolStartedEvent {
+            call_id: "c1".to_string(),
+            name: "shell__exec".to_string(),
+            summary: "cargo test".to_string(),
+            arguments: Some(r#"{"command":"cargo test"}"#.to_string()),
+        }))
+        .unwrap();
+    harness
+        .event_tx
+        .send(SessionTransportEvent::ToolFinished(ToolFinishedEvent {
+            call_id: "c1".to_string(),
+            name: "shell__exec".to_string(),
+            summary: "cargo test".to_string(),
+            outcome: ToolOutcome::Success,
+            output: Some("ok".to_string()),
+        }))
+        .unwrap();
+    harness
+        .event_tx
+        .send(SessionTransportEvent::TurnFinished {
+            outcome: TurnOutcome::Completed,
+        })
+        .unwrap();
+
+    // Wait briefly for the bridge loop to process all events
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // Replay from seq 1 (after turn_started) using Last-Event-ID
+    let resp = client
+        .get(format!("{}/v1/events", harness.base_url))
+        .bearer_auth(&harness.token)
+        .header("last-event-id", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut stream = resp.bytes_stream();
+    let mut collected = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(chunk))) =
+            tokio::time::timeout(Duration::from_millis(200), stream.next()).await
+        {
+            collected.push_str(&String::from_utf8_lossy(&chunk));
+            if collected.contains("event: turn_finished") {
+                break;
+            }
+        }
+    }
+    let pos_delta = collected
+        .find("event: assistant_delta")
+        .expect("assistant_delta");
+    let pos_tool_start = collected.find("event: tool_started").expect("tool_started");
+    let pos_tool_finish = collected
+        .find("event: tool_finished")
+        .expect("tool_finished");
+    let pos_turn_finish = collected
+        .find("event: turn_finished")
+        .expect("turn_finished");
+    assert!(pos_delta < pos_tool_start);
+    assert!(pos_tool_start < pos_tool_finish);
+    assert!(pos_tool_finish < pos_turn_finish);
+    assert!(collected.contains(r#""delta":"hello""#));
+
+    // Drop SSE stream and confirm engine was NOT shut down
+    drop(stream);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(harness.engine.try_recv_control().is_err());
+
+    // Cursor ahead of server triggers resync_required
+    let resync_resp = client
+        .get(format!("{}/v1/events?after_seq=99999", harness.base_url))
+        .bearer_auth(&harness.token)
+        .send()
+        .await
+        .unwrap();
+    let mut resync_stream = resync_resp.bytes_stream();
+    let first = tokio::time::timeout(Duration::from_secs(1), resync_stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8_lossy(&first);
+    assert!(text.contains("event: resync_required"));
+}
+
+#[tokio::test]
+async fn pending_permission_and_question_survive_reconnect_and_are_idempotent() {
+    let harness = TestHarness::start(Vec::new(), false, 5).await;
+    let client = harness.client();
+
+    let (perm_tx, perm_rx) = oneshot::channel();
+    harness
+        .event_tx
+        .send(SessionTransportEvent::ChildPermissionRequested {
+            child_session_id: "child-1".to_string(),
+            agent_name: Some("fixer".to_string()),
+            parent_tool_call_id: Some("call-parent".to_string()),
+            event: PermissionRequestEvent::new("call-1", "shell__exec", "run cargo check"),
+            handle: RunnerPermissionRequest::new(perm_tx),
+        })
+        .unwrap();
+
+    let (q_tx, q_rx) = oneshot::channel();
+    harness
+        .event_tx
+        .send(SessionTransportEvent::QuestionRequested {
+            request: QuestionRequest {
+                questions: vec![QuestionSpec {
+                    question: "Pick one?".to_string(),
+                    header: "Choice".to_string(),
+                    options: vec![QuestionOption {
+                        label: "A".to_string(),
+                        description: "Option A".to_string(),
+                    }],
+                    multiple: false,
+                }],
+            },
+            handle: RunnerQuestionRequest::new(q_tx),
+        })
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let snap: Value = client
+        .get(format!("{}/v1/state", harness.base_url))
+        .bearer_auth(&harness.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(snap["pending_permissions"].as_array().unwrap().len(), 1);
+    assert_eq!(snap["pending_permissions"][0]["agent_name"], "fixer");
+    let perm_id = snap["pending_permissions"][0]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let q_id = snap["pending_questions"][0]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // allow_always is rejected when can_allow_always is false
+    let bad_perm = client
+        .post(format!("{}/v1/permissions/{perm_id}", harness.base_url))
+        .bearer_auth(&harness.token)
+        .json(&json!({ "decision": "allow_always" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_perm.status(), StatusCode::BAD_REQUEST);
+
+    // First valid answer succeeds, duplicate returns 409 Conflict
+    let ok_perm = client
+        .post(format!("{}/v1/permissions/{perm_id}", harness.base_url))
+        .bearer_auth(&harness.token)
+        .json(&json!({ "decision": "allow_once" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_perm.status(), StatusCode::OK);
+    assert_eq!(perm_rx.await.unwrap(), PermissionResponse::AllowOnce);
+
+    let dup_perm = client
+        .post(format!("{}/v1/permissions/{perm_id}", harness.base_url))
+        .bearer_auth(&harness.token)
+        .json(&json!({ "decision": "deny" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dup_perm.status(), StatusCode::CONFLICT);
+
+    let ok_q = client
+        .post(format!("{}/v1/questions/{q_id}", harness.base_url))
+        .bearer_auth(&harness.token)
+        .json(&json!({ "action": "answer", "answers": [["A"]] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_q.status(), StatusCode::OK);
+    assert_eq!(q_rx.await.unwrap().unwrap().answers, vec![vec!["A"]]);
+
+    let dup_q = client
+        .post(format!("{}/v1/questions/{q_id}", harness.base_url))
+        .bearer_auth(&harness.token)
+        .json(&json!({ "action": "cancel" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dup_q.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn attachments_prompt_dedup_and_settings_dispatch() {
+    let mut harness = TestHarness::start(Vec::new(), false, 5).await;
+    let client = harness.client();
+
+    // Upload image via multipart (manual multipart body so reqwest doesn't need multipart feature)
+    let boundary = "----letcodeTestBoundary";
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"shot.png\"\r\nContent-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let upload = client
+        .post(format!("{}/v1/attachments", harness.base_url))
+        .bearer_auth(&harness.token)
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upload.status(), StatusCode::CREATED);
+    let upload_json: Value = upload.json().await.unwrap();
+    let att_id = upload_json["attachment_id"].as_str().unwrap().to_string();
+
+    // Submit prompt twice with same submission_id -> only one command dispatched
+    let first = client
+        .post(format!("{}/v1/prompts", harness.base_url))
+        .bearer_auth(&harness.token)
+        .json(&json!({
+            "submission_id": "sub-1",
+            "text": "check screenshot",
+            "attachment_ids": [att_id],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::ACCEPTED);
+
+    let second = client
+        .post(format!("{}/v1/prompts", harness.base_url))
+        .bearer_auth(&harness.token)
+        .json(&json!({
+            "submission_id": "sub-1",
+            "text": "check screenshot",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), StatusCode::ACCEPTED);
+
+    let cmd = harness.engine.recv_control().await.unwrap();
+    match cmd {
+        SessionEngineControl::Command(SessionEngineCommand::Prompt(sub)) => {
+            assert_eq!(sub.id, "sub-1");
+            assert_eq!(sub.content.text, "check screenshot");
+            assert_eq!(sub.content.attachments.len(), 1);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    assert!(harness.engine.try_recv_control().is_err());
+
+    // Settings update dispatches expected commands
+    let patch = client
+        .patch(format!("{}/v1/settings", harness.base_url))
+        .bearer_auth(&harness.token)
+        .json(&json!({
+            "model_id": "openai/gpt-5",
+            "reasoning_effort": "high",
+            "permission_mode": "auto",
+            "fast_mode": "fast",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch.status(), StatusCode::ACCEPTED);
+
+    assert!(matches!(
+        harness.engine.recv_control().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::SetModel(m)) if m == "openai/gpt-5"
+    ));
+    assert!(matches!(
+        harness.engine.recv_control().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::SetReasoningEffort(
+            ModelReasoningEffort::High
+        ))
+    ));
+    assert!(matches!(
+        harness.engine.recv_control().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::SetPermissionMode(
+            PermissionMode::Auto
+        ))
+    ));
+    assert!(matches!(
+        harness.engine.recv_control().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::SetFastMode(Some(FastModeTier::Fast)))
+    ));
+}
+
+#[tokio::test]
+async fn web_push_persists_vapid_and_prunes_410_subscription() {
+    let tmp = TempDir::new().unwrap();
+    let manager = PushManager::load_or_create(tmp.path(), true, 0).unwrap();
+    let pub_key_1 = manager.public_key().expect("public key");
+
+    let store_path = tmp.path().join("web_push.json");
+    assert!(store_path.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&store_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // Reloading reuses the same VAPID key pair
+    let reloaded = PushManager::load_or_create(tmp.path(), true, 0).unwrap();
+    assert_eq!(reloaded.public_key().as_deref(), Some(pub_key_1.as_str()));
+
+    // Start mock push endpoint that returns 410 Gone
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = hits.clone();
+    let mock_app = Router::new().route(
+        "/push",
+        post(move |headers: axum::http::HeaderMap| {
+            let hits = hits_clone.clone();
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                assert!(auth.starts_with("vapid "));
+                StatusCode::GONE
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    // Generate valid P-256 subscription keys
+    let mut sk_bytes = [0u8; 32];
+    sk_bytes[31] = 7;
+    let secret = SecretKey::from_slice(&sk_bytes).unwrap();
+    let pub_bytes = secret.public_key().to_sec1_bytes();
+    let p256dh = URL_SAFE_NO_PAD.encode(pub_bytes);
+    let auth_secret = URL_SAFE_NO_PAD.encode([42u8; 16]);
+    let endpoint = format!("http://{mock_addr}/push");
+
+    reloaded
+        .subscribe(endpoint.clone(), p256dh, auth_secret)
+        .unwrap();
+    reloaded
+        .send_notification(PushNotificationPayload {
+            kind: "turn_finished".to_string(),
+            title: "letcode".to_string(),
+            body: "done".to_string(),
+            session_id: "s1".to_string(),
+            request_id: None,
+            url: "/".to_string(),
+        })
+        .await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // Second send should not hit endpoint because 410 pruned the subscription
+    reloaded
+        .send_notification(PushNotificationPayload {
+            kind: "turn_finished".to_string(),
+            title: "letcode".to_string(),
+            body: "done".to_string(),
+            session_id: "s1".to_string(),
+            request_id: None,
+            url: "/".to_string(),
+        })
+        .await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    mock_task.abort();
+}
+
+#[test]
+fn history_projection_combines_assistant_turns_and_tools() {
+    let records = vec![
+        TranscriptRecord {
+            session_id: "s1".to_string(),
+            sequence: 1,
+            timestamp_ms: 100,
+            context_branch_id: None,
+            event: TranscriptEvent::UserMessage {
+                content: UserMessageContent::from("hi"),
+            },
+        },
+        TranscriptRecord {
+            session_id: "s1".to_string(),
+            sequence: 2,
+            timestamp_ms: 200,
+            context_branch_id: None,
+            event: TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
+                text: Some("checking".to_string()),
+                reasoning_content: Some("thinking".to_string()),
+                replay: None,
+                calls: vec![HistoryToolCall {
+                    call_id: "c1".to_string(),
+                    name: "fs__read".to_string(),
+                    arguments_json: r#"{"path":"Cargo.toml"}"#.to_string(),
+                }],
+            }),
+        },
+        TranscriptRecord {
+            session_id: "s1".to_string(),
+            sequence: 3,
+            timestamp_ms: 300,
+            context_branch_id: None,
+            event: TranscriptEvent::ToolCallFinished {
+                call_id: "c1".to_string(),
+                name: "fs__read".to_string(),
+                ok: true,
+                output: crate::transcript::ToolResult::ok("fs__read", json!({ "text": "ok" })),
+            },
+        },
+    ];
+    let projected = project_history_messages(&records);
+    assert_eq!(projected.len(), 2);
+    assert_eq!(projected[0].role, "user");
+    assert_eq!(projected[0].text, "hi");
+    assert_eq!(projected[1].role, "assistant");
+    assert_eq!(projected[1].reasoning.as_deref(), Some("thinking"));
+    assert_eq!(projected[1].tools.len(), 1);
+    assert_eq!(projected[1].tools[0].status, "success");
+    assert!(projected[1].tools[0].output.is_some());
+}
+
+#[cfg(letcode_embedded_web)]
+#[tokio::test]
+async fn embedded_web_serves_index_and_spa_fallback() {
+    let tmp = TempDir::new().unwrap();
+    let sessions_dir = tmp.path().join("sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    let workspace_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+
+    let (_engine, ingress, egress) = SessionEngine::new();
+    let auth = Arc::new(AuthManager::new(Some("tok".to_string()), Vec::new()).unwrap());
+    let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
+    let bridge = ServerBridge::start(
+        ingress,
+        egress.into_receiver(),
+        ServerInitialState {
+            workspace_dir: workspace_dir.clone(),
+            session_id: "s-web".to_string(),
+            session_title: None,
+            model_id: "openai/gpt-5".to_string(),
+            model_label: "GPT-5".to_string(),
+            reasoning_effort: None,
+            permission_mode: "default".to_string(),
+            fast_mode_tier: None,
+            models: Vec::new(),
+        },
+        push.clone(),
+    );
+    let router = build_router(AppState {
+        auth,
+        bridge,
+        push,
+        attachments: Arc::new(AttachmentStore::default()),
+        sessions_dir,
+        workspace_dir,
+        web_enabled: true,
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let root = client.get(format!("http://{addr}/")).send().await.unwrap();
+    assert_eq!(root.status(), StatusCode::OK);
+    let content_type = root
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(content_type.contains("text/html"));
+    let html = root.text().await.unwrap();
+    assert!(html.contains("<div id=\"root\">"));
+
+    let pair = client
+        .get(format!("http://{addr}/pair?code=abc"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pair.status(), StatusCode::OK);
+    assert!(pair.text().await.unwrap().contains("<div id=\"root\">"));
+
+    let manifest = client
+        .get(format!("http://{addr}/manifest.webmanifest"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(manifest.status(), StatusCode::OK);
+
+    task.abort();
+}

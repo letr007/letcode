@@ -34,6 +34,7 @@ mod protocol_frames;
 mod redact;
 mod request_builder;
 mod runtime_context;
+mod server;
 mod session;
 mod skills;
 mod subagent;
@@ -289,6 +290,39 @@ async fn main() -> Result<()> {
                 .await?;
             }
         },
+        EntryMode::Server(server_cli) => {
+            let settings = server::ResolvedServerSettings::resolve(&server_cli, &config.server)?;
+            let models = available_models
+                .iter()
+                .map(|model| server::ModelOptionView {
+                    id: model.id.clone(),
+                    label: model.label.clone(),
+                    context_window_tokens: model.context_window_tokens,
+                    default_reasoning_effort: model
+                        .reasoning_effort
+                        .as_ref()
+                        .map(|effort| effort.as_str().to_string()),
+                    reasoning_efforts: model
+                        .reasoning_efforts
+                        .iter()
+                        .map(|effort| effort.as_str().to_string())
+                        .collect(),
+                })
+                .collect();
+            server::run(
+                engine,
+                projection,
+                settings,
+                server::ServerLocations {
+                    config_dir: config.config_dir.clone(),
+                    sessions_dir: config.global.sessions_dir.clone(),
+                    workspace_dir: workspace_dir.clone(),
+                },
+                models,
+                initial_reasoning,
+            )
+            .await?;
+        }
         EntryMode::Acp => {
             let settings = acp::SessionSettings::new(
                 available_models
@@ -426,6 +460,7 @@ fn session_engine_config(
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EntryMode {
     Acp,
+    Server(server::ServerCliOptions),
     Cli { prompt: Option<String>, json: bool },
     Tui,
     Resume { session_id: String },
@@ -518,6 +553,48 @@ impl CliOptions {
                     }
                     return Ok(Self {
                         entry_mode: EntryMode::Acp,
+                    });
+                }
+                subcommand @ ("serve" | "web") => {
+                    let web_enabled = subcommand == "web";
+                    let mut bind = None;
+                    let mut token = None;
+                    let mut public_url = None;
+                    let mut open_browser = false;
+                    while let Some(flag) = args.next() {
+                        match flag.as_ref() {
+                            "--bind" => {
+                                let Some(val) = args.next() else {
+                                    bail!("--bind requires a host:port value");
+                                };
+                                bind = Some(val.as_ref().to_string());
+                            }
+                            "--token" => {
+                                let Some(val) = args.next() else {
+                                    bail!("--token requires a value");
+                                };
+                                token = Some(val.as_ref().to_string());
+                            }
+                            "--public-url" => {
+                                let Some(val) = args.next() else {
+                                    bail!("--public-url requires a URL value");
+                                };
+                                public_url = Some(val.as_ref().to_string());
+                            }
+                            "--open" if web_enabled => {
+                                open_browser = true;
+                            }
+                            other => bail!("unknown {subcommand} argument: {other}"),
+                        }
+                    }
+                    return Ok(Self {
+                        entry_mode: EntryMode::Server(server::ServerCliOptions {
+                            bind,
+                            token,
+                            public_url,
+                            open_browser,
+                            web_enabled,
+                        }),
                     });
                 }
                 "--version" | "-V" | "version" => {

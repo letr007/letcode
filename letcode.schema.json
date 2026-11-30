@@ -32,7 +32,8 @@
       "minProperties": 1,
       "additionalProperties": { "$ref": "#/definitions/provider" }
     },
-    "fake": { "$ref": "#/definitions/fake" }
+    "fake": { "$ref": "#/definitions/fake" },
+    "server": { "$ref": "#/definitions/server" }
   },
   "definitions": {
     "global": {
@@ -709,6 +710,50 @@
         "os_type": { "description": "OS token in the ide and cli user agents.", "type": "string" },
         "arch": { "description": "Architecture token in the ide and cli user agents.", "type": "string" },
         "auth_method": { "description": "Auth method token in the gateway and cli user agents.", "type": "string" }
+      }
+    },
+    "server": {
+      "description": "HTTP/SSE server and embedded Web/PWA settings used by `letcode serve` and `letcode web`. Changes take effect after restart.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bind": {
+          "type": "string",
+          "default": "127.0.0.1:8765",
+          "description": "Socket address (`host:port`) the HTTP server binds to."
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Static bearer/login token. Mutually exclusive with `token_env`. Random per-process token is generated when omitted."
+        },
+        "token_env": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Environment variable holding the access token. Mutually exclusive with `token`."
+        },
+        "public_url": {
+          "type": "string",
+          "minLength": 1,
+          "description": "External base URL (`http://` or `https://`) used when printing QR pairing links."
+        },
+        "cors_origins": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Explicitly allowed cross-origin browser origins. Cross-origin requests are rejected when empty."
+        },
+        "push_enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable VAPID Web Push subscriptions and notifications."
+        },
+        "push_idle_delay_secs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300,
+          "default": 5,
+          "description": "Seconds to wait before sending a Web Push notification for a pending permission or question when an SSE client is active."
+        }
       }
     }
   }

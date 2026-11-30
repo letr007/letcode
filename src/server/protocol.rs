@@ -1,0 +1,377 @@
+use axum::Json;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::tool::QuestionSpec;
+
+pub(crate) const PROTOCOL_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ApiErrorEnvelope {
+    pub error: ApiErrorBody,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ApiErrorBody {
+    pub code: &'static str,
+    pub message: String,
+}
+
+#[derive(Debug)]
+pub(crate) struct ApiError {
+    pub status: StatusCode,
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ApiError {
+    pub(crate) fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "invalid_request", message)
+    }
+
+    pub(crate) fn unauthorized(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, "unauthorized", message)
+    }
+
+    pub(crate) fn forbidden(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, "forbidden", message)
+    }
+
+    pub(crate) fn not_found(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", message)
+    }
+
+    pub(crate) fn conflict(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "conflict", message)
+    }
+
+    pub(crate) fn rate_limited(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", message)
+    }
+
+    pub(crate) fn internal(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", message)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(ApiErrorEnvelope {
+                error: ApiErrorBody {
+                    code: self.code,
+                    message: self.message,
+                },
+            }),
+        )
+            .into_response()
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct HealthResponse {
+    pub ok: bool,
+    pub version: &'static str,
+    pub protocol_version: u32,
+    pub web_enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct PairExchangeRequest {
+    pub code: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct LoginRequest {
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct AttachmentUploadResponse {
+    pub attachment_id: String,
+    pub label: String,
+    pub mime: String,
+    pub size_bytes: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SubmitPromptRequest {
+    pub submission_id: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RenameSessionRequest {
+    pub title: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct PermissionDecisionRequest {
+    pub decision: PermissionDecisionKind,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PermissionDecisionKind {
+    AllowOnce,
+    AllowAlways,
+    Deny,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub(crate) enum QuestionAnswerRequest {
+    Answer { answers: Vec<Vec<String>> },
+    Cancel { reason: Option<String> },
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct UpdateSettingsRequest {
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub permission_mode: Option<String>,
+    #[serde(default)]
+    pub fast_mode: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct VapidPublicKeyResponse {
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct PushSubscriptionRequest {
+    pub endpoint: String,
+    pub keys: PushSubscriptionKeys,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct PushSubscriptionKeys {
+    pub p256dh: String,
+    pub auth: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct PushUnsubscribeRequest {
+    pub endpoint: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SessionRunStatus {
+    Idle,
+    Running,
+    Compacting,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct SessionMetaView {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub status: SessionRunStatus,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ModelOptionView {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_effort: Option<String>,
+    pub reasoning_efforts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct SettingsSnapshotView {
+    pub model_id: String,
+    pub model_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    pub permission_mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<String>,
+    pub models: Vec<ModelOptionView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ActiveToolView {
+    pub call_id: String,
+    pub name: String,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
+    pub status: String,
+    pub output: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct ActiveTurnView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    pub reasoning: String,
+    pub reasoning_done: bool,
+    pub assistant_text: String,
+    pub tools: Vec<ActiveToolView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct QueuedPromptView {
+    pub submission_id: String,
+    pub text: String,
+    pub attachment_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct TodoItemView {
+    pub id: String,
+    pub content: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct TokenUsageView {
+    pub used_tokens: u64,
+    pub context_window_tokens: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct PendingPermissionView {
+    pub request_id: String,
+    pub call_id: String,
+    pub tool_name: String,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_label: Option<String>,
+    pub can_allow_always: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant_summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct PendingQuestionView {
+    pub request_id: String,
+    pub questions: Vec<QuestionSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child_session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ServerSnapshot {
+    pub protocol_version: u32,
+    pub latest_seq: u64,
+    pub oldest_seq: u64,
+    pub workspace_dir: String,
+    pub workspace_name: String,
+    pub session: SessionMetaView,
+    pub settings: SettingsSnapshotView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_turn: Option<ActiveTurnView>,
+    pub queued_prompts: Vec<QueuedPromptView>,
+    pub todos: Vec<TodoItemView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_usage: Option<TokenUsageView>,
+    pub pending_permissions: Vec<PendingPermissionView>,
+    pub pending_questions: Vec<PendingQuestionView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ServerEventEnvelope {
+    pub seq: u64,
+    pub ts_ms: u64,
+    pub session_id: String,
+    #[serde(rename = "type")]
+    pub event_type: String,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct SessionSummaryView {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at_ms: Option<u64>,
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct SessionListResponse {
+    pub sessions: Vec<SessionSummaryView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct HistoryAttachmentView {
+    pub id: String,
+    pub label: String,
+    pub mime: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct HistoryToolView {
+    pub call_id: String,
+    pub name: String,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct HistoryMessageView {
+    pub id: String,
+    pub role: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<HistoryAttachmentView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<HistoryToolView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct SessionMessagesResponse {
+    pub session_id: String,
+    pub messages: Vec<HistoryMessageView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_before: Option<usize>,
+    pub total: usize,
+}

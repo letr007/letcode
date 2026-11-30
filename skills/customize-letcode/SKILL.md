@@ -252,6 +252,15 @@ namespace = "my-cache"
 # [fake.antigravity]                     # Google Antigravity 剖面（用于 google 路线）
 # style = "gateway"                      # gateway | ide | cli
 # version = "1.2.15"
+
+# 可选 HTTP/SSE 与 Web/PWA 服务配置（供 `letcode serve` / `letcode web` 使用，修改需重启）
+# [server]
+# bind = "127.0.0.1:8765"
+# token_env = "LETCODE_SERVER_TOKEN"     # 与 token 二选一；均省略则启动生成随机 Token
+# public_url = "https://dev.tailnet.ts.net"
+# cors_origins = []
+# push_enabled = true
+# push_idle_delay_secs = 5               # 0–300
 ```
 
 形状说明：
@@ -287,6 +296,7 @@ namespace = "my-cache"
 - `global.redact` 默认开启。一段内容是否脱敏只由它产生时的开关决定：开启期间产生的内容在写入时换成占位符，回复、工具执行与本地显示时还原；关闭期间产生的内容保持原样，不追溯扫描。请求组装不做脱敏，切换开关不触发重新推理。系统提示、指令文件与 skills 不脱敏。检测只在本地。模型下载或加载期间不能发送消息。会话内用 `/redact` 切换。
 - `global.submit_while_running` 控制活动回合中新输入的处理时机，适用于本地提交与跨实例消息：`insert`（默认）在当前工具批次结束时关闭回合并作为下一回合执行，没有工具批次时在回合结束时执行，`queue` 等当前回合结束后按 FIFO 执行。
 - `[providers.<name>.retry]` 从 `[global.retry]` 继承未填写字段。`enabled` 控制是否重试；`exponential_backoff = false` 时每次固定等待 `initial_delay_secs`（不叠加 jitter），`true` 时按 `backoff_multiplier` 指数增长并可叠加 `jitter_secs`。服务端有效的 `Retry-After` 仍优先。`max_attempts` 包含首次请求。
+- `[server]` 用于 `letcode serve` 与 `letcode web`，修改需重启生效。`bind` 须为合法 `host:port`；`token` 与 `token_env` 互斥，优先级为 CLI 参数 > 环境变量（`LETCODE_SERVER_BIND` / `LETCODE_SERVER_TOKEN` / `LETCODE_SERVER_PUBLIC_URL`） > `[server]` > 默认值；`public_url` 与 `cors_origins` 项须以 `http://` 或 `https://` 开头；`push_idle_delay_secs` 范围为 `0`–`300`。
 
 ## Skills
 

@@ -63,6 +63,14 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 zstd = "0.14.0"
 tar = "0.4.46"
 agent-client-protocol = "2.1.0"
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "multipart", "query", "tokio"] }
+subtle = "2.6"
+qrcode = { version = "0.14", default-features = false }
+web-push-native = "0.5"
+
+[features]
+default = []
+embed-web = []
 
 [target.'cfg(windows)'.dependencies]
 cap-fs-ext = "4.0"

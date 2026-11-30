@@ -1,0 +1,1665 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, Sleep};
+
+use crate::fast_mode::FastModeTier;
+use crate::permission::PermissionMode;
+use crate::request_builder::ModelReasoningEffort;
+use crate::session::runner::PermissionResponse;
+use crate::session::{
+    PermissionRequestEvent, RunnerPermissionRequest, RunnerQuestionRequest, SessionCommand,
+    SessionEngineIngress, SessionTransportEvent, ToolOutcome, TurnOutcome,
+};
+use crate::tool::{QuestionRequest, QuestionResponse};
+use crate::user_content::{UserImageAttachment, UserMessageContent, UserMessageSubmission};
+use crate::workflow_state::TodoStatus;
+
+use super::protocol::{
+    ActiveToolView, ActiveTurnView, ApiError, ModelOptionView, PROTOCOL_VERSION,
+    PendingPermissionView, PendingQuestionView, PermissionDecisionKind, QueuedPromptView,
+    ServerEventEnvelope, ServerSnapshot, SessionMetaView, SessionRunStatus, SettingsSnapshotView,
+    TodoItemView, TokenUsageView, UpdateSettingsRequest,
+};
+use super::push::{PushManager, PushNotificationPayload};
+
+const MAX_BUFFER_EVENTS: usize = 3_000;
+const MAX_BUFFER_BYTES: usize = 8 * 1024 * 1024;
+const COALESCE_WINDOW: Duration = Duration::from_millis(40);
+const BROADCAST_CAPACITY: usize = 512;
+const MAX_SEEN_SUBMISSIONS: usize = 512;
+const MAX_TOOL_OUTPUT_SNAPSHOT_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone)]
+pub(crate) struct ServerInitialState {
+    pub workspace_dir: PathBuf,
+    pub session_id: String,
+    pub session_title: Option<String>,
+    pub model_id: String,
+    pub model_label: String,
+    pub reasoning_effort: Option<ModelReasoningEffort>,
+    pub permission_mode: String,
+    pub fast_mode_tier: Option<FastModeTier>,
+    pub models: Vec<ModelOptionView>,
+}
+
+pub(crate) enum ReplayResult {
+    Events(Vec<Arc<ServerEventEnvelope>>),
+    ResyncRequired {
+        latest_seq: u64,
+        reason: &'static str,
+    },
+}
+
+struct BufferedEvent {
+    envelope: Arc<ServerEventEnvelope>,
+    approx_bytes: usize,
+}
+
+struct PendingPermissionEntry {
+    view: PendingPermissionView,
+    handle: RunnerPermissionRequest,
+}
+
+struct PendingQuestionEntry {
+    view: PendingQuestionView,
+    handle: RunnerQuestionRequest,
+}
+
+struct BridgeState {
+    latest_seq: u64,
+    oldest_seq: u64,
+    workspace_dir: String,
+    workspace_name: String,
+    session: SessionMetaView,
+    settings: SettingsSnapshotView,
+    active_turn: Option<ActiveTurnView>,
+    queued_prompts: Vec<QueuedPromptView>,
+    todos: Vec<TodoItemView>,
+    token_usage: Option<TokenUsageView>,
+    pending_permissions: Vec<PendingPermissionView>,
+    pending_questions: Vec<PendingQuestionView>,
+    ring: VecDeque<BufferedEvent>,
+    ring_bytes: usize,
+}
+
+impl BridgeState {
+    fn new(initial: ServerInitialState) -> Self {
+        let workspace_name = initial
+            .workspace_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("workspace")
+            .to_string();
+        Self {
+            latest_seq: 0,
+            oldest_seq: 1,
+            workspace_dir: initial.workspace_dir.display().to_string(),
+            workspace_name,
+            session: SessionMetaView {
+                id: initial.session_id,
+                title: initial.session_title,
+                status: SessionRunStatus::Idle,
+            },
+            settings: SettingsSnapshotView {
+                model_id: initial.model_id,
+                model_label: initial.model_label,
+                reasoning_effort: initial
+                    .reasoning_effort
+                    .map(|effort| effort.as_str().to_string()),
+                permission_mode: initial.permission_mode,
+                fast_mode: initial.fast_mode_tier.map(|tier| tier.as_str().to_string()),
+                models: initial.models,
+            },
+            active_turn: None,
+            queued_prompts: Vec::new(),
+            todos: Vec::new(),
+            token_usage: None,
+            pending_permissions: Vec::new(),
+            pending_questions: Vec::new(),
+            ring: VecDeque::new(),
+            ring_bytes: 0,
+        }
+    }
+
+    fn snapshot(&self) -> ServerSnapshot {
+        ServerSnapshot {
+            protocol_version: PROTOCOL_VERSION,
+            latest_seq: self.latest_seq,
+            oldest_seq: self.oldest_seq,
+            workspace_dir: self.workspace_dir.clone(),
+            workspace_name: self.workspace_name.clone(),
+            session: self.session.clone(),
+            settings: self.settings.clone(),
+            active_turn: self.active_turn.clone(),
+            queued_prompts: self.queued_prompts.clone(),
+            todos: self.todos.clone(),
+            token_usage: self.token_usage.clone(),
+            pending_permissions: self.pending_permissions.clone(),
+            pending_questions: self.pending_questions.clone(),
+        }
+    }
+
+    fn push_event(&mut self, event_type: &str, payload: Value) -> Arc<ServerEventEnvelope> {
+        self.latest_seq += 1;
+        let seq = self.latest_seq;
+        let envelope = Arc::new(ServerEventEnvelope {
+            seq,
+            ts_ms: now_unix_ms(),
+            session_id: self.session.id.clone(),
+            event_type: event_type.to_string(),
+            payload,
+        });
+        let approx_bytes = serde_json::to_vec(envelope.as_ref())
+            .map(|bytes| bytes.len())
+            .unwrap_or(256);
+        self.ring_bytes += approx_bytes;
+        self.ring.push_back(BufferedEvent {
+            envelope: envelope.clone(),
+            approx_bytes,
+        });
+        while self.ring.len() > MAX_BUFFER_EVENTS
+            || (self.ring_bytes > MAX_BUFFER_BYTES && self.ring.len() > 1)
+        {
+            if let Some(evicted) = self.ring.pop_front() {
+                self.ring_bytes = self.ring_bytes.saturating_sub(evicted.approx_bytes);
+            }
+        }
+        self.oldest_seq = self
+            .ring
+            .front()
+            .map(|item| item.envelope.seq)
+            .unwrap_or(self.latest_seq + 1);
+        envelope
+    }
+
+    fn replay_since(&self, after_seq: u64) -> ReplayResult {
+        if after_seq == self.latest_seq {
+            return ReplayResult::Events(Vec::new());
+        }
+        if after_seq > self.latest_seq {
+            return ReplayResult::ResyncRequired {
+                latest_seq: self.latest_seq,
+                reason: "cursor_ahead_of_server",
+            };
+        }
+        let min_resumable = self.oldest_seq.saturating_sub(1);
+        if after_seq < min_resumable {
+            return ReplayResult::ResyncRequired {
+                latest_seq: self.latest_seq,
+                reason: "cursor_evicted_from_buffer",
+            };
+        }
+        let events = self
+            .ring
+            .iter()
+            .filter(|item| item.envelope.seq > after_seq)
+            .map(|item| item.envelope.clone())
+            .collect();
+        ReplayResult::Events(events)
+    }
+}
+
+pub(crate) struct ServerBridge {
+    ingress: SessionEngineIngress,
+    state: Arc<RwLock<BridgeState>>,
+    pending_permissions: Arc<Mutex<HashMap<String, PendingPermissionEntry>>>,
+    pending_questions: Arc<Mutex<HashMap<String, PendingQuestionEntry>>>,
+    broadcast_tx: broadcast::Sender<Arc<ServerEventEnvelope>>,
+    active_sse_clients: Arc<AtomicUsize>,
+    seen_submissions: Mutex<(VecDeque<String>, HashSet<String>)>,
+    push: Arc<PushManager>,
+    next_request_id: Arc<AtomicU64>,
+    task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl ServerBridge {
+    pub(crate) fn start(
+        ingress: SessionEngineIngress,
+        event_rx: mpsc::UnboundedReceiver<SessionTransportEvent>,
+        initial: ServerInitialState,
+        push: Arc<PushManager>,
+    ) -> Arc<Self> {
+        let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+        let bridge = Arc::new(Self {
+            ingress,
+            state: Arc::new(RwLock::new(BridgeState::new(initial))),
+            pending_permissions: Arc::new(Mutex::new(HashMap::new())),
+            pending_questions: Arc::new(Mutex::new(HashMap::new())),
+            broadcast_tx,
+            active_sse_clients: Arc::new(AtomicUsize::new(0)),
+            seen_submissions: Mutex::new((VecDeque::new(), HashSet::new())),
+            push,
+            next_request_id: Arc::new(AtomicU64::new(1)),
+            task: Mutex::new(None),
+        });
+        let runner = bridge.clone();
+        let handle = tokio::spawn(async move {
+            runner.run_event_loop(event_rx).await;
+        });
+        *bridge.task.lock().expect("bridge task lock poisoned") = Some(handle);
+        bridge
+    }
+
+    pub(crate) fn snapshot(&self) -> ServerSnapshot {
+        self.state
+            .read()
+            .expect("bridge state lock poisoned")
+            .snapshot()
+    }
+
+    pub(crate) fn current_session_id(&self) -> String {
+        self.state
+            .read()
+            .expect("bridge state lock poisoned")
+            .session
+            .id
+            .clone()
+    }
+
+    pub(crate) fn replay_and_subscribe(
+        &self,
+        after_seq: Option<u64>,
+    ) -> (
+        u64,
+        Option<ReplayResult>,
+        broadcast::Receiver<Arc<ServerEventEnvelope>>,
+    ) {
+        let rx = self.broadcast_tx.subscribe();
+        let state = self.state.read().expect("bridge state lock poisoned");
+        let latest_seq = state.latest_seq;
+        let replay = after_seq.map(|cursor| state.replay_since(cursor));
+        (latest_seq, replay, rx)
+    }
+
+    pub(crate) fn register_sse_client(self: &Arc<Self>) -> SseClientGuard {
+        self.active_sse_clients.fetch_add(1, Ordering::AcqRel);
+        SseClientGuard {
+            counter: self.active_sse_clients.clone(),
+        }
+    }
+
+    pub(crate) fn submit_prompt(
+        &self,
+        submission_id: String,
+        text: String,
+        attachments: Vec<UserImageAttachment>,
+    ) -> Result<bool, ApiError> {
+        let submission_id = submission_id.trim().to_string();
+        if submission_id.is_empty() {
+            return Err(ApiError::bad_request("submission_id must not be empty"));
+        }
+        let content = UserMessageContent::new(text, attachments);
+        if content.is_empty() {
+            return Err(ApiError::bad_request(
+                "prompt must include non-empty text or at least one image attachment",
+            ));
+        }
+        {
+            let mut seen = self
+                .seen_submissions
+                .lock()
+                .expect("seen_submissions lock poisoned");
+            if seen.1.contains(&submission_id) {
+                return Ok(false);
+            }
+            seen.0.push_back(submission_id.clone());
+            seen.1.insert(submission_id.clone());
+            while seen.0.len() > MAX_SEEN_SUBMISSIONS {
+                if let Some(evicted) = seen.0.pop_front() {
+                    seen.1.remove(&evicted);
+                }
+            }
+        }
+        self.submit_command(SessionCommand::SubmitPrompt(UserMessageSubmission::new(
+            submission_id,
+            content,
+        )))?;
+        Ok(true)
+    }
+
+    pub(crate) fn cancel_queued_prompt(&self, submission_id: String) -> Result<(), ApiError> {
+        if submission_id.trim().is_empty() {
+            return Err(ApiError::bad_request("submission_id must not be empty"));
+        }
+        self.ingress
+            .cancel_prompt(submission_id)
+            .map_err(|error| ApiError::internal(error.to_string()))
+    }
+
+    pub(crate) fn interrupt(&self) -> Result<(), ApiError> {
+        self.ingress
+            .request_interrupt()
+            .map_err(|error| ApiError::internal(error.to_string()))
+    }
+
+    pub(crate) fn respond_permission(
+        &self,
+        request_id: &str,
+        decision: PermissionDecisionKind,
+    ) -> Result<(), ApiError> {
+        let entry = {
+            let mut map = self
+                .pending_permissions
+                .lock()
+                .expect("pending_permissions lock poisoned");
+            let Some(entry) = map.remove(request_id) else {
+                return Err(ApiError::conflict(
+                    "permission request not found or already resolved",
+                ));
+            };
+            entry
+        };
+
+        let response = match decision {
+            PermissionDecisionKind::AllowOnce => PermissionResponse::AllowOnce,
+            PermissionDecisionKind::AllowAlways if entry.view.can_allow_always => {
+                PermissionResponse::AllowAlways
+            }
+            PermissionDecisionKind::AllowAlways => {
+                self.pending_permissions
+                    .lock()
+                    .expect("pending_permissions lock poisoned")
+                    .insert(request_id.to_string(), entry);
+                return Err(ApiError::bad_request(
+                    "allow_always is not available for this permission request",
+                ));
+            }
+            PermissionDecisionKind::Deny => PermissionResponse::Deny,
+        };
+
+        entry
+            .handle
+            .respond(response)
+            .map_err(|error| ApiError::conflict(error.to_string()))?;
+
+        let decision_label = match response {
+            PermissionResponse::AllowOnce => "allow_once",
+            PermissionResponse::AllowAlways => "allow_always",
+            PermissionResponse::Deny => "deny",
+        };
+        let envelope = {
+            let mut state = self.state.write().expect("bridge state lock poisoned");
+            state
+                .pending_permissions
+                .retain(|item| item.request_id != request_id);
+            state.push_event(
+                "permission_resolved",
+                json!({
+                    "request_id": request_id,
+                    "call_id": entry.view.call_id,
+                    "tool_name": entry.view.tool_name,
+                    "decision": decision_label,
+                }),
+            )
+        };
+        let _ = self.broadcast_tx.send(envelope);
+        Ok(())
+    }
+
+    pub(crate) fn respond_question(
+        &self,
+        request_id: &str,
+        answers: Option<Vec<Vec<String>>>,
+        cancel_reason: Option<String>,
+    ) -> Result<(), ApiError> {
+        let entry = {
+            let mut map = self
+                .pending_questions
+                .lock()
+                .expect("pending_questions lock poisoned");
+            let Some(entry) = map.remove(request_id) else {
+                return Err(ApiError::conflict(
+                    "question request not found or already resolved",
+                ));
+            };
+            entry
+        };
+
+        let action_label = if let Some(answers) = answers {
+            if answers.len() != entry.view.questions.len() {
+                self.pending_questions
+                    .lock()
+                    .expect("pending_questions lock poisoned")
+                    .insert(request_id.to_string(), entry);
+                return Err(ApiError::bad_request(
+                    "answer count does not match question count",
+                ));
+            }
+            entry
+                .handle
+                .answer(QuestionResponse { answers })
+                .map_err(|error| ApiError::conflict(error.to_string()))?;
+            "answered"
+        } else {
+            let reason = cancel_reason
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| "question cancelled by user".to_string());
+            entry
+                .handle
+                .cancel(reason)
+                .map_err(|error| ApiError::conflict(error.to_string()))?;
+            "cancelled"
+        };
+
+        let envelope = {
+            let mut state = self.state.write().expect("bridge state lock poisoned");
+            state
+                .pending_questions
+                .retain(|item| item.request_id != request_id);
+            state.push_event(
+                "question_resolved",
+                json!({
+                    "request_id": request_id,
+                    "action": action_label,
+                }),
+            )
+        };
+        let _ = self.broadcast_tx.send(envelope);
+        Ok(())
+    }
+
+    pub(crate) fn ensure_idle(&self) -> Result<(), ApiError> {
+        let status = self
+            .state
+            .read()
+            .expect("bridge state lock poisoned")
+            .session
+            .status;
+        if status != SessionRunStatus::Idle {
+            return Err(ApiError::conflict(
+                "operation is not available while a turn or compaction is running",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn new_session(&self) -> Result<(), ApiError> {
+        self.ensure_idle()?;
+        self.submit_command(SessionCommand::NewSession)
+    }
+
+    pub(crate) fn resume_session(&self, session_id: String) -> Result<(), ApiError> {
+        self.ensure_idle()?;
+        let session_id = session_id.trim().to_string();
+        if session_id.is_empty() {
+            return Err(ApiError::bad_request("session_id must not be empty"));
+        }
+        self.submit_command(SessionCommand::ResumeSession(session_id))
+    }
+
+    pub(crate) fn rename_session(&self, session_id: &str, title: String) -> Result<(), ApiError> {
+        let title = title.trim().to_string();
+        if title.is_empty() {
+            return Err(ApiError::bad_request("title must not be empty"));
+        }
+        let current = self.current_session_id();
+        if session_id != "current" && session_id != current {
+            return Err(ApiError::conflict(
+                "only the active session can be renamed right now",
+            ));
+        }
+        self.submit_command(SessionCommand::RenameSession(title))
+    }
+
+    pub(crate) fn undo(&self) -> Result<(), ApiError> {
+        self.ensure_idle()?;
+        self.submit_command(SessionCommand::Undo)
+    }
+
+    pub(crate) fn redo(&self) -> Result<(), ApiError> {
+        self.ensure_idle()?;
+        self.submit_command(SessionCommand::Redo)
+    }
+
+    pub(crate) fn compact(&self) -> Result<(), ApiError> {
+        self.ensure_idle()?;
+        self.submit_command(SessionCommand::Compact)
+    }
+
+    pub(crate) fn update_settings(&self, request: UpdateSettingsRequest) -> Result<(), ApiError> {
+        let mut commands = Vec::new();
+        if let Some(model_id) = request.model_id {
+            let model_id = model_id.trim().to_string();
+            if model_id.is_empty() {
+                return Err(ApiError::bad_request("model_id must not be empty"));
+            }
+            commands.push(SessionCommand::SetModel(model_id));
+        }
+        if let Some(effort_raw) = request.reasoning_effort {
+            let effort = parse_reasoning_effort(&effort_raw).ok_or_else(|| {
+                ApiError::bad_request(format!("unknown reasoning_effort: {effort_raw}"))
+            })?;
+            commands.push(SessionCommand::SetReasoningEffort(effort));
+        }
+        if let Some(mode_raw) = request.permission_mode {
+            let mode = PermissionMode::parse(&mode_raw).ok_or_else(|| {
+                ApiError::bad_request(format!("unknown permission_mode: {mode_raw}"))
+            })?;
+            commands.push(SessionCommand::SetPermissionMode(mode));
+        }
+        if let Some(fast_opt) = request.fast_mode {
+            let tier = match fast_opt.as_deref().map(str::trim) {
+                None | Some("") | Some("off") => None,
+                Some(other) => Some(FastModeTier::parse(other).ok_or_else(|| {
+                    ApiError::bad_request(format!("unknown fast_mode tier: {other}"))
+                })?),
+            };
+            commands.push(SessionCommand::SetFastMode(tier));
+        }
+        if commands.is_empty() {
+            return Err(ApiError::bad_request("no settings fields provided"));
+        }
+        for command in commands {
+            self.submit_command(command)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn shutdown(&self) {
+        let _ = self.ingress.shutdown();
+    }
+
+    pub(crate) async fn join(&self) {
+        let handle = self.task.lock().expect("bridge task lock poisoned").take();
+        if let Some(handle) = handle {
+            let _ = handle.await;
+        }
+    }
+
+    fn submit_command(&self, command: SessionCommand) -> Result<(), ApiError> {
+        self.ingress
+            .submit(command)
+            .map_err(|error| ApiError::internal(error.to_string()))
+    }
+
+    async fn run_event_loop(
+        self: Arc<Self>,
+        mut event_rx: mpsc::UnboundedReceiver<SessionTransportEvent>,
+    ) {
+        let mut coalescer = DeltaCoalescer::default();
+        let mut flush_timer: Option<std::pin::Pin<Box<Sleep>>> = None;
+
+        loop {
+            tokio::select! {
+                maybe_event = event_rx.recv() => {
+                    let Some(event) = maybe_event else {
+                        self.flush_coalesced(&mut coalescer);
+                        break;
+                    };
+                    match event {
+                        SessionTransportEvent::AssistantDelta(ev) => {
+                            if !coalescer.can_merge_assistant(&ev.message_id) {
+                                self.flush_coalesced(&mut coalescer);
+                            }
+                            coalescer.push_assistant(ev.message_id, &ev.delta);
+                            if flush_timer.is_none() {
+                                flush_timer = Some(Box::pin(tokio::time::sleep_until(
+                                    Instant::now() + COALESCE_WINDOW,
+                                )));
+                            }
+                        }
+                        SessionTransportEvent::ReasoningDelta(ev) => {
+                            if !coalescer.can_merge_reasoning(&ev.item_id) {
+                                self.flush_coalesced(&mut coalescer);
+                            }
+                            coalescer.push_reasoning(ev.item_id, &ev.delta);
+                            if flush_timer.is_none() {
+                                flush_timer = Some(Box::pin(tokio::time::sleep_until(
+                                    Instant::now() + COALESCE_WINDOW,
+                                )));
+                            }
+                        }
+                        SessionTransportEvent::ToolOutputDelta(ev) => {
+                            let stream_name = match ev.stream {
+                                crate::tool::ToolOutputStream::Stdout => "stdout",
+                                crate::tool::ToolOutputStream::Stderr => "stderr",
+                            };
+                            if !coalescer.can_merge_tool_output(&ev.call_id, stream_name) {
+                                self.flush_coalesced(&mut coalescer);
+                            }
+                            coalescer.push_tool_output(ev.call_id, stream_name, &ev.chunk);
+                            if flush_timer.is_none() {
+                                flush_timer = Some(Box::pin(tokio::time::sleep_until(
+                                    Instant::now() + COALESCE_WINDOW,
+                                )));
+                            }
+                        }
+                        other => {
+                            self.flush_coalesced(&mut coalescer);
+                            flush_timer = None;
+                            self.handle_event(other);
+                        }
+                    }
+                }
+                _ = async {
+                    if let Some(timer) = flush_timer.as_mut() {
+                        timer.as_mut().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    self.flush_coalesced(&mut coalescer);
+                    flush_timer = None;
+                }
+            }
+        }
+    }
+
+    fn flush_coalesced(&self, coalescer: &mut DeltaCoalescer) {
+        let Some(batch) = coalescer.take() else {
+            return;
+        };
+        let envelope = match batch {
+            CoalescedBatch::Assistant { message_id, delta } => {
+                let mut state = self.state.write().expect("bridge state lock poisoned");
+                let active = state
+                    .active_turn
+                    .get_or_insert_with(ActiveTurnView::default);
+                if message_id.is_some() {
+                    active.message_id = message_id.clone();
+                }
+                active.assistant_text.push_str(&delta);
+                state.push_event(
+                    "assistant_delta",
+                    json!({ "message_id": message_id, "delta": delta }),
+                )
+            }
+            CoalescedBatch::Reasoning { item_id, delta } => {
+                let mut state = self.state.write().expect("bridge state lock poisoned");
+                let active = state
+                    .active_turn
+                    .get_or_insert_with(ActiveTurnView::default);
+                active.reasoning.push_str(&delta);
+                state.push_event(
+                    "reasoning_delta",
+                    json!({ "item_id": item_id, "delta": delta }),
+                )
+            }
+            CoalescedBatch::ToolOutput {
+                call_id,
+                stream,
+                chunk,
+            } => {
+                let mut state = self.state.write().expect("bridge state lock poisoned");
+                if let Some(active) = state.active_turn.as_mut()
+                    && let Some(tool) = active.tools.iter_mut().find(|t| t.call_id == call_id)
+                    && tool.output.len() < MAX_TOOL_OUTPUT_SNAPSHOT_BYTES
+                {
+                    let remain = MAX_TOOL_OUTPUT_SNAPSHOT_BYTES - tool.output.len();
+                    let append = truncate_utf8(&chunk, remain);
+                    tool.output.push_str(append);
+                }
+                state.push_event(
+                    "tool_output_delta",
+                    json!({ "call_id": call_id, "stream": stream, "chunk": chunk }),
+                )
+            }
+        };
+        let _ = self.broadcast_tx.send(envelope);
+    }
+
+    fn handle_event(self: &Arc<Self>, event: SessionTransportEvent) {
+        match event {
+            SessionTransportEvent::TurnStarted => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.session.status = SessionRunStatus::Running;
+                    state.active_turn = Some(ActiveTurnView::default());
+                    state.push_event("turn_started", json!({}))
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::UserMessage(ev) => {
+                let attachments = ev
+                    .content
+                    .attachments
+                    .iter()
+                    .map(|att| json!({ "id": att.id, "label": att.label, "mime": att.mime }))
+                    .collect::<Vec<_>>();
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state
+                        .queued_prompts
+                        .retain(|item| item.submission_id != ev.submission_id);
+                    state.push_event(
+                        "user_message",
+                        json!({
+                            "message_id": ev.message_id,
+                            "submission_id": ev.submission_id,
+                            "text": ev.content.text,
+                            "attachments": attachments,
+                            "queued": ev.queued,
+                        }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::ReasoningDone(ev) => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    let active = state
+                        .active_turn
+                        .get_or_insert_with(ActiveTurnView::default);
+                    if !ev.text.is_empty() {
+                        active.reasoning = ev.text.clone();
+                    }
+                    active.reasoning_done = true;
+                    state.push_event(
+                        "reasoning_done",
+                        json!({ "item_id": ev.item_id, "text": ev.text }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::AssistantDone { message_id } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.push_event("assistant_done", json!({ "message_id": message_id }))
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::ToolPending(ev) => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    let active = state
+                        .active_turn
+                        .get_or_insert_with(ActiveTurnView::default);
+                    if !active.tools.iter().any(|t| t.call_id == ev.call_id) {
+                        active.tools.push(ActiveToolView {
+                            call_id: ev.call_id.clone(),
+                            name: ev.name.clone(),
+                            summary: ev.name.clone(),
+                            arguments: None,
+                            status: "pending".to_string(),
+                            output: String::new(),
+                        });
+                    }
+                    state.push_event(
+                        "tool_pending",
+                        json!({ "call_id": ev.call_id, "name": ev.name }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::ToolStarted(ev) => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    let active = state
+                        .active_turn
+                        .get_or_insert_with(ActiveTurnView::default);
+                    if let Some(tool) = active.tools.iter_mut().find(|t| t.call_id == ev.call_id) {
+                        tool.name = ev.name.clone();
+                        tool.summary = ev.summary.clone();
+                        tool.arguments = ev.arguments.clone();
+                        tool.status = "running".to_string();
+                    } else {
+                        active.tools.push(ActiveToolView {
+                            call_id: ev.call_id.clone(),
+                            name: ev.name.clone(),
+                            summary: ev.summary.clone(),
+                            arguments: ev.arguments.clone(),
+                            status: "running".to_string(),
+                            output: String::new(),
+                        });
+                    }
+                    state.push_event(
+                        "tool_started",
+                        json!({
+                            "call_id": ev.call_id,
+                            "name": ev.name,
+                            "summary": ev.summary,
+                            "arguments": ev.arguments,
+                        }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::ToolFinished(ev) => {
+                let outcome = match ev.outcome {
+                    ToolOutcome::Success => "success",
+                    ToolOutcome::Failure => "failure",
+                };
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    if let Some(active) = state.active_turn.as_mut()
+                        && let Some(tool) =
+                            active.tools.iter_mut().find(|t| t.call_id == ev.call_id)
+                    {
+                        tool.summary = ev.summary.clone();
+                        tool.status = outcome.to_string();
+                        if let Some(output) = &ev.output
+                            && tool.output.is_empty()
+                        {
+                            tool.output =
+                                truncate_utf8(output, MAX_TOOL_OUTPUT_SNAPSHOT_BYTES).to_string();
+                        }
+                    }
+                    state.push_event(
+                        "tool_finished",
+                        json!({
+                            "call_id": ev.call_id,
+                            "name": ev.name,
+                            "summary": ev.summary,
+                            "outcome": outcome,
+                            "output": ev.output,
+                        }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::ToolCancelled(ev) => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    if let Some(active) = state.active_turn.as_mut()
+                        && let Some(tool) =
+                            active.tools.iter_mut().find(|t| t.call_id == ev.call_id)
+                    {
+                        tool.status = "cancelled".to_string();
+                    }
+                    state.push_event(
+                        "tool_cancelled",
+                        json!({ "call_id": ev.call_id, "name": ev.name }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::QueuedPromptAccepted { prompt } => {
+                let view = QueuedPromptView {
+                    submission_id: prompt.id.clone(),
+                    text: prompt.content.text.clone(),
+                    attachment_count: prompt.content.attachments.len(),
+                };
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.queued_prompts.push(view.clone());
+                    state.push_event(
+                        "queued_prompt_accepted",
+                        serde_json::to_value(&view).unwrap(),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::PromptCancelled { submission_id } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state
+                        .queued_prompts
+                        .retain(|item| item.submission_id != submission_id);
+                    state.push_event(
+                        "prompt_cancelled",
+                        json!({ "submission_id": submission_id }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::PermissionRequested { event, handle } => {
+                self.register_permission(event, handle, None, None);
+            }
+            SessionTransportEvent::ChildPermissionRequested {
+                child_session_id,
+                agent_name,
+                event,
+                handle,
+                ..
+            } => {
+                self.register_permission(event, handle, Some(child_session_id), agent_name);
+            }
+            SessionTransportEvent::QuestionRequested { request, handle } => {
+                self.register_question(request, handle, None);
+            }
+            SessionTransportEvent::ChildQuestionRequested {
+                child_session_id,
+                request,
+                handle,
+            } => {
+                self.register_question(request, handle, Some(child_session_id));
+            }
+            SessionTransportEvent::PermissionResolved(ev) => {
+                let removed_id = {
+                    let mut map = self
+                        .pending_permissions
+                        .lock()
+                        .expect("pending_permissions lock poisoned");
+                    let key = map
+                        .iter()
+                        .find(|(_, entry)| entry.view.call_id == ev.call_id)
+                        .map(|(k, _)| k.clone());
+                    if let Some(key) = &key {
+                        map.remove(key);
+                    }
+                    key
+                };
+                if let Some(request_id) = removed_id {
+                    let envelope = {
+                        let mut state = self.state.write().expect("bridge state lock poisoned");
+                        state
+                            .pending_permissions
+                            .retain(|item| item.request_id != request_id);
+                        state.push_event(
+                            "permission_resolved",
+                            json!({
+                                "request_id": request_id,
+                                "call_id": ev.call_id,
+                                "tool_name": ev.tool_name,
+                                "decision": format!("{:?}", ev.decision).to_ascii_lowercase(),
+                            }),
+                        )
+                    };
+                    let _ = self.broadcast_tx.send(envelope);
+                }
+            }
+            SessionTransportEvent::TodoSnapshot(ev) => {
+                let items = ev
+                    .items
+                    .into_iter()
+                    .map(|item| TodoItemView {
+                        id: item.id,
+                        content: item.content,
+                        status: todo_status_str(item.status).to_string(),
+                    })
+                    .collect::<Vec<_>>();
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.todos = items.clone();
+                    state.push_event("todo_snapshot", json!({ "items": items }))
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::TokenUsage(ev)
+            | SessionTransportEvent::SessionTokenUsage(ev) => {
+                let view = TokenUsageView {
+                    used_tokens: ev.used_tokens,
+                    context_window_tokens: ev.context_window_tokens,
+                    input_tokens: ev.input_tokens,
+                    output_tokens: ev.output_tokens,
+                    cached_tokens: ev.cached_tokens,
+                };
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.token_usage = Some(view.clone());
+                    state.push_event("token_usage", serde_json::to_value(&view).unwrap())
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::RetryScheduled(ev) => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.push_event(
+                        "retry_lifecycle",
+                        json!({
+                            "phase": "scheduled",
+                            "attempt": ev.attempt,
+                            "max_attempts": ev.max_attempts,
+                            "delay_secs": ev.delay_secs,
+                        }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::RetryStarted(ev) => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.push_event(
+                        "retry_lifecycle",
+                        json!({
+                            "phase": "started",
+                            "attempt": ev.attempt,
+                            "max_attempts": ev.max_attempts,
+                            "delay_secs": ev.delay_secs,
+                        }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::ManualCompactionStarted
+            | SessionTransportEvent::CompactionStarted => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.session.status = SessionRunStatus::Compacting;
+                    state.push_event("compaction_state", json!({ "phase": "started" }))
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::CompactionPreviewDelta { delta } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.push_event(
+                        "compaction_state",
+                        json!({ "phase": "preview_delta", "delta": delta }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::CompactionCommitted { summary } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    if state.session.status == SessionRunStatus::Compacting {
+                        state.session.status = SessionRunStatus::Idle;
+                    }
+                    state.push_event(
+                        "compaction_state",
+                        json!({ "phase": "committed", "summary": summary }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::CompactionNoProgress { blockers } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    if state.session.status == SessionRunStatus::Compacting {
+                        state.session.status = SessionRunStatus::Idle;
+                    }
+                    state.push_event(
+                        "compaction_state",
+                        json!({ "phase": "no_progress", "blockers": blockers }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::CompactionFailed => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    if state.session.status == SessionRunStatus::Compacting {
+                        state.session.status = SessionRunStatus::Idle;
+                    }
+                    state.push_event("compaction_state", json!({ "phase": "failed" }))
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::CompactionCancelled => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    if state.session.status == SessionRunStatus::Compacting {
+                        state.session.status = SessionRunStatus::Idle;
+                    }
+                    state.push_event("compaction_state", json!({ "phase": "cancelled" }))
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::ModelChanged { model_id } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.settings.model_id = model_id.clone();
+                    if let Some(found) = state.settings.models.iter().find(|m| m.id == model_id) {
+                        state.settings.model_label = found.label.clone();
+                    } else {
+                        state.settings.model_label = model_id;
+                    }
+                    let settings = state.settings.clone();
+                    state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::PermissionModeChanged { mode } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.settings.permission_mode = mode;
+                    let settings = state.settings.clone();
+                    state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::ReasoningEffortChanged { effort } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.settings.reasoning_effort = Some(effort.as_str().to_string());
+                    let settings = state.settings.clone();
+                    state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::FastModeChanged { enabled } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    if !enabled {
+                        state.settings.fast_mode = None;
+                    } else if state.settings.fast_mode.is_none() {
+                        state.settings.fast_mode = Some("fast".to_string());
+                    }
+                    let settings = state.settings.clone();
+                    state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::FastModeTierChanged { tier } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.settings.fast_mode = tier.map(|t| t.as_str().to_string());
+                    let settings = state.settings.clone();
+                    state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::ModelCatalogUpdated(ev) => {
+                let models = ev
+                    .models
+                    .into_iter()
+                    .map(|entry| ModelOptionView {
+                        id: entry.id,
+                        label: entry.label,
+                        context_window_tokens: entry.context_window_tokens,
+                        default_reasoning_effort: entry.reasoning.effort,
+                        reasoning_efforts: entry.reasoning.efforts,
+                    })
+                    .collect::<Vec<_>>();
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.settings.models = models;
+                    let settings = state.settings.clone();
+                    state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::SessionStarted { session_id, .. } => {
+                self.clear_pending_interactions();
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.session = SessionMetaView {
+                        id: session_id.clone(),
+                        title: None,
+                        status: SessionRunStatus::Idle,
+                    };
+                    state.active_turn = None;
+                    state.queued_prompts.clear();
+                    state.todos.clear();
+                    state.token_usage = None;
+                    state.pending_permissions.clear();
+                    state.pending_questions.clear();
+                    state.push_event(
+                        "session_switched",
+                        json!({ "session_id": session_id, "kind": "new" }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::SessionResumed {
+                session_id,
+                model_id,
+                token_usage,
+                ..
+            } => {
+                self.clear_pending_interactions();
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.session = SessionMetaView {
+                        id: session_id.clone(),
+                        title: None,
+                        status: SessionRunStatus::Idle,
+                    };
+                    if let Some(model_id) = model_id {
+                        state.settings.model_id = model_id.clone();
+                        state.settings.model_label = state
+                            .settings
+                            .models
+                            .iter()
+                            .find(|m| m.id == model_id)
+                            .map(|m| m.label.clone())
+                            .unwrap_or(model_id);
+                    }
+                    state.token_usage = token_usage.map(|u| TokenUsageView {
+                        used_tokens: u.used_tokens,
+                        context_window_tokens: u.context_window_tokens,
+                        input_tokens: u.input_tokens,
+                        output_tokens: u.output_tokens,
+                        cached_tokens: u.cached_tokens,
+                    });
+                    state.active_turn = None;
+                    state.queued_prompts.clear();
+                    state.pending_permissions.clear();
+                    state.pending_questions.clear();
+                    state.push_event(
+                        "session_switched",
+                        json!({ "session_id": session_id, "kind": "resumed" }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::SessionTitleUpdated { session_id, title } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    if state.session.id == session_id {
+                        state.session.title = Some(title.clone());
+                    }
+                    state.push_event(
+                        "session_title_updated",
+                        json!({ "session_id": session_id, "title": title }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::BackgroundSubagentCompleted {
+                parent_tool_call_id,
+                result,
+            } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.push_event(
+                        "child_session_summary",
+                        json!({
+                            "child_session_id": result.child_session_id,
+                            "agent_name": result.agent_name,
+                            "parent_tool_call_id": parent_tool_call_id,
+                            "status": format!("{:?}", result.status).to_ascii_lowercase(),
+                            "summary": result.summary,
+                        }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::Notice(ev) => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.push_event(
+                        "notice",
+                        json!({
+                            "message": ev.message,
+                            "kind": format!("{:?}", ev.kind).to_ascii_lowercase(),
+                            "message_id": ev.message_id.map(|id| id.key()),
+                        }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::ProcessIssue(ev) => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.push_event(
+                        "error",
+                        json!({
+                            "message": ev.message,
+                            "code": "process_issue",
+                        }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::Error(ev) => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.push_event(
+                        "error",
+                        json!({
+                            "message": ev.message,
+                            "code": "session_error",
+                        }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::SettingChangeFailed { command } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.push_event(
+                        "error",
+                        json!({
+                            "message": format!("setting change failed: {command:?}"),
+                            "code": "setting_change_failed",
+                        }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::TurnFinished { outcome } => {
+                let outcome_str = match outcome {
+                    TurnOutcome::Completed => "completed",
+                    TurnOutcome::Failed => "failed",
+                    TurnOutcome::Interrupted => "interrupted",
+                    TurnOutcome::Aborted => "aborted",
+                };
+                self.clear_pending_interactions();
+                let (envelope, workspace_name, session_id) = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.session.status = SessionRunStatus::Idle;
+                    state.active_turn = None;
+                    state.pending_permissions.clear();
+                    state.pending_questions.clear();
+                    let env = state.push_event("turn_finished", json!({ "outcome": outcome_str }));
+                    (env, state.workspace_name.clone(), state.session.id.clone())
+                };
+                let _ = self.broadcast_tx.send(envelope);
+                if self.active_sse_clients.load(Ordering::Acquire) == 0 {
+                    let body = match outcome {
+                        TurnOutcome::Completed => "任务已完成",
+                        TurnOutcome::Failed => "任务执行失败",
+                        TurnOutcome::Interrupted => "任务已中断",
+                        TurnOutcome::Aborted => "任务已中止",
+                    };
+                    self.spawn_push(PushNotificationPayload {
+                        kind: "turn_finished".to_string(),
+                        title: format!("letcode · {workspace_name}"),
+                        body: body.to_string(),
+                        session_id,
+                        request_id: None,
+                        url: "/".to_string(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn register_permission(
+        self: &Arc<Self>,
+        event: PermissionRequestEvent,
+        handle: RunnerPermissionRequest,
+        child_session_id: Option<String>,
+        agent_name: Option<String>,
+    ) {
+        let request_id = format!(
+            "perm-{}",
+            self.next_request_id.fetch_add(1, Ordering::Relaxed)
+        );
+        let view = PendingPermissionView {
+            request_id: request_id.clone(),
+            call_id: event.call_id,
+            tool_name: event.tool_name.clone(),
+            summary: event.summary,
+            arguments: event.arguments,
+            rationale: event.rationale,
+            origin_label: event.origin_label,
+            can_allow_always: event.can_allow_always,
+            grant_summary: event.grant_summary,
+            child_session_id,
+            agent_name: agent_name.clone(),
+        };
+        self.pending_permissions
+            .lock()
+            .expect("pending_permissions lock poisoned")
+            .insert(
+                request_id.clone(),
+                PendingPermissionEntry {
+                    view: view.clone(),
+                    handle,
+                },
+            );
+        let (envelope, workspace_name, session_id) = {
+            let mut state = self.state.write().expect("bridge state lock poisoned");
+            state.pending_permissions.push(view.clone());
+            let env =
+                state.push_event("permission_requested", serde_json::to_value(&view).unwrap());
+            (env, state.workspace_name.clone(), state.session.id.clone())
+        };
+        let _ = self.broadcast_tx.send(envelope);
+
+        let body = match agent_name {
+            Some(agent) => format!("子代理 {agent} 请求权限：{}", event.tool_name),
+            None => format!("需要权限审批：{}", event.tool_name),
+        };
+        self.schedule_interaction_push(
+            InteractionKind::Permission,
+            request_id.clone(),
+            PushNotificationPayload {
+                kind: "permission_requested".to_string(),
+                title: format!("letcode · {workspace_name}"),
+                body,
+                session_id,
+                request_id: Some(request_id),
+                url: "/".to_string(),
+            },
+        );
+    }
+
+    fn register_question(
+        self: &Arc<Self>,
+        request: QuestionRequest,
+        handle: RunnerQuestionRequest,
+        child_session_id: Option<String>,
+    ) {
+        let request_id = format!("q-{}", self.next_request_id.fetch_add(1, Ordering::Relaxed));
+        let view = PendingQuestionView {
+            request_id: request_id.clone(),
+            questions: request.questions,
+            child_session_id,
+        };
+        self.pending_questions
+            .lock()
+            .expect("pending_questions lock poisoned")
+            .insert(
+                request_id.clone(),
+                PendingQuestionEntry {
+                    view: view.clone(),
+                    handle,
+                },
+            );
+        let (envelope, workspace_name, session_id) = {
+            let mut state = self.state.write().expect("bridge state lock poisoned");
+            state.pending_questions.push(view.clone());
+            let env = state.push_event("question_requested", serde_json::to_value(&view).unwrap());
+            (env, state.workspace_name.clone(), state.session.id.clone())
+        };
+        let _ = self.broadcast_tx.send(envelope);
+
+        self.schedule_interaction_push(
+            InteractionKind::Question,
+            request_id.clone(),
+            PushNotificationPayload {
+                kind: "question_requested".to_string(),
+                title: format!("letcode · {workspace_name}"),
+                body: "Agent 有待回答的问题".to_string(),
+                session_id,
+                request_id: Some(request_id),
+                url: "/".to_string(),
+            },
+        );
+    }
+
+    fn schedule_interaction_push(
+        self: &Arc<Self>,
+        kind: InteractionKind,
+        request_id: String,
+        payload: PushNotificationPayload,
+    ) {
+        if !self.push.enabled() {
+            return;
+        }
+        if self.active_sse_clients.load(Ordering::Acquire) == 0 {
+            self.spawn_push(payload);
+            return;
+        }
+        let delay = self.push.idle_delay();
+        let bridge = self.clone();
+        tokio::spawn(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let still_pending = match kind {
+                InteractionKind::Permission => bridge
+                    .pending_permissions
+                    .lock()
+                    .expect("pending_permissions lock poisoned")
+                    .contains_key(&request_id),
+                InteractionKind::Question => bridge
+                    .pending_questions
+                    .lock()
+                    .expect("pending_questions lock poisoned")
+                    .contains_key(&request_id),
+            };
+            if still_pending {
+                bridge.push.send_notification(payload).await;
+            }
+        });
+    }
+
+    fn spawn_push(&self, payload: PushNotificationPayload) {
+        if !self.push.enabled() {
+            return;
+        }
+        let push = self.push.clone();
+        tokio::spawn(async move {
+            push.send_notification(payload).await;
+        });
+    }
+
+    fn clear_pending_interactions(&self) {
+        self.pending_permissions
+            .lock()
+            .expect("pending_permissions lock poisoned")
+            .clear();
+        self.pending_questions
+            .lock()
+            .expect("pending_questions lock poisoned")
+            .clear();
+    }
+}
+
+#[derive(Clone, Copy)]
+enum InteractionKind {
+    Permission,
+    Question,
+}
+
+pub(crate) struct SseClientGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for SseClientGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Default)]
+struct DeltaCoalescer {
+    pending: Option<CoalescedBatch>,
+}
+
+enum CoalescedBatch {
+    Assistant {
+        message_id: Option<String>,
+        delta: String,
+    },
+    Reasoning {
+        item_id: String,
+        delta: String,
+    },
+    ToolOutput {
+        call_id: String,
+        stream: &'static str,
+        chunk: String,
+    },
+}
+
+impl DeltaCoalescer {
+    fn can_merge_assistant(&self, message_id: &Option<String>) -> bool {
+        match &self.pending {
+            None => true,
+            Some(CoalescedBatch::Assistant {
+                message_id: current,
+                ..
+            }) => current == message_id,
+            _ => false,
+        }
+    }
+
+    fn can_merge_reasoning(&self, item_id: &str) -> bool {
+        match &self.pending {
+            None => true,
+            Some(CoalescedBatch::Reasoning {
+                item_id: current, ..
+            }) => current == item_id,
+            _ => false,
+        }
+    }
+
+    fn can_merge_tool_output(&self, call_id: &str, stream: &'static str) -> bool {
+        match &self.pending {
+            None => true,
+            Some(CoalescedBatch::ToolOutput {
+                call_id: current_id,
+                stream: current_stream,
+                ..
+            }) => current_id == call_id && *current_stream == stream,
+            _ => false,
+        }
+    }
+
+    fn push_assistant(&mut self, message_id: Option<String>, delta: &str) {
+        match &mut self.pending {
+            Some(CoalescedBatch::Assistant { delta: buf, .. }) => buf.push_str(delta),
+            _ => {
+                self.pending = Some(CoalescedBatch::Assistant {
+                    message_id,
+                    delta: delta.to_string(),
+                });
+            }
+        }
+    }
+
+    fn push_reasoning(&mut self, item_id: String, delta: &str) {
+        match &mut self.pending {
+            Some(CoalescedBatch::Reasoning { delta: buf, .. }) => buf.push_str(delta),
+            _ => {
+                self.pending = Some(CoalescedBatch::Reasoning {
+                    item_id,
+                    delta: delta.to_string(),
+                });
+            }
+        }
+    }
+
+    fn push_tool_output(&mut self, call_id: String, stream: &'static str, chunk: &str) {
+        match &mut self.pending {
+            Some(CoalescedBatch::ToolOutput { chunk: buf, .. }) => buf.push_str(chunk),
+            _ => {
+                self.pending = Some(CoalescedBatch::ToolOutput {
+                    call_id,
+                    stream,
+                    chunk: chunk.to_string(),
+                });
+            }
+        }
+    }
+
+    fn take(&mut self) -> Option<CoalescedBatch> {
+        self.pending.take()
+    }
+}
+
+fn todo_status_str(status: TodoStatus) -> &'static str {
+    match status {
+        TodoStatus::Pending => "pending",
+        TodoStatus::InProgress => "in_progress",
+        TodoStatus::Blocked => "blocked",
+        TodoStatus::Completed => "completed",
+        TodoStatus::Cancelled => "cancelled",
+    }
+}
+
+fn parse_reasoning_effort(raw: &str) -> Option<ModelReasoningEffort> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" => Some(ModelReasoningEffort::None),
+        "minimal" => Some(ModelReasoningEffort::Minimal),
+        "low" => Some(ModelReasoningEffort::Low),
+        "medium" => Some(ModelReasoningEffort::Medium),
+        "high" => Some(ModelReasoningEffort::High),
+        "xhigh" => Some(ModelReasoningEffort::Xhigh),
+        "max" => Some(ModelReasoningEffort::Max),
+        _ => None,
+    }
+}
+
+fn truncate_utf8(input: &str, max_bytes: usize) -> &str {
+    if input.len() <= max_bytes {
+        return input;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    &input[..end]
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
