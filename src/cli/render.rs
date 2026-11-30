@@ -6,6 +6,7 @@
 use crate::command::ToolsDisplayMode;
 use crate::session::{ToolOutcome, TurnOutcome};
 use crate::tool::ToolOutputStream;
+use crate::tui::i18n::{Language, Translator};
 use std::collections::HashMap;
 use std::io::{self, IsTerminal, Write};
 use std::sync::{
@@ -64,6 +65,7 @@ impl Palette {
 
 pub(super) struct CliRenderer {
     palette: Palette,
+    language: Language,
     animate: bool,
     activity: Option<ActivitySpinner>,
     tools: HashMap<String, ToolView>,
@@ -86,6 +88,7 @@ impl CliRenderer {
     pub(super) fn new() -> Self {
         Self {
             palette: Palette::auto(),
+            language: Language::En,
             animate: io::stdout().is_terminal(),
             activity: None,
             tools: HashMap::new(),
@@ -96,6 +99,18 @@ impl CliRenderer {
             tools_display: ToolsDisplayMode::Detailed,
             usage: None,
         }
+    }
+
+    pub(super) fn language(&self) -> Language {
+        self.language
+    }
+
+    pub(super) fn set_language(&mut self, language: Language) {
+        self.language = language;
+    }
+
+    pub(super) fn translator(&self) -> Translator {
+        Translator::new(self.language)
     }
 
     pub(super) fn set_tools_display(&mut self, mode: ToolsDisplayMode) {
@@ -112,9 +127,13 @@ impl CliRenderer {
             self.palette.bold("letcode"),
             self.palette.dim(model)
         ))?;
-        self.line(&self.palette.dim(&format!(
-            "session {session} · /help for commands · Ctrl+C interrupts · Ctrl+D exits"
-        )))
+        self.line(
+            &self.palette.dim(
+                &self
+                    .translator()
+                    .t_fmt("cli.banner", &[("session", session)]),
+            ),
+        )
     }
 
     pub(super) fn prompt(&mut self) -> io::Result<()> {
@@ -131,7 +150,7 @@ impl CliRenderer {
         self.error_printed = false;
         self.usage = None;
         self.assistant_streaming = false;
-        self.begin_activity("Thinking")
+        self.begin_activity(self.translator().t("cli.thinking"))
     }
 
     pub(super) fn begin_assistant(&mut self) -> io::Result<()> {
@@ -251,7 +270,11 @@ impl CliRenderer {
         let line = format!(
             "{} {}",
             self.palette.warning("✖"),
-            self.palette.dim(&format!("{name} cancelled"))
+            self.palette.dim(
+                &self
+                    .translator()
+                    .t_fmt("cli.tool_cancelled", &[("name", name)])
+            )
         );
         self.emit(&line)?;
         self.emit("\n")
@@ -292,14 +315,19 @@ impl CliRenderer {
         max_attempts: usize,
         delay_secs: u64,
     ) -> io::Result<()> {
-        self.warning(&format!(
-            "retrying in {delay_secs}s (attempt {attempt}/{max_attempts})"
+        self.warning(&self.translator().t_fmt(
+            "cli.retry_scheduled",
+            &[
+                ("seconds", &delay_secs.to_string()),
+                ("attempt", &attempt.to_string()),
+                ("max_attempts", &max_attempts.to_string()),
+            ],
         ))
     }
 
     pub(super) fn retry_started(&mut self) -> io::Result<()> {
         self.turn_active = true;
-        self.begin_activity("Retrying")
+        self.begin_activity(self.translator().t("cli.retrying"))
     }
 
     pub(super) fn mark_turn_active(&mut self) {
@@ -322,11 +350,15 @@ impl CliRenderer {
 
         match outcome {
             Some(TurnOutcome::Interrupted) => {
-                self.emit(&self.palette.warning("interrupted"))?;
+                self.emit(
+                    &self
+                        .palette
+                        .warning(&self.translator().t("cli.interrupted")),
+                )?;
                 self.emit("\n")?;
             }
             Some(TurnOutcome::Failed | TurnOutcome::Aborted) if !self.error_printed => {
-                self.emit(&self.palette.danger("turn ended without a response"))?;
+                self.emit(&self.palette.danger(&self.translator().t("cli.turn_failed")))?;
                 self.emit("\n")?;
             }
             Some(TurnOutcome::Failed | TurnOutcome::Aborted | TurnOutcome::Completed) | None => {}
@@ -334,12 +366,14 @@ impl CliRenderer {
 
         if let Some((used, window, input, output)) = self.usage.take() {
             let line = if window > 0 {
-                format!(
-                    "  ↑{} ↓{} · {}/{} context",
-                    compact_count(input),
-                    compact_count(output),
-                    compact_count(used),
-                    compact_count(window)
+                self.translator().t_fmt(
+                    "cli.usage",
+                    &[
+                        ("input", &compact_count(input)),
+                        ("output", &compact_count(output)),
+                        ("used", &compact_count(used)),
+                        ("window", &compact_count(window)),
+                    ],
                 )
             } else {
                 format!("  ↑{} ↓{}", compact_count(input), compact_count(output))

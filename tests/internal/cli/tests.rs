@@ -325,3 +325,54 @@ fn repl_routes_line_capable_commands_to_cli_handlers() {
     assert_eq!(parse_repl_command("/redact"), ReplCommand::ToggleRedact);
     assert_eq!(parse_repl_command("/child list"), ReplCommand::ChildList);
 }
+
+#[test]
+fn cli_localizes_identified_messages_in_streaming_output() {
+    for mode in [OutputMode::Streaming, OutputMode::FinalOnly] {
+        let mut renderer = CliRenderer::new();
+        renderer.set_language(Language::ZhCn);
+        let mut view = cli_view();
+        let mut assistant = String::new();
+        let mut error = None;
+        let mut notices = Vec::new();
+        for event in [
+            SessionTransportEvent::Notice(
+                crate::session::NoticeEvent::info("original")
+                    .with_message_id(crate::session::NoticeId::McpToolsUnavailable)
+                    .with_args([("server", "docs"), ("error", "connection refused")]),
+            ),
+            SessionTransportEvent::Error(
+                crate::session::ErrorEvent::new("raw failure")
+                    .with_message_id(crate::session::ErrorId::ManualCompactionFailed)
+                    .with_args([("error", "raw failure")]),
+            ),
+            SessionTransportEvent::AssistantDelta(crate::session::AssistantDeltaEvent::new(
+                "original model reply",
+            )),
+        ] {
+            present_transport_event(
+                event,
+                mode,
+                false,
+                &mut renderer,
+                &mut false,
+                &mut view,
+                &mut assistant,
+                &mut error,
+                &mut notices,
+                None,
+            )
+            .unwrap();
+        }
+        if matches!(mode, OutputMode::Streaming) {
+            assert!(notices[0].contains("无法加载 MCP"));
+            assert!(notices[0].contains("docs"));
+            assert!(notices[0].contains("connection refused"));
+            assert_eq!(error.as_deref(), Some("上下文压缩失败。raw failure"));
+        } else {
+            assert_eq!(notices, vec!["original"]);
+            assert_eq!(error.as_deref(), Some("raw failure"));
+        }
+        assert_eq!(assistant, "original model reply");
+    }
+}

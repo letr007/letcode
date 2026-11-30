@@ -22,6 +22,7 @@ use crate::session::{
 };
 use crate::skills::SkillCard;
 use crate::tool::{QuestionRequest, QuestionResponse};
+use crate::tui::i18n::{Language, Translator, system_language};
 use crate::tui::preferences::TuiPreferences;
 use crate::user_content::{UserMessageContent, UserMessageSubmission};
 use anyhow::{Result, anyhow, bail};
@@ -188,7 +189,13 @@ pub async fn run_repl(
     view.load_settings(config);
     let input_reader = TerminalInput::new();
     let mut renderer = CliRenderer::new();
-    renderer.set_tools_display(TuiPreferences::load_from_dir(&config.config_dir).tools_display);
+    let preferences = TuiPreferences::load_from_dir(&config.config_dir);
+    renderer.set_language(
+        preferences
+            .explicit_language()
+            .unwrap_or_else(system_language),
+    );
+    renderer.set_tools_display(preferences.tools_display);
     let mut compaction_pending = false;
     renderer.banner(&view.model_label, &view.session_id)?;
 
@@ -227,14 +234,54 @@ pub async fn run_repl(
             &input_reader,
         )?;
 
+        let t = renderer.translator();
         match parse_repl_command(input) {
             ReplCommand::Exit => break,
             ReplCommand::Empty => continue,
-            ReplCommand::Help => print_repl_help(),
+            ReplCommand::Help => print_repl_help(&t),
+            ReplCommand::Language(value) => {
+                let value = match value {
+                    Some(value) => value,
+                    None => {
+                        println!(
+                            "{}",
+                            t.t_fmt(
+                                "cli.language_current",
+                                &[("language", renderer.language().id())]
+                            )
+                        );
+                        println!("  1. English (en)\n  2. 简体中文 (zh-CN)");
+                        print!("{}", t.t("cli.language_select"));
+                        io::stdout().flush()?;
+                        let value = input_reader.read_line()?;
+                        if value.trim().is_empty() {
+                            continue;
+                        }
+                        match value.trim() {
+                            "1" => "en".to_string(),
+                            "2" => "zh-CN".to_string(),
+                            value => value.to_string(),
+                        }
+                    }
+                };
+                match change_cli_language(&mut renderer, &value, &config.config_dir) {
+                    Ok(()) => println!(
+                        "{}",
+                        renderer.translator().t_fmt(
+                            "cli.language_current",
+                            &[("language", renderer.language().id())]
+                        )
+                    ),
+                    Err(error) => println!("{error:#}"),
+                }
+            }
             ReplCommand::PermissionShow => {
                 println!(
-                    "permission mode: {}\navailable modes: safe, default, auto, yolo",
-                    view.permission_mode_label
+                    "{}",
+                    t.t_fmt(
+                        "cli.permission_show",
+                        &[("mode", &view.permission_mode_label)]
+                    )
                 );
             }
             ReplCommand::PermissionSet(
@@ -252,13 +299,14 @@ pub async fn run_repl(
                 )
                 .await?;
                 if outcome.error.is_none() {
-                    println!("permission mode set to {mode}");
+                    println!(
+                        "{}",
+                        t.t_fmt("cli.permission_set", &[("mode", &mode.to_string())])
+                    );
                 }
             }
             ReplCommand::PermissionSet(PermissionMode::Yolo) => {
-                print!(
-                    "YOLO mode allows write and command tools without asking. Enable YOLO mode? [y/N] "
-                );
+                print!("{}", t.t("cli.yolo_confirm"));
                 io::stdout().flush()?;
 
                 let confirm = input_reader.read_line()?;
@@ -277,15 +325,21 @@ pub async fn run_repl(
                     )
                     .await?;
                     if outcome.error.is_none() {
-                        println!("permission mode set to yolo");
+                        println!("{}", t.t_fmt("cli.permission_set", &[("mode", "yolo")]));
                     }
                 } else {
-                    println!("YOLO mode not enabled");
+                    println!("{}", t.t("cli.yolo_cancelled"));
                 }
             }
             ReplCommand::ModelShow => {
-                println!("current model: {} ({})", view.model_label, view.model_id);
-                println!("available models:");
+                println!(
+                    "{}",
+                    t.t_fmt(
+                        "cli.model_current",
+                        &[("label", &view.model_label), ("model", &view.model_id)]
+                    )
+                );
+                println!("{}", t.t("cli.models_available"));
                 for (provider_name, provider) in &config.providers {
                     for model_id in provider.models.keys() {
                         let route = crate::config::ModelRoute::new(provider_name, model_id);
@@ -326,8 +380,8 @@ pub async fn run_repl(
             ReplCommand::ModelSet(model_id) => {
                 let route = parse_model_route(config, &model_id);
                 let Ok(provider) = config.resolve_route(&route) else {
-                    println!("unknown model: {model_id}");
-                    println!("available models:");
+                    println!("{}", t.t_fmt("cli.model_unknown", &[("model", &model_id)]));
+                    println!("{}", t.t("cli.models_available"));
                     for (provider_name, provider) in &config.providers {
                         for available_model_id in provider.models.keys() {
                             let available_route =
@@ -356,13 +410,19 @@ pub async fn run_repl(
                 .await?;
                 if view.model_id == route_display_name {
                     view.model_label = label.clone();
-                    println!("model set to {} ({})", label, route_display_name);
+                    println!(
+                        "{}",
+                        t.t_fmt(
+                            "cli.model_set",
+                            &[("label", &label), ("model", &route_display_name)]
+                        )
+                    );
                 }
             }
-            ReplCommand::Sessions => print_sessions(&sessions_dir)?,
+            ReplCommand::Sessions => print_sessions(&sessions_dir, &t)?,
             ReplCommand::ResumeShow => {
-                print_sessions(&sessions_dir)?;
-                println!("use /resume <session_id> to resume a session");
+                print_sessions(&sessions_dir, &t)?;
+                println!("{}", t.t("cli.resume_hint"));
             }
             ReplCommand::Resume(session_id) => {
                 submit_and_wait(
@@ -383,9 +443,17 @@ pub async fn run_repl(
                     .map(reasoning_effort_choices)
                     .unwrap_or_else(|| "off".into());
                 println!(
-                    "reasoning effort: {}\navailable values: {}",
-                    reasoning_effort_status_label(view.reasoning_effort.clone()),
-                    choices
+                    "{}",
+                    t.t_fmt(
+                        "cli.reasoning_show",
+                        &[
+                            (
+                                "effort",
+                                &reasoning_effort_status_label(view.reasoning_effort.clone())
+                            ),
+                            ("choices", &choices)
+                        ]
+                    )
                 );
             }
             ReplCommand::ReasoningSet(effort) => {
@@ -404,8 +472,11 @@ pub async fn run_repl(
                     continue;
                 }
                 println!(
-                    "reasoning effort set to {}",
-                    reasoning_effort_status_label(Some(effort))
+                    "{}",
+                    t.t_fmt(
+                        "cli.reasoning_set",
+                        &[("effort", &reasoning_effort_status_label(Some(effort)))]
+                    )
                 );
             }
             ReplCommand::Compact => {
@@ -435,12 +506,12 @@ pub async fn run_repl(
                 .await?;
             }
             ReplCommand::RenamePrompt => {
-                print!("session title: ");
+                print!("{}", t.t("cli.title_prompt"));
                 io::stdout().flush()?;
                 let title = input_reader.read_line()?;
                 let title = title.trim();
                 if title.is_empty() {
-                    println!("rename cancelled");
+                    println!("{}", t.t("cli.rename_cancelled"));
                     continue;
                 }
                 submit_and_wait(
@@ -454,7 +525,7 @@ pub async fn run_repl(
                     Some(&input_reader),
                 )
                 .await?;
-                print_session_title(&view);
+                print_session_title(&view, &t);
             }
             ReplCommand::Rename(title) => {
                 submit_and_wait(
@@ -468,7 +539,7 @@ pub async fn run_repl(
                     Some(&input_reader),
                 )
                 .await?;
-                print_session_title(&view);
+                print_session_title(&view, &t);
             }
             ReplCommand::Undo => {
                 submit_and_wait(
@@ -497,8 +568,14 @@ pub async fn run_repl(
                 .await?;
             }
             ReplCommand::FakeShow => {
-                println!("fake client: {}", fake_client_label(view.fake_client));
-                println!("available: auto, codex, anthropic, off");
+                println!(
+                    "{}",
+                    t.t_fmt(
+                        "cli.fake_current",
+                        &[("client", fake_client_label(view.fake_client))]
+                    )
+                );
+                println!("{}", t.t("cli.fake_choices"));
             }
             ReplCommand::FakeSet(client) => {
                 submit_and_wait(
@@ -512,28 +589,49 @@ pub async fn run_repl(
                     Some(&input_reader),
                 )
                 .await?;
-                println!("fake client: {}", fake_client_label(view.fake_client));
+                println!(
+                    "{}",
+                    t.t_fmt(
+                        "cli.fake_current",
+                        &[("client", fake_client_label(view.fake_client))]
+                    )
+                );
             }
             ReplCommand::ToolsShow => {
-                println!("tool output: {}", renderer.tools_display().as_str());
-                println!("available: compact, detailed");
+                println!(
+                    "{}",
+                    t.t_fmt(
+                        "cli.tools_current",
+                        &[("mode", renderer.tools_display().as_str())]
+                    )
+                );
+                println!("{}", t.t("cli.tools_choices"));
             }
             ReplCommand::ToolsSet(mode) => {
                 renderer.set_tools_display(mode);
                 if let Err(error) = TuiPreferences::update_in_dir(&config.config_dir, |prefs| {
                     prefs.tools_display = mode;
                 }) {
-                    println!("failed to save preference: {error:#}");
+                    println!(
+                        "{}",
+                        t.t_fmt(
+                            "cli.preference_save_failed",
+                            &[("error", &format!("{error:#}"))]
+                        )
+                    );
                 }
-                println!("tool output: {}", mode.as_str());
+                println!(
+                    "{}",
+                    t.t_fmt("cli.tools_current", &[("mode", mode.as_str())])
+                );
             }
             ReplCommand::AgentsShow => {
                 let experts = crate::delegation::supported_agent_names().collect::<Vec<_>>();
                 if experts.is_empty() {
-                    println!("no experts configured");
+                    println!("{}", t.t("cli.no_experts"));
                     continue;
                 }
-                println!("expert models:");
+                println!("{}", t.t("cli.expert_models"));
                 for (index, name) in experts.iter().enumerate() {
                     let allowed = view
                         .expert_allowed_models
@@ -543,10 +641,10 @@ pub async fn run_repl(
                     println!(
                         "  {}. {name}  {}",
                         index + 1,
-                        expert_summary(config, name, allowed)
+                        expert_summary(config, name, allowed, &t)
                     );
                 }
-                print!("select expert number, Enter to cancel: ");
+                print!("{}", t.t("cli.expert_select"));
                 io::stdout().flush()?;
                 let selection = input_reader.read_line()?;
                 let Some(index) = parse_index_selection(selection.trim(), experts.len()) else {
@@ -559,7 +657,7 @@ pub async fn run_repl(
                     .get(&agent_name)
                     .cloned()
                     .unwrap_or_default();
-                println!("models:");
+                println!("{}", t.t("cli.models_available"));
                 for (index, (route, label)) in routes.iter().enumerate() {
                     let marker = if allowed.iter().any(|allowed| allowed == route) {
                         "*"
@@ -568,11 +666,14 @@ pub async fn run_repl(
                     };
                     println!("  {marker} {}. {label}", index + 1);
                 }
-                print!("allowed models for {agent_name} (comma separated numbers, blank clears): ");
+                print!(
+                    "{}",
+                    t.t_fmt("cli.expert_models_select", &[("agent", &agent_name)])
+                );
                 io::stdout().flush()?;
                 let selection = input_reader.read_line()?;
                 let Some(indices) = parse_index_list(selection.trim(), routes.len()) else {
-                    println!("invalid selection");
+                    println!("{}", t.t("cli.invalid_selection"));
                     continue;
                 };
                 let model_ids = indices
@@ -599,24 +700,33 @@ pub async fn run_repl(
                     .cloned()
                     .unwrap_or_default();
                 println!(
-                    "expert {agent_name}: {}",
-                    if allowed.is_empty() {
-                        "default route".to_string()
-                    } else {
-                        allowed.join(", ")
-                    }
+                    "{}",
+                    t.t_fmt(
+                        "cli.expert_set",
+                        &[
+                            ("agent", &agent_name),
+                            (
+                                "models",
+                                &if allowed.is_empty() {
+                                    t.t("cli.default_route")
+                                } else {
+                                    allowed.join(", ")
+                                }
+                            )
+                        ]
+                    )
                 );
             }
             ReplCommand::McpShow => {
                 if view.mcp_servers.is_empty() {
-                    println!("no MCP servers configured");
+                    println!("{}", t.t("cli.no_mcp"));
                     continue;
                 }
-                println!("MCP servers:");
+                println!("{}", t.t("cli.mcp_servers"));
                 for (index, (name, server)) in view.mcp_servers.iter().enumerate() {
-                    println!("  {}. {}", index + 1, mcp_line(name, server));
+                    println!("  {}. {}", index + 1, mcp_line(name, server, &t));
                 }
-                print!("select server number to toggle, Enter to cancel: ");
+                print!("{}", t.t("cli.mcp_select"));
                 io::stdout().flush()?;
                 let selection = input_reader.read_line()?;
                 let Some(index) = parse_index_selection(selection.trim(), view.mcp_servers.len())
@@ -628,7 +738,7 @@ pub async fn run_repl(
                 };
                 let name = name.clone();
                 let was_enabled = view.mcp_servers.get(&name).map(|server| server.enabled);
-                println!("updating {name}...");
+                println!("{}", t.t_fmt("cli.mcp_updating", &[("name", &name)]));
                 io::stdout().flush()?;
                 submit_and_wait(
                     &ingress,
@@ -644,14 +754,14 @@ pub async fn run_repl(
                 if let Some(server) = view.mcp_servers.get(&name)
                     && Some(server.enabled) != was_enabled
                 {
-                    println!("{}", mcp_line(&name, server));
+                    println!("{}", mcp_line(&name, server, &t));
                 }
             }
             ReplCommand::SkillsShow => {
                 if skill_cards.is_empty() {
-                    println!("no skills");
+                    println!("{}", t.t("cli.no_skills"));
                 } else {
-                    println!("skills:");
+                    println!("{}", t.t("cli.skills"));
                     for card in &skill_cards {
                         println!("  {}  {}", card.name, card.location);
                         if !card.description.is_empty() {
@@ -668,33 +778,98 @@ pub async fn run_repl(
                     enabled,
                 ) {
                     Ok(()) => {
-                        println!("redaction {}", if enabled { "enabled" } else { "disabled" })
+                        println!(
+                            "{}",
+                            t.t(if enabled {
+                                "runtime.redact_enabled"
+                            } else {
+                                "runtime.redact_disabled"
+                            })
+                        )
                     }
-                    Err(error) => println!("failed to switch redaction: {error:#}"),
+                    Err(error) => println!(
+                        "{}",
+                        t.t_fmt(
+                            "runtime.redact_switch_failed",
+                            &[("error", &format!("{error:#}"))]
+                        )
+                    ),
                 }
             }
             ReplCommand::ConfigShow => {
-                println!("config: {}", config.config_path.display());
-                println!("provider: {}", config.active_provider);
-                println!("model: {} ({})", view.model_label, view.model_id);
-                println!("permission: {}", view.permission_mode_label);
-                println!("session: {}", view.session_id);
-                if let Some(title) = &view.session_title {
-                    println!("title: {title}");
-                }
-                println!("sessions: {}", sessions_dir.display());
                 println!(
-                    "mcp: {} configured, {} enabled",
-                    config.mcp.len(),
-                    config.mcp.values().filter(|server| server.enabled).count()
+                    "{}",
+                    t.t_fmt(
+                        "cli.config_path",
+                        &[("path", &config.config_path.display().to_string())]
+                    )
                 );
                 println!(
-                    "redaction: {}",
-                    if crate::redact::active().is_none() {
-                        "on"
-                    } else {
-                        "off"
-                    }
+                    "{}",
+                    t.t_fmt(
+                        "cli.config_provider",
+                        &[("provider", &config.active_provider)]
+                    )
+                );
+                println!(
+                    "{}",
+                    t.t_fmt(
+                        "cli.model_current",
+                        &[("label", &view.model_label), ("model", &view.model_id)]
+                    )
+                );
+                println!(
+                    "{}",
+                    t.t_fmt(
+                        "cli.config_permission",
+                        &[("mode", &view.permission_mode_label)]
+                    )
+                );
+                println!(
+                    "{}",
+                    t.t_fmt("cli.config_session", &[("session", &view.session_id)])
+                );
+                if let Some(title) = &view.session_title {
+                    println!("{}", t.t_fmt("cli.session_title", &[("title", title)]));
+                }
+                println!(
+                    "{}",
+                    t.t_fmt(
+                        "cli.config_sessions",
+                        &[("path", &sessions_dir.display().to_string())]
+                    )
+                );
+                println!(
+                    "{}",
+                    t.t_fmt(
+                        "cli.config_mcp",
+                        &[
+                            ("count", &config.mcp.len().to_string()),
+                            (
+                                "enabled",
+                                &config
+                                    .mcp
+                                    .values()
+                                    .filter(|server| server.enabled)
+                                    .count()
+                                    .to_string()
+                            )
+                        ]
+                    )
+                );
+                println!(
+                    "{}",
+                    t.t_fmt(
+                        "cli.config_redact",
+                        &[(
+                            "state",
+                            if crate::redact::active().is_none() {
+                                "on"
+                            } else {
+                                "off"
+                            }
+                        )]
+                    )
                 );
             }
             ReplCommand::ChildList => match crate::session::child_view::project_session_members(
@@ -702,9 +877,12 @@ pub async fn run_repl(
                 &view.session_id,
             ) {
                 Ok(members) => {
-                    println!("root {}", view.session_id);
+                    println!(
+                        "{}",
+                        t.t_fmt("cli.root_session", &[("session", &view.session_id)])
+                    );
                     if members.is_empty() {
-                        println!("no child sessions");
+                        println!("{}", t.t("cli.no_children"));
                     }
                     for member in members {
                         println!(
@@ -716,16 +894,13 @@ pub async fn run_repl(
                         );
                     }
                 }
-                Err(error) => println!("failed to list child sessions: {error:#}"),
+                Err(error) => println!(
+                    "{}",
+                    t.t_fmt("cli.children_failed", &[("error", &format!("{error:#}"))])
+                ),
             },
             ReplCommand::Invalid(error) => {
-                println!(
-                    "{}",
-                    error.render_with(|key, args| {
-                        crate::tui::i18n::Translator::new(crate::tui::i18n::Language::En)
-                            .t_fmt(key, args)
-                    })
-                );
+                println!("{}", error.render_with(|key, args| { t.t_fmt(key, args) }));
             }
             ReplCommand::NewSession => {
                 submit_and_wait(
@@ -741,7 +916,7 @@ pub async fn run_repl(
                 .await?;
             }
             ReplCommand::Unsupported(message) => {
-                println!("{message}");
+                println!("{}", t.t(&message));
             }
             ReplCommand::Prompt(input) => {
                 let submission = UserMessageSubmission::new(
@@ -1084,6 +1259,7 @@ fn present_transport_event(
 ) -> Result<EventMarker> {
     let mut marker = EventMarker::default();
     let streaming = matches!(output_mode, OutputMode::Streaming);
+    let t = renderer.translator();
     match event {
         SessionTransportEvent::TurnStarted if streaming => {
             renderer.turn_started()?;
@@ -1113,7 +1289,7 @@ fn present_transport_event(
         SessionTransportEvent::CompactionStarted if streaming => {
             renderer.mark_turn_active();
             if let Some(message) =
-                cli_compaction_lifecycle_message(compaction_pending, CompactionSignal::Started)
+                cli_compaction_lifecycle_message(compaction_pending, CompactionSignal::Started, &t)
             {
                 renderer.notice(&message)?;
             }
@@ -1123,19 +1299,22 @@ fn present_transport_event(
                 && let Some(message) = cli_compaction_lifecycle_message(
                     compaction_pending,
                     CompactionSignal::NoProgress { blockers },
+                    &t,
                 )
             {
                 renderer.warning(&message)?;
             }
         }
         SessionTransportEvent::CompactionFailed => {
-            let _ = cli_compaction_lifecycle_message(compaction_pending, CompactionSignal::Failed);
+            let _ =
+                cli_compaction_lifecycle_message(compaction_pending, CompactionSignal::Failed, &t);
         }
         SessionTransportEvent::CompactionCommitted { .. } => {
             if streaming
                 && let Some(message) = cli_compaction_lifecycle_message(
                     compaction_pending,
                     CompactionSignal::Committed,
+                    &t,
                 )
             {
                 renderer.notice(&message)?;
@@ -1143,19 +1322,53 @@ fn present_transport_event(
         }
         SessionTransportEvent::Notice(notice) => {
             marker.notice = true;
-            notices.push(notice.message.clone());
+            let message = if streaming {
+                notice
+                    .message_id
+                    .and_then(|id| t.lookup_fmt(id.key(), &notice.args))
+                    .unwrap_or(notice.message)
+            } else {
+                notice.message
+            };
+            notices.push(message.clone());
             if streaming {
-                renderer.notice(&notice.message)?;
+                renderer.notice(&message)?;
             }
         }
         SessionTransportEvent::ProcessIssue(issue) if streaming => {
-            renderer.warning(&issue.message)?;
+            let message = issue
+                .message_id
+                .and_then(|id| t.lookup(id.key()))
+                .unwrap_or(issue.message);
+            renderer.warning(&message)?;
         }
-        SessionTransportEvent::Error(err) => {
+        SessionTransportEvent::Error(mut err) => {
             marker.error = true;
+            if streaming {
+                if let Some(failure) = &err.model_failure {
+                    let diagnostic = err.message;
+                    err.message = t.model_failure_message(failure);
+                    err.details = Some(match err.details {
+                        Some(details) => format!("{diagnostic}\n{details}"),
+                        None => diagnostic,
+                    });
+                } else if let Some(message) = err
+                    .message_id
+                    .and_then(|id| t.lookup_fmt(id.key(), &err.args))
+                {
+                    err.message = message;
+                }
+            }
             let rendered = match err.details.as_deref() {
                 Some(details) if !details.is_empty() => {
-                    format!("{}\n\nProvider response:\n{}", err.message, details)
+                    if streaming {
+                        t.t_fmt(
+                            "cli.error_details",
+                            &[("message", &err.message), ("details", details)],
+                        )
+                    } else {
+                        format!("{}\n\nProvider response:\n{}", err.message, details)
+                    }
                 }
                 _ => err.message.clone(),
             };
@@ -1223,18 +1436,23 @@ fn present_transport_event(
                 view.model_id = model_id.clone();
             }
             if streaming {
-                let line = match &view.model_id {
-                    model if !model.is_empty() => format!(
-                        "resumed session {} ({} messages, model {})",
-                        session_id,
-                        messages.len(),
-                        model
-                    ),
-                    _ => format!(
-                        "resumed session {} ({} messages)",
-                        session_id,
-                        messages.len()
-                    ),
+                let line = if view.model_id.is_empty() {
+                    t.t_fmt(
+                        "cli.session_resumed",
+                        &[
+                            ("session", &session_id),
+                            ("count", &messages.len().to_string()),
+                        ],
+                    )
+                } else {
+                    t.t_fmt(
+                        "cli.session_resumed_model",
+                        &[
+                            ("session", &session_id),
+                            ("count", &messages.len().to_string()),
+                            ("model", &view.model_id),
+                        ],
+                    )
                 };
                 renderer.line(&line)?;
             }
@@ -1243,7 +1461,7 @@ fn present_transport_event(
             marker.session_started = true;
             view.session_id = session_id.clone();
             if streaming {
-                renderer.line(&format!("started new session {session_id}"))?;
+                renderer.line(&t.t_fmt("cli.session_started", &[("session", &session_id)]))?;
             }
         }
         SessionTransportEvent::SessionTitleUpdated { session_id, title }
@@ -1285,23 +1503,45 @@ fn present_transport_event(
         }
         SessionTransportEvent::McpDiagnostic(notice) => {
             marker.notice = true;
-            notices.push(notice.message.clone());
+            let message = if streaming {
+                notice
+                    .message_id
+                    .and_then(|id| t.lookup_fmt(id.key(), &notice.args))
+                    .unwrap_or(notice.message)
+            } else {
+                notice.message
+            };
+            notices.push(message.clone());
             if streaming {
-                renderer.warning(&notice.message)?;
+                renderer.warning(&message)?;
             }
         }
         SessionTransportEvent::PermissionRequested { event, handle } if interactive => {
             renderer.stop_activity()?;
-            respond_permission(&event, &handle, input.expect("interactive terminal input"))?;
+            respond_permission(
+                &event,
+                &handle,
+                input.expect("interactive terminal input"),
+                &t,
+            )?;
         }
         // Non-interactive: drop handle → runner fails with sender dropped.
         SessionTransportEvent::ChildPermissionRequested { event, handle, .. } if interactive => {
             renderer.stop_activity()?;
-            respond_permission(&event, &handle, input.expect("interactive terminal input"))?;
+            respond_permission(
+                &event,
+                &handle,
+                input.expect("interactive terminal input"),
+                &t,
+            )?;
         }
         SessionTransportEvent::QuestionRequested { request, handle } if interactive => {
             renderer.stop_activity()?;
-            match ask_questions_in_terminal(&request, input.expect("interactive terminal input")) {
+            match ask_questions_in_terminal(
+                &request,
+                input.expect("interactive terminal input"),
+                &t,
+            ) {
                 Ok(response) => handle.answer(response)?,
                 Err(error) => {
                     let _ = handle.cancel(format!("{error:#}"));
@@ -1313,7 +1553,11 @@ fn present_transport_event(
             request, handle, ..
         } if interactive => {
             renderer.stop_activity()?;
-            match ask_questions_in_terminal(&request, input.expect("interactive terminal input")) {
+            match ask_questions_in_terminal(
+                &request,
+                input.expect("interactive terminal input"),
+                &t,
+            ) {
                 Ok(response) => handle.answer(response)?,
                 Err(error) => {
                     let _ = handle.cancel(format!("{error:#}"));
@@ -1330,8 +1574,9 @@ fn respond_permission(
     event: &PermissionRequestEvent,
     handle: &crate::session::RunnerPermissionRequest,
     input: &TerminalInput,
+    t: &Translator,
 ) -> Result<()> {
-    let approval = confirm_permission_event(event, input)?;
+    let approval = confirm_permission_event(event, input, t)?;
     match approval {
         PermissionApproval::AllowOnce => handle.approve(),
         PermissionApproval::AllowAlways => handle.allow_always(),
@@ -1350,17 +1595,18 @@ enum CompactionSignal {
 fn cli_compaction_lifecycle_message(
     pending: &mut bool,
     signal: CompactionSignal,
+    t: &Translator,
 ) -> Option<String> {
     match signal {
         CompactionSignal::Started => {
             *pending = true;
-            Some("Compacting earlier messages…".into())
+            Some(t.t("cli.compaction_started"))
         }
         CompactionSignal::NoProgress { blockers } => {
             *pending = false;
-            Some(format!(
-                "Compaction made no progress: {}",
-                blockers.join(",")
+            Some(t.t_fmt(
+                "cli.compaction_no_progress",
+                &[("blockers", &blockers.join(","))],
             ))
         }
         CompactionSignal::Failed => {
@@ -1370,7 +1616,7 @@ fn cli_compaction_lifecycle_message(
         CompactionSignal::Committed => {
             let committed = *pending;
             *pending = false;
-            committed.then(|| "Earlier messages compacted".into())
+            committed.then(|| t.t("cli.compaction_committed"))
         }
     }
 }
@@ -1418,6 +1664,7 @@ enum ReplCommand {
     Empty,
     Exit,
     Help,
+    Language(Option<String>),
     PermissionShow,
     PermissionSet(PermissionMode),
     ModelShow,
@@ -1482,35 +1729,26 @@ fn parse_repl_command(input: &str) -> ReplCommand {
         CommandIntent::ModelShow => ReplCommand::ModelShow,
         CommandIntent::AgentsShow => ReplCommand::AgentsShow,
         CommandIntent::ReasoningShow => ReplCommand::ReasoningShow,
-        CommandIntent::ThoughtsShow | CommandIntent::ThoughtsSet(_) => ReplCommand::Unsupported(
-            "CLI does not support /thoughts; use the TUI to switch thinking display.".into(),
-        ),
+        CommandIntent::ThoughtsShow | CommandIntent::ThoughtsSet(_) => {
+            ReplCommand::Unsupported("cli.unsupported_thoughts".into())
+        }
         CommandIntent::ResumeShow => ReplCommand::ResumeShow,
         CommandIntent::FastShow => ReplCommand::ToggleFastMode,
         CommandIntent::ToolsShow => ReplCommand::ToolsShow,
         CommandIntent::ToolsSet(mode) => ReplCommand::ToolsSet(mode),
-        CommandIntent::TranscriptScrollbarSet(_) => ReplCommand::Unsupported(
-            "CLI does not support /scrollbar; use the TUI to toggle the transcript scrollbar."
-                .into(),
-        ),
-        CommandIntent::PanelSet(_) => ReplCommand::Unsupported(
-            "CLI does not support /panel; use the TUI to toggle the session panel.".into(),
-        ),
-        CommandIntent::Theme(_) => ReplCommand::Unsupported(
-            "CLI does not support /theme; use the TUI to switch themes.".into(),
-        ),
+        CommandIntent::TranscriptScrollbarSet(_) => {
+            ReplCommand::Unsupported("cli.unsupported_scrollbar".into())
+        }
+        CommandIntent::PanelSet(_) => ReplCommand::Unsupported("cli.unsupported_panel".into()),
+        CommandIntent::Theme(_) => ReplCommand::Unsupported("cli.unsupported_theme".into()),
         CommandIntent::Fake(_) => ReplCommand::FakeShow,
         CommandIntent::ToggleRedact => ReplCommand::ToggleRedact,
-        CommandIntent::ContextBrowse => ReplCommand::Unsupported(
-            "CLI does not support /context yet; use the TUI for context browsing.".into(),
-        ),
+        CommandIntent::ContextBrowse => ReplCommand::Unsupported("cli.unsupported_context".into()),
         CommandIntent::McpBrowse => ReplCommand::McpShow,
         CommandIntent::SkillBrowse => ReplCommand::SkillsShow,
         CommandIntent::ConfigShow => ReplCommand::ConfigShow,
         CommandIntent::Rename(None) => ReplCommand::RenamePrompt,
-        CommandIntent::Language(_) => ReplCommand::Unsupported(
-            "Unsupported: /language and /lang are available only in the TUI.".into(),
-        ),
+        CommandIntent::Language(value) => ReplCommand::Language(value),
         CommandIntent::Prompt(_)
         | CommandIntent::PermissionSet(_)
         | CommandIntent::ModelSet(_)
@@ -1541,9 +1779,9 @@ fn repl_command_from_session_command(command: SessionCommand) -> ReplCommand {
         }
         SessionCommand::SetPermissionMode(mode) => ReplCommand::PermissionSet(mode),
         SessionCommand::SetModel(model_id) => ReplCommand::ModelSet(model_id),
-        SessionCommand::SetExpertAllowedModels { .. } => ReplCommand::Unsupported(
-            "CLI does not support expert model selection yet; use the TUI.".into(),
-        ),
+        SessionCommand::SetExpertAllowedModels { .. } => {
+            ReplCommand::Unsupported("cli.unsupported_expert".into())
+        }
         SessionCommand::ToggleFastMode => ReplCommand::ToggleFastMode,
         SessionCommand::SetFastMode(tier) => ReplCommand::SetFastMode(tier),
         SessionCommand::SetReasoningEffort(effort) => ReplCommand::ReasoningSet(effort),
@@ -1555,15 +1793,15 @@ fn repl_command_from_session_command(command: SessionCommand) -> ReplCommand {
         SessionCommand::ShowHistoryTree => ReplCommand::ShowHistoryTree,
         SessionCommand::Undo => ReplCommand::Undo,
         SessionCommand::Redo => ReplCommand::Redo,
-        SessionCommand::NavigateHistory { .. } => ReplCommand::Unsupported(
-            "CLI does not support selecting history entries by id; use /undo or /redo.".into(),
-        ),
-        SessionCommand::ViewChild { .. } | SessionCommand::ViewParent => ReplCommand::Unsupported(
-            "CLI does not support /child yet; child transcript parity is pending. Use the TUI for child navigation.".into(),
-        ),
-        SessionCommand::ToggleMcpServer(_) | SessionCommand::CancelQueuedPrompt(_) | SessionCommand::Interrupt => ReplCommand::Unsupported(
-            "CLI does not support this session command yet; use the TUI.".into(),
-        ),
+        SessionCommand::NavigateHistory { .. } => {
+            ReplCommand::Unsupported("cli.unsupported_history".into())
+        }
+        SessionCommand::ViewChild { .. } | SessionCommand::ViewParent => {
+            ReplCommand::Unsupported("cli.unsupported_child".into())
+        }
+        SessionCommand::ToggleMcpServer(_)
+        | SessionCommand::CancelQueuedPrompt(_)
+        | SessionCommand::Interrupt => ReplCommand::Unsupported("cli.unsupported_command".into()),
     }
 }
 
@@ -1591,10 +1829,25 @@ fn drain_ready_events(
     Ok(())
 }
 
-fn print_session_title(view: &CliView) {
+fn change_cli_language(renderer: &mut CliRenderer, value: &str, config_dir: &Path) -> Result<()> {
+    let language = Language::parse(value)
+        .ok_or_else(|| anyhow!(renderer.translator().t("parse.unsupported_language")))?;
+    renderer.set_language(language);
+    TuiPreferences::update_in_dir(config_dir, |preferences| {
+        preferences.language = Some(language.id().to_string());
+    })
+    .map_err(|error| {
+        anyhow!(renderer.translator().t_fmt(
+            "cli.language_save_failed",
+            &[("error", &format!("{error:#}"))],
+        ))
+    })
+}
+
+fn print_session_title(view: &CliView, t: &Translator) {
     match &view.session_title {
-        Some(title) => println!("session title: {title}"),
-        None => println!("session title cleared"),
+        Some(title) => println!("{}", t.t_fmt("cli.session_title", &[("title", title)])),
+        None => println!("{}", t.t("cli.title_cleared")),
     }
 }
 
@@ -1602,14 +1855,15 @@ fn fake_client_label(client: Option<FakeClient>) -> &'static str {
     client.map(FakeClient::as_str).unwrap_or("off")
 }
 
-fn expert_summary(config: &AppConfig, name: &str, allowed: &[String]) -> String {
+fn expert_summary(config: &AppConfig, name: &str, allowed: &[String], t: &Translator) -> String {
     if !allowed.is_empty() {
-        return format!("allowed: {}", allowed.join(" · "));
+        return t.t_fmt("cli.expert_allowed", &[("models", &allowed.join(" · "))]);
     }
-    config
+    let route = config
         .expert_route_for(name)
-        .map(|route| format!("default: {}", route.display_name()))
-        .unwrap_or_else(|| "default: -".into())
+        .map(|route| route.display_name())
+        .unwrap_or_else(|| "-".into());
+    t.t_fmt("cli.expert_default", &[("model", &route)])
 }
 
 fn model_routes(config: &AppConfig) -> Vec<(String, String)> {
@@ -1632,19 +1886,24 @@ fn model_routes(config: &AppConfig) -> Vec<(String, String)> {
         .collect()
 }
 
-fn mcp_line(name: &str, server: &McpServerCatalogEntry) -> String {
+fn mcp_line(name: &str, server: &McpServerCatalogEntry, t: &Translator) -> String {
     if server.enabled {
-        format!("{name}: enabled  {}", mcp_status_label(server))
+        t.t_fmt(
+            "cli.mcp_enabled",
+            &[("name", name), ("status", &mcp_status_label(server, t))],
+        )
     } else {
-        format!("{name}: disabled")
+        t.t_fmt("cli.mcp_disabled", &[("name", name)])
     }
 }
 
-fn mcp_status_label(server: &McpServerCatalogEntry) -> String {
+fn mcp_status_label(server: &McpServerCatalogEntry, t: &Translator) -> String {
     match &server.status {
-        McpServerStatus::Disabled => "disabled".into(),
-        McpServerStatus::Online { tool_count } => format!("online ({tool_count} tools)"),
-        McpServerStatus::Offline { message } => format!("offline: {message}"),
+        McpServerStatus::Disabled => t.t("cli.disabled"),
+        McpServerStatus::Online { tool_count } => {
+            t.t_fmt("cli.mcp_online", &[("count", &tool_count.to_string())])
+        }
+        McpServerStatus::Offline { message } => t.t_fmt("cli.mcp_offline", &[("message", message)]),
     }
 }
 
@@ -1719,32 +1978,27 @@ pub(crate) fn parse_model_route(config: &AppConfig, input: &str) -> crate::confi
     }
 }
 
-fn print_repl_help() {
-    println!("available commands:");
+fn print_repl_help(t: &Translator) {
+    println!("{}", t.t("cli.commands"));
     for command in command_metadata()
         .iter()
         .filter(|command| command.visible_in_help)
     {
-        println!(
-            "  {:<24} {}",
-            command.usage,
-            crate::tui::i18n::Translator::new(crate::tui::i18n::Language::En)
-                .t(command.description_key)
-        );
+        println!("  {:<24} {}", command.usage, t.t(command.description_key));
     }
-    println!("  /sessions                list sessions");
+    println!("  /sessions                {}", t.t("cli.sessions_help"));
 }
 
-fn print_sessions(base_dir: &Path) -> Result<()> {
+fn print_sessions(base_dir: &Path, t: &Translator) -> Result<()> {
     let sessions = merged_session_summaries(base_dir)?;
 
     if sessions.is_empty() {
-        println!("no sessions");
+        println!("{}", t.t("cli.no_sessions"));
         return Ok(());
     }
 
     for session in sessions {
-        let model = session.model.unwrap_or_else(|| "unknown".to_string());
+        let model = session.model.unwrap_or_else(|| t.t("cli.unknown"));
         let first = session
             .first_timestamp_ms
             .map(|value| value.to_string())
@@ -1755,16 +2009,28 @@ fn print_sessions(base_dir: &Path) -> Result<()> {
             .unwrap_or_else(|| "-".to_string());
 
         println!(
-            "{}  {} records  {} -> {}  {}",
-            session.session_id, session.record_count, first, last, model
+            "{}",
+            t.t_fmt(
+                "cli.session_row",
+                &[
+                    ("session", &session.session_id),
+                    ("count", &session.record_count.to_string()),
+                    ("first", &first),
+                    ("last", &last),
+                    ("model", &model)
+                ]
+            )
         );
 
         if let Some(title) = session.title {
-            println!("  title: {}", title);
+            println!("  {}", t.t_fmt("cli.session_title", &[("title", &title)]));
         } else if let Some(summary) = session.last_user_summary {
-            println!("  user: {}", summary);
+            println!("  {}", t.t_fmt("cli.session_user", &[("text", &summary)]));
         } else if let Some(summary) = session.last_assistant_summary {
-            println!("  assistant: {}", summary);
+            println!(
+                "  {}",
+                t.t_fmt("cli.session_assistant", &[("text", &summary)])
+            );
         }
     }
 
@@ -1774,6 +2040,7 @@ fn print_sessions(base_dir: &Path) -> Result<()> {
 fn confirm_permission_event(
     event: &PermissionRequestEvent,
     input: &TerminalInput,
+    t: &Translator,
 ) -> Result<PermissionApproval> {
     println!();
     let class = event
@@ -1783,18 +2050,31 @@ fn confirm_permission_event(
         .unwrap_or("tool");
     let detail = event.arguments.as_deref().unwrap_or(event.summary.as_str());
     println!(
-        "permission required [{}]: {} {}",
-        class, event.tool_name, detail
+        "{}",
+        t.t_fmt(
+            "cli.permission_required",
+            &[
+                ("class", class),
+                ("tool", &event.tool_name),
+                ("detail", detail)
+            ]
+        )
     );
-    println!("summary: {}", event.summary);
+    println!(
+        "{}",
+        t.t_fmt("cli.permission_summary", &[("summary", &event.summary)])
+    );
 
     if event.can_allow_always {
         if let Some(summary) = &event.grant_summary {
-            println!("session scope: {summary}");
+            println!(
+                "{}",
+                t.t_fmt("cli.permission_scope", &[("summary", summary)])
+            );
         }
-        print!("allow? [y=once/a=always/N] ");
+        print!("{}", t.t("cli.permission_allow_always"));
     } else {
-        print!("allow? [y=once/N] ");
+        print!("{}", t.t("cli.permission_allow_once"));
     }
     io::stdout().flush()?;
 
@@ -1816,9 +2096,10 @@ fn permission_approval_from_input(input: &str, can_allow_always: bool) -> Permis
 fn ask_questions_in_terminal(
     request: &QuestionRequest,
     input_reader: &TerminalInput,
+    t: &Translator,
 ) -> Result<QuestionResponse> {
     println!();
-    println!("question tool requires your reply:");
+    println!("{}", t.t("cli.question_required"));
 
     let mut answers = Vec::with_capacity(request.questions.len());
     for question in &request.questions {
@@ -1829,12 +2110,12 @@ fn ask_questions_in_terminal(
             for (index, option) in question.options.iter().enumerate() {
                 println!("  {}. {} — {}", index + 1, option.label, option.description);
             }
-            println!("  0. Type your own answer");
+            println!("{}", t.t("cli.question_custom"));
 
             if question.multiple {
-                print!("Select one or more options (comma separated), or 0 for custom: ");
+                print!("{}", t.t("cli.question_select_multiple"));
             } else {
-                print!("Select an option number, or 0 for custom: ");
+                print!("{}", t.t("cli.question_select"));
             }
             io::stdout().flush()?;
 
@@ -1842,19 +2123,19 @@ fn ask_questions_in_terminal(
             let input = input.trim();
 
             if input == "0" {
-                print!("Your answer: ");
+                print!("{}", t.t("cli.question_answer"));
                 io::stdout().flush()?;
                 let custom = input_reader.read_line()?;
                 let custom = custom.trim();
                 if custom.is_empty() {
-                    println!("Please enter a non-empty answer.");
+                    println!("{}", t.t("cli.question_empty"));
                     continue;
                 }
                 break vec![custom.to_string()];
             }
 
             if input.is_empty() {
-                println!("Please answer the question before continuing.");
+                println!("{}", t.t("cli.question_unanswered"));
                 continue;
             }
 
@@ -1868,7 +2149,7 @@ fn ask_questions_in_terminal(
                     .map(|option| option.label.clone())
                     .collect();
                 if selected.is_empty() {
-                    println!("Please choose at least one valid option.");
+                    println!("{}", t.t("cli.question_invalid_multiple"));
                     continue;
                 }
                 break selected;
@@ -1879,7 +2160,7 @@ fn ask_questions_in_terminal(
                 .ok()
                 .and_then(|index| question.options.get(index.saturating_sub(1)))
             else {
-                println!("Please choose a valid option number.");
+                println!("{}", t.t("cli.question_invalid"));
                 continue;
             };
             break vec![option.label.clone()];

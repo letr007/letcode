@@ -829,6 +829,15 @@ async fn one_shot_tool_result_is_persisted_and_resumed_by_another_process() {
     let sandbox = Sandbox::new();
     let server = ModelServer::start(false).await;
     sandbox.configure(&server);
+    std::fs::write(
+        sandbox
+            .config
+            .parent()
+            .unwrap()
+            .join("tui-preferences.json"),
+        r#"{"language":"zh-CN"}"#,
+    )
+    .unwrap();
     std::fs::write(sandbox.workspace.join("fixture.txt"), FILE_CONTENT).unwrap();
     let output = sandbox
         .run(&["-p", PROMPT, "--json"], "", Some(&server.requests))
@@ -871,7 +880,7 @@ async fn one_shot_tool_result_is_persisted_and_resumed_by_another_process() {
     assert_success(&resumed);
     let stdout = String::from_utf8_lossy(&resumed.stdout);
     assert!(
-        stdout.contains(&format!("resumed session {session_id}")),
+        stdout.contains(&format!("已恢复会话 {session_id}")),
         "{stdout}"
     );
     assert!(stdout.contains(RESUMED_ANSWER), "{stdout}");
@@ -1112,4 +1121,61 @@ async fn repl_peers_exchange_messages_and_remove_registrations_on_exit() {
     })
     .await
     .expect("peer round trip deadline exceeded");
+}
+
+#[tokio::test]
+async fn repl_language_selection_persists_across_processes() {
+    let sandbox = Sandbox::new();
+    let server = ModelServer::start(false).await;
+    sandbox.configure(&server);
+    let preferences = sandbox
+        .config
+        .parent()
+        .unwrap()
+        .join("tui-preferences.json");
+    std::fs::write(
+        &preferences,
+        r#"{"language":"en","tools_display":"compact"}"#,
+    )
+    .unwrap();
+
+    let output = sandbox
+        .run(
+            &["--cli"],
+            "/lang\n2\n/help\n/lang fr\n/permission\n/exit\n",
+            None,
+        )
+        .await;
+    assert_success(&output);
+    let text = String::from_utf8(output.stdout).unwrap();
+    for expected in [
+        "language: en",
+        "界面语言：zh-CN",
+        "可用命令：",
+        "查看或切换界面语言",
+        "不支持的语言",
+        "权限模式：default",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?}: {text}");
+    }
+    let saved: Value = serde_json::from_slice(&std::fs::read(&preferences).unwrap()).unwrap();
+    assert_eq!(saved["language"], "zh-CN");
+    assert_eq!(saved["tools_display"], "compact");
+
+    let restored = sandbox
+        .run(
+            &["--cli"],
+            "/help\n/bogus\n/language en\n/permission\n/exit\n",
+            None,
+        )
+        .await;
+    assert_success(&restored);
+    let text = String::from_utf8(restored.stdout).unwrap();
+    assert!(text.contains("/help 查看命令"), "{text}");
+    assert!(text.contains("可用命令："), "{text}");
+    assert!(text.contains("未知命令：/bogus"), "{text}");
+    assert!(text.contains("language: en"), "{text}");
+    assert!(text.contains("permission mode: default"), "{text}");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&preferences).unwrap()).unwrap();
+    assert_eq!(saved["language"], "en");
 }

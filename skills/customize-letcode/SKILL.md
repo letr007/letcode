@@ -34,6 +34,8 @@ provider/model 时会拒绝启动。下面这些是合法配置面。
 
 会话外：`letcode config validate [path]`（无效时 exit 1）。
 
+CLI 与 TUI 均支持 `/lang [en|zh-CN]` 和 `/language [en|zh-CN]`。无参数时选择语言，切换后立即生效。语言偏好共用配置目录下 `tui-preferences.json` 的 `language` 字段。未设置时按系统语言选择中文或英文，其他语言使用英文。
+
 ## 文件放哪
 
 | 范围 | 路径 |

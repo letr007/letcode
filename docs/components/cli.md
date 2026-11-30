@@ -46,6 +46,7 @@ REPL 支持与 TUI 相同的会话命令：`/model`、`/permission`、`/reasonin
 
 以下命令使用行式流程：
 
+- `/lang [en|zh-CN]`、`/language [en|zh-CN]`：切换界面语言，无参数时显示编号选择。
 - `/rename [title]`：无参数时提示输入标题。
 - `/undo`、`/redo`：按回合回退或恢复历史。
 - `/fake [auto|codex|anthropic|off]`：查看或切换请求伪装。
@@ -57,7 +58,9 @@ REPL 支持与 TUI 相同的会话命令：`/model`、`/permission`、`/reasonin
 - `/redact`：切换请求脱敏。
 - `/child list`：列出子会话。
 
-仍只在 TUI 中提供：`/thoughts`、`/scrollbar`、`/panel`、`/theme`、`/language`、`/context`，以及 `/child first|next|prev|<id>`。
+语言切换立即生效，并与 TUI 共用已保存的语言偏好。未设置时跟随系统语言，其他语言使用英文。模型回复、工具输出和原始诊断保留原文。
+
+仍只在 TUI 中提供：`/thoughts`、`/scrollbar`、`/panel`、`/theme`、`/context`，以及 `/child first|next|prev|<id>`。
 
 ### 2. 单次批处理执行
 
