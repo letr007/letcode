@@ -1,4 +1,5 @@
 import { Show, createMemo, createSignal } from "solid-js";
+import { t } from "../i18n";
 
 const OUTPUT_PREVIEW_LIMIT = 20 * 1024;
 
@@ -22,24 +23,57 @@ function formatArgs(raw?: string | null): string {
   }
 }
 
-function statusStyles(status: string): { dot: string; label: string } {
+function StatusIcon(props: { status: string }) {
+  switch (props.status) {
+    case "running":
+      return (
+        <span class="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)]" />
+      );
+    case "success":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5 shrink-0 text-[var(--ok)]">
+          <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
+        </svg>
+      );
+    case "failure":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5 shrink-0 text-[var(--danger)]">
+          <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 4.5 7 7m0-7-7 7" />
+        </svg>
+      );
+    case "cancelled":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="h-3.5 w-3.5 shrink-0 text-[var(--warn)]">
+          <circle cx="8" cy="8" r="5.5" />
+          <path stroke-linecap="round" d="m5.5 10.5 5-5" />
+        </svg>
+      );
+    default:
+      return (
+        <span class="h-2 w-2 shrink-0 rounded-full bg-[var(--text-muted)]" />
+      );
+  }
+}
+
+function statusMeta(status: string): { label: string; color: string } {
   switch (status) {
     case "running":
-      return { dot: "bg-sky-400 animate-pulse", label: "text-sky-300" };
+      return { label: t("tool.status.running"), color: "text-[var(--accent)]" };
     case "success":
-      return { dot: "bg-emerald-400", label: "text-emerald-300" };
+      return { label: t("tool.status.success"), color: "text-[var(--text-muted)]" };
     case "failure":
-      return { dot: "bg-red-400", label: "text-red-300" };
+      return { label: t("tool.status.failure"), color: "text-[var(--danger)]" };
     case "cancelled":
-      return { dot: "bg-amber-400", label: "text-amber-300" };
+      return { label: t("tool.status.cancelled"), color: "text-[var(--warn)]" };
     default:
-      return { dot: "bg-slate-400", label: "text-slate-300" };
+      return { label: status, color: "text-[var(--text-muted)]" };
   }
 }
 
 export function ToolCard(props: { tool: ToolCardItem }) {
   const [expanded, setExpanded] = createSignal(false);
   const [showFullOutput, setShowFullOutput] = createSignal(false);
+  const [copiedOutput, setCopiedOutput] = createSignal(false);
 
   const formattedArgs = createMemo(() => formatArgs(props.tool.arguments));
   const rawOutput = createMemo(() => props.tool.output ?? "");
@@ -49,33 +83,45 @@ export function ToolCard(props: { tool: ToolCardItem }) {
   const visibleOutput = createMemo(() =>
     isTruncated() ? rawOutput().slice(0, OUTPUT_PREVIEW_LIMIT) : rawOutput(),
   );
-  const style = createMemo(() => statusStyles(props.tool.status));
+  const meta = createMemo(() => statusMeta(props.tool.status));
+
+  function copyOutput() {
+    if (!rawOutput()) {
+      return;
+    }
+    void navigator.clipboard?.writeText(rawOutput()).then(() => {
+      setCopiedOutput(true);
+      window.setTimeout(() => setCopiedOutput(false), 1600);
+    });
+  }
 
   return (
-    <div class="rounded-md border border-[#232a3a] bg-[#121620]">
+    <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition hover:bg-[#171c29]"
+        class="flex w-full items-center justify-between gap-2.5 px-3.5 py-2 text-left text-xs transition hover:bg-[var(--bg-surface-hover)]"
       >
-        <div class="flex min-w-0 items-center gap-2">
-          <span class={`h-2 w-2 shrink-0 rounded-full ${style().dot}`} />
-          <span class="shrink-0 font-mono font-medium text-[#e6edf3]">
+        <div class="flex min-w-0 items-center gap-2.5">
+          <StatusIcon status={props.tool.status} />
+          <span class="shrink-0 font-mono text-[12px] font-medium text-[var(--text-primary)]">
             {props.tool.name}
           </span>
           <Show when={props.tool.summary && props.tool.summary !== props.tool.name}>
-            <span class="truncate text-[#8b949e]">{props.tool.summary}</span>
+            <span class="truncate text-[12px] text-[var(--text-muted)]">
+              {props.tool.summary}
+            </span>
           </Show>
         </div>
 
         <div class="flex shrink-0 items-center gap-2">
-          <span class={`font-mono text-[11px] ${style().label}`}>
-            {props.tool.status}
+          <span class={`text-[11px] font-medium ${meta().color}`}>
+            {meta().label}
           </span>
           <svg
             viewBox="0 0 16 16"
             fill="currentColor"
-            class={`h-3.5 w-3.5 text-[#6e7681] transition-transform ${
+            class={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform ${
               expanded() ? "rotate-90" : ""
             }`}
           >
@@ -85,13 +131,13 @@ export function ToolCard(props: { tool: ToolCardItem }) {
       </button>
 
       <Show when={expanded()}>
-        <div class="space-y-2.5 border-t border-[#1e2433] px-3 py-2.5 text-xs">
+        <div class="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 px-3.5 py-3 text-xs">
           <Show when={formattedArgs()}>
             <div>
-              <div class="mb-1 font-mono text-[11px] uppercase tracking-wider text-[#6e7681]">
-                Arguments
+              <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                {t("tool.arguments")}
               </div>
-              <pre class="max-h-56 overflow-auto rounded border border-[#1f2636] bg-[#0b0e14] p-2 font-mono text-[11px] leading-relaxed text-[#cbd5e1]">
+              <pre class="max-h-56 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
                 {formattedArgs()}
               </pre>
             </div>
@@ -99,31 +145,40 @@ export function ToolCard(props: { tool: ToolCardItem }) {
 
           <Show when={rawOutput()}>
             <div>
-              <div class="mb-1 flex items-center justify-between font-mono text-[11px] uppercase tracking-wider text-[#6e7681]">
-                <span>Output</span>
-                <Show when={rawOutput().length > OUTPUT_PREVIEW_LIMIT}>
-                  <span class="normal-case text-[#8b949e]">
-                    {Math.round(rawOutput().length / 1024)} KB
-                  </span>
-                </Show>
+              <div class="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-muted)]">
+                <div class="flex items-center gap-2">
+                  <span>{t("tool.output")}</span>
+                  <Show when={rawOutput().length > OUTPUT_PREVIEW_LIMIT}>
+                    <span class="font-mono text-[10.5px]">
+                      {Math.round(rawOutput().length / 1024)} KB
+                    </span>
+                  </Show>
+                </div>
+                <button
+                  type="button"
+                  onClick={copyOutput}
+                  class="rounded px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                >
+                  {copiedOutput() ? t("messages.copied") : t("messages.copy")}
+                </button>
               </div>
-              <pre class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded border border-[#1f2636] bg-[#0b0e14] p-2 font-mono text-[11px] leading-relaxed text-[#cbd5e1]">
+              <pre class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
                 {visibleOutput()}
               </pre>
               <Show when={isTruncated()}>
                 <button
                   type="button"
                   onClick={() => setShowFullOutput(true)}
-                  class="mt-1.5 rounded border border-[#2b3448] bg-[#161b26] px-2 py-1 text-[11px] text-sky-300 transition hover:border-sky-500/50 hover:text-sky-200"
+                  class="mt-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent)] transition hover:border-[var(--accent-border)]"
                 >
-                  Show full output ({Math.round(rawOutput().length / 1024)} KB)
+                  {t("tool.showFull", { kb: Math.round(rawOutput().length / 1024) })}
                 </button>
               </Show>
             </div>
           </Show>
 
           <Show when={!formattedArgs() && !rawOutput()}>
-            <div class="text-[#6e7681]">No arguments or output recorded.</div>
+            <div class="text-[var(--text-muted)]">{t("tool.empty")}</div>
           </Show>
         </div>
       </Show>

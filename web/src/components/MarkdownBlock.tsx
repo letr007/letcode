@@ -1,4 +1,5 @@
 import { For, Index, Show, createMemo } from "solid-js";
+import { t } from "../i18n";
 import { renderMarkdownBlock, splitMarkdownBlocks } from "../markdown";
 
 interface MarkdownBlockProps {
@@ -6,9 +7,37 @@ interface MarkdownBlockProps {
   streaming?: boolean;
 }
 
+function handleCodeCopyClick(e: MouseEvent) {
+  const target = e.target as HTMLElement | null;
+  const button = target?.closest<HTMLButtonElement>("button[data-copy-code]");
+  if (!button) {
+    return;
+  }
+  const codeEl = button.closest(".code-block")?.querySelector("pre code");
+  const text = codeEl?.textContent ?? "";
+  if (!text) {
+    return;
+  }
+  void navigator.clipboard?.writeText(text).then(() => {
+    const prev = t("messages.copy");
+    button.textContent = t("messages.copied");
+    button.dataset.copied = "true";
+    window.setTimeout(() => {
+      button.textContent = prev;
+      delete button.dataset.copied;
+    }, 1600);
+  });
+}
+
 function RenderedSegment(props: { block: string }) {
-  const html = createMemo(() => renderMarkdownBlock(props.block));
-  return <div class="markdown-body" innerHTML={html()} />;
+  const html = createMemo(() => renderMarkdownBlock(props.block, t("messages.copy")));
+  return (
+    <div
+      class="markdown-body"
+      onClick={handleCodeCopyClick}
+      innerHTML={html()}
+    />
+  );
 }
 
 export function MarkdownBlock(props: MarkdownBlockProps) {
@@ -31,7 +60,7 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
   });
 
   return (
-    <div class="space-y-2">
+    <div class="space-y-2.5">
       <Show
         when={props.streaming}
         fallback={

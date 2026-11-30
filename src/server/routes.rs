@@ -306,11 +306,15 @@ async fn sse_events(
 
     let guard = state.bridge.register_sse_client();
     let (latest_seq, replay, mut rx) = state.bridge.replay_and_subscribe(after_seq);
+    let mut shutdown_rx = state.bridge.subscribe_shutdown();
     let (tx, stream_rx) = mpsc::channel::<Result<Event, Infallible>>(128);
     let bridge = state.bridge.clone();
 
     tokio::spawn(async move {
         let _guard = guard;
+        if *shutdown_rx.borrow() {
+            return;
+        }
         let mut last_sent_seq = match replay {
             None => {
                 let data = json!({ "latest_seq": latest_seq }).to_string();
@@ -345,12 +349,23 @@ async fn sse_events(
                         }
                     }
                 }
+                let data = json!({ "latest_seq": cursor }).to_string();
+                let event = Event::default()
+                    .event("connected")
+                    .id(cursor.to_string())
+                    .data(data);
+                if tx.send(Ok(event)).await.is_err() {
+                    return;
+                }
                 cursor
             }
         };
 
         loop {
             tokio::select! {
+                _ = async {
+                    let _ = shutdown_rx.wait_for(|&stopped| stopped).await;
+                } => break,
                 _ = tx.closed() => break,
                 received = rx.recv() => {
                     match received {

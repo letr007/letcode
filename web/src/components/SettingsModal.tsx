@@ -1,16 +1,19 @@
 import { For, Show, createMemo } from "solid-js";
+import { type Locale, locale, setLocale, t } from "../i18n";
 import { logout, patchSettings, store, togglePushSubscription } from "../store";
+import { type ThemeMode, setTheme, theme } from "../theme";
 
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
 }
 
-const PERMISSION_MODES = ["safe", "default", "auto", "yolo"];
-const FAST_MODES = [
-  { value: "off", label: "Off" },
-  { value: "fast", label: "Fast" },
-  { value: "ultrafast", label: "Ultrafast" },
+const PERMISSION_MODES = ["safe", "default", "auto", "yolo"] as const;
+const FAST_MODES = ["off", "fast", "ultrafast"] as const;
+const THEMES: ThemeMode[] = ["dark", "light", "system"];
+const LOCALES: { value: Locale; label: string }[] = [
+  { value: "zh-CN", label: "中文" },
+  { value: "en", label: "English" },
 ];
 
 export function SettingsModal(props: SettingsModalProps) {
@@ -28,57 +31,158 @@ export function SettingsModal(props: SettingsModalProps) {
     () => currentModelOption()?.reasoning_efforts ?? [],
   );
 
+  const permissionLabel = (mode: (typeof PERMISSION_MODES)[number]) => {
+    switch (mode) {
+      case "safe":
+        return t("settings.permission.safe");
+      case "default":
+        return t("settings.permission.default");
+      case "auto":
+        return t("settings.permission.auto");
+      case "yolo":
+        return t("settings.permission.yolo");
+    }
+  };
+
+  const fastLabel = (mode: (typeof FAST_MODES)[number]) => {
+    switch (mode) {
+      case "off":
+        return t("settings.fast.off");
+      case "fast":
+        return t("settings.fast.fast");
+      case "ultrafast":
+        return t("settings.fast.ultrafast");
+    }
+  };
+
+  const themeLabel = (mode: ThemeMode) => {
+    switch (mode) {
+      case "dark":
+        return t("settings.theme.dark");
+      case "light":
+        return t("settings.theme.light");
+      case "system":
+        return t("settings.theme.system");
+    }
+  };
+
   return (
     <Show when={props.open}>
       <div
-        class="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center"
+        class="fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-[2px] sm:items-center sm:p-4"
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             props.onClose();
           }
         }}
       >
-        <div class="w-full max-w-md rounded-t-xl border border-[#232a3a] bg-[#121620] p-4 text-sm text-[#e6edf3] shadow-xl sm:rounded-xl">
-          <div class="mb-4 flex items-center justify-between">
-            <h2 class="font-medium">Session Settings</h2>
+        <div class="max-h-[88dvh] w-full max-w-[460px] overflow-y-auto rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:rounded-2xl">
+          <div class="mb-5 flex items-center justify-between">
+            <h2 class="text-[15px] font-semibold tracking-[-0.01em]">
+              {t("settings.title")}
+            </h2>
             <button
               type="button"
               onClick={() => props.onClose()}
-              class="rounded px-2 py-1 text-xs text-[#8b949e] hover:bg-[#1c2333] hover:text-[#e6edf3]"
+              aria-label={t("settings.close")}
+              class="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
             >
-              Close
+              <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
+                <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
+              </svg>
             </button>
           </div>
 
           <div class="space-y-4 text-xs">
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+                  {t("settings.language")}
+                </label>
+                <div class="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-1">
+                  <For each={LOCALES}>
+                    {(item) => (
+                      <button
+                        type="button"
+                        onClick={() => setLocale(item.value)}
+                        class={`rounded-lg py-1.5 text-xs font-medium transition ${
+                          locale() === item.value
+                            ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </div>
+
+              <div>
+                <label class="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+                  {t("settings.theme")}
+                </label>
+                <div class="grid grid-cols-3 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-1">
+                  <For each={THEMES}>
+                    {(mode) => (
+                      <button
+                        type="button"
+                        onClick={() => setTheme(mode)}
+                        class={`rounded-lg py-1.5 text-[11.5px] font-medium transition ${
+                          theme() === mode
+                            ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {themeLabel(mode)}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </div>
+            </div>
+
             <Show when={settings()}>
               {(s) => (
                 <>
-                  <div>
-                    <label class="mb-1 block font-mono text-[11px] uppercase tracking-wider text-[#8b949e]">
-                      Model
+                  <div class="border-t border-[var(--border-subtle)] pt-4">
+                    <label class="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+                      {t("settings.model")}
                     </label>
-                    <select
-                      value={s().model_id}
-                      onChange={(e) =>
-                        void patchSettings({ model_id: e.currentTarget.value })
-                      }
-                      class="w-full rounded-md border border-[#232a3a] bg-[#0c1018] px-2.5 py-2 text-xs text-[#e6edf3] focus:border-sky-500 focus:outline-none"
-                    >
-                      <For each={s().models}>
-                        {(model) => (
-                          <option value={model.id}>
-                            {model.label} ({model.id})
-                          </option>
-                        )}
-                      </For>
-                    </select>
+                    <div class="relative">
+                      <select
+                        value={s().model_id}
+                        onChange={(e) =>
+                          void patchSettings({ model_id: e.currentTarget.value })
+                        }
+                        class="w-full appearance-none rounded-xl border border-[var(--border-strong)] bg-[var(--bg-input)] py-2 pl-3 pr-9 text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      >
+                        <For each={s().models}>
+                          {(model) => (
+                            <option value={model.id}>
+                              {model.label} ({model.id})
+                            </option>
+                          )}
+                        </For>
+                      </select>
+                      <svg
+                        viewBox="0 0 16 16"
+                        fill="currentColor"
+                        class="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]"
+                      >
+                        <path
+                          fill-rule="evenodd"
+                          d="M4.22 6.22a.75.75 0 0 1 1.06 0L8 8.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.28a.75.75 0 0 1 0-1.06Z"
+                          clip-rule="evenodd"
+                        />
+                      </svg>
+                    </div>
                   </div>
 
                   <Show when={reasoningChoices().length > 0}>
                     <div>
-                      <label class="mb-1 block font-mono text-[11px] uppercase tracking-wider text-[#8b949e]">
-                        Reasoning Effort
+                      <label class="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+                        {t("settings.reasoning")}
                       </label>
                       <div class="flex flex-wrap gap-1.5">
                         <For each={reasoningChoices()}>
@@ -88,10 +192,10 @@ export function SettingsModal(props: SettingsModalProps) {
                               onClick={() =>
                                 void patchSettings({ reasoning_effort: level })
                               }
-                              class={`rounded-md border px-2.5 py-1 font-mono transition ${
+                              class={`rounded-lg border px-2.5 py-1.5 font-mono text-[11.5px] transition ${
                                 s().reasoning_effort === level
-                                  ? "border-sky-400 bg-sky-500/20 text-sky-200"
-                                  : "border-[#232a3a] bg-[#0c1018] text-[#9ca3af] hover:text-[#e6edf3]"
+                                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                               }`}
                             >
                               {level}
@@ -103,8 +207,8 @@ export function SettingsModal(props: SettingsModalProps) {
                   </Show>
 
                   <div>
-                    <label class="mb-1 block font-mono text-[11px] uppercase tracking-wider text-[#8b949e]">
-                      Permission Mode
+                    <label class="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+                      {t("settings.permissionMode")}
                     </label>
                     <div class="grid grid-cols-4 gap-1.5">
                       <For each={PERMISSION_MODES}>
@@ -114,13 +218,13 @@ export function SettingsModal(props: SettingsModalProps) {
                             onClick={() =>
                               void patchSettings({ permission_mode: mode })
                             }
-                            class={`rounded-md border py-1.5 font-mono transition ${
+                            class={`rounded-lg border py-1.5 text-xs font-medium transition ${
                               s().permission_mode === mode
-                                ? "border-sky-400 bg-sky-500/20 text-sky-200"
-                                : "border-[#232a3a] bg-[#0c1018] text-[#9ca3af] hover:text-[#e6edf3]"
+                                ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                             }`}
                           >
-                            {mode}
+                            {permissionLabel(mode)}
                           </button>
                         )}
                       </For>
@@ -128,30 +232,28 @@ export function SettingsModal(props: SettingsModalProps) {
                   </div>
 
                   <div>
-                    <label class="mb-1 block font-mono text-[11px] uppercase tracking-wider text-[#8b949e]">
-                      Fast Mode
+                    <label class="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+                      {t("settings.fastMode")}
                     </label>
                     <div class="grid grid-cols-3 gap-1.5">
                       <For each={FAST_MODES}>
-                        {(item) => {
-                          const active = () =>
-                            (s().fast_mode ?? "off") === item.value;
+                        {(mode) => {
+                          const active = () => (s().fast_mode ?? "off") === mode;
                           return (
                             <button
                               type="button"
                               onClick={() =>
                                 void patchSettings({
-                                  fast_mode:
-                                    item.value === "off" ? null : item.value,
+                                  fast_mode: mode === "off" ? null : mode,
                                 })
                               }
-                              class={`rounded-md border py-1.5 transition ${
+                              class={`rounded-lg border py-1.5 text-xs font-medium transition ${
                                 active()
-                                  ? "border-sky-400 bg-sky-500/20 text-sky-200"
-                                  : "border-[#232a3a] bg-[#0c1018] text-[#9ca3af] hover:text-[#e6edf3]"
+                                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                               }`}
                             >
-                              {item.label}
+                              {fastLabel(mode)}
                             </button>
                           );
                         }}
@@ -162,43 +264,45 @@ export function SettingsModal(props: SettingsModalProps) {
               )}
             </Show>
 
-            <div class="flex items-center justify-between border-t border-[#1e2433] pt-3">
-              <div>
-                <div class="font-medium text-[#e6edf3]">Web Push Notifications</div>
-                <div class="text-[11px] text-[#8b949e]">
+            <div class="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-4">
+              <div class="min-w-0">
+                <div class="text-[12.5px] font-medium text-[var(--text-primary)]">
+                  {t("settings.pushTitle")}
+                </div>
+                <div class="mt-0.5 text-[11px] text-[var(--text-muted)]">
                   {store.pushEnabled
-                    ? "Requires HTTPS and browser notification permission"
-                    : "Disabled on server"}
+                    ? t("settings.pushHint")
+                    : t("settings.pushDisabled")}
                 </div>
               </div>
               <button
                 type="button"
                 disabled={!store.pushEnabled || store.pushBusy}
                 onClick={() => void togglePushSubscription()}
-                class={`rounded-md border px-3 py-1.5 text-xs font-medium transition disabled:opacity-40 ${
+                class={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
                   store.pushSubscribed
-                    ? "border-emerald-500/40 bg-emerald-950/50 text-emerald-200"
-                    : "border-[#2b3448] bg-[#161b26] text-[#cbd5e1] hover:border-sky-500/50"
+                    ? "border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]"
+                    : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent-border)]"
                 }`}
               >
                 {store.pushBusy
-                  ? "..."
+                  ? "…"
                   : store.pushSubscribed
-                    ? "Enabled"
-                    : "Enable"}
+                    ? t("settings.pushEnabled")
+                    : t("settings.pushEnable")}
               </button>
             </div>
 
-            <div class="flex justify-end border-t border-[#1e2433] pt-3">
+            <div class="flex justify-end border-t border-[var(--border-subtle)] pt-4">
               <button
                 type="button"
                 onClick={() => {
                   props.onClose();
                   void logout();
                 }}
-                class="rounded-md border border-red-500/40 bg-red-950/30 px-3 py-1.5 text-xs text-red-200 transition hover:bg-red-900/40"
+                class="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-1.5 text-xs font-medium text-[var(--danger)] transition hover:opacity-90"
               >
-                Sign out
+                {t("settings.signOut")}
               </button>
             </div>
           </div>

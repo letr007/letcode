@@ -787,3 +787,95 @@ async fn embedded_web_serves_index_and_spa_fallback() {
 
     task.abort();
 }
+
+#[tokio::test]
+async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
+    let tmp = TempDir::new().expect("temp dir");
+    let sessions_dir = tmp.path().join("sessions");
+    let workspace_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+
+    let (mut engine, ingress, egress) = SessionEngine::new();
+    let _leaked_event_tx = engine.event_sender();
+    let event_rx = egress.into_receiver();
+
+    let token = "shutdown-test-token".to_string();
+    let auth = Arc::new(AuthManager::new(Some(token.clone()), Vec::new()).unwrap());
+    let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
+    let bridge = ServerBridge::start(
+        ingress,
+        event_rx,
+        ServerInitialState {
+            workspace_dir: workspace_dir.clone(),
+            session_id: "sess-shutdown".to_string(),
+            session_title: None,
+            model_id: "openai/gpt-5".to_string(),
+            model_label: "GPT-5".to_string(),
+            reasoning_effort: None,
+            permission_mode: "default".to_string(),
+            fast_mode_tier: None,
+            models: Vec::new(),
+        },
+        push.clone(),
+    );
+    let router = build_router(AppState {
+        auth,
+        bridge: bridge.clone(),
+        push,
+        attachments: Arc::new(AttachmentStore::default()),
+        sessions_dir,
+        workspace_dir,
+        web_enabled: false,
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let shutdown_bridge = bridge.clone();
+    let server_task = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = shutdown_rx.await;
+            shutdown_bridge.shutdown();
+        })
+        .await
+        .unwrap();
+    });
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let sse_resp = client
+        .get(format!("http://{addr}/v1/events"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    let mut sse_stream = sse_resp.bytes_stream();
+    let first_chunk = tokio::time::timeout(Duration::from_secs(2), sse_stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&first_chunk)
+            .unwrap()
+            .contains("connected")
+    );
+
+    let _ = shutdown_tx.send(());
+
+    tokio::time::timeout(Duration::from_secs(2), server_task)
+        .await
+        .expect("server should finish graceful shutdown promptly with active SSE")
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), bridge.join())
+        .await
+        .expect("bridge event loop should exit promptly even while event_tx clone exists");
+    assert!(matches!(
+        engine.try_recv_control().unwrap(),
+        SessionEngineControl::Shutdown
+    ));
+}

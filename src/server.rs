@@ -167,11 +167,15 @@ pub async fn run(
         open_in_browser(&open_url);
     }
 
+    let shutdown_bridge = bridge.clone();
     let serve_result = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        shutdown_bridge.shutdown();
+    })
     .await
     .context("HTTP server failed");
 

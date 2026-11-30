@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Sleep};
 
@@ -213,6 +213,7 @@ pub(crate) struct ServerBridge {
     pending_permissions: Arc<Mutex<HashMap<String, PendingPermissionEntry>>>,
     pending_questions: Arc<Mutex<HashMap<String, PendingQuestionEntry>>>,
     broadcast_tx: broadcast::Sender<Arc<ServerEventEnvelope>>,
+    shutdown_tx: watch::Sender<bool>,
     active_sse_clients: Arc<AtomicUsize>,
     seen_submissions: Mutex<(VecDeque<String>, HashSet<String>)>,
     push: Arc<PushManager>,
@@ -228,12 +229,14 @@ impl ServerBridge {
         push: Arc<PushManager>,
     ) -> Arc<Self> {
         let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+        let (shutdown_tx, _) = watch::channel(false);
         let bridge = Arc::new(Self {
             ingress,
             state: Arc::new(RwLock::new(BridgeState::new(initial))),
             pending_permissions: Arc::new(Mutex::new(HashMap::new())),
             pending_questions: Arc::new(Mutex::new(HashMap::new())),
             broadcast_tx,
+            shutdown_tx,
             active_sse_clients: Arc::new(AtomicUsize::new(0)),
             seen_submissions: Mutex::new((VecDeque::new(), HashSet::new())),
             push,
@@ -563,7 +566,20 @@ impl ServerBridge {
         Ok(())
     }
 
+    pub(crate) fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
+        self.shutdown_tx.subscribe()
+    }
+
     pub(crate) fn shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+        self.pending_permissions
+            .lock()
+            .expect("pending_permissions lock poisoned")
+            .clear();
+        self.pending_questions
+            .lock()
+            .expect("pending_questions lock poisoned")
+            .clear();
         let _ = self.ingress.shutdown();
     }
 
@@ -586,9 +602,16 @@ impl ServerBridge {
     ) {
         let mut coalescer = DeltaCoalescer::default();
         let mut flush_timer: Option<std::pin::Pin<Box<Sleep>>> = None;
+        let mut shutdown_rx = self.subscribe_shutdown();
 
         loop {
             tokio::select! {
+                _ = async {
+                    let _ = shutdown_rx.wait_for(|&stopped| stopped).await;
+                } => {
+                    self.flush_coalesced(&mut coalescer);
+                    break;
+                }
                 maybe_event = event_rx.recv() => {
                     let Some(event) = maybe_event else {
                         self.flush_coalesced(&mut coalescer);

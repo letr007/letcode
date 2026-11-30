@@ -2,6 +2,7 @@ import { createEffect } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import * as api from "./api";
 import { ApiClientError } from "./api";
+import { t } from "./i18n";
 import type {
   ActiveTurnView,
   BannerState,
@@ -423,8 +424,8 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       );
       const workspace = store.snapshot?.workspace_name ?? "workspace";
       const body = p.agent_name
-        ? `${p.agent_name} requests permission: ${p.tool_name}`
-        : `Permission requested: ${p.tool_name}`;
+        ? t("store.notifyAgentPermission", { agent: p.agent_name, tool: p.tool_name })
+        : t("store.notifyPermission", { tool: p.tool_name });
       notifyIfHidden(`letcode · ${workspace}`, body, p.request_id);
       break;
     }
@@ -457,7 +458,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         }),
       );
       const workspace = store.snapshot?.workspace_name ?? "workspace";
-      const firstQ = p.questions[0]?.question ?? "Agent has a question";
+      const firstQ = p.questions[0]?.question ?? t("store.notifyQuestion");
       notifyIfHidden(`letcode · ${workspace}`, firstQ, p.request_id);
       break;
     }
@@ -496,7 +497,11 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       };
       setStore(
         "retryBanner",
-        `Retry ${p.attempt}/${p.max_attempts} (${p.phase}, ${p.delay_secs}s)`,
+        t("store.retryBanner", {
+          attempt: p.attempt,
+          max: p.max_attempts,
+          delay: p.delay_secs,
+        }),
       );
       break;
     }
@@ -547,9 +552,9 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
             s.compactionPreview = null;
             const detail =
               p.blockers && p.blockers.length > 0
-                ? `: ${p.blockers.join("; ")}`
+                ? ` (${p.blockers.join("; ")})`
                 : "";
-            s.noticeBanner = { message: `Compaction made no progress${detail}` };
+            s.noticeBanner = { message: `${t("store.compactionNoProgress")}${detail}` };
           }),
         );
       } else if (p.phase === "failed" || p.phase === "cancelled") {
@@ -670,14 +675,14 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       );
       const workspace = store.snapshot?.workspace_name ?? "workspace";
       const outcomeLabel: Record<string, string> = {
-        completed: "Turn completed",
-        failed: "Turn failed",
-        interrupted: "Turn interrupted",
-        aborted: "Turn aborted",
+        completed: t("store.outcome.completed"),
+        failed: t("store.outcome.failed"),
+        interrupted: t("store.outcome.interrupted"),
+        aborted: t("store.outcome.aborted"),
       };
       notifyIfHidden(
         `letcode · ${workspace}`,
-        outcomeLabel[p.outcome] ?? `Turn finished (${p.outcome})`,
+        outcomeLabel[p.outcome] ?? t("store.outcome.generic", { outcome: p.outcome }),
         `turn-${envelope.seq}`,
       );
       void refreshSessions();
@@ -728,6 +733,11 @@ function openEventStream(): void {
   const url = `/v1/events?after_seq=${encodeURIComponent(String(store.latestSeq))}`;
   const es = new EventSource(url, { withCredentials: true });
   eventSource = es;
+
+  es.onopen = () => {
+    reconnectAttempt = 0;
+    setStore("connectionStatus", "connected");
+  };
 
   es.addEventListener("connected", (ev) => {
     try {
@@ -874,7 +884,7 @@ function handleActionError(err: unknown): void {
     setError(err.message, err.code);
     return;
   }
-  setError(err instanceof Error ? err.message : "Unexpected error");
+  setError(err instanceof Error ? err.message : t("store.unexpectedError"));
 }
 
 async function syncPushStatus(): Promise<void> {
@@ -1005,7 +1015,7 @@ export async function initApp(): Promise<void> {
           s.authError =
             err instanceof ApiClientError
               ? err.message
-              : "Pairing failed. Enter access token manually.";
+              : t("store.pairFailed");
         }),
       );
       return;
@@ -1022,7 +1032,7 @@ export async function initApp(): Promise<void> {
         produce((s) => {
           s.authStatus = "unauthenticated";
           s.authError =
-            err instanceof Error ? err.message : "Failed to connect to server";
+            err instanceof Error ? err.message : t("store.connectFailed");
         }),
       );
     }
@@ -1038,7 +1048,7 @@ export async function login(token: string): Promise<boolean> {
   } catch (err) {
     setStore(
       "authError",
-      err instanceof ApiClientError ? err.message : "Authentication failed",
+      err instanceof ApiClientError ? err.message : t("store.authFailed"),
     );
     return false;
   }
@@ -1235,7 +1245,7 @@ function arrayBufferToBase64Url(buf: ArrayBuffer): string {
 
 export async function togglePushSubscription(): Promise<void> {
   if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
-    setError("Web Push is not supported in this browser");
+    setError(t("store.pushUnsupported"));
     return;
   }
   setStore("pushBusy", true);
@@ -1251,18 +1261,18 @@ export async function togglePushSubscription(): Promise<void> {
 
     const vapid = await api.fetchVapidPublicKey();
     if (!vapid.enabled || !vapid.public_key) {
-      setError("Web Push is disabled on the server");
+      setError(t("store.pushServerDisabled"));
       return;
     }
 
     if ("Notification" in window && Notification.permission === "default") {
       const perm = await Notification.requestPermission();
       if (perm !== "granted") {
-        setError("Notification permission was not granted");
+        setError(t("store.pushDenied"));
         return;
       }
     } else if ("Notification" in window && Notification.permission === "denied") {
-      setError("Notifications are blocked in browser settings");
+      setError(t("store.pushBlocked"));
       return;
     }
 
@@ -1273,7 +1283,7 @@ export async function togglePushSubscription(): Promise<void> {
     const p256dh = sub.getKey("p256dh");
     const auth = sub.getKey("auth");
     if (!p256dh || !auth) {
-      throw new Error("Push subscription keys are missing");
+      throw new Error(t("store.pushMissingKeys"));
     }
     await api.subscribePush({
       endpoint: sub.endpoint,

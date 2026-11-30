@@ -18,17 +18,28 @@ import yaml from "highlight.js/lib/languages/yaml";
 import { Marked, type Tokens } from "marked";
 
 hljs.registerLanguage("rust", rust);
+hljs.registerLanguage("rs", rust);
 hljs.registerLanguage("typescript", typescript);
+hljs.registerLanguage("ts", typescript);
+hljs.registerLanguage("tsx", typescript);
 hljs.registerLanguage("javascript", javascript);
+hljs.registerLanguage("js", javascript);
+hljs.registerLanguage("jsx", javascript);
 hljs.registerLanguage("json", json);
 hljs.registerLanguage("bash", bash);
+hljs.registerLanguage("sh", bash);
+hljs.registerLanguage("shell", bash);
+hljs.registerLanguage("zsh", bash);
 hljs.registerLanguage("python", python);
+hljs.registerLanguage("py", python);
 hljs.registerLanguage("go", go);
 hljs.registerLanguage("java", java);
 hljs.registerLanguage("kotlin", kotlin);
 hljs.registerLanguage("css", css);
 hljs.registerLanguage("xml", xml);
+hljs.registerLanguage("html", xml);
 hljs.registerLanguage("yaml", yaml);
+hljs.registerLanguage("yml", yaml);
 hljs.registerLanguage("ini", ini);
 hljs.registerLanguage("toml", ini);
 hljs.registerLanguage("sql", sql);
@@ -42,21 +53,25 @@ function escapeHtml(raw: string): string {
     .replaceAll('"', "&quot;");
 }
 
-const markdown = new Marked({
-  gfm: true,
-  breaks: false,
-  renderer: {
-    code({ text, lang }: Tokens.Code): string {
-      const normalized = (lang ?? "").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
-      const highlighted =
-        normalized && hljs.getLanguage(normalized)
-          ? hljs.highlight(text, { language: normalized, ignoreIllegals: true }).value
-          : escapeHtml(text);
-      const cls = normalized ? `language-${escapeHtml(normalized)} hljs` : "hljs";
-      return `<pre><code class="${cls}">${highlighted}</code></pre>`;
+export function createMarkdownRenderer(copyLabel: string): Marked {
+  return new Marked({
+    gfm: true,
+    breaks: false,
+    renderer: {
+      code({ text, lang }: Tokens.Code): string {
+        const normalized = (lang ?? "").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+        const highlighted =
+          normalized && hljs.getLanguage(normalized)
+            ? hljs.highlight(text, { language: normalized, ignoreIllegals: true }).value
+            : escapeHtml(text);
+        const cls = normalized ? `language-${escapeHtml(normalized)} hljs` : "hljs";
+        const displayLang = escapeHtml(normalized || "text");
+        const safeCopy = escapeHtml(copyLabel);
+        return `<div class="code-block"><div class="code-block-header"><span class="code-block-lang">${displayLang}</span><button type="button" class="code-copy-btn" data-copy-code="1">${safeCopy}</button></div><pre><code class="${cls}">${highlighted}</code></pre></div>`;
+      },
     },
-  },
-});
+  });
+}
 
 export function splitMarkdownBlocks(source: string): string[] {
   if (!source) {
@@ -104,7 +119,9 @@ export function splitMarkdownBlocks(source: string): string[] {
   return blocks;
 }
 
-export function renderMarkdownBlock(block: string): string {
-  const rendered = markdown.parse(block, { async: false });
-  return DOMPurify.sanitize(typeof rendered === "string" ? rendered : "");
+export function renderMarkdownBlock(block: string, copyLabel: string): string {
+  const rendered = createMarkdownRenderer(copyLabel).parse(block, { async: false });
+  return DOMPurify.sanitize(typeof rendered === "string" ? rendered : "", {
+    ADD_ATTR: ["data-copy-code"],
+  });
 }
