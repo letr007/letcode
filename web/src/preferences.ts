@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 
 export type ThoughtsDisplayMode = "compact" | "titles" | "scroll" | "full";
-export type ToolsDisplayMode = "compact" | "detailed";
+export type ToolsDisplayMode = "compact" | "inline" | "detailed";
 
 const THOUGHTS_KEY = "letcode.thoughtsMode";
 const TOOLS_KEY = "letcode.toolsMode";
@@ -23,7 +23,7 @@ function readThoughtsMode(): ThoughtsDisplayMode {
 function readToolsMode(): ToolsDisplayMode {
   try {
     const saved = window.localStorage.getItem(TOOLS_KEY);
-    if (saved === "compact" || saved === "detailed") {
+    if (saved === "compact" || saved === "inline" || saved === "detailed") {
       return saved;
     }
     if (saved === "expanded") {

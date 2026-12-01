@@ -501,8 +501,8 @@ export function SettingsModal(props: SettingsModalProps) {
                                           onClick={() => void patchSettings({ model_id: model.id })}
                                           class={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left transition ${
                                             active()
-                                              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                                              : "text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                                              ? "text-[var(--text-primary)]"
+                                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]"
                                           }`}
                                         >
                                           <div class="min-w-0">
@@ -520,7 +520,7 @@ export function SettingsModal(props: SettingsModalProps) {
                                               </span>
                                             </Show>
                                             <Show when={active()}>
-                                              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" class="h-3.5 w-3.5 text-[var(--accent)]">
+                                              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" class="h-3.5 w-3.5 text-[var(--text-primary)]">
                                                 <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
                                               </svg>
                                             </Show>
@@ -555,10 +555,10 @@ export function SettingsModal(props: SettingsModalProps) {
                               <button
                                 type="button"
                                 onClick={() => void patchSettings({ reasoning_effort: level })}
-                                class={`press-scale rounded-lg border px-3 py-1.5 font-mono text-[12px] font-medium transition ${
+                                class={`press-scale rounded-lg px-3 py-1.5 font-mono text-[12px] font-medium transition ${
                                   s().reasoning_effort === level
-                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                    ? "text-[var(--text-primary)] font-semibold"
+                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                                 }`}
                               >
                                 {level}
@@ -585,15 +585,15 @@ export function SettingsModal(props: SettingsModalProps) {
                                     fast_mode: opt.value === "off" ? null : opt.value,
                                   })
                                 }
-                                class={`press-scale rounded-xl border p-3 text-left transition ${
+                                class={`press-scale rounded-xl px-3 py-2 text-left transition ${
                                   active()
-                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
-                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                                    ? ""
+                                    : "hover:bg-[var(--bg-surface-hover)]/50"
                                 }`}
                               >
                                 <div
                                   class={`text-[12.5px] font-semibold ${
-                                    active() ? "text-[var(--accent)]" : "text-[var(--text-primary)]"
+                                    active() ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
                                   }`}
                                 >
                                   {t(opt.labelKey)}
@@ -635,15 +635,15 @@ export function SettingsModal(props: SettingsModalProps) {
                               type="button"
                               disabled={subagentModeBusy()}
                               onClick={() => void updateSubagentsMode(opt.value)}
-                              class={`press-scale rounded-xl border p-3 text-left transition ${
+                              class={`press-scale rounded-xl px-3 py-2 text-left transition ${
                                 active()
-                                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
-                                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                                  ? ""
+                                  : "hover:bg-[var(--bg-surface-hover)]/50"
                               }`}
                             >
                               <div
                                 class={`text-[12.5px] font-semibold ${
-                                  active() ? "text-[var(--accent)]" : "text-[var(--text-primary)]"
+                                  active() ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
                                 }`}
                               >
                                 {t(opt.labelKey)}
@@ -696,12 +696,12 @@ export function SettingsModal(props: SettingsModalProps) {
                               <button
                                 type="button"
                                 onClick={() => void patchSettings({ permission_mode: opt.value })}
-                                class={`press-scale rounded-xl border p-3 text-left transition ${
+                                class={`press-scale rounded-xl px-3 py-2 text-left transition ${
                                   active()
                                     ? opt.danger
-                                      ? "border-[var(--warn-border)] bg-[var(--warn-soft)]"
-                                      : "border-[var(--accent-border)] bg-[var(--accent-soft)]"
-                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                                      ? ""
+                                      : ""
+                                    : "hover:bg-[var(--bg-surface-hover)]/50"
                                 }`}
                               >
                                 <div class="flex items-center justify-between gap-2">
@@ -710,8 +710,8 @@ export function SettingsModal(props: SettingsModalProps) {
                                       active()
                                         ? opt.danger
                                           ? "text-[var(--warn)]"
-                                          : "text-[var(--accent)]"
-                                        : "text-[var(--text-primary)]"
+                                          : "text-[var(--text-primary)]"
+                                        : "text-[var(--text-secondary)]"
                                     }`}
                                   >
                                     {t(opt.labelKey)}
@@ -723,7 +723,7 @@ export function SettingsModal(props: SettingsModalProps) {
                                       stroke="currentColor"
                                       stroke-width="2"
                                       class={`h-3.5 w-3.5 shrink-0 ${
-                                        opt.danger ? "text-[var(--warn)]" : "text-[var(--accent)]"
+                                        opt.danger ? "text-[var(--warn)]" : "text-[var(--text-primary)]"
                                       }`}
                                     >
                                       <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
@@ -792,16 +792,16 @@ export function SettingsModal(props: SettingsModalProps) {
                                 type="button"
                                 disabled={settingPending("fake_client")}
                                 onClick={() => void setFakeClient(opt.value)}
-                                class={`press-scale rounded-xl border p-3 text-left transition ${
+                                class={`press-scale rounded-xl px-3 py-2 text-left transition ${
                                   active()
-                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
-                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                                    ? ""
+                                    : "hover:bg-[var(--bg-surface-hover)]/50"
                                 }`}
                               >
                                 <div class="flex items-center justify-between gap-2">
                                   <span
                                     class={`text-[12.5px] font-semibold ${
-                                      active() ? "text-[var(--accent)]" : "text-[var(--text-primary)]"
+                                      active() ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
                                     }`}
                                   >
                                     {t(opt.labelKey)}
@@ -958,8 +958,8 @@ export function SettingsModal(props: SettingsModalProps) {
                               onClick={() => setTheme(mode)}
                               class={`press-scale flex flex-col gap-2 rounded-xl border p-2.5 text-left transition ${
                                 active()
-                                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
-                                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                                  ? "border-[var(--border-strong)]"
+                                  : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
                               }`}
                             >
                               <div class="flex h-7 w-full overflow-hidden rounded-md border border-[var(--border-subtle)]">
@@ -978,7 +978,7 @@ export function SettingsModal(props: SettingsModalProps) {
                               </div>
                               <span
                                 class={`text-[12px] font-medium ${
-                                  active() ? "text-[var(--accent)]" : "text-[var(--text-primary)]"
+                                  active() ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
                                 }`}
                               >
                                 {themeLabel(mode)}
@@ -1042,8 +1042,8 @@ export function SettingsModal(props: SettingsModalProps) {
                         <span class="font-medium text-[var(--text-primary)]">
                           {t("settings.toolsMode")}
                         </span>
-                        <div class="grid grid-cols-2 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5">
-                          {(["compact", "detailed"] as ToolsDisplayMode[]).map((mode) => (
+                        <div class="grid grid-cols-3 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5">
+                          {(["compact", "inline", "detailed"] as ToolsDisplayMode[]).map((mode) => (
                             <button
                               type="button"
                               onClick={() => setToolsMode(mode)}
@@ -1077,13 +1077,19 @@ export function SettingsModal(props: SettingsModalProps) {
                                   type="button"
                                   disabled={submitWhileRunningBusy()}
                                   onClick={() => void updateSubmitWhileRunning(opt.value)}
-                                  class={`press-scale rounded-xl border p-3 text-left transition disabled:opacity-50 ${
+                                  class={`press-scale rounded-xl px-3 py-2 text-left transition disabled:opacity-50 ${
                                     active()
-                                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
-                                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                                      ? ""
+                                      : "hover:bg-[var(--bg-surface-hover)]/50"
                                   }`}
                                 >
-                                  <div class="text-[12px] font-medium text-[var(--text-primary)]">
+                                  <div
+                                    class={`text-[12px] font-medium ${
+                                      active()
+                                        ? "text-[var(--text-primary)]"
+                                        : "text-[var(--text-secondary)]"
+                                    }`}
+                                  >
                                     {t(opt.labelKey)}
                                   </div>
                                   <div class="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">

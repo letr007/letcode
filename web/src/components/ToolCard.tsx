@@ -520,3 +520,57 @@ export function ToolGroup(props: { tools: ToolCardItem[] }) {
     </div>
   );
 }
+
+export function ToolRow(props: { tool: ToolCardItem }) {
+  const category = createMemo(() => classifyTool(props.tool.name));
+  const headline = createMemo(() =>
+    extractHeadline(props.tool, category(), parseArgsObject(props.tool.arguments)),
+  );
+  const meta = createMemo(() => statusMeta(props.tool.status));
+
+  return (
+    <div class="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs transition hover:bg-[var(--bg-surface-hover)]/60">
+      <StatusIcon status={props.tool.status} />
+      <span
+        class="shrink-0 font-medium text-[var(--text-primary)]"
+        title={props.tool.name}
+      >
+        {toolDisplayName(props.tool.name)}
+      </span>
+      <Show when={headline()}>
+        {(line) => (
+          <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-muted)]">
+            {line()}
+          </span>
+        )}
+      </Show>
+      <span class={`ml-auto shrink-0 text-[11px] font-medium ${meta().color}`}>
+        {meta().label}
+      </span>
+    </div>
+  );
+}
+
+export function ToolList(props: { tools: ToolCardItem[] }) {
+  return (
+    <Show
+      when={toolsMode() === "compact" && props.tools.length > 1}
+      fallback={
+        <Show
+          when={toolsMode() === "inline"}
+          fallback={
+            <div class="space-y-1.5">
+              <For each={props.tools}>{(tool) => <ToolCard tool={tool} />}</For>
+            </div>
+          }
+        >
+          <div class="space-y-0.5">
+            <For each={props.tools}>{(tool) => <ToolRow tool={tool} />}</For>
+          </div>
+        </Show>
+      }
+    >
+      <ToolGroup tools={props.tools} />
+    </Show>
+  );
+}

@@ -123,6 +123,7 @@ export function Composer(props: ComposerProps) {
   const [dragging, setDragging] = createSignal(false);
   const [uploadError, setUploadError] = createSignal<string | null>(null);
   const [openPopover, setOpenPopover] = createSignal<PopoverKind>(null);
+  const [popoverLeft, setPopoverLeft] = createSignal(0);
   const [modelFilter, setModelFilter] = createSignal("");
   const [slashIndex, setSlashIndex] = createSignal(0);
   const [promptHistory, setPromptHistory] = createSignal<string[]>([]);
@@ -440,7 +441,10 @@ export function Composer(props: ComposerProps) {
         if (arg === "compact" || arg === "1" || arg === "collapse" || arg === "collapsed") {
           setToolsMode("compact");
           showNotice(t("composer.toolsSet", { mode: t("settings.tools.compact") }));
-        } else if (arg === "detailed" || arg === "2" || arg === "expanded" || arg === "expand" || arg === "full") {
+        } else if (arg === "inline" || arg === "row" || arg === "2") {
+          setToolsMode("inline");
+          showNotice(t("composer.toolsSet", { mode: t("settings.tools.inline") }));
+        } else if (arg === "detailed" || arg === "3" || arg === "expanded" || arg === "expand" || arg === "full") {
           setToolsMode("detailed");
           showNotice(t("composer.toolsSet", { mode: t("settings.tools.detailed") }));
         }
@@ -653,7 +657,10 @@ export function Composer(props: ComposerProps) {
 
         <Show when={openPopover() === "model" && settings()}>
           {(s) => (
-            <div class="anim-popover absolute bottom-full left-0 z-30 mb-2 w-[320px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)]">
+            <div
+              class="anim-popover absolute bottom-[52px] z-30 w-[320px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)]"
+              style={{ left: `${popoverLeft()}px` }}
+            >
               <div class="border-b border-[var(--border-subtle)] p-2">
                 <input
                   type="text"
@@ -692,7 +699,7 @@ export function Composer(props: ComposerProps) {
                                 }}
                                 class={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
                                   active()
-                                    ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                                    ? "text-[var(--text-primary)]"
                                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                                 }`}
                               >
@@ -730,7 +737,10 @@ export function Composer(props: ComposerProps) {
         </Show>
 
         <Show when={openPopover() === "reasoning" && reasoningChoices().length > 0}>
-          <div class="anim-popover absolute bottom-full left-12 z-30 mb-2 w-48 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 shadow-[var(--shadow-popover)]">
+          <div
+            class="anim-popover absolute bottom-[52px] z-30 w-48 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 shadow-[var(--shadow-popover)]"
+            style={{ left: `${popoverLeft()}px` }}
+          >
             <div class="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
               {t("settings.reasoning")}
             </div>
@@ -746,7 +756,7 @@ export function Composer(props: ComposerProps) {
                     }}
                     class={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 font-mono text-xs transition ${
                       active()
-                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                        ? "text-[var(--text-primary)] font-semibold"
                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -764,7 +774,7 @@ export function Composer(props: ComposerProps) {
         </Show>
 
         <Show when={openPopover() === "permission"}>
-          <div class="anim-popover absolute bottom-full left-16 z-30 mb-2 w-68 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 shadow-[var(--shadow-popover)]">
+          <div class="anim-popover absolute bottom-[52px] right-2 z-30 w-68 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 shadow-[var(--shadow-popover)]">
             <div class="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
               {t("settings.permissionMode")}
             </div>
@@ -780,14 +790,16 @@ export function Composer(props: ComposerProps) {
                     }}
                     class={`flex w-full items-start justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition ${
                       active()
-                        ? "bg-[var(--accent-soft)]"
+                        ? ""
                         : "hover:bg-[var(--bg-surface-hover)]"
                     }`}
                   >
                     <div class="min-w-0">
                       <div
                         class={`text-xs font-medium ${
-                          active() ? "text-[var(--accent)]" : "text-[var(--text-primary)]"
+                          active()
+                            ? "text-[var(--text-primary)] font-semibold"
+                            : "text-[var(--text-secondary)]"
                         }`}
                       >
                         {t(opt.labelKey)}
@@ -982,10 +994,10 @@ export function Composer(props: ComposerProps) {
                 onClick={() => props.onOpenSkills?.()}
                 title={t("skills.title")}
                 aria-label={t("skills.title")}
-                class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium transition ${
+                class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition ${
                   store.attachedSkills.length > 0
-                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                    : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                    ? "text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0">
@@ -1003,13 +1015,14 @@ export function Composer(props: ComposerProps) {
                     <button
                       type="button"
                       aria-busy={settingPending("model_id")}
-                      onClick={() =>
-                        setOpenPopover((v) => (v === "model" ? null : "model"))
-                      }
-                      class={`press-scale inline-flex h-7 max-w-[118px] shrink-0 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium transition sm:max-w-[190px] ${
+                      onClick={(e) => {
+                        setPopoverLeft(e.currentTarget.offsetLeft);
+                        setOpenPopover((v) => (v === "model" ? null : "model"));
+                      }}
+                      class={`press-scale inline-flex h-7 max-w-[118px] shrink-0 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition sm:max-w-[190px] ${
                         openPopover() === "model"
-                          ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                          : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                          ? "text-[var(--text-primary)]"
+                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       }`}
                     >
                       <span class="truncate font-mono">{s().model_label}</span>
@@ -1026,18 +1039,19 @@ export function Composer(props: ComposerProps) {
                       <button
                         type="button"
                         aria-busy={settingPending("reasoning_effort")}
-                        onClick={() =>
+                        onClick={(e) => {
+                          setPopoverLeft(e.currentTarget.offsetLeft);
                           setOpenPopover((v) =>
                             v === "reasoning" ? null : "reasoning",
-                          )
-                        }
-                        class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium transition ${
+                          );
+                        }}
+                        class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition ${
                           openPopover() === "reasoning" ||
                           (s().reasoning_effort &&
                             s().reasoning_effort !== "none" &&
                             s().reasoning_effort !== "off")
-                            ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                            : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                            ? "text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         }`}
                       >
                         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
@@ -1055,17 +1069,18 @@ export function Composer(props: ComposerProps) {
                     <button
                       type="button"
                       aria-busy={settingPending("permission_mode")}
-                      onClick={() =>
+                      onClick={(e) => {
+                        setPopoverLeft(e.currentTarget.offsetLeft);
                         setOpenPopover((v) =>
                           v === "permission" ? null : "permission",
-                        )
-                      }
-                      class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium transition ${
+                        );
+                      }}
+                      class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition ${
                         openPopover() === "permission"
-                          ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                          ? "text-[var(--text-primary)]"
                           : s().permission_mode === "yolo"
-                            ? "border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                            : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                            ? "text-[var(--warn)]"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       }`}
                     >
                       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">

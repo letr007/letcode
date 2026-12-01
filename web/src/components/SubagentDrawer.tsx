@@ -4,6 +4,14 @@ import { t } from "../i18n";
 import { refreshChildSessions, store } from "../store";
 import type { ActiveTurnView, ChildSessionView, HistoryMessageView } from "../types";
 import { MarkdownBlock } from "./MarkdownBlock";
+import {
+  HistorianReportCard,
+  ReviewDecisionCard,
+  ReviewRequestCard,
+  parseHistorianReport,
+  parseReviewDecision,
+  parseReviewRequest,
+} from "./SubagentCards";
 import { ToolCard } from "./ToolCard";
 
 interface SubagentDrawerProps {
@@ -26,11 +34,27 @@ function statusBadgeStyle(status: string): string {
   return "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]";
 }
 
-function ChildMessageItem(props: { message: HistoryMessageView }) {
+function ChildMessageItem(props: { message: HistoryMessageView; agentName?: string }) {
   const [promptExpanded, setPromptExpanded] = createSignal(false);
   const [reasoningOpen, setReasoningOpen] = createSignal(false);
 
   const isUser = () => props.message.role === "user";
+  const agent = () => (props.agentName ?? "").toLowerCase();
+  const historian = createMemo(() =>
+    agent() === "historian" && !isUser()
+      ? parseHistorianReport(props.message.text)
+      : null,
+  );
+  const reviewDecision = createMemo(() =>
+    agent() === "reviewer" && !isUser()
+      ? parseReviewDecision(props.message.text)
+      : null,
+  );
+  const reviewRequest = createMemo(() =>
+    agent() === "reviewer" && isUser()
+      ? parseReviewRequest(props.message.text)
+      : null,
+  );
 
   return (
     <Show
@@ -63,10 +87,24 @@ function ChildMessageItem(props: { message: HistoryMessageView }) {
             )}
           </Show>
 
-          <Show when={props.message.text.trim().length > 0}>
-            <div class="text-[13.5px] leading-relaxed text-[var(--text-primary)]">
-              <MarkdownBlock content={props.message.text} />
-            </div>
+          <Show
+            when={historian()}
+            fallback={
+              <Show
+                when={reviewDecision()}
+                fallback={
+                  <Show when={props.message.text.trim().length > 0}>
+                    <div class="text-[13.5px] leading-relaxed text-[var(--text-primary)]">
+                      <MarkdownBlock content={props.message.text} />
+                    </div>
+                  </Show>
+                }
+              >
+                {(decision) => <ReviewDecisionCard decision={decision()} />}
+              </Show>
+            }
+          >
+            {(report) => <HistorianReportCard report={report()} />}
           </Show>
 
           <Show when={(props.message.tools ?? []).length > 0}>
@@ -77,6 +115,10 @@ function ChildMessageItem(props: { message: HistoryMessageView }) {
         </div>
       }
     >
+      <Show when={reviewRequest()}>
+        {(request) => <ReviewRequestCard request={request()} />}
+      </Show>
+      <Show when={!reviewRequest()}>
       <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
         <button
           type="button"
@@ -98,6 +140,7 @@ function ChildMessageItem(props: { message: HistoryMessageView }) {
           {props.message.text}
         </div>
       </div>
+      </Show>
     </Show>
   );
 }
@@ -305,7 +348,12 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                 >
                   <div class="space-y-4">
                     <For each={messages()}>
-                      {(msg) => <ChildMessageItem message={msg} />}
+                      {(msg) => (
+                        <ChildMessageItem
+                          message={msg}
+                          agentName={selectedChild()?.agent_name}
+                        />
+                      )}
                     </For>
 
                     <Show when={activeTurn()}>

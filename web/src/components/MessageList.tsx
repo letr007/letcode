@@ -1,11 +1,11 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { t } from "../i18n";
-import { thoughtsMode, toolsMode } from "../preferences";
+import { thoughtsMode } from "../preferences";
 import { loadEarlierMessages, store } from "../store";
 import type { HistoryMessageView } from "../types";
 import { QuestionPanels } from "./InteractionCards";
 import { MarkdownBlock } from "./MarkdownBlock";
-import { ToolCard, ToolGroup } from "./ToolCard";
+import { ToolList } from "./ToolCard";
 
 function cleanReasoningLine(raw: string): string {
   let text = raw.trim();
@@ -207,16 +207,7 @@ function MessageRow(props: { message: HistoryMessageView }) {
               </div>
             </Show>
             <Show when={tools().length > 0}>
-              <Show
-                when={toolsMode() === "compact" && tools().length > 1}
-                fallback={
-                  <div class="space-y-1.5">
-                    <For each={tools()}>{(tool) => <ToolCard tool={tool} />}</For>
-                  </div>
-                }
-              >
-                <ToolGroup tools={tools()} />
-              </Show>
+              <ToolList tools={tools()} />
             </Show>
           </div>
         }
@@ -415,18 +406,7 @@ export function MessageList() {
                         </div>
                       </Show>
                       <Show when={(step.tools ?? []).length > 0}>
-                        <Show
-                          when={toolsMode() === "compact" && (step.tools ?? []).length > 1}
-                          fallback={
-                            <div class="space-y-1.5">
-                              <For each={step.tools ?? []}>
-                                {(tool) => <ToolCard tool={tool} />}
-                              </For>
-                            </div>
-                          }
-                        >
-                          <ToolGroup tools={step.tools ?? []} />
-                        </Show>
+                        <ToolList tools={step.tools ?? []} />
                       </Show>
                     </div>
                   );
