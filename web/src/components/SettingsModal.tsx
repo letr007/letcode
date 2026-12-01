@@ -2,8 +2,11 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 import * as api from "../api";
 import { type I18nKey, type Locale, locale, setLocale, t } from "../i18n";
 import {
+  type DiffDisplayMode,
   type ThoughtsDisplayMode,
   type ToolsDisplayMode,
+  diffMode,
+  setDiffMode,
   setThoughtsMode,
   setToolsMode,
   thoughtsMode,
@@ -1054,6 +1057,26 @@ export function SettingsModal(props: SettingsModalProps) {
                               }`}
                             >
                               {t(`settings.tools.${mode}`)}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+                        <span class="font-medium text-[var(--text-primary)]">
+                          {t("settings.diffMode")}
+                        </span>
+                        <div class="grid grid-cols-3 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5">
+                          {(["compact", "standard", "full"] as DiffDisplayMode[]).map((mode) => (
+                            <button
+                              type="button"
+                              onClick={() => setDiffMode(mode)}
+                              class={`press-scale rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                                diffMode() === mode
+                                  ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
+                                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              {t(`settings.diff.${mode}`)}
                             </button>
                           ))}
                         </div>

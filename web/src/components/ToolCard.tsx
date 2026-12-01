@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { type I18nKey, t } from "../i18n";
-import { toolsMode } from "../preferences";
+import { type DiffDisplayMode, diffMode, toolsMode } from "../preferences";
 
 const OUTPUT_PREVIEW_LIMIT = 20 * 1024;
 
@@ -263,11 +263,30 @@ function diffRowClass(kind: DiffRow["kind"]): string {
   }
 }
 
+const DIFF_LIMITS: Record<DiffDisplayMode, number> = {
+  compact: 40,
+  standard: 120,
+  full: Infinity,
+};
+
 function DiffPreview(props: { text: string }) {
+  const [showAll, setShowAll] = createSignal(false);
   const rows = createMemo(() => parseDiffRows(props.text));
+  const visibleRows = createMemo(() => {
+    const all = rows();
+    return showAll() ? all : all.slice(0, DIFF_LIMITS[diffMode()]);
+  });
+  const clipped = createMemo(() => visibleRows().length < rows().length);
+
+  createEffect(() => {
+    props.text;
+    diffMode();
+    setShowAll(false);
+  });
+
   return (
     <div class="max-h-80 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1.5 font-mono text-[11.5px] leading-relaxed">
-      <For each={rows()}>
+      <For each={visibleRows()}>
         {(row) => (
           <div class={`flex min-w-max ${diffRowClass(row.kind)}`}>
             <span class="w-9 shrink-0 select-none px-1.5 text-right text-[10px] text-[var(--text-muted)]">
@@ -291,6 +310,15 @@ function DiffPreview(props: { text: string }) {
           </div>
         )}
       </For>
+      <Show when={clipped()}>
+        <button
+          type="button"
+          onClick={() => setShowAll(true)}
+          class="sticky bottom-0 flex w-full items-center justify-center border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-1.5 text-[11px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+        >
+          {t("tool.showFull")} · {rows().length}
+        </button>
+      </Show>
     </div>
   );
 }

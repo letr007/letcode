@@ -2,6 +2,7 @@ import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-j
 import * as api from "../api";
 import { type I18nKey, t } from "../i18n";
 import {
+  setDiffMode,
   setThoughtsMode,
   setToolsMode,
 } from "../preferences";
@@ -256,6 +257,12 @@ export function Composer(props: ComposerProps) {
       run: () => props.onOpenSettings?.("general"),
     },
     {
+      name: "/diff",
+      descKey: "composer.slash.diff",
+      requiresIdle: false,
+      run: () => props.onOpenSettings?.("general"),
+    },
+    {
       name: "/help",
       descKey: "composer.slash.help",
       requiresIdle: false,
@@ -447,6 +454,22 @@ export function Composer(props: ComposerProps) {
         } else if (arg === "detailed" || arg === "3" || arg === "expanded" || arg === "expand" || arg === "full") {
           setToolsMode("detailed");
           showNotice(t("composer.toolsSet", { mode: t("settings.tools.detailed") }));
+        }
+        return;
+      }
+      if (lower.startsWith("/diff ")) {
+        const arg = lower.slice(6).trim();
+        setText("");
+        if (textareaRef) textareaRef.style.height = "auto";
+        if (arg === "compact" || arg === "1" || arg === "brief") {
+          setDiffMode("compact");
+          showNotice(t("composer.diffSet", { mode: t("settings.diff.compact") }));
+        } else if (arg === "standard" || arg === "2" || arg === "normal") {
+          setDiffMode("standard");
+          showNotice(t("composer.diffSet", { mode: t("settings.diff.standard") }));
+        } else if (arg === "full" || arg === "3" || arg === "all") {
+          setDiffMode("full");
+          showNotice(t("composer.diffSet", { mode: t("settings.diff.full") }));
         }
         return;
       }

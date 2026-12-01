@@ -2,9 +2,11 @@ import { createSignal } from "solid-js";
 
 export type ThoughtsDisplayMode = "compact" | "titles" | "scroll" | "full";
 export type ToolsDisplayMode = "compact" | "inline" | "detailed";
+export type DiffDisplayMode = "compact" | "standard" | "full";
 
 const THOUGHTS_KEY = "letcode.thoughtsMode";
 const TOOLS_KEY = "letcode.toolsMode";
+const DIFF_KEY = "letcode.diffMode";
 
 function readThoughtsMode(): ThoughtsDisplayMode {
   try {
@@ -34,10 +36,22 @@ function readToolsMode(): ToolsDisplayMode {
   return "compact";
 }
 
+function readDiffMode(): DiffDisplayMode {
+  try {
+    const saved = window.localStorage.getItem(DIFF_KEY);
+    if (saved === "compact" || saved === "standard" || saved === "full") {
+      return saved;
+    }
+  } catch {
+  }
+  return "standard";
+}
+
 const [thoughtsMode, setThoughtsModeSignal] = createSignal<ThoughtsDisplayMode>(readThoughtsMode());
 const [toolsMode, setToolsModeSignal] = createSignal<ToolsDisplayMode>(readToolsMode());
+const [diffMode, setDiffModeSignal] = createSignal<DiffDisplayMode>(readDiffMode());
 
-export { thoughtsMode, toolsMode };
+export { diffMode, thoughtsMode, toolsMode };
 
 export function setThoughtsMode(next: ThoughtsDisplayMode): void {
   setThoughtsModeSignal(next);
@@ -51,6 +65,14 @@ export function setToolsMode(next: ToolsDisplayMode): void {
   setToolsModeSignal(next);
   try {
     window.localStorage.setItem(TOOLS_KEY, next);
+  } catch {
+  }
+}
+
+export function setDiffMode(next: DiffDisplayMode): void {
+  setDiffModeSignal(next);
+  try {
+    window.localStorage.setItem(DIFF_KEY, next);
   } catch {
   }
 }
