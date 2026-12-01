@@ -55,6 +55,23 @@ const FAST_OPTIONS: {
   { value: "ultrafast", labelKey: "settings.fast.ultrafast", descKey: "settings.fast.ultrafastDesc" },
 ];
 
+const SUBMIT_WHILE_RUNNING_OPTIONS: {
+  value: "insert" | "queue";
+  labelKey: I18nKey;
+  descKey: I18nKey;
+}[] = [
+  {
+    value: "insert",
+    labelKey: "settings.submitWhileRunning.insert",
+    descKey: "settings.submitWhileRunning.insertDesc",
+  },
+  {
+    value: "queue",
+    labelKey: "settings.submitWhileRunning.queue",
+    descKey: "settings.submitWhileRunning.queueDesc",
+  },
+];
+
 const FAKE_OPTIONS: {
   value: string | null;
   id: string;
@@ -196,6 +213,7 @@ export function SettingsModal(props: SettingsModalProps) {
   const [configData, setConfigData] = createSignal<ConfigSnapshotResponse | null>(null);
   const [configLoading, setConfigLoading] = createSignal(false);
   const [subagentModeBusy, setSubagentModeBusy] = createSignal(false);
+  const [submitWhileRunningBusy, setSubmitWhileRunningBusy] = createSignal(false);
 
   async function loadConfigSnapshot() {
     setConfigLoading(true);
@@ -218,6 +236,18 @@ export function SettingsModal(props: SettingsModalProps) {
       showNotice(t("settings.providers.saved"));
     } finally {
       setSubagentModeBusy(false);
+    }
+  }
+
+  async function updateSubmitWhileRunning(mode: "insert" | "queue") {
+    if (submitWhileRunningBusy()) return;
+    setSubmitWhileRunningBusy(true);
+    try {
+      const next = await api.updateConfig({ submit_while_running: mode });
+      setConfigData(next);
+      showNotice(t("settings.providers.saved"));
+    } finally {
+      setSubmitWhileRunningBusy(false);
     }
   }
 
@@ -992,8 +1022,8 @@ export function SettingsModal(props: SettingsModalProps) {
                         <span class="font-medium text-[var(--text-primary)]">
                           {t("settings.thoughtsMode")}
                         </span>
-                        <div class="grid grid-cols-3 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5">
-                          {(["collapse", "expand", "hide"] as ThoughtsDisplayMode[]).map((mode) => (
+                        <div class="grid grid-cols-2 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5 sm:grid-cols-4">
+                          {(["compact", "titles", "scroll", "full"] as ThoughtsDisplayMode[]).map((mode) => (
                             <button
                               type="button"
                               onClick={() => setThoughtsMode(mode)}
@@ -1013,7 +1043,7 @@ export function SettingsModal(props: SettingsModalProps) {
                           {t("settings.toolsMode")}
                         </span>
                         <div class="grid grid-cols-2 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5">
-                          {(["compact", "expanded"] as ToolsDisplayMode[]).map((mode) => (
+                          {(["compact", "detailed"] as ToolsDisplayMode[]).map((mode) => (
                             <button
                               type="button"
                               onClick={() => setToolsMode(mode)}
@@ -1030,6 +1060,43 @@ export function SettingsModal(props: SettingsModalProps) {
                       </div>
                     </div>
                   </section>
+
+                  <Show when={configData()}>
+                    {(cfg) => (
+                      <section class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
+                        <div class="border-b border-[var(--border-subtle)] px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                          {t("settings.submitWhileRunning")}
+                        </div>
+                        <div class="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2">
+                          <For each={SUBMIT_WHILE_RUNNING_OPTIONS}>
+                            {(opt) => {
+                              const active = () =>
+                                (cfg().submit_while_running ?? "insert") === opt.value;
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={submitWhileRunningBusy()}
+                                  onClick={() => void updateSubmitWhileRunning(opt.value)}
+                                  class={`press-scale rounded-xl border p-3 text-left transition disabled:opacity-50 ${
+                                    active()
+                                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+                                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                                  }`}
+                                >
+                                  <div class="text-[12px] font-medium text-[var(--text-primary)]">
+                                    {t(opt.labelKey)}
+                                  </div>
+                                  <div class="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                                    {t(opt.descKey)}
+                                  </div>
+                                </button>
+                              );
+                            }}
+                          </For>
+                        </div>
+                      </section>
+                    )}
+                  </Show>
 
                   <section class="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
                     <div class="min-w-0">

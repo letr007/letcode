@@ -1,0 +1,89 @@
+import { For, Show, createSignal } from "solid-js";
+import { t } from "../i18n";
+import { cancelPrompt, store } from "../store";
+
+export function QueuedPromptTray() {
+  const [open, setOpen] = createSignal(true);
+  const queued = () => store.snapshot?.queued_prompts ?? [];
+
+  return (
+    <Show when={queued().length > 0}>
+      <div class="text-xs">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open()}
+          class="flex w-full items-center justify-between gap-3 px-3.5 py-2 text-left transition hover:bg-[var(--bg-surface-hover)]/60"
+        >
+          <div class="flex min-w-0 items-center gap-2">
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+            >
+              <circle cx="8" cy="8" r="5.5" />
+              <path stroke-linecap="round" d="M8 5.2V8l2 1.2" />
+            </svg>
+            <span class="font-medium text-[var(--text-primary)]">
+              {t("queue.title", { count: queued().length })}
+            </span>
+            <Show when={!open() && queued()[0]}>
+              {(item) => (
+                <span class="hidden min-w-0 truncate text-[11.5px] text-[var(--text-secondary)] sm:inline">
+                  · {item().text || t("queue.attachmentsOnly")}
+                </span>
+              )}
+            </Show>
+          </div>
+          <svg
+            viewBox="0 0 16 16"
+            fill="currentColor"
+            class={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-200 ${
+              open() ? "rotate-180" : ""
+            }`}
+          >
+            <path
+              fill-rule="evenodd"
+              d="M4.22 9.78a.75.75 0 0 0 1.06 0L8 7.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L8.53 5.47a.75.75 0 0 0-1.06 0L4.22 8.72a.75.75 0 0 0 0 1.06Z"
+              clip-rule="evenodd"
+            />
+          </svg>
+        </button>
+
+        <div class="accordion-grid" data-open={open() ? "true" : "false"}>
+          <div class="accordion-inner">
+            <div class="max-h-44 divide-y divide-[var(--border-subtle)] overflow-y-auto border-t border-[var(--border-subtle)]">
+              <For each={queued()}>
+                {(item) => (
+                  <div class="flex items-center gap-2 px-3.5 py-1.5">
+                    <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--text-primary)]">
+                      {item.text || t("queue.attachmentsOnly")}
+                    </span>
+                    <Show when={item.attachment_count > 0}>
+                      <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+                        {t("queue.attachments", { count: item.attachment_count })}
+                      </span>
+                    </Show>
+                    <button
+                      type="button"
+                      onClick={() => void cancelPrompt(item.submission_id)}
+                      class="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--danger)]"
+                      title={t("queue.cancel")}
+                      aria-label={t("queue.cancel")}
+                    >
+                      <svg viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5">
+                        <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
+                      </svg>
+                    </button>
+                  </div>
+                )}
+              </For>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Show>
+  );
+}

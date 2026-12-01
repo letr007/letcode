@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 
-export type ThoughtsDisplayMode = "collapse" | "expand" | "hide";
-export type ToolsDisplayMode = "compact" | "expanded";
+export type ThoughtsDisplayMode = "compact" | "titles" | "scroll" | "full";
+export type ToolsDisplayMode = "compact" | "detailed";
 
 const THOUGHTS_KEY = "letcode.thoughtsMode";
 const TOOLS_KEY = "letcode.toolsMode";
@@ -9,19 +9,25 @@ const TOOLS_KEY = "letcode.toolsMode";
 function readThoughtsMode(): ThoughtsDisplayMode {
   try {
     const saved = window.localStorage.getItem(THOUGHTS_KEY);
-    if (saved === "collapse" || saved === "expand" || saved === "hide") {
+    if (saved === "compact" || saved === "titles" || saved === "scroll" || saved === "full") {
       return saved;
+    }
+    if (saved === "expand") {
+      return "full";
     }
   } catch {
   }
-  return "collapse";
+  return "compact";
 }
 
 function readToolsMode(): ToolsDisplayMode {
   try {
     const saved = window.localStorage.getItem(TOOLS_KEY);
-    if (saved === "compact" || saved === "expanded") {
+    if (saved === "compact" || saved === "detailed") {
       return saved;
+    }
+    if (saved === "expanded") {
+      return "detailed";
     }
   } catch {
   }

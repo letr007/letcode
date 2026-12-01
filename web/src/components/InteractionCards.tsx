@@ -1,12 +1,6 @@
 import { For, Show, createEffect, createSignal } from "solid-js";
 import { t } from "../i18n";
-import {
-  cancelPrompt,
-  dismissQuestion,
-  resolvePermission,
-  store,
-  submitQuestion,
-} from "../store";
+import { dismissQuestion, resolvePermission, store, submitQuestion } from "../store";
 import type { PendingPermissionView, PendingQuestionView } from "../types";
 
 function PermissionCard(props: { perm: PendingPermissionView }) {
@@ -356,9 +350,7 @@ export function QuestionPanels() {
 
 export function InteractionCards() {
   const permissions = () => store.snapshot?.pending_permissions ?? [];
-  const queued = () => store.snapshot?.queued_prompts ?? [];
-
-  const hasAny = () => permissions().length > 0 || queued().length > 0;
+  const hasAny = () => permissions().length > 0;
 
   return (
     <Show when={hasAny()}>
@@ -367,33 +359,6 @@ export function InteractionCards() {
           <For each={permissions()}>
             {(perm) => <PermissionCard perm={perm} />}
           </For>
-          <Show when={queued().length > 0}>
-            <div class="flex flex-wrap gap-1.5">
-              <For each={queued()}>
-                {(item) => (
-                  <div class="anim-fade-up inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-xs text-[var(--text-secondary)]">
-                    <span class="text-[10.5px] font-medium text-[var(--accent)]">
-                      {t("interaction.queued")}
-                    </span>
-                    <span class="max-w-[220px] truncate text-[var(--text-primary)]">
-                      {item.text}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void cancelPrompt(item.submission_id)}
-                      class="rounded-full p-0.5 text-[var(--text-muted)] transition hover:text-[var(--danger)]"
-                      title={t("interaction.cancelQueued")}
-                      aria-label={t("interaction.cancelQueued")}
-                    >
-                      <svg viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5">
-                        <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
-                      </svg>
-                    </button>
-                  </div>
-                )}
-              </For>
-            </div>
-          </Show>
         </div>
       </div>
     </Show>

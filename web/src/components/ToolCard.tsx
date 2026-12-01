@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
-import { t } from "../i18n";
+import { type I18nKey, t } from "../i18n";
 import { toolsMode } from "../preferences";
 
 const OUTPUT_PREVIEW_LIMIT = 20 * 1024;
@@ -11,6 +11,36 @@ export interface ToolCardItem {
   arguments?: string | null;
   status: string;
   output?: string | null;
+}
+
+const TOOL_NAME_KEYS: Record<string, I18nKey> = {
+  "fs__list": "tool.name.fs_list",
+  "fs__read": "tool.name.fs_read",
+  "fs__write": "tool.name.fs_write",
+  "fs__append": "tool.name.fs_append",
+  "fs__mkdir": "tool.name.fs_mkdir",
+  "search__rg": "tool.name.search_rg",
+  "shell__exec": "tool.name.shell_exec",
+  git: "tool.name.git",
+  "edit__apply_patch": "tool.name.edit_apply_patch",
+  "code__ast_search": "tool.name.code_ast_search",
+  "code__ast_replace_preview": "tool.name.code_ast_replace_preview",
+  "web__fetch": "tool.name.web_fetch",
+  "skill__resource_list": "tool.name.skill_resource_list",
+  "skill__resource_read": "tool.name.skill_resource_read",
+  "util__echo": "tool.name.util_echo",
+  question: "tool.name.question",
+  "workflow__todos": "tool.name.workflow_todos",
+  "workflow__auto_continue": "tool.name.workflow_auto_continue",
+};
+
+function toolDisplayName(name: string): string {
+  const key = TOOL_NAME_KEYS[name];
+  if (key) return t(key);
+  if (name.startsWith("agent__")) return t("tool.name.agent");
+  if (name.startsWith("peer__")) return t("tool.name.peer");
+  if (name.startsWith("todo__")) return t("tool.name.todo");
+  return name;
 }
 
 type ToolCategory = "shell" | "edit" | "read" | "search" | "generic";
@@ -209,6 +239,8 @@ function StatusIcon(props: { status: string }) {
 
 function statusMeta(status: string): { label: string; color: string } {
   switch (status) {
+    case "pending":
+      return { label: t("tool.status.pending"), color: "text-[var(--text-muted)]" };
     case "running":
       return { label: t("tool.status.running"), color: "text-[var(--accent)]" };
     case "success":
@@ -223,12 +255,12 @@ function statusMeta(status: string): { label: string; color: string } {
 }
 
 export function ToolCard(props: { tool: ToolCardItem }) {
-  const [expanded, setExpanded] = createSignal(toolsMode() === "expanded");
+  const [expanded, setExpanded] = createSignal(toolsMode() === "detailed");
   const [showFullOutput, setShowFullOutput] = createSignal(false);
   const [copiedOutput, setCopiedOutput] = createSignal(false);
 
   createEffect(() => {
-    setExpanded(toolsMode() === "expanded");
+    setExpanded(toolsMode() === "detailed");
   });
 
   const category = createMemo(() => classifyTool(props.tool.name));
@@ -277,8 +309,11 @@ export function ToolCard(props: { tool: ToolCardItem }) {
             when={title()}
             fallback={
               <>
-                <span class="shrink-0 font-mono text-[12px] font-medium text-[var(--text-primary)]">
-                  {props.tool.name}
+                <span
+                  class="shrink-0 text-[12px] font-medium text-[var(--text-primary)]"
+                  title={props.tool.name}
+                >
+                  {toolDisplayName(props.tool.name)}
                 </span>
                 <Show when={headline()}>
                   {(line) => (
@@ -298,8 +333,11 @@ export function ToolCard(props: { tool: ToolCardItem }) {
                 <Show
                   when={headline()}
                   fallback={
-                    <span class="hidden shrink-0 font-mono text-[11px] text-[var(--text-muted)] sm:inline">
-                      {props.tool.name}
+                    <span
+                      class="hidden shrink-0 text-[11px] text-[var(--text-muted)] sm:inline"
+                      title={props.tool.name}
+                    >
+                      {toolDisplayName(props.tool.name)}
                     </span>
                   }
                 >
@@ -405,6 +443,77 @@ export function ToolCard(props: { tool: ToolCardItem }) {
             <Show when={!formattedArgs() && !rawOutput()}>
               <div class="text-[var(--text-muted)]">{t("tool.empty")}</div>
             </Show>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ToolGroup(props: { tools: ToolCardItem[] }) {
+  const [open, setOpen] = createSignal(false);
+  const latest = () => props.tools[props.tools.length - 1];
+  const active = () =>
+    props.tools.some((tool) => tool.status === "running" || tool.status === "pending");
+  const failed = () => props.tools.filter((tool) => tool.status === "failure").length;
+  const cancelled = () => props.tools.filter((tool) => tool.status === "cancelled").length;
+  const status = () =>
+    active() ? "running" : failed() > 0 ? "failure" : cancelled() > 0 ? "cancelled" : "success";
+  const latestHeadline = () => {
+    const tool = latest();
+    if (!tool) return "";
+    return extractHeadline(tool, classifyTool(tool.name), parseArgsObject(tool.arguments)) ?? "";
+  };
+
+  return (
+    <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 transition-colors hover:border-[var(--border-strong)]">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open()}
+        class="flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition hover:bg-[var(--bg-surface-hover)]/70"
+      >
+        <div class="flex min-w-0 items-center gap-2">
+          <StatusIcon status={status()} />
+          <span class="shrink-0 font-medium text-[var(--text-primary)]">
+            {t("tool.group", { count: props.tools.length })}
+          </span>
+          <Show when={latest()}>
+            {(tool) => (
+              <span class="min-w-0 truncate text-[11px] text-[var(--text-muted)]">
+                {toolDisplayName(tool().name)}
+                <Show when={latestHeadline()}>{(line) => <> {line()}</>}</Show>
+              </span>
+            )}
+          </Show>
+        </div>
+        <div class="flex shrink-0 items-center gap-2">
+          <Show when={failed() > 0}>
+            <span class="text-[11px] font-medium text-[var(--danger)]">
+              {t("tool.groupFailed", { count: failed() })}
+            </span>
+          </Show>
+          <Show when={cancelled() > 0}>
+            <span class="text-[11px] font-medium text-[var(--warn)]">
+              {t("tool.groupCancelled", { count: cancelled() })}
+            </span>
+          </Show>
+          <svg
+            viewBox="0 0 16 16"
+            fill="currentColor"
+            class={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-200 ${
+              open() ? "rotate-90" : ""
+            }`}
+          >
+            <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
+          </svg>
+        </div>
+      </button>
+
+      <div class="accordion-grid" data-open={open() ? "true" : "false"}>
+        <div class="accordion-inner">
+          <div class="space-y-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 p-2">
+            <For each={props.tools}>{(tool) => <ToolCard tool={tool} />}</For>
           </div>
         </div>
       </div>

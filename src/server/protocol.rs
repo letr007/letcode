@@ -575,6 +575,7 @@ pub(crate) struct ConfigSnapshotResponse {
     pub config_path: String,
     pub active_provider: String,
     pub subagents_mode: String,
+    pub submit_while_running: String,
     pub providers: Vec<ProviderConfigView>,
     pub entries: Vec<ConfigEntryView>,
 }
@@ -620,6 +621,8 @@ pub(crate) struct UpdateConfigRequest {
     pub active_provider: Option<String>,
     #[serde(default)]
     pub subagents_mode: Option<String>,
+    #[serde(default)]
+    pub submit_while_running: Option<String>,
     #[serde(default)]
     pub set_entry: Option<ConfigEntryUpdate>,
     #[serde(default)]

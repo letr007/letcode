@@ -386,6 +386,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         attachments?: HistoryAttachmentView[];
       };
       const id = p.message_id || p.submission_id || `seq-${envelope.seq}`;
+      const liveId = `live-${p.submission_id}`;
       setStore(
         produce((s) => {
           if (s.snapshot) {
@@ -393,7 +394,12 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
               (item) => item.submission_id !== p.submission_id,
             );
           }
-          if (!s.messages.some((m) => m.id === id)) {
+          const alreadyCommitted = s.messages.some((m) => m.id === id);
+          const liveIndex = s.messages.findIndex((m) => m.id === liveId);
+          if (liveIndex >= 0) {
+            s.messages.splice(liveIndex, 1);
+          }
+          if (!alreadyCommitted) {
             commitActiveTurnToMessages(s, `turn-${envelope.seq}`);
             if (s.snapshot?.active_turn) {
               s.snapshot.active_turn = { steps: [] };
@@ -1611,9 +1617,24 @@ export async function sendPrompt(
   text: string,
   attachmentIds: string[],
   selectedSkills: string[] = [],
+  attachments: HistoryAttachmentView[] = [],
 ): Promise<boolean> {
+  const submissionId = generateSubmissionId();
+  const liveId = `live-${submissionId}`;
+  setStore(
+    produce((s) => {
+      if (!s.snapshot) return;
+      s.messages.push({
+        id: liveId,
+        role: "user",
+        text,
+        reasoning: null,
+        attachments,
+        tools: [],
+      });
+    }),
+  );
   try {
-    const submissionId = generateSubmissionId();
     await api.submitPrompt(
       submissionId,
       text,
@@ -1623,6 +1644,7 @@ export async function sendPrompt(
     );
     return true;
   } catch (err) {
+    setStore("messages", (prev) => prev.filter((message) => message.id !== liveId));
     handleActionError(err);
     return false;
   }

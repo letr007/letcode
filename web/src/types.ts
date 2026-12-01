@@ -344,6 +344,7 @@ export interface ConfigSnapshotResponse {
   config_path: string;
   active_provider: string;
   subagents_mode: string;
+  submit_while_running: string;
   providers: ProviderConfigView[];
   entries: ConfigEntryView[];
 }
@@ -351,6 +352,7 @@ export interface ConfigSnapshotResponse {
 export interface UpdateConfigRequest {
   active_provider?: string;
   subagents_mode?: string;
+  submit_while_running?: string;
   set_entry?: {
     path: string[];
     kind: string;

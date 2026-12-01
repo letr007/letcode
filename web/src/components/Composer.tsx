@@ -418,15 +418,18 @@ export function Composer(props: ComposerProps) {
         const arg = lower.slice(10).trim();
         setText("");
         if (textareaRef) textareaRef.style.height = "auto";
-        if (arg === "collapse" || arg === "compact" || arg === "off") {
-          setThoughtsMode("collapse");
-          showNotice(t("composer.thoughtsSet", { mode: t("settings.thoughts.collapse") }));
-        } else if (arg === "expand" || arg === "full" || arg === "on") {
-          setThoughtsMode("expand");
-          showNotice(t("composer.thoughtsSet", { mode: t("settings.thoughts.expand") }));
-        } else if (arg === "hide" || arg === "none") {
-          setThoughtsMode("hide");
-          showNotice(t("composer.thoughtsSet", { mode: t("settings.thoughts.hide") }));
+        if (arg === "compact" || arg === "1" || arg === "collapse" || arg === "collapsed") {
+          setThoughtsMode("compact");
+          showNotice(t("composer.thoughtsSet", { mode: t("settings.thoughts.compact") }));
+        } else if (arg === "titles" || arg === "2") {
+          setThoughtsMode("titles");
+          showNotice(t("composer.thoughtsSet", { mode: t("settings.thoughts.titles") }));
+        } else if (arg === "scroll" || arg === "3") {
+          setThoughtsMode("scroll");
+          showNotice(t("composer.thoughtsSet", { mode: t("settings.thoughts.scroll") }));
+        } else if (arg === "full" || arg === "4" || arg === "expand" || arg === "on") {
+          setThoughtsMode("full");
+          showNotice(t("composer.thoughtsSet", { mode: t("settings.thoughts.full") }));
         }
         return;
       }
@@ -434,12 +437,12 @@ export function Composer(props: ComposerProps) {
         const arg = lower.slice(7).trim();
         setText("");
         if (textareaRef) textareaRef.style.height = "auto";
-        if (arg === "compact" || arg === "collapse" || arg === "collapsed") {
+        if (arg === "compact" || arg === "1" || arg === "collapse" || arg === "collapsed") {
           setToolsMode("compact");
           showNotice(t("composer.toolsSet", { mode: t("settings.tools.compact") }));
-        } else if (arg === "expanded" || arg === "expand" || arg === "detailed" || arg === "full") {
-          setToolsMode("expanded");
-          showNotice(t("composer.toolsSet", { mode: t("settings.tools.expanded") }));
+        } else if (arg === "detailed" || arg === "2" || arg === "expanded" || arg === "expand" || arg === "full") {
+          setToolsMode("detailed");
+          showNotice(t("composer.toolsSet", { mode: t("settings.tools.detailed") }));
         }
         return;
       }
@@ -467,7 +470,16 @@ export function Composer(props: ComposerProps) {
     }
     try {
       const ids = currentAttachments.map((item) => item.attachment_id);
-      const ok = await sendPrompt(trimmed, ids, skills);
+      const ok = await sendPrompt(
+        trimmed,
+        ids,
+        skills,
+        currentAttachments.map((item) => ({
+          id: item.attachment_id,
+          label: item.label,
+          mime: item.mime,
+        })),
+      );
       if (ok) {
         if (trimmed) {
           setPromptHistory((prev) =>

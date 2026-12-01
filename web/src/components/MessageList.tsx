@@ -1,24 +1,44 @@
-import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { t } from "../i18n";
-import { thoughtsMode } from "../preferences";
+import { thoughtsMode, toolsMode } from "../preferences";
 import { loadEarlierMessages, store } from "../store";
 import type { HistoryMessageView } from "../types";
 import { QuestionPanels } from "./InteractionCards";
 import { MarkdownBlock } from "./MarkdownBlock";
-import { ToolCard } from "./ToolCard";
+import { ToolCard, ToolGroup } from "./ToolCard";
+
+function cleanReasoningLine(raw: string): string {
+  let text = raw.trim();
+  while (text.startsWith("#")) {
+    text = text.slice(1).trimStart();
+  }
+  for (const marker of ["**", "__", "`"]) {
+    text = text.split(marker).join("");
+  }
+  return text;
+}
+
+function splitReasoning(text: string): { title: string; body: string } {
+  const lines = text.split("\n");
+  for (let index = 0; index < lines.length; index += 1) {
+    const title = cleanReasoningLine(lines[index]);
+    if (!title) continue;
+    return {
+      title: title.slice(0, 80),
+      body: lines.slice(index + 1).join("\n").trim(),
+    };
+  }
+  return { title: "", body: "" };
+}
 
 function ReasoningBlock(props: { text: string; streaming?: boolean }) {
-  const [open, setOpen] = createSignal(thoughtsMode() === "expand");
+  const [open, setOpen] = createSignal(thoughtsMode() === "full");
   const [elapsedSec, setElapsedSec] = createSignal(0);
   let peekRef: HTMLPreElement | undefined;
+  const parsed = createMemo(() => splitReasoning(props.text));
 
   createEffect(() => {
-    const mode = thoughtsMode();
-    if (mode === "expand") {
-      setOpen(true);
-    } else if (mode === "collapse") {
-      setOpen(false);
-    }
+    setOpen(thoughtsMode() === "full");
   });
 
   createEffect(() => {
@@ -43,25 +63,37 @@ function ReasoningBlock(props: { text: string; streaming?: boolean }) {
   const formattedDuration = () =>
     elapsedSec() >= 0.2 ? ` · ${elapsedSec().toFixed(1)}s` : "";
 
+  const peekText = () => {
+    if (open()) return "";
+    const lines = parsed().body.split("\n").filter((line) => line.trim().length > 0);
+    switch (thoughtsMode()) {
+      case "titles":
+        return lines.slice(0, 1).join("\n");
+      case "scroll":
+        return lines.slice(-3).join("\n");
+      default:
+        return "";
+    }
+  };
+
   return (
-    <Show when={thoughtsMode() !== "hide"}>
     <div class="border-l-2 border-[var(--border-strong)] pl-3">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        class="group inline-flex items-center gap-1.5 py-1 text-left text-xs text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+        class="group flex w-full min-w-0 items-center gap-1.5 py-1 text-left text-xs text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
       >
         <svg
           viewBox="0 0 16 16"
           fill="currentColor"
-          class={`h-3.5 w-3.5 transition-transform duration-200 ${
+          class={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
             open() ? "rotate-90 text-[var(--text-secondary)]" : ""
           }`}
         >
           <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
         </svg>
         <span
-          class={`font-medium ${
+          class={`shrink-0 font-medium ${
             props.streaming ? "shimmer-text" : "text-[var(--text-secondary)]"
           }`}
         >
@@ -69,31 +101,35 @@ function ReasoningBlock(props: { text: string; streaming?: boolean }) {
             ? t("messages.reasoningStreaming")
             : t("messages.reasoning")}
         </span>
+        <Show when={parsed().title}>
+          <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-muted)]">
+            · {parsed().title}
+          </span>
+        </Show>
         <Show when={formattedDuration()}>
-          <span class="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+          <span class="shrink-0 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
             {formattedDuration()}
           </span>
         </Show>
       </button>
 
-      <Show when={props.streaming && !open() && props.text.trim().length > 0}>
+      <Show when={!open() && peekText()}>
         <pre
           ref={peekRef}
           class="reasoning-peek max-h-20 overflow-hidden whitespace-pre-wrap break-words py-1 font-mono text-[11.5px] leading-relaxed text-[var(--text-muted)]"
         >
-          {props.text}
+          {peekText()}
         </pre>
       </Show>
 
       <div class="accordion-grid" data-open={open() ? "true" : "false"}>
         <div class="accordion-inner">
           <pre class="max-h-72 overflow-auto pb-1.5 pt-1 whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-            {props.text}
+            {parsed().body || props.text}
           </pre>
         </div>
       </div>
     </div>
-    </Show>
   );
 }
 
@@ -171,11 +207,16 @@ function MessageRow(props: { message: HistoryMessageView }) {
               </div>
             </Show>
             <Show when={tools().length > 0}>
-              <div class="space-y-1.5">
-                <For each={tools()}>
-                  {(tool) => <ToolCard tool={tool} />}
-                </For>
-              </div>
+              <Show
+                when={toolsMode() === "compact" && tools().length > 1}
+                fallback={
+                  <div class="space-y-1.5">
+                    <For each={tools()}>{(tool) => <ToolCard tool={tool} />}</For>
+                  </div>
+                }
+              >
+                <ToolGroup tools={tools()} />
+              </Show>
             </Show>
           </div>
         }
@@ -374,11 +415,18 @@ export function MessageList() {
                         </div>
                       </Show>
                       <Show when={(step.tools ?? []).length > 0}>
-                        <div class="space-y-1.5">
-                          <For each={step.tools ?? []}>
-                            {(tool) => <ToolCard tool={tool} />}
-                          </For>
-                        </div>
+                        <Show
+                          when={toolsMode() === "compact" && (step.tools ?? []).length > 1}
+                          fallback={
+                            <div class="space-y-1.5">
+                              <For each={step.tools ?? []}>
+                                {(tool) => <ToolCard tool={tool} />}
+                              </For>
+                            </div>
+                          }
+                        >
+                          <ToolGroup tools={step.tools ?? []} />
+                        </Show>
                       </Show>
                     </div>
                   );

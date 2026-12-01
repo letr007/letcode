@@ -12,6 +12,7 @@ import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { SkillsModal } from "./components/SkillsModal";
 import { StatusLine } from "./components/StatusLine";
 import { SubagentDrawer } from "./components/SubagentDrawer";
+import { QueuedPromptTray } from "./components/QueuedPromptTray";
 import { ToastOverlay } from "./components/ToastOverlay";
 import { TodoTray } from "./components/TodoTray";
 import { TaskTray } from "./components/TaskTray";
@@ -131,6 +132,7 @@ export function App() {
   const hasDockedTray = () =>
     (store.snapshot?.tasks.length ?? 0) > 0 ||
     (store.snapshot?.todos.length ?? 0) > 0 ||
+    (store.snapshot?.queued_prompts.length ?? 0) > 0 ||
     todoForceEmpty();
   const isEmptySession = () =>
     !store.sessionTransition &&
@@ -387,6 +389,7 @@ export function App() {
                       onToggle={() => setTodoOpen((v) => !v)}
                       onDismissEmpty={() => setTodoForceEmpty(false)}
                     />
+                    <QueuedPromptTray />
                   </div>
                 </Show>
 

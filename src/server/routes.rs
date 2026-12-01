@@ -1203,6 +1203,11 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
         config_path: config_path.display().to_string(),
         active_provider: active_provider_name.to_string(),
         subagents_mode: subagent_mode_str(config.subagents.mode).to_string(),
+        submit_while_running: match config.global.submit_while_running {
+            crate::config::SubmitWhileRunning::Insert => "insert",
+            crate::config::SubmitWhileRunning::Queue => "queue",
+        }
+        .to_string(),
         providers,
         entries,
     })
@@ -1241,6 +1246,19 @@ fn apply_config_update(
         set_config_scalar(
             &mut document,
             &["subagents", "mode"],
+            ConfigScalar::String(trimmed),
+        )?;
+        changed = true;
+    }
+
+    if let Some(mode) = payload.submit_while_running {
+        let trimmed = mode.trim().to_ascii_lowercase();
+        if !matches!(trimmed.as_str(), "insert" | "queue") {
+            anyhow::bail!("submit_while_running must be insert or queue");
+        }
+        set_config_scalar(
+            &mut document,
+            &["global", "submit_while_running"],
             ConfigScalar::String(trimmed),
         )?;
         changed = true;
