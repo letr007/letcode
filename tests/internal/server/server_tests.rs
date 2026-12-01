@@ -882,3 +882,107 @@ async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
         SessionEngineControl::Shutdown
     ));
 }
+
+#[tokio::test]
+async fn prompt_submission_projects_idle_immediately_and_queues_while_running() {
+    let tmp = TempDir::new().expect("temp dir");
+    let workspace_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+
+    let (engine, ingress, egress) = SessionEngine::new();
+    let event_tx = engine.event_sender();
+    let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
+    let bridge = ServerBridge::start(
+        ingress,
+        egress.into_receiver(),
+        ServerInitialState {
+            workspace_dir,
+            session_id: "sess-queue".to_string(),
+            session_title: None,
+            model_id: "openai/gpt-5".to_string(),
+            model_label: "GPT-5".to_string(),
+            reasoning_effort: None,
+            permission_mode: "default".to_string(),
+            fast_mode_tier: None,
+            models: Vec::new(),
+        },
+        push,
+    );
+
+    let (_, _, mut rx) = bridge.replay_and_subscribe(None);
+
+    bridge
+        .submit_prompt("sub-1".to_string(), "hello".to_string(), Vec::new())
+        .unwrap();
+    let ev1 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ev1.event_type, "user_message");
+    assert_eq!(ev1.payload["submission_id"], "sub-1");
+    assert!(bridge.snapshot().queued_prompts.is_empty());
+
+    let sub1 =
+        crate::user_content::UserMessageSubmission::new("sub-1", UserMessageContent::from("hello"));
+    event_tx
+        .send(SessionTransportEvent::QueuedPromptAccepted {
+            prompt: sub1.clone(),
+        })
+        .unwrap();
+    event_tx.send(SessionTransportEvent::TurnStarted).unwrap();
+    event_tx
+        .send(SessionTransportEvent::UserMessage(
+            crate::session::UserMessageEvent::from_submission(sub1),
+        ))
+        .unwrap();
+
+    let ev2 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ev2.event_type, "turn_started");
+    assert!(bridge.snapshot().queued_prompts.is_empty());
+
+    bridge
+        .submit_prompt("sub-2".to_string(), "follow up".to_string(), Vec::new())
+        .unwrap();
+    let ev3 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ev3.event_type, "queued_prompt_accepted");
+    assert_eq!(ev3.payload["submission_id"], "sub-2");
+    assert_eq!(bridge.snapshot().queued_prompts.len(), 1);
+
+    let sub2 = crate::user_content::UserMessageSubmission::new(
+        "sub-2",
+        UserMessageContent::from("follow up"),
+    );
+    event_tx
+        .send(SessionTransportEvent::QueuedPromptAccepted {
+            prompt: sub2.clone(),
+        })
+        .unwrap();
+    event_tx
+        .send(SessionTransportEvent::UserMessage(
+            crate::session::UserMessageEvent::from_submission(sub2),
+        ))
+        .unwrap();
+
+    let ev4 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ev4.event_type, "user_message");
+    assert_eq!(ev4.payload["submission_id"], "sub-2");
+    assert!(bridge.snapshot().queued_prompts.is_empty());
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), rx.recv())
+            .await
+            .is_err()
+    );
+
+    bridge.shutdown();
+    bridge.join().await;
+}

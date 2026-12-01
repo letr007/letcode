@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import { t } from "../i18n";
 import { loadEarlierMessages, store } from "../store";
 import type { HistoryMessageView } from "../types";
@@ -7,6 +7,30 @@ import { ToolCard } from "./ToolCard";
 
 function ReasoningBlock(props: { text: string; streaming?: boolean }) {
   const [open, setOpen] = createSignal(false);
+  const [elapsedSec, setElapsedSec] = createSignal(0);
+  let peekRef: HTMLPreElement | undefined;
+
+  createEffect(() => {
+    if (!props.streaming) {
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSec((Date.now() - started) / 1000);
+    }, 100);
+    onCleanup(() => window.clearInterval(timer));
+  });
+
+  createEffect(() => {
+    const len = props.text.length;
+    void len;
+    if (props.streaming && !open() && peekRef) {
+      peekRef.scrollTop = peekRef.scrollHeight;
+    }
+  });
+
+  const formattedDuration = () =>
+    elapsedSec() >= 0.2 ? ` · ${elapsedSec().toFixed(1)}s` : "";
 
   return (
     <div class="border-l-2 border-[var(--border-strong)] pl-3">
@@ -33,7 +57,21 @@ function ReasoningBlock(props: { text: string; streaming?: boolean }) {
             ? t("messages.reasoningStreaming")
             : t("messages.reasoning")}
         </span>
+        <Show when={formattedDuration()}>
+          <span class="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+            {formattedDuration()}
+          </span>
+        </Show>
       </button>
+
+      <Show when={props.streaming && !open() && props.text.trim().length > 0}>
+        <pre
+          ref={peekRef}
+          class="reasoning-peek max-h-20 overflow-hidden whitespace-pre-wrap break-words py-1 font-mono text-[11.5px] leading-relaxed text-[var(--text-muted)]"
+        >
+          {props.text}
+        </pre>
+      </Show>
 
       <div class="accordion-grid" data-open={open() ? "true" : "false"}>
         <div class="accordion-inner">
@@ -253,184 +291,144 @@ export function MessageList() {
         onScroll={handleScroll}
         class="h-full overflow-y-auto px-4 py-6 sm:px-6"
       >
-        <div class="mx-auto flex min-h-full max-w-[780px] flex-col">
-          <div
-            class={`flex flex-1 flex-col space-y-6 ${
-              !hasMessages() ? "justify-center" : ""
-            }`}
-          >
-            <Show when={store.nextBefore !== null}>
-              <div class="flex justify-center">
-                <button
-                  type="button"
-                  disabled={store.loadingEarlier}
-                  onClick={() => void loadEarlierMessages()}
-                  class="press-scale rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                >
-                  {store.loadingEarlier
-                    ? t("messages.loading")
-                    : t("messages.loadEarlier")}
-                </button>
-              </div>
-            </Show>
+        <div class="mx-auto max-w-[780px] space-y-6">
+          <Show when={store.nextBefore !== null}>
+            <div class="flex justify-center">
+              <button
+                type="button"
+                disabled={store.loadingEarlier}
+                onClick={() => void loadEarlierMessages()}
+                class="press-scale rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                {store.loadingEarlier
+                  ? t("messages.loading")
+                  : t("messages.loadEarlier")}
+              </button>
+            </div>
+          </Show>
 
-            <Show when={todos().length > 0}>
-              <div class="anim-fade-up overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
-                <button
-                  type="button"
-                  onClick={() => setTodosOpen((v) => !v)}
-                  class="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition hover:bg-[var(--bg-surface-hover)]/60"
-                >
-                  <div class="flex items-center gap-2.5">
-                    <span class="text-[12px] font-semibold text-[var(--text-primary)]">
-                      {t("messages.todos")}
-                    </span>
-                    <div class="h-1.5 w-20 overflow-hidden rounded-full bg-[var(--border-subtle)]">
-                      <div
-                        class="h-full rounded-full bg-[var(--ok)] transition-all duration-300"
-                        style={{
-                          width: `${Math.round((completedTodos() / todos().length) * 100)}%`,
-                        }}
-                      />
-                    </div>
-                    <span class="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                      {completedTodos()}/{todos().length}
-                    </span>
-                  </div>
-                  <svg
-                    viewBox="0 0 16 16"
-                    fill="currentColor"
-                    class={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-200 ${
-                      todosOpen() ? "rotate-90" : ""
-                    }`}
-                  >
-                    <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
-                  </svg>
-                </button>
-
-                <div class="accordion-grid" data-open={todosOpen() ? "true" : "false"}>
-                  <div class="accordion-inner">
-                    <div class="space-y-1.5 border-t border-[var(--border-subtle)] px-4 py-2.5">
-                      <For each={todos()}>
-                        {(item) => (
-                          <div class="flex items-start gap-2.5 text-[12.5px] leading-snug">
-                            <TodoStatusIcon status={item.status} />
-                            <span
-                              class={`flex-1 break-words ${
-                                item.status === "completed" ||
-                                item.status === "cancelled"
-                                  ? "text-[var(--text-muted)] line-through"
-                                  : "text-[var(--text-primary)]"
-                              }`}
-                            >
-                              {item.content}
-                            </span>
-                            <span class="shrink-0 text-[11px] text-[var(--text-muted)]">
-                              {todoStatusLabel(item.status)}
-                            </span>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </Show>
-
-            <Show
-              when={hasMessages()}
-              fallback={
-                <div class="anim-fade-up flex flex-col items-center justify-center py-12 text-center">
-                  <img
-                    src="/icon.svg"
-                    alt="letcode"
-                    class="mb-5 h-11 w-11 rounded-2xl border border-[var(--border-subtle)]"
-                  />
-                  <h2 class="text-[20px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
-                    {t("messages.emptyTitle")}
-                  </h2>
-                  <p class="mt-2 max-w-md text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
-                    {t("messages.emptySubtitle", {
-                      workspace: store.snapshot?.workspace_name ?? "letcode",
-                    })}
-                  </p>
-                  <div class="mt-7 flex flex-wrap items-center justify-center gap-2 text-[11.5px] text-[var(--text-muted)]">
-                    <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
-                      {t("messages.hintEnter")}
-                    </span>
-                    <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
-                      {t("messages.hintNewline")}
-                    </span>
-                    <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
-                      {t("messages.hintSlash")}
-                    </span>
-                    <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
-                      {t("messages.hintPaste")}
-                    </span>
-                  </div>
-                </div>
-              }
-            >
-              <For each={store.messages}>
-                {(message) => <MessageRow message={message} />}
-              </For>
-            </Show>
-
-            <Show when={activeTurn()}>
-              {(turn) => (
-                <div class="anim-fade-up space-y-3">
-                  <Show when={(turn().reasoning ?? "").length > 0}>
-                    <ReasoningBlock
-                      text={turn().reasoning}
-                      streaming={!turn().reasoning_done}
+          <Show when={todos().length > 0}>
+            <div class="anim-fade-up overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
+              <button
+                type="button"
+                onClick={() => setTodosOpen((v) => !v)}
+                class="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition hover:bg-[var(--bg-surface-hover)]/60"
+              >
+                <div class="flex items-center gap-2.5">
+                  <span class="text-[12px] font-semibold text-[var(--text-primary)]">
+                    {t("messages.todos")}
+                  </span>
+                  <div class="h-1.5 w-20 overflow-hidden rounded-full bg-[var(--border-subtle)]">
+                    <div
+                      class="h-full rounded-full bg-[var(--ok)] transition-all duration-300"
+                      style={{
+                        width: `${Math.round((completedTodos() / todos().length) * 100)}%`,
+                      }}
                     />
-                  </Show>
-                  <Show when={(turn().tools ?? []).length > 0}>
-                    <div class="space-y-1.5">
-                      <For each={turn().tools ?? []}>
-                        {(tool) => <ToolCard tool={tool} />}
-                      </For>
-                    </div>
-                  </Show>
-                  <Show when={(turn().assistant_text ?? "").length > 0}>
-                    <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
-                      <MarkdownBlock content={turn().assistant_text} streaming />
-                    </div>
-                  </Show>
-                  <Show
-                    when={
-                      (turn().assistant_text ?? "").length === 0 &&
-                      (turn().tools ?? []).length === 0 &&
-                      (turn().reasoning ?? "").length === 0
-                    }
-                  >
-                    <div class="inline-flex items-center gap-2 py-1 text-xs">
-                      <span class="h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" />
-                      <span class="shimmer-text font-medium">
-                        {t("messages.running")}
-                      </span>
-                    </div>
-                  </Show>
+                  </div>
+                  <span class="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                    {completedTodos()}/{todos().length}
+                  </span>
                 </div>
-              )}
-            </Show>
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="currentColor"
+                  class={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-200 ${
+                    todosOpen() ? "rotate-90" : ""
+                  }`}
+                >
+                  <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
+                </svg>
+              </button>
 
-            <Show when={store.compactionPreview !== null}>
-              <div class="anim-fade-up rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
-                <div class="mb-1.5 flex items-center gap-2 font-medium text-[var(--accent)]">
-                  <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
-                  <span class="shimmer-text">{t("messages.compacting")}</span>
+              <div class="accordion-grid" data-open={todosOpen() ? "true" : "false"}>
+                <div class="accordion-inner">
+                  <div class="space-y-1.5 border-t border-[var(--border-subtle)] px-4 py-2.5">
+                    <For each={todos()}>
+                      {(item) => (
+                        <div class="flex items-start gap-2.5 text-[12.5px] leading-snug">
+                          <TodoStatusIcon status={item.status} />
+                          <span
+                            class={`flex-1 break-words ${
+                              item.status === "completed" ||
+                              item.status === "cancelled"
+                                ? "text-[var(--text-muted)] line-through"
+                                : "text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {item.content}
+                          </span>
+                          <span class="shrink-0 text-[11px] text-[var(--text-muted)]">
+                            {todoStatusLabel(item.status)}
+                          </span>
+                        </div>
+                      )}
+                    </For>
+                  </div>
                 </div>
-                <Show when={store.compactionPreview}>
-                  {(preview) => (
-                    <pre class="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--text-secondary)]">
-                      {preview()}
-                    </pre>
-                  )}
+              </div>
+            </div>
+          </Show>
+
+          <For each={store.messages}>
+            {(message) => <MessageRow message={message} />}
+          </For>
+
+          <Show when={activeTurn()}>
+            {(turn) => (
+              <div class="anim-fade-up space-y-3">
+                <Show when={(turn().reasoning ?? "").length > 0}>
+                  <ReasoningBlock
+                    text={turn().reasoning}
+                    streaming={!turn().reasoning_done}
+                  />
+                </Show>
+                <Show when={(turn().tools ?? []).length > 0}>
+                  <div class="space-y-1.5">
+                    <For each={turn().tools ?? []}>
+                      {(tool) => <ToolCard tool={tool} />}
+                    </For>
+                  </div>
+                </Show>
+                <Show when={(turn().assistant_text ?? "").length > 0}>
+                  <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
+                    <MarkdownBlock content={turn().assistant_text} streaming />
+                    <span class="stream-caret" aria-hidden="true" />
+                  </div>
+                </Show>
+                <Show
+                  when={
+                    (turn().assistant_text ?? "").length === 0 &&
+                    (turn().tools ?? []).length === 0 &&
+                    (turn().reasoning ?? "").length === 0
+                  }
+                >
+                  <div class="inline-flex items-center gap-2 py-1 text-xs">
+                    <span class="h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" />
+                    <span class="shimmer-text font-medium">
+                      {t("messages.running")}
+                    </span>
+                  </div>
                 </Show>
               </div>
-            </Show>
-          </div>
+            )}
+          </Show>
+
+          <Show when={store.compactionPreview !== null}>
+            <div class="anim-fade-up rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
+              <div class="mb-1.5 flex items-center gap-2 font-medium text-[var(--accent)]">
+                <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
+                <span class="shimmer-text">{t("messages.compacting")}</span>
+              </div>
+              <Show when={store.compactionPreview}>
+                {(preview) => (
+                  <pre class="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--text-secondary)]">
+                    {preview()}
+                  </pre>
+                )}
+              </Show>
+            </div>
+          </Show>
         </div>
       </div>
 

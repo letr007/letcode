@@ -77,10 +77,13 @@ struct BridgeState {
     oldest_seq: u64,
     workspace_dir: String,
     workspace_name: String,
+    git_branch: Option<String>,
+    context_branch: Option<String>,
     session: SessionMetaView,
     settings: SettingsSnapshotView,
     active_turn: Option<ActiveTurnView>,
     queued_prompts: Vec<QueuedPromptView>,
+    projected_user_submissions: HashSet<String>,
     todos: Vec<TodoItemView>,
     token_usage: Option<TokenUsageView>,
     pending_permissions: Vec<PendingPermissionView>,
@@ -98,11 +101,14 @@ impl BridgeState {
             .filter(|name| !name.is_empty())
             .unwrap_or("workspace")
             .to_string();
+        let git_branch = read_workspace_git_branch(&initial.workspace_dir);
         Self {
             latest_seq: 0,
             oldest_seq: 1,
             workspace_dir: initial.workspace_dir.display().to_string(),
             workspace_name,
+            git_branch,
+            context_branch: None,
             session: SessionMetaView {
                 id: initial.session_id,
                 title: initial.session_title,
@@ -120,6 +126,7 @@ impl BridgeState {
             },
             active_turn: None,
             queued_prompts: Vec::new(),
+            projected_user_submissions: HashSet::new(),
             todos: Vec::new(),
             token_usage: None,
             pending_permissions: Vec::new(),
@@ -136,6 +143,8 @@ impl BridgeState {
             oldest_seq: self.oldest_seq,
             workspace_dir: self.workspace_dir.clone(),
             workspace_name: self.workspace_name.clone(),
+            git_branch: self.git_branch.clone(),
+            context_branch: self.context_branch.clone(),
             session: self.session.clone(),
             settings: self.settings.clone(),
             active_turn: self.active_turn.clone(),
@@ -258,6 +267,13 @@ impl ServerBridge {
             .snapshot()
     }
 
+    pub(crate) fn refresh_git_branch(&self, branch: Option<String>) {
+        self.state
+            .write()
+            .expect("bridge state lock poisoned")
+            .git_branch = branch;
+    }
+
     pub(crate) fn current_session_id(&self) -> String {
         self.state
             .read()
@@ -321,10 +337,48 @@ impl ServerBridge {
                 }
             }
         }
-        self.submit_command(SessionCommand::SubmitPrompt(UserMessageSubmission::new(
-            submission_id,
-            content,
-        )))?;
+        let submission = UserMessageSubmission::new(submission_id.clone(), content.clone());
+        let attachments = content
+            .attachments
+            .iter()
+            .map(|att| json!({ "id": att.id, "label": att.label, "mime": att.mime }))
+            .collect::<Vec<_>>();
+        {
+            let mut state = self.state.write().expect("bridge state lock poisoned");
+            self.submit_command(SessionCommand::SubmitPrompt(submission))?;
+            let envelope = if state.session.status == SessionRunStatus::Idle
+                && state.queued_prompts.is_empty()
+            {
+                if state.projected_user_submissions.len() >= MAX_SEEN_SUBMISSIONS {
+                    state.projected_user_submissions.clear();
+                }
+                state
+                    .projected_user_submissions
+                    .insert(submission_id.clone());
+                state.push_event(
+                    "user_message",
+                    json!({
+                        "message_id": Value::Null,
+                        "submission_id": submission_id,
+                        "text": content.text,
+                        "attachments": attachments,
+                        "queued": false,
+                    }),
+                )
+            } else {
+                let view = QueuedPromptView {
+                    submission_id,
+                    text: content.text,
+                    attachment_count: content.attachments.len(),
+                };
+                state.queued_prompts.push(view.clone());
+                state.push_event(
+                    "queued_prompt_accepted",
+                    serde_json::to_value(&view).unwrap(),
+                )
+            };
+            let _ = self.broadcast_tx.send(envelope);
+        }
         Ok(true)
     }
 
@@ -752,18 +806,24 @@ impl ServerBridge {
                     state
                         .queued_prompts
                         .retain(|item| item.submission_id != ev.submission_id);
-                    state.push_event(
-                        "user_message",
-                        json!({
-                            "message_id": ev.message_id,
-                            "submission_id": ev.submission_id,
-                            "text": ev.content.text,
-                            "attachments": attachments,
-                            "queued": ev.queued,
-                        }),
-                    )
+                    if state.projected_user_submissions.remove(&ev.submission_id) {
+                        None
+                    } else {
+                        Some(state.push_event(
+                            "user_message",
+                            json!({
+                                "message_id": ev.message_id,
+                                "submission_id": ev.submission_id,
+                                "text": ev.content.text,
+                                "attachments": attachments,
+                                "queued": ev.queued,
+                            }),
+                        ))
+                    }
                 };
-                let _ = self.broadcast_tx.send(envelope);
+                if let Some(envelope) = envelope {
+                    let _ = self.broadcast_tx.send(envelope);
+                }
             }
             SessionTransportEvent::ReasoningDone(ev) => {
                 let envelope = {
@@ -895,20 +955,40 @@ impl ServerBridge {
                 let _ = self.broadcast_tx.send(envelope);
             }
             SessionTransportEvent::QueuedPromptAccepted { prompt } => {
-                let view = QueuedPromptView {
-                    submission_id: prompt.id.clone(),
-                    text: prompt.content.text.clone(),
-                    attachment_count: prompt.content.attachments.len(),
-                };
+                let attachments = prompt
+                    .content
+                    .attachments
+                    .iter()
+                    .map(|att| json!({ "id": att.id, "label": att.label, "mime": att.mime }))
+                    .collect::<Vec<_>>();
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
-                    state.queued_prompts.push(view.clone());
-                    state.push_event(
-                        "queued_prompt_accepted",
-                        serde_json::to_value(&view).unwrap(),
-                    )
+                    let was_queued = state
+                        .queued_prompts
+                        .iter()
+                        .any(|item| item.submission_id == prompt.id);
+                    if was_queued {
+                        state
+                            .queued_prompts
+                            .retain(|item| item.submission_id != prompt.id);
+                        state.projected_user_submissions.insert(prompt.id.clone());
+                        Some(state.push_event(
+                            "user_message",
+                            json!({
+                                "message_id": Value::Null,
+                                "submission_id": prompt.id,
+                                "text": prompt.content.text,
+                                "attachments": attachments,
+                                "queued": false,
+                            }),
+                        ))
+                    } else {
+                        None
+                    }
                 };
-                let _ = self.broadcast_tx.send(envelope);
+                if let Some(envelope) = envelope {
+                    let _ = self.broadcast_tx.send(envelope);
+                }
             }
             SessionTransportEvent::PromptCancelled { submission_id } => {
                 let envelope = {
@@ -1192,6 +1272,7 @@ impl ServerBridge {
                     };
                     state.active_turn = None;
                     state.queued_prompts.clear();
+                    state.projected_user_submissions.clear();
                     state.todos.clear();
                     state.token_usage = None;
                     state.pending_permissions.clear();
@@ -1205,6 +1286,7 @@ impl ServerBridge {
             }
             SessionTransportEvent::SessionResumed {
                 session_id,
+                branch_id,
                 records,
                 model_id,
                 token_usage,
@@ -1220,6 +1302,7 @@ impl ServerBridge {
                 });
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.context_branch = (!branch_id.trim().is_empty()).then_some(branch_id);
                     state.session = SessionMetaView {
                         id: session_id.clone(),
                         title: restored_title,
@@ -1244,6 +1327,7 @@ impl ServerBridge {
                     });
                     state.active_turn = None;
                     state.queued_prompts.clear();
+                    state.projected_user_submissions.clear();
                     state.pending_permissions.clear();
                     state.pending_questions.clear();
                     state.push_event(
@@ -1252,6 +1336,10 @@ impl ServerBridge {
                     )
                 };
                 let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::ContextBranchChanged { branch_id } => {
+                let mut state = self.state.write().expect("bridge state lock poisoned");
+                state.context_branch = (!branch_id.trim().is_empty()).then_some(branch_id);
             }
             SessionTransportEvent::SessionTitleUpdated { session_id, title } => {
                 let envelope = {
@@ -1693,4 +1781,29 @@ fn now_unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+pub(crate) fn read_workspace_git_branch(workspace_dir: &std::path::Path) -> Option<String> {
+    let branch = std::process::Command::new("git")
+        .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .current_dir(workspace_dir)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|branch| branch.trim().to_string())
+        .filter(|branch| !branch.is_empty());
+    if branch.is_some() {
+        return branch;
+    }
+
+    std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .current_dir(workspace_dir)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|commit| format!("detached@{}", commit.trim()))
+        .filter(|commit| !commit.ends_with('@'))
 }

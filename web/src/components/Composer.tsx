@@ -249,15 +249,18 @@ export function Composer(props: ComposerProps) {
       return;
     }
     setSending(true);
-    const ids = currentAttachments.map((item) => item.attachment_id);
-    const ok = await sendPrompt(trimmed, ids);
-    setSending(false);
-    if (ok) {
-      setText("");
-      setAttachments([]);
-      if (textareaRef) {
-        textareaRef.style.height = "auto";
+    try {
+      const ids = currentAttachments.map((item) => item.attachment_id);
+      const ok = await sendPrompt(trimmed, ids);
+      if (ok) {
+        setText("");
+        setAttachments([]);
+        if (textareaRef) {
+          textareaRef.style.height = "auto";
+        }
       }
+    } finally {
+      setSending(false);
     }
   }
 
@@ -573,7 +576,7 @@ export function Composer(props: ComposerProps) {
           />
 
           <div class="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
-            <div class="flex min-w-0 flex-nowrap items-center gap-1 overflow-x-auto">
+            <div class="flex min-w-0 flex-nowrap items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -610,7 +613,7 @@ export function Composer(props: ComposerProps) {
                       onClick={() =>
                         setOpenPopover((v) => (v === "model" ? null : "model"))
                       }
-                      class={`press-scale inline-flex h-7 max-w-[140px] shrink-0 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium transition sm:max-w-[190px] ${
+                      class={`press-scale inline-flex h-7 max-w-[118px] shrink-0 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium transition sm:max-w-[190px] ${
                         openPopover() === "model"
                           ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                           : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"

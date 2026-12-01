@@ -10,8 +10,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@types/katex": "^0.16.8",
     "dompurify": "^3.2.4",
     "highlight.js": "^11.11.1",
+    "katex": "^0.19.1",
     "marked": "^15.0.7",
     "solid-js": "^1.9.5"
   },

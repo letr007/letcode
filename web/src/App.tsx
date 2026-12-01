@@ -5,6 +5,7 @@ import { LoginScreen } from "./components/LoginScreen";
 import { MessageList } from "./components/MessageList";
 import { SessionSidebar } from "./components/SessionSidebar";
 import { SettingsModal } from "./components/SettingsModal";
+import { StatusLine } from "./components/StatusLine";
 import { initLocale, locale, setLocale, t } from "./i18n";
 import {
   clearErrorBanner,
@@ -22,71 +23,6 @@ function readSidebarCollapsed(): boolean {
   } catch {
     return false;
   }
-}
-
-function formatTokens(n: number): string {
-  if (n >= 1_000_000) {
-    return `${(n / 1_000_000).toFixed(1)}M`;
-  }
-  if (n >= 1000) {
-    return `${(n / 1000).toFixed(1)}k`;
-  }
-  return String(n);
-}
-
-function ContextRing(props: { used: number; windowTokens: number }) {
-  const pct = () =>
-    props.windowTokens > 0
-      ? Math.min(100, Math.round((props.used / props.windowTokens) * 100))
-      : 0;
-  const radius = 6.5;
-  const circumference = 2 * Math.PI * radius;
-  const dashOffset = () => circumference * (1 - pct() / 100);
-  const strokeColor = () =>
-    pct() >= 85
-      ? "var(--danger)"
-      : pct() >= 65
-        ? "var(--warn)"
-        : "var(--accent)";
-
-  return (
-    <div
-      class="hidden items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 sm:flex"
-      title={t("app.tokensTooltip", {
-        used: formatTokens(props.used),
-        window: formatTokens(props.windowTokens),
-        pct: pct(),
-      })}
-    >
-      <Show when={props.windowTokens > 0}>
-        <svg viewBox="0 0 18 18" class="h-4 w-4 -rotate-90">
-          <circle
-            cx="9"
-            cy="9"
-            r={radius}
-            fill="none"
-            stroke="var(--border-strong)"
-            stroke-width="2"
-          />
-          <circle
-            cx="9"
-            cy="9"
-            r={radius}
-            fill="none"
-            stroke={strokeColor()}
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-dasharray={`${circumference}`}
-            stroke-dashoffset={`${dashOffset()}`}
-            style={{ transition: "stroke-dashoffset 280ms ease" }}
-          />
-        </svg>
-      </Show>
-      <span class="font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
-        {props.windowTokens > 0 ? `${pct()}%` : formatTokens(props.used)}
-      </span>
-    </div>
-  );
 }
 
 export function App() {
@@ -137,6 +73,11 @@ export function App() {
   };
 
   const sessionStatus = () => store.snapshot?.session.status ?? "idle";
+  const isEmptySession = () =>
+    store.messages.length === 0 &&
+    !store.snapshot?.active_turn &&
+    (store.snapshot?.todos.length ?? 0) === 0 &&
+    store.compactionPreview === null;
 
   const connectionMeta = () => {
     switch (store.connectionStatus) {
@@ -216,7 +157,7 @@ export function App() {
         </Show>
 
         <div class="flex min-w-0 flex-1 flex-col">
-          <header class="flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 px-3.5 sm:px-5">
+          <header class="flex h-[50px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 px-3.5 sm:px-5">
             <div class="flex min-w-0 items-center gap-2">
               <button
                 type="button"
@@ -250,7 +191,7 @@ export function App() {
                   class={`h-2 w-2 shrink-0 rounded-full ${connectionMeta().dot}`}
                   title={connectionMeta().label}
                 />
-                <h1 class="truncate text-[14px] font-semibold tracking-[-0.012em] text-[var(--text-primary)]">
+                <h1 class="truncate text-[13.5px] font-semibold tracking-[-0.012em] text-[var(--text-primary)]">
                   {store.snapshot?.session.title ||
                     store.snapshot?.workspace_name ||
                     "letcode"}
@@ -275,16 +216,7 @@ export function App() {
               </div>
             </div>
 
-            <div class="flex shrink-0 items-center gap-1.5">
-              <Show when={store.snapshot?.token_usage}>
-                {(usage) => (
-                  <ContextRing
-                    used={usage().used_tokens}
-                    windowTokens={usage().context_window_tokens}
-                  />
-                )}
-              </Show>
-
+            <div class="flex shrink-0 items-center gap-1">
               <button
                 type="button"
                 onClick={toggleThemeQuick}
@@ -384,9 +316,78 @@ export function App() {
             )}
           </Show>
 
-          <MessageList />
-          <InteractionCards />
-          <Composer onOpenSettings={() => setSettingsOpen(true)} />
+          <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div
+              class="stage-messages flex min-h-0 flex-col overflow-hidden"
+              style={{
+                "flex-grow": isEmptySession() ? "0" : "1",
+                "flex-basis": "0px",
+                opacity: isEmptySession() ? "0" : "1",
+              }}
+            >
+              <MessageList />
+            </div>
+
+            <div
+              class="stage-spacer"
+              style={{ "flex-grow": isEmptySession() ? "1" : "0" }}
+            />
+
+            <div
+              class="accordion-grid shrink-0"
+              data-open={isEmptySession() ? "true" : "false"}
+            >
+              <div class="accordion-inner">
+                <div class="mx-auto flex max-w-[780px] flex-col items-center px-4 pb-6 pt-4 text-center">
+                  <img
+                    src="/icon.svg"
+                    alt="letcode"
+                    class="mb-4 h-12 w-12 rounded-[14px] shadow-[var(--shadow-composer)]"
+                  />
+                  <h2 class="text-[22px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
+                    {t("messages.emptyTitle")}
+                  </h2>
+                  <p class="mt-1.5 max-w-md text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+                    {t("messages.emptySubtitle", {
+                      workspace: store.snapshot?.workspace_name ?? "letcode",
+                    })}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <InteractionCards />
+            <Composer onOpenSettings={() => setSettingsOpen(true)} />
+
+            <div
+              class="accordion-grid shrink-0"
+              data-open={isEmptySession() ? "true" : "false"}
+            >
+              <div class="accordion-inner">
+                <div class="mx-auto flex max-w-[780px] flex-wrap items-center justify-center gap-2 px-4 pb-4 pt-2 text-[11.5px] text-[var(--text-muted)]">
+                  <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
+                    {t("messages.hintEnter")}
+                  </span>
+                  <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
+                    {t("messages.hintNewline")}
+                  </span>
+                  <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
+                    {t("messages.hintSlash")}
+                  </span>
+                  <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
+                    {t("messages.hintPaste")}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div
+              class="stage-spacer"
+              style={{ "flex-grow": isEmptySession() ? "1.35" : "0" }}
+            />
+          </div>
+
+          <StatusLine onOpenSettings={() => setSettingsOpen(true)} />
         </div>
 
         <SettingsModal

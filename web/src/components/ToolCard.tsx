@@ -1,4 +1,4 @@
-import { Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import { t } from "../i18n";
 
 const OUTPUT_PREVIEW_LIMIT = 20 * 1024;
@@ -12,6 +12,62 @@ export interface ToolCardItem {
   output?: string | null;
 }
 
+type ToolCategory = "shell" | "edit" | "read" | "search" | "generic";
+
+function parseArgsObject(raw?: string | null): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function classifyTool(name: string): ToolCategory {
+  const lower = name.toLowerCase();
+  if (lower.includes("shell") || lower.includes("bash") || lower.includes("exec")) {
+    return "shell";
+  }
+  if (lower.includes("patch") || lower.includes("edit") || lower.includes("write")) {
+    return "edit";
+  }
+  if (lower.includes("grep") || lower.includes("glob") || lower.includes("search")) {
+    return "search";
+  }
+  if (lower.includes("read") || lower.includes("list")) {
+    return "read";
+  }
+  return "generic";
+}
+
+function extractHeadline(
+  tool: ToolCardItem,
+  category: ToolCategory,
+  args: Record<string, unknown> | null,
+): string | null {
+  if (category === "shell") {
+    const cmd = args?.command ?? args?.cmd;
+    if (typeof cmd === "string" && cmd.trim()) {
+      return `$ ${cmd.trim()}`;
+    }
+  }
+  const pathVal = args?.path ?? args?.file_path ?? args?.file ?? args?.directory;
+  if (typeof pathVal === "string" && pathVal.trim()) {
+    return pathVal.trim();
+  }
+  const queryVal = args?.pattern ?? args?.query;
+  if (typeof queryVal === "string" && queryVal.trim()) {
+    return queryVal.trim();
+  }
+  if (tool.summary && tool.summary !== tool.name) {
+    return tool.summary;
+  }
+  return null;
+}
+
 function formatArgs(raw?: string | null): string {
   if (!raw) {
     return "";
@@ -20,6 +76,84 @@ function formatArgs(raw?: string | null): string {
     return JSON.stringify(JSON.parse(raw), null, 2);
   } catch {
     return raw;
+  }
+}
+
+function looksLikeDiff(text: string): boolean {
+  const lines = text.split("\n", 40);
+  let markers = 0;
+  for (const line of lines) {
+    if (
+      line.startsWith("@@ ") ||
+      line.startsWith("*** Update File:") ||
+      line.startsWith("+++ ") ||
+      line.startsWith("--- ")
+    ) {
+      return true;
+    }
+    if (
+      (line.startsWith("+") && !line.startsWith("+++")) ||
+      (line.startsWith("-") && !line.startsWith("---"))
+    ) {
+      markers += 1;
+    }
+  }
+  return markers >= 2;
+}
+
+function DiffPreview(props: { text: string }) {
+  const lines = createMemo(() => props.text.split("\n"));
+  return (
+    <div class="max-h-80 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1.5 font-mono text-[11.5px] leading-relaxed">
+      <For each={lines()}>
+        {(line) => {
+          const cls = line.startsWith("@@") || line.startsWith("*** ")
+            ? "diff-line-hunk"
+            : line.startsWith("+") && !line.startsWith("+++")
+              ? "diff-line-add"
+              : line.startsWith("-") && !line.startsWith("---")
+                ? "diff-line-del"
+                : "text-[var(--text-secondary)]";
+          return (
+            <div class={`whitespace-pre-wrap break-words px-2.5 ${cls}`}>
+              {line || " "}
+            </div>
+          );
+        }}
+      </For>
+    </div>
+  );
+}
+
+function CategoryBadgeIcon(props: { category: ToolCategory }) {
+  switch (props.category) {
+    case "shell":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]">
+          <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 5 3 3-3 3M8 11h4.5" />
+        </svg>
+      );
+    case "edit":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]">
+          <path stroke-linecap="round" stroke-linejoin="round" d="m11.2 2.8 2 2-7.4 7.4-2.6.6.6-2.6 7.4-7.4Z" />
+        </svg>
+      );
+    case "search":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]">
+          <circle cx="7.2" cy="7.2" r="4.2" />
+          <path stroke-linecap="round" d="m10.5 10.5 3 3" />
+        </svg>
+      );
+    case "read":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4 2.5h5.2l2.8 2.8v8.2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z" />
+        </svg>
+      );
+    default:
+      return null;
   }
 }
 
@@ -75,6 +209,16 @@ export function ToolCard(props: { tool: ToolCardItem }) {
   const [showFullOutput, setShowFullOutput] = createSignal(false);
   const [copiedOutput, setCopiedOutput] = createSignal(false);
 
+  const category = createMemo(() => classifyTool(props.tool.name));
+  const argsObj = createMemo(() => parseArgsObject(props.tool.arguments));
+  const headline = createMemo(() =>
+    extractHeadline(props.tool, category(), argsObj()),
+  );
+  const patchText = createMemo(() => {
+    const rawPatch = argsObj()?.patch ?? argsObj()?.input;
+    return typeof rawPatch === "string" && looksLikeDiff(rawPatch) ? rawPatch : null;
+  });
+
   const formattedArgs = createMemo(() => formatArgs(props.tool.arguments));
   const rawOutput = createMemo(() => props.tool.output ?? "");
   const isTruncated = createMemo(
@@ -83,6 +227,7 @@ export function ToolCard(props: { tool: ToolCardItem }) {
   const visibleOutput = createMemo(() =>
     isTruncated() ? rawOutput().slice(0, OUTPUT_PREVIEW_LIMIT) : rawOutput(),
   );
+  const outputIsDiff = createMemo(() => looksLikeDiff(visibleOutput()));
   const meta = createMemo(() => statusMeta(props.tool.status));
 
   function copyOutput() {
@@ -104,13 +249,16 @@ export function ToolCard(props: { tool: ToolCardItem }) {
       >
         <div class="flex min-w-0 items-center gap-2">
           <StatusIcon status={props.tool.status} />
+          <CategoryBadgeIcon category={category()} />
           <span class="shrink-0 font-mono text-[12px] font-medium text-[var(--text-primary)]">
             {props.tool.name}
           </span>
-          <Show when={props.tool.summary && props.tool.summary !== props.tool.name}>
-            <span class="truncate text-[12px] text-[var(--text-muted)]">
-              {props.tool.summary}
-            </span>
+          <Show when={headline()}>
+            {(line) => (
+              <span class="truncate font-mono text-[11.5px] text-[var(--text-muted)]">
+                {line()}
+              </span>
+            )}
           </Show>
         </div>
 
@@ -133,7 +281,18 @@ export function ToolCard(props: { tool: ToolCardItem }) {
       <div class="accordion-grid" data-open={expanded() ? "true" : "false"}>
         <div class="accordion-inner">
           <div class="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 px-3.5 py-3 text-xs">
-            <Show when={formattedArgs()}>
+            <Show when={patchText()}>
+              {(patch) => (
+                <div>
+                  <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                    {t("tool.arguments")}
+                  </div>
+                  <DiffPreview text={patch()} />
+                </div>
+              )}
+            </Show>
+
+            <Show when={!patchText() && formattedArgs()}>
               <div>
                 <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
                   {t("tool.arguments")}
@@ -167,9 +326,18 @@ export function ToolCard(props: { tool: ToolCardItem }) {
                     {copiedOutput() ? t("messages.copied") : t("messages.copy")}
                   </button>
                 </div>
-                <pre class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                  {visibleOutput()}
-                </pre>
+
+                <Show
+                  when={outputIsDiff()}
+                  fallback={
+                    <pre class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                      {visibleOutput()}
+                    </pre>
+                  }
+                >
+                  <DiffPreview text={visibleOutput()} />
+                </Show>
+
                 <Show when={isTruncated()}>
                   <button
                     type="button"

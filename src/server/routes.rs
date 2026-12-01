@@ -285,6 +285,14 @@ async fn auth_logout(State(state): State<AppState>, headers: HeaderMap) -> Respo
 }
 
 async fn get_state(State(state): State<AppState>) -> Json<super::protocol::ServerSnapshot> {
+    let workspace_dir = state.workspace_dir.clone();
+    if let Ok(branch) = tokio::task::spawn_blocking(move || {
+        super::bridge::read_workspace_git_branch(&workspace_dir)
+    })
+    .await
+    {
+        state.bridge.refresh_git_branch(branch);
+    }
     Json(state.bridge.snapshot())
 }
 

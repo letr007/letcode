@@ -294,6 +294,10 @@ pub(crate) struct ServerSnapshot {
     pub oldest_seq: u64,
     pub workspace_dir: String,
     pub workspace_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_branch: Option<String>,
     pub session: SessionMetaView,
     pub settings: SettingsSnapshotView,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -15,6 +15,7 @@ import sql from "highlight.js/lib/languages/sql";
 import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
+import katex from "katex";
 import { Marked, type Tokens } from "marked";
 
 hljs.registerLanguage("rust", rust);
@@ -53,6 +54,76 @@ function escapeHtml(raw: string): string {
     .replaceAll('"', "&quot;");
 }
 
+function renderLatex(expr: string, displayMode: boolean): string {
+  try {
+    const html = katex.renderToString(expr.trim(), {
+      displayMode,
+      throwOnError: false,
+      strict: false,
+      output: "htmlAndMathml",
+    });
+    return displayMode ? `<div class="katex-block">${html}</div>` : html;
+  } catch {
+    return escapeHtml(expr);
+  }
+}
+
+interface ExtractedMath {
+  source: string;
+  placeholders: string[];
+}
+
+function extractMathOutsideCode(block: string): ExtractedMath {
+  const placeholders: string[] = [];
+  const stash = (expr: string, displayMode: boolean) => {
+    const idx = placeholders.length;
+    placeholders.push(renderLatex(expr, displayMode));
+    return `@@LETCODE_MATH_${idx}@@`;
+  };
+
+  const codeTokens: string[] = [];
+  const withHiddenCode = block
+    .replace(/(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\2[ \t]*(?=\n|$)|$)/g, (m) => {
+      const idx = codeTokens.length;
+      codeTokens.push(m);
+      return `@@LETCODE_CODE_${idx}@@`;
+    })
+    .replace(/(`+)([^`\n]|[^`][\s\S]*?[^`])\1/g, (m) => {
+      const idx = codeTokens.length;
+      codeTokens.push(m);
+      return `@@LETCODE_CODE_${idx}@@`;
+    });
+
+  let processed = withHiddenCode;
+
+  processed = processed.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr: string) =>
+    stash(expr, true),
+  );
+  processed = processed.replace(/\\\[([\s\S]+?)\\\]/g, (_, expr: string) =>
+    stash(expr, true),
+  );
+
+  processed = processed.replace(/\\\((.+?)\\\)/g, (_, expr: string) =>
+    stash(expr, false),
+  );
+  processed = processed.replace(
+    /(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g,
+    (match, prefix: string, expr: string) => {
+      if (/^\d+(?:[.,]\d+)?$/.test(expr.trim())) {
+        return match;
+      }
+      return `${prefix}${stash(expr, false)}`;
+    },
+  );
+
+  processed = processed.replace(
+    /@@LETCODE_CODE_(\d+)@@/g,
+    (_, rawIdx: string) => codeTokens[Number(rawIdx)] ?? "",
+  );
+
+  return { source: processed, placeholders };
+}
+
 export function createMarkdownRenderer(copyLabel: string): Marked {
   return new Marked({
     gfm: true,
@@ -82,11 +153,12 @@ export function splitMarkdownBlocks(source: string): string[] {
   let current: string[] = [];
   let fenceChar = "";
   let fenceLen = 0;
+  let inDisplayMath = false;
 
   for (const line of lines) {
     const trimmed = line.trimStart();
     const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
-    if (fenceMatch) {
+    if (fenceMatch && !inDisplayMath) {
       const marker = fenceMatch[1];
       if (!fenceChar) {
         fenceChar = marker[0];
@@ -99,9 +171,11 @@ export function splitMarkdownBlocks(source: string): string[] {
         fenceChar = "";
         fenceLen = 0;
       }
+    } else if (!fenceChar && trimmed.trim() === "$$") {
+      inDisplayMath = !inDisplayMath;
     }
 
-    if (!fenceChar && line.trim() === "") {
+    if (!fenceChar && !inDisplayMath && line.trim() === "") {
       if (current.length > 0) {
         blocks.push(current.join("\n"));
         current = [];
@@ -120,8 +194,42 @@ export function splitMarkdownBlocks(source: string): string[] {
 }
 
 export function renderMarkdownBlock(block: string, copyLabel: string): string {
-  const rendered = createMarkdownRenderer(copyLabel).parse(block, { async: false });
-  return DOMPurify.sanitize(typeof rendered === "string" ? rendered : "", {
-    ADD_ATTR: ["data-copy-code"],
+  const { source, placeholders } = extractMathOutsideCode(block);
+  const rendered = createMarkdownRenderer(copyLabel).parse(source, { async: false });
+  let html = typeof rendered === "string" ? rendered : "";
+  if (placeholders.length > 0) {
+    html = html.replace(
+      /@@LETCODE_MATH_(\d+)@@/g,
+      (_, rawIdx: string) => placeholders[Number(rawIdx)] ?? "",
+    );
+  }
+  return DOMPurify.sanitize(html, {
+    ADD_ATTR: ["data-copy-code", "aria-hidden", "style", "xmlns"],
+    ADD_TAGS: [
+      "math",
+      "semantics",
+      "mrow",
+      "mi",
+      "mo",
+      "mn",
+      "msup",
+      "msub",
+      "msubsup",
+      "mfrac",
+      "msqrt",
+      "mroot",
+      "mover",
+      "munder",
+      "munderover",
+      "mtable",
+      "mtr",
+      "mtd",
+      "mtext",
+      "mspace",
+      "mpadded",
+      "mphantom",
+      "menclose",
+      "annotation",
+    ],
   });
 }

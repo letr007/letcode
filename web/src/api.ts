@@ -19,17 +19,34 @@ export class ApiClientError extends Error {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  timeoutMs = 15_000,
+): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
-  const response = await fetch(path, {
-    ...init,
-    headers,
-    credentials: "include",
-  });
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers,
+      credentials: "include",
+      signal: init.signal ?? controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error("Request timed out");
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
 
   if (response.status === 204 || response.status === 202 || response.status === 200) {
     const contentLength = response.headers.get("content-length");
@@ -103,10 +120,14 @@ export async function fetchSessionMessages(
 export async function uploadAttachment(file: File): Promise<AttachmentUploadResponse> {
   const form = new FormData();
   form.append("file", file, file.name);
-  return request<AttachmentUploadResponse>("/v1/attachments", {
-    method: "POST",
-    body: form,
-  });
+  return request<AttachmentUploadResponse>(
+    "/v1/attachments",
+    {
+      method: "POST",
+      body: form,
+    },
+    60_000,
+  );
 }
 
 export async function submitPrompt(

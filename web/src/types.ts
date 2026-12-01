@@ -104,6 +104,8 @@ export interface ServerSnapshot {
   oldest_seq: number;
   workspace_dir: string;
   workspace_name: string;
+  git_branch?: string | null;
+  context_branch?: string | null;
   session: SessionMetaView;
   settings: SettingsSnapshotView;
   active_turn?: ActiveTurnView | null;
