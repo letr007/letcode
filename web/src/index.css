@@ -36,6 +36,9 @@
     --danger: #e56b6f;
     --danger-soft: rgba(229, 107, 111, 0.1);
     --danger-border: rgba(229, 107, 111, 0.28);
+    --diff-add-bg: #162d20;
+    --diff-del-bg: #36202a;
+    --diff-hunk-bg: #1f283c;
     --shadow-elevated: 0 16px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
     --shadow-popover: 0 10px 26px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.08);
     --shadow-composer: 0 1px 2px rgba(0, 0, 0, 0.24);
@@ -74,6 +77,9 @@
     --danger: #dc2626;
     --danger-soft: rgba(220, 38, 38, 0.08);
     --danger-border: rgba(220, 38, 38, 0.26);
+    --diff-add-bg: #def0e4;
+    --diff-del-bg: #fae2e6;
+    --diff-hunk-bg: #deecfa;
     --shadow-elevated: 0 16px 36px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.06);
     --shadow-popover: 0 8px 24px rgba(15, 23, 42, 0.1), 0 0 0 1px rgba(15, 23, 42, 0.07);
     --shadow-composer: 0 1px 2px rgba(15, 23, 42, 0.05);
@@ -319,18 +325,18 @@
 }
 
 .diff-line-add {
-  background-color: rgba(52, 211, 153, 0.12);
-  color: var(--ok);
+  background-color: var(--diff-add-bg);
+  color: var(--text-primary);
 }
 
 .diff-line-del {
-  background-color: rgba(248, 113, 113, 0.12);
-  color: var(--danger);
+  background-color: var(--diff-del-bg);
+  color: var(--text-primary);
 }
 
 .diff-line-hunk {
-  background-color: var(--accent-soft);
-  color: var(--accent);
+  background-color: var(--diff-hunk-bg);
+  color: var(--text-secondary);
 }
 
 .mermaid-block {

@@ -276,6 +276,17 @@ function DiffPreview(props: { text: string }) {
             <span class="w-9 shrink-0 select-none px-1.5 text-right text-[10px] text-[var(--text-muted)]">
               {row.newLine ?? ""}
             </span>
+            <span
+              class={`w-3 shrink-0 select-none text-center ${
+                row.kind === "add"
+                  ? "text-[var(--ok)]"
+                  : row.kind === "del"
+                    ? "text-[var(--danger)]"
+                    : "text-[var(--text-muted)]"
+              }`}
+            >
+              {row.kind === "add" ? "+" : row.kind === "del" ? "-" : " "}
+            </span>
             <span class="whitespace-pre px-2">{row.text || " "}</span>
           </div>
         )}
