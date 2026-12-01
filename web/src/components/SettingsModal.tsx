@@ -192,7 +192,6 @@ export function SettingsModal(props: SettingsModalProps) {
   const [activeTab, setActiveTab] = createSignal<SettingsTab>(props.initialTab ?? "model");
   const [modelQuery, setModelQuery] = createSignal("");
   const [expandedMcp, setExpandedMcp] = createSignal<Record<string, boolean>>({});
-  const [redactBusy, setRedactBusy] = createSignal(false);
   const [copiedField, setCopiedField] = createSignal<string | null>(null);
   const [configData, setConfigData] = createSignal<ConfigSnapshotResponse | null>(null);
   const [configLoading, setConfigLoading] = createSignal(false);
@@ -251,6 +250,7 @@ export function SettingsModal(props: SettingsModalProps) {
   }
 
   const settings = () => store.snapshot?.settings;
+  const settingPending = (key: string) => store.settingsPending.includes(key);
   const currentTabMeta = createMemo(
     () => TABS.find((item) => item.id === activeTab()) ?? TABS[0],
   );
@@ -292,16 +292,6 @@ export function SettingsModal(props: SettingsModalProps) {
   const mcpServers = () => settings()?.mcp_servers ?? [];
   const onlineMcpCount = () =>
     mcpServers().filter((srv) => srv.status === "online").length;
-
-  async function handleToggleRedact() {
-    if (redactBusy()) return;
-    setRedactBusy(true);
-    try {
-      await toggleRedact();
-    } finally {
-      setRedactBusy(false);
-    }
-  }
 
   function copyMeta(key: string, value: string) {
     if (!value) return;
@@ -478,6 +468,7 @@ export function SettingsModal(props: SettingsModalProps) {
                                       return (
                                         <button
                                           type="button"
+                                          disabled={settingPending("model_id")}
                                           onClick={() => void patchSettings({ model_id: model.id })}
                                           class={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left transition ${
                                             active()
@@ -534,6 +525,7 @@ export function SettingsModal(props: SettingsModalProps) {
                             {(level) => (
                               <button
                                 type="button"
+                                disabled={settingPending("reasoning_effort")}
                                 onClick={() => void patchSettings({ reasoning_effort: level })}
                                 class={`press-scale rounded-lg border px-3 py-1.5 font-mono text-[12px] font-medium transition ${
                                   s().reasoning_effort === level
@@ -560,6 +552,7 @@ export function SettingsModal(props: SettingsModalProps) {
                             return (
                               <button
                                 type="button"
+                                disabled={settingPending("fast_mode")}
                                 onClick={() =>
                                   void patchSettings({
                                     fast_mode: opt.value === "off" ? null : opt.value,
@@ -675,6 +668,7 @@ export function SettingsModal(props: SettingsModalProps) {
                             return (
                               <button
                                 type="button"
+                                disabled={settingPending("permission_mode")}
                                 onClick={() => void patchSettings({ permission_mode: opt.value })}
                                 class={`press-scale rounded-xl border p-3 text-left transition ${
                                   active()
@@ -747,8 +741,8 @@ export function SettingsModal(props: SettingsModalProps) {
                         </div>
                         <ToggleSwitch
                           checked={Boolean(s().redact_enabled)}
-                          disabled={redactBusy()}
-                          onChange={() => void handleToggleRedact()}
+                          disabled={settingPending("redact_enabled")}
+                          onChange={() => void toggleRedact()}
                           ariaLabel={t("settings.redactTitle")}
                         />
                       </div>
@@ -771,6 +765,7 @@ export function SettingsModal(props: SettingsModalProps) {
                             return (
                               <button
                                 type="button"
+                                disabled={settingPending("fake_client")}
                                 onClick={() => void setFakeClient(opt.value)}
                                 class={`press-scale rounded-xl border p-3 text-left transition ${
                                   active()
@@ -825,7 +820,9 @@ export function SettingsModal(props: SettingsModalProps) {
                       <For each={mcpServers()}>
                         {(srv) => {
                           const statusText = () => {
-                            if (srv.updating) return t("settings.mcpUpdating");
+                            if (srv.updating || settingPending(`mcp:${srv.name}`)) {
+                              return t("settings.mcpUpdating");
+                            }
                             if (srv.status === "online") {
                               return t("settings.mcpOnline", { count: srv.tool_count });
                             }
@@ -833,7 +830,7 @@ export function SettingsModal(props: SettingsModalProps) {
                             return t("settings.mcpDisabled");
                           };
                           const statusColor = () => {
-                            if (srv.updating) return "text-[var(--warn)]";
+                            if (srv.updating || settingPending(`mcp:${srv.name}`)) return "text-[var(--warn)]";
                             if (srv.status === "online") return "text-[var(--text-secondary)]";
                             if (srv.status === "offline") return "text-[var(--danger)]";
                             return "text-[var(--text-muted)]";
@@ -884,7 +881,7 @@ export function SettingsModal(props: SettingsModalProps) {
                                 </button>
                                 <ToggleSwitch
                                   checked={srv.enabled}
-                                  disabled={srv.updating}
+                                  disabled={srv.updating || settingPending(`mcp:${srv.name}`)}
                                   onChange={() => void toggleMcpServer(srv.name)}
                                   ariaLabel={srv.name}
                                 />

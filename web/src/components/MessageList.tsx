@@ -3,6 +3,7 @@ import { t } from "../i18n";
 import { thoughtsMode } from "../preferences";
 import { loadEarlierMessages, store } from "../store";
 import type { HistoryMessageView } from "../types";
+import { QuestionPanels } from "./InteractionCards";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { ToolCard } from "./ToolCard";
 
@@ -261,6 +262,7 @@ export function MessageList() {
   createEffect(() => {
     const count = store.messages.length;
     const steps = store.snapshot?.active_turn?.steps ?? [];
+    const pendingQuestions = store.snapshot?.pending_questions.length ?? 0;
     let progress = 0;
     for (const step of steps) {
       progress +=
@@ -271,6 +273,7 @@ export function MessageList() {
     }
     void count;
     void progress;
+    void pendingQuestions;
     if (pinnedToBottom() && containerRef) {
       requestAnimationFrame(() => {
         if (containerRef) {
@@ -285,7 +288,7 @@ export function MessageList() {
   const hasMessages = () => store.messages.length > 0 || activeTurn() !== null;
   const showWaitingIndicator = () => {
     const turn = activeTurn();
-    if (!turn) return false;
+    if (!turn || (store.snapshot?.pending_questions.length ?? 0) > 0) return false;
     const steps = turn.steps ?? [];
     if (steps.length === 0) return true;
     const last = steps[steps.length - 1];
@@ -372,6 +375,8 @@ export function MessageList() {
               </Show>
             </div>
           </Show>
+
+          <QuestionPanels />
 
           <Show when={store.compactionPreview !== null}>
             <div class="anim-fade-up rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-3 text-xs">

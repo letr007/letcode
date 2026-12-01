@@ -82,7 +82,6 @@ const EN = {
   "sidebar.cancel": "Cancel",
   "sidebar.undo": "Undo",
   "sidebar.redo": "Redo",
-  "sidebar.compact": "Compact",
   "sidebar.untitled": "Untitled session",
 
   "messages.loadEarlier": "Load earlier messages",
@@ -340,6 +339,7 @@ const EN = {
   "store.connectFailed": "Failed to connect to server",
   "store.authFailed": "Authentication failed",
   "store.retryBanner": "Retrying {attempt}/{max} ({delay}s)",
+  "store.retryStarted": "Retrying {attempt}/{max}…",
   "store.compactionNoProgress": "Compaction made no progress",
   "store.notifyPermission": "Permission requested: {tool}",
   "store.notifyAgentPermission": "{agent} requests permission: {tool}",
@@ -408,7 +408,6 @@ const ZH_CN: Record<I18nKey, string> = {
   "sidebar.cancel": "取消",
   "sidebar.undo": "撤销",
   "sidebar.redo": "重做",
-  "sidebar.compact": "压缩",
   "sidebar.untitled": "未命名会话",
 
   "messages.loadEarlier": "加载更早消息",
@@ -666,6 +665,7 @@ const ZH_CN: Record<I18nKey, string> = {
   "store.connectFailed": "无法连接到服务器",
   "store.authFailed": "身份验证失败",
   "store.retryBanner": "正在重试 {attempt}/{max}（{delay} 秒后）",
+  "store.retryStarted": "正在重试 {attempt}/{max}……",
   "store.compactionNoProgress": "上下文压缩未产生进展",
   "store.notifyPermission": "请求权限 {tool}",
   "store.notifyAgentPermission": "{agent} 请求权限 {tool}",

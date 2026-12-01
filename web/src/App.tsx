@@ -328,7 +328,7 @@ export function App() {
 
           <ToastOverlay />
 
-          <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
             <div
               class="stage-messages flex min-h-0 flex-col overflow-hidden"
               style={{
@@ -390,6 +390,15 @@ export function App() {
               onToggleTodos={handleToggleTodos}
               onOpenHelp={() => setHelpOpen(true)}
             />
+
+            <Show when={store.sessionTransition}>
+              <div class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[var(--bg-canvas)]/30">
+                <div class="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)] shadow-[var(--shadow-popover)]">
+                  <span class="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--accent)]" />
+                  <span>{t("messages.loading")}</span>
+                </div>
+              </div>
+            </Show>
 
             <div
               class="stage-spacer"

@@ -20,6 +20,8 @@ import type {
   ServerSnapshot,
   SessionStatusChange,
   SessionSummaryView,
+  SessionTransition,
+  RetryState,
   SettingsSnapshotView,
   TodoItemView,
   TokenUsageView,
@@ -32,6 +34,7 @@ interface AppStoreState {
   authStatus: AuthStatus;
   authError: string | null;
   snapshot: ServerSnapshot | null;
+  sessionTransition: SessionTransition | null;
   messages: HistoryMessageView[];
   nextBefore: number | null;
   loadingEarlier: boolean;
@@ -43,9 +46,10 @@ interface AppStoreState {
   pushEnabled: boolean;
   pushSubscribed: boolean;
   pushBusy: boolean;
+  settingsPending: string[];
   errorBanner: BannerState | null;
   noticeBanner: BannerState | null;
-  retryBanner: string | null;
+  retryBanner: RetryState | null;
   compactionPreview: string | null;
   attachedSkills: string[];
 }
@@ -54,6 +58,7 @@ const [store, setStore] = createStore<AppStoreState>({
   authStatus: "checking",
   authError: null,
   snapshot: null,
+  sessionTransition: null,
   messages: [],
   nextBefore: null,
   loadingEarlier: false,
@@ -65,6 +70,7 @@ const [store, setStore] = createStore<AppStoreState>({
   pushEnabled: false,
   pushSubscribed: false,
   pushBusy: false,
+  settingsPending: [],
   errorBanner: null,
   noticeBanner: null,
   retryBanner: null,
@@ -109,6 +115,59 @@ function setActiveSessionId(id: string | null): void {
 
 function currentSessionId(): string | undefined {
   return store.snapshot?.session.id ?? activeSessionId ?? undefined;
+}
+
+const OPTIMISTIC_SETTING_KEYS = [
+  "model_id",
+  "reasoning_effort",
+  "fast_mode",
+  "permission_mode",
+  "redact_enabled",
+] as const;
+
+interface PendingSettingsRequest {
+  token: number;
+  sessionId?: string;
+  patch: UpdateSettingsRequest;
+  previous?: SettingsSnapshotView;
+}
+
+let settingsQueue: Promise<unknown> = Promise.resolve();
+let settingsRequestToken = 0;
+const pendingSettingsRequests: PendingSettingsRequest[] = [];
+const latestSettingTokens = new Map<string, number>();
+
+function settingKeys(patch: UpdateSettingsRequest): string[] {
+  const keys: string[] = [];
+  for (const key of OPTIMISTIC_SETTING_KEYS) {
+    if (patch[key] !== undefined) keys.push(key);
+  }
+  if (patch.fake_client !== undefined) keys.push("fake_client");
+  if (patch.toggle_mcp_server !== undefined) keys.push(`mcp:${patch.toggle_mcp_server}`);
+  return keys;
+}
+
+function applySettingsPatch(settings: SettingsSnapshotView, patch: UpdateSettingsRequest): void {
+  if (patch.model_id !== undefined) {
+    settings.model_id = patch.model_id;
+    settings.model_label =
+      settings.models.find((model) => model.id === patch.model_id)?.label ?? settings.model_label;
+  }
+  if (patch.reasoning_effort !== undefined) settings.reasoning_effort = patch.reasoning_effort;
+  if (patch.fast_mode !== undefined) settings.fast_mode = patch.fast_mode;
+  if (patch.permission_mode !== undefined) settings.permission_mode = patch.permission_mode;
+  if (patch.redact_enabled !== undefined) settings.redact_enabled = patch.redact_enabled;
+}
+
+function syncSettingsPending(): void {
+  const keys = new Set(pendingSettingsRequests.flatMap((request) => settingKeys(request.patch)));
+  setStore("settingsPending", [...keys]);
+}
+
+function clearPendingSettings(): void {
+  pendingSettingsRequests.length = 0;
+  latestSettingTokens.clear();
+  setStore("settingsPending", []);
 }
 
 function clearReconnectTimer(): void {
@@ -642,19 +701,17 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
 
     case "retry_lifecycle": {
       const p = envelope.payload as {
-        phase: string;
+        phase: "scheduled" | "started";
         attempt: number;
         max_attempts: number;
         delay_secs: number;
       };
-      setStore(
-        "retryBanner",
-        t("store.retryBanner", {
-          attempt: p.attempt,
-          max: p.max_attempts,
-          delay: p.delay_secs,
-        }),
-      );
+      setStore("retryBanner", {
+        phase: p.phase,
+        attempt: p.attempt,
+        maxAttempts: p.max_attempts,
+        deadline: Date.now() + p.delay_secs * 1000,
+      });
       break;
     }
 
@@ -724,12 +781,29 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
 
     case "settings_changed": {
       const p = envelope.payload as SettingsSnapshotView;
-      setStore("snapshot", "settings", p);
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          s.snapshot.settings = p;
+          for (const request of pendingSettingsRequests) {
+            if (request.sessionId === s.snapshot.session.id) {
+              applySettingsPatch(s.snapshot.settings, request.patch);
+            }
+          }
+        }),
+      );
       break;
     }
 
     case "session_switched": {
       const p = envelope.payload as { session_id: string; kind: string };
+      const transition = store.sessionTransition;
+      const localSwitch =
+        transition?.kind === "create" ||
+        (transition?.kind === "switch" && transition.sessionId === p.session_id);
+      if (localSwitch || p.session_id === currentSessionId()) {
+        break;
+      }
       setStore(
         produce((s) => {
           if (s.snapshot) {
@@ -1073,6 +1147,7 @@ async function activateSessionSnapshot(
   const sid = snapshot.session.id;
   setActiveSessionId(sid);
   closeEventSource();
+  clearPendingSettings();
   setStore(
     produce((s) => {
       s.snapshot = snapshot;
@@ -1146,15 +1221,20 @@ async function resyncFromServer(): Promise<void> {
 }
 
 async function reloadCurrentSessionData(): Promise<void> {
+  const generation = sessionSwitchGeneration;
+  const sessionId = currentSessionId();
   try {
-    const snapshot = await fetchStateWithFallback(currentSessionId());
+    const snapshot = await fetchStateWithFallback(sessionId);
     const sid = snapshot.session.id;
-    setActiveSessionId(sid);
     const [history, sessionsResp, childrenResp] = await Promise.all([
       api.fetchSessionMessages(sid),
       api.fetchSessions(),
       api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
+    if (generation !== sessionSwitchGeneration || sessionId !== currentSessionId()) {
+      return;
+    }
+    setActiveSessionId(sid);
     setStore(
       produce((s) => {
         s.snapshot = snapshot;
@@ -1166,7 +1246,9 @@ async function reloadCurrentSessionData(): Promise<void> {
       }),
     );
   } catch (err) {
-    handleActionError(err);
+    if (generation === sessionSwitchGeneration) {
+      handleActionError(err);
+    }
   }
 }
 
@@ -1186,11 +1268,14 @@ export async function refreshChildSessions(): Promise<void> {
 function handleUnauthorized(): void {
   closeEventSource();
   releaseWakeLock();
+  sessionSwitchGeneration += 1;
+  clearPendingSettings();
   setStore(
     produce((s) => {
       s.authStatus = "unauthenticated";
       s.connectionStatus = "disconnected";
       s.snapshot = null;
+      s.sessionTransition = null;
       s.messages = [];
       s.nextBefore = null;
       s.sessions = [];
@@ -1536,6 +1621,7 @@ export async function dismissQuestion(
 
 export async function startNewSession(): Promise<void> {
   const generation = ++sessionSwitchGeneration;
+  setStore("sessionTransition", { kind: "create" });
   try {
     const activated = await api.createSession();
     if (generation !== sessionSwitchGeneration) {
@@ -1548,6 +1634,10 @@ export async function startNewSession(): Promise<void> {
     if (generation === sessionSwitchGeneration) {
       handleActionError(err);
     }
+  } finally {
+    if (generation === sessionSwitchGeneration) {
+      setStore("sessionTransition", null);
+    }
   }
 }
 
@@ -1556,6 +1646,7 @@ export async function switchSession(sessionId: string): Promise<void> {
     return;
   }
   const generation = ++sessionSwitchGeneration;
+  setStore("sessionTransition", { kind: "switch", sessionId });
   try {
     const activated = await api.resumeSession(sessionId);
     if (generation !== sessionSwitchGeneration) {
@@ -1567,6 +1658,10 @@ export async function switchSession(sessionId: string): Promise<void> {
   } catch (err) {
     if (generation === sessionSwitchGeneration) {
       handleActionError(err);
+    }
+  } finally {
+    if (generation === sessionSwitchGeneration) {
+      setStore("sessionTransition", null);
     }
   }
 }
@@ -1629,13 +1724,67 @@ export async function compact(): Promise<void> {
 }
 
 export async function patchSettings(patch: UpdateSettingsRequest): Promise<boolean> {
-  try {
-    await api.updateSettings(patch, currentSessionId());
-    return true;
-  } catch (err) {
-    handleActionError(err);
-    return false;
+  const sessionId = currentSessionId();
+  const previous = store.snapshot?.settings ? { ...store.snapshot.settings } : undefined;
+  const token = ++settingsRequestToken;
+  const keys = settingKeys(patch);
+  const request: PendingSettingsRequest = { token, sessionId, patch, previous };
+  pendingSettingsRequests.push(request);
+  for (const key of keys) {
+    latestSettingTokens.set(key, token);
   }
+  if (previous && store.snapshot?.session.id === sessionId) {
+    setStore(
+      produce((s) => {
+        if (s.snapshot) applySettingsPatch(s.snapshot.settings, patch);
+      }),
+    );
+  }
+  syncSettingsPending();
+
+  const run = async (): Promise<boolean> => {
+    try {
+      await api.updateSettings(patch, sessionId);
+      return sessionId === currentSessionId();
+    } catch (err) {
+      if (sessionId !== currentSessionId()) return false;
+      handleActionError(err);
+      if (previous && store.snapshot?.session.id === sessionId) {
+        setStore(
+          produce((s) => {
+            if (!s.snapshot) return;
+            for (const key of keys) {
+              if (latestSettingTokens.get(key) !== token) continue;
+              if (key === "model_id" || key === "model_label") {
+                s.snapshot.settings.model_id = previous.model_id;
+                s.snapshot.settings.model_label = previous.model_label;
+              } else if (key === "reasoning_effort") {
+                s.snapshot.settings.reasoning_effort = previous.reasoning_effort;
+              } else if (key === "fast_mode") {
+                s.snapshot.settings.fast_mode = previous.fast_mode;
+              } else if (key === "permission_mode") {
+                s.snapshot.settings.permission_mode = previous.permission_mode;
+              } else if (key === "redact_enabled") {
+                s.snapshot.settings.redact_enabled = previous.redact_enabled;
+              }
+            }
+          }),
+        );
+      }
+      return false;
+    } finally {
+      const index = pendingSettingsRequests.indexOf(request);
+      if (index >= 0) pendingSettingsRequests.splice(index, 1);
+      for (const key of keys) {
+        if (latestSettingTokens.get(key) === token) latestSettingTokens.delete(key);
+      }
+      syncSettingsPending();
+    }
+  };
+
+  const result = settingsQueue.then(run);
+  settingsQueue = result.then(() => undefined);
+  return result;
 }
 
 export async function toggleRedact(): Promise<boolean> {

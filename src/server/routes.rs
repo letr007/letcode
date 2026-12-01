@@ -763,7 +763,9 @@ async fn delete_session(
     if session_id.is_empty() {
         return Err(ApiError::bad_request("session_id must not be empty"));
     }
-    if let Some(removed) = state.sessions.prepare_delete_session(&session_id)? {
+    let removed = state.sessions.prepare_delete_session(&session_id)?;
+    let removed_live = removed.is_some();
+    if let Some(removed) = removed {
         removed.bridge.shutdown();
         removed.bridge.join().await;
         if let Some(engine) = removed.engine {
@@ -775,6 +777,13 @@ async fn delete_session(
     tokio::task::spawn_blocking(move || delete_session_family(&sessions_dir, &delete_id))
         .await
         .map_err(|error| ApiError::internal(format!("session delete join failed: {error}")))?
+        .or_else(|error| {
+            if removed_live && error.to_string().contains("not found") {
+                Ok(0)
+            } else {
+                Err(error)
+            }
+        })
         .map_err(|error| {
             let message = error.to_string();
             if message.contains("not found") {

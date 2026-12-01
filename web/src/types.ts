@@ -12,6 +12,18 @@ export interface SessionMetaView {
   status: SessionRunStatus;
 }
 
+export interface SessionTransition {
+  kind: "create" | "switch";
+  sessionId?: string;
+}
+
+export interface RetryState {
+  phase: "scheduled" | "started";
+  attempt: number;
+  maxAttempts: number;
+  deadline: number;
+}
+
 export interface ModelOptionView {
   id: string;
   label: string;

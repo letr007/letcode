@@ -1,7 +1,6 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { type I18nKey, formatRelativeTime, t } from "../i18n";
 import {
-  compact,
   redo,
   removeSession,
   renameCurrentSession,
@@ -50,7 +49,6 @@ export function SessionSidebar(props: SessionSidebarProps) {
   const [editingTitle, setEditingTitle] = createSignal(false);
   const [titleDraft, setTitleDraft] = createSignal("");
   const [renaming, setRenaming] = createSignal(false);
-  const [creating, setCreating] = createSignal(false);
   const [confirmDeleteId, setConfirmDeleteId] = createSignal<string | null>(null);
   const [deletingId, setDeletingId] = createSignal<string | null>(null);
 
@@ -168,22 +166,20 @@ export function SessionSidebar(props: SessionSidebarProps) {
 
         <button
           type="button"
-          disabled={creating()}
-          onClick={async () => {
-            if (creating()) return;
-            setCreating(true);
-            try {
-              await startNewSession();
-              props.onCloseMobile?.();
-            } finally {
-              setCreating(false);
-            }
+          disabled={store.sessionTransition !== null}
+          onClick={() => {
+            if (store.sessionTransition) return;
+            void startNewSession();
+            props.onCloseMobile?.();
           }}
           class="press-scale mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-[12.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
         >
           <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4 text-[var(--accent)]">
             <path d="M10.75 4.75a.75.75 0 0 0-1.5 0v4.5h-4.5a.75.75 0 0 0 0 1.5h4.5v4.5a.75.75 0 0 0 1.5 0v-4.5h4.5a.75.75 0 0 0 0-1.5h-4.5v-4.5Z" />
           </svg>
+          <Show when={store.sessionTransition?.kind === "create"}>
+            <span class="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
+          </Show>
           <span>{t("sidebar.newSession")}</span>
         </button>
 
@@ -250,6 +246,9 @@ export function SessionSidebar(props: SessionSidebarProps) {
                       <For each={group.items}>
                         {(item) => {
                           const isActive = () => item.id === currentId();
+                          const isTargetPending = () =>
+                            store.sessionTransition?.kind === "switch" &&
+                            store.sessionTransition.sessionId === item.id;
                           const itemStatus = () =>
                             isActive()
                               ? (store.snapshot?.session.status ?? "idle")
@@ -264,7 +263,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                           return (
                             <div
                               class={`group relative rounded-xl px-2.5 py-2 transition ${
-                                isActive()
+                                isActive() || isTargetPending()
                                   ? "bg-[var(--bg-surface)] text-[var(--text-primary)]"
                                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]/75 hover:text-[var(--text-primary)]"
                               }`}
@@ -286,9 +285,10 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                         props.onCloseMobile?.();
                                       }}
                                       class="min-w-0 flex-1 text-left"
+                                      aria-busy={isTargetPending()}
                                     >
                                       <div class="flex items-center gap-1.5">
-                                        <Show when={isItemBusy()}>
+                                        <Show when={isTargetPending() || isItemBusy()}>
                                           <span class="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
                                         </Show>
                                         <span class="truncate text-[12.5px] font-medium leading-snug">
@@ -419,7 +419,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
       </div>
 
       <div class="border-t border-[var(--border-subtle)] p-2.5">
-        <div class="grid grid-cols-3 gap-1.5">
+        <div class="grid grid-cols-2 gap-1.5">
           <button
             type="button"
             disabled={!isIdle()}
@@ -446,18 +446,6 @@ export function SessionSidebar(props: SessionSidebarProps) {
             <span>{t("sidebar.redo")}</span>
           </button>
 
-          <button
-            type="button"
-            disabled={!isIdle()}
-            onClick={() => void compact()}
-            title={t("sidebar.compact")}
-            class="press-scale flex items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M3 4.5h10M4.5 8h7M6 11.5h4" />
-            </svg>
-            <span>{t("sidebar.compact")}</span>
-          </button>
         </div>
         <button
           type="button"

@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal } from "solid-js";
 import { t } from "../i18n";
 import {
   cancelPrompt,
@@ -97,14 +97,23 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
   );
 }
 
-function QuestionCard(props: { question: PendingQuestionView }) {
+function QuestionCard(props: {
+  question: PendingQuestionView;
+  expanded: boolean;
+}) {
+  const specs = () => props.question.questions ?? [];
   const [selected, setSelected] = createSignal<string[][]>(
-    (props.question.questions ?? []).map(() => []),
+    specs().map(() => []),
   );
   const [customText, setCustomText] = createSignal<string[]>(
-    (props.question.questions ?? []).map(() => ""),
+    specs().map(() => ""),
   );
+  const [currentIndex, setCurrentIndex] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
+  const current = () => specs()[currentIndex()] ?? specs()[0];
+  const answered = (index: number) =>
+    (selected()[index] ?? []).length > 0 || (customText()[index] ?? "").trim().length > 0;
+  const allAnswered = () => specs().every((_, index) => answered(index));
 
   function toggleOption(qIndex: number, label: string, multiple: boolean) {
     setSelected((prev) => {
@@ -133,10 +142,10 @@ function QuestionCard(props: { question: PendingQuestionView }) {
 
   async function handleSubmit(e: Event) {
     e.preventDefault();
-    if (busy()) {
+    if (busy() || !allAnswered()) {
       return;
     }
-    const answers = (props.question.questions ?? []).map((_, index) => {
+    const answers = specs().map((_, index) => {
       const picks = [...(selected()[index] ?? [])];
       const extra = (customText()[index] ?? "").trim();
       if (extra) {
@@ -144,9 +153,6 @@ function QuestionCard(props: { question: PendingQuestionView }) {
       }
       return picks;
     });
-    if (answers.some((arr) => arr.length === 0)) {
-      return;
-    }
     setBusy(true);
     try {
       await submitQuestion(props.question.request_id, answers);
@@ -170,9 +176,9 @@ function QuestionCard(props: { question: PendingQuestionView }) {
   return (
     <form
       onSubmit={(e) => void handleSubmit(e)}
-      class="anim-fade-up rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-surface)] p-4 text-xs shadow-[var(--shadow-composer)]"
+      class={`anim-fade-up space-y-3 rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-surface)] p-3.5 text-xs shadow-[var(--shadow-composer)] ${props.expanded ? "" : "hidden"}`}
     >
-      <div class="mb-3 flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <span class="rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
           {t("interaction.question")}
         </span>
@@ -181,35 +187,59 @@ function QuestionCard(props: { question: PendingQuestionView }) {
             {t("interaction.subagent")}
           </span>
         </Show>
+        <Show when={specs().length > 1}>
+          <div class="flex min-w-0 flex-1 gap-1 overflow-x-auto" role="tablist">
+            <For each={specs()}>
+              {(spec, index) => (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={index() === currentIndex()}
+                  disabled={busy()}
+                  onClick={() => setCurrentIndex(index())}
+                  class={`press-scale flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
+                    index() === currentIndex()
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                      : "text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <span
+                    class={`h-1.5 w-1.5 rounded-full ${
+                      answered(index()) ? "bg-[var(--ok)]" : "bg-[var(--border-strong)]"
+                    }`}
+                  />
+                  {spec.header || index() + 1}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
       </div>
 
-      <div class="space-y-4">
-        <For each={props.question.questions ?? []}>
-          {(spec, index) => (
-            <div class="space-y-2">
-              <div class="text-[13px] font-medium text-[var(--text-primary)]">
-                <span class="mr-1.5 font-mono text-[11.5px] text-[var(--accent)]">
-                  [{spec.header}]
-                </span>
+      <Show when={current()} keyed>
+        {(spec) => {
+          return (
+            <div class="space-y-2.5">
+              <div class="text-[13px] font-medium leading-snug text-[var(--text-primary)]">
                 {spec.question}
               </div>
-              <div class="grid gap-1.5">
+              <div class="grid gap-1.5 sm:grid-cols-2">
                 <For each={spec.options ?? []}>
                   {(opt) => {
-                    const isPicked = () =>
-                      (selected()[index()] ?? []).includes(opt.label);
+                    const isPicked = () => (selected()[currentIndex()] ?? []).includes(opt.label);
                     return (
                       <button
                         type="button"
-                        onClick={() => toggleOption(index(), opt.label, spec.multiple)}
-                        class={`press-scale flex items-start gap-2.5 rounded-xl border px-3 py-2 text-left transition ${
+                        disabled={busy()}
+                        onClick={() => toggleOption(currentIndex(), opt.label, spec.multiple)}
+                        class={`press-scale flex items-start gap-2 rounded-xl border px-2.5 py-1.5 text-left transition disabled:opacity-50 ${
                           isPicked()
                             ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                         }`}
                       >
                         <span
-                          class={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center border transition-colors ${
+                          class={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center border transition-colors ${
                             spec.multiple ? "rounded" : "rounded-full"
                           } ${
                             isPicked()
@@ -224,11 +254,11 @@ function QuestionCard(props: { question: PendingQuestionView }) {
                           </Show>
                         </span>
                         <div class="min-w-0">
-                          <div class="text-[12.5px] font-medium text-[var(--text-primary)]">
+                          <div class="text-[12px] font-medium text-[var(--text-primary)]">
                             {opt.label}
                           </div>
                           <Show when={opt.description}>
-                            <div class="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                            <div class="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
                               {opt.description}
                             </div>
                           </Show>
@@ -240,44 +270,95 @@ function QuestionCard(props: { question: PendingQuestionView }) {
               </div>
               <input
                 type="text"
-                value={customText()[index()] ?? ""}
-                onInput={(e) => updateCustom(index(), e.currentTarget.value)}
+                value={customText()[currentIndex()] ?? ""}
+                disabled={busy()}
+                onInput={(e) => updateCustom(currentIndex(), e.currentTarget.value)}
                 placeholder={t("interaction.customPlaceholder")}
-                class="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                class="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
               />
             </div>
-          )}
-        </For>
-      </div>
+          );
+        }}
+      </Show>
 
-      <div class="mt-4 flex gap-2">
-        <button
-          type="submit"
-          disabled={busy()}
-          class="press-scale rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
-        >
-          {t("interaction.submit")}
-        </button>
-        <button
-          type="button"
-          disabled={busy()}
-          onClick={() => void handleCancel()}
-          class="press-scale rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
-        >
-          {t("interaction.cancel")}
-        </button>
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+          {currentIndex() + 1}/{specs().length}
+        </span>
+        <div class="flex gap-2">
+          <button
+            type="submit"
+            disabled={busy() || !allAnswered()}
+            class="press-scale rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+          >
+            {t("interaction.submit")}
+          </button>
+          <button
+            type="button"
+            disabled={busy()}
+            onClick={() => void handleCancel()}
+            class="press-scale rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+          >
+            {t("interaction.cancel")}
+          </button>
+        </div>
       </div>
     </form>
   );
 }
 
+export function QuestionPanels() {
+  const questions = () => store.snapshot?.pending_questions ?? [];
+  const [activeId, setActiveId] = createSignal<string>();
+
+  createEffect(() => {
+    const items = questions();
+    if (!items.some((item) => item.request_id === activeId())) {
+      setActiveId(items[0]?.request_id);
+    }
+  });
+
+  return (
+    <Show when={questions().length > 0}>
+      <div class="space-y-2">
+        <Show when={questions().length > 1}>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <For each={questions()}>
+              {(question, index) => (
+                <button
+                  type="button"
+                  onClick={() => setActiveId(question.request_id)}
+                  aria-label={`${t("interaction.question")} ${index() + 1}`}
+                  class={`press-scale rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                    activeId() === question.request_id
+                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                      : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {t("interaction.question")} {index() + 1}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+        <For each={questions()}>
+          {(question) => (
+            <QuestionCard
+              question={question}
+              expanded={activeId() === question.request_id}
+            />
+          )}
+        </For>
+      </div>
+    </Show>
+  );
+}
+
 export function InteractionCards() {
   const permissions = () => store.snapshot?.pending_permissions ?? [];
-  const questions = () => store.snapshot?.pending_questions ?? [];
   const queued = () => store.snapshot?.queued_prompts ?? [];
 
-  const hasAny = () =>
-    permissions().length > 0 || questions().length > 0 || queued().length > 0;
+  const hasAny = () => permissions().length > 0 || queued().length > 0;
 
   return (
     <Show when={hasAny()}>
@@ -285,9 +366,6 @@ export function InteractionCards() {
         <div class="mx-auto max-w-[780px] space-y-2.5">
           <For each={permissions()}>
             {(perm) => <PermissionCard perm={perm} />}
-          </For>
-          <For each={questions()}>
-            {(question) => <QuestionCard question={question} />}
           </For>
           <Show when={queued().length > 0}>
             <div class="flex flex-wrap gap-1.5">

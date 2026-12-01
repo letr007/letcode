@@ -6,6 +6,7 @@ import {
   setToolsMode,
 } from "../preferences";
 import {
+  attachSkill,
   clearAttachedSkills,
   compact,
   detachSkill,
@@ -135,6 +136,7 @@ export function Composer(props: ComposerProps) {
   const isRunning = () => store.snapshot?.session.status === "running";
   const isIdle = () => store.snapshot?.session.status === "idle";
   const settings = () => store.snapshot?.settings;
+  const settingPending = (key: string) => store.settingsPending.includes(key);
 
   const currentModelOption = createMemo(() => {
     const s = settings();
@@ -452,10 +454,19 @@ export function Composer(props: ComposerProps) {
     if ((!trimmed && currentAttachments.length === 0) || sending() || uploading()) {
       return;
     }
+    const sessionId = store.snapshot?.session.id;
+    const skills = [...store.attachedSkills];
     setSending(true);
+    setText("");
+    setAttachments([]);
+    clearAttachedSkills();
+    setHistoryCursor(null);
+    setHistoryDraft("");
+    if (textareaRef) {
+      textareaRef.style.height = "auto";
+    }
     try {
       const ids = currentAttachments.map((item) => item.attachment_id);
-      const skills = [...store.attachedSkills];
       const ok = await sendPrompt(trimmed, ids, skills);
       if (ok) {
         if (trimmed) {
@@ -463,19 +474,28 @@ export function Composer(props: ComposerProps) {
             prev[prev.length - 1] === trimmed ? prev : [...prev.slice(-49), trimmed],
           );
         }
-        setHistoryCursor(null);
-        setHistoryDraft("");
-        setText("");
         for (const item of currentAttachments) {
           if (item.previewUrl) {
             URL.revokeObjectURL(item.previewUrl);
           }
         }
-        setAttachments([]);
-        clearAttachedSkills();
-        if (textareaRef) {
-          textareaRef.style.height = "auto";
+        return;
+      }
+      if (store.snapshot?.session.id !== sessionId) {
+        for (const item of currentAttachments) {
+          if (item.previewUrl) {
+            URL.revokeObjectURL(item.previewUrl);
+          }
         }
+        return;
+      }
+      setText((prev) => (trimmed ? (prev ? `${trimmed}\n${prev}` : trimmed) : prev));
+      setAttachments((prev) => {
+        const restoredIds = new Set(currentAttachments.map((item) => item.attachment_id));
+        return [...currentAttachments, ...prev.filter((item) => !restoredIds.has(item.attachment_id))];
+      });
+      for (const skill of skills) {
+        attachSkill(skill);
       }
     } finally {
       setSending(false);
@@ -570,8 +590,9 @@ export function Composer(props: ComposerProps) {
   };
 
   const hasInput = () => text().trim().length > 0 || attachments().length > 0;
-  const canSend = () => !sending() && !uploading() && hasInput();
-  const showStop = () => isRunning() && !hasInput();
+  const canSend = () =>
+    !sending() && !uploading() && !store.sessionTransition && hasInput();
+  const showStop = () => isRunning() && !hasInput() && !sending();
 
   return (
     <div
@@ -652,6 +673,7 @@ export function Composer(props: ComposerProps) {
                             return (
                               <button
                                 type="button"
+                                disabled={settingPending("model_id")}
                                 onClick={() => {
                                   setOpenPopover(null);
                                   setModelFilter("");
@@ -707,6 +729,7 @@ export function Composer(props: ComposerProps) {
                 return (
                   <button
                     type="button"
+                    disabled={settingPending("reasoning_effort")}
                     onClick={() => {
                       setOpenPopover(null);
                       void patchSettings({ reasoning_effort: level });
@@ -741,6 +764,7 @@ export function Composer(props: ComposerProps) {
                 return (
                   <button
                     type="button"
+                    disabled={settingPending("permission_mode")}
                     onClick={() => {
                       setOpenPopover(null);
                       void patchSettings({ permission_mode: opt.value });
@@ -969,6 +993,8 @@ export function Composer(props: ComposerProps) {
                   <>
                     <button
                       type="button"
+                      disabled={settingPending("model_id")}
+                      aria-busy={settingPending("model_id")}
                       onClick={() =>
                         setOpenPopover((v) => (v === "model" ? null : "model"))
                       }
@@ -991,6 +1017,8 @@ export function Composer(props: ComposerProps) {
                     <Show when={reasoningChoices().length > 0}>
                       <button
                         type="button"
+                        disabled={settingPending("reasoning_effort")}
+                        aria-busy={settingPending("reasoning_effort")}
                         onClick={() =>
                           setOpenPopover((v) =>
                             v === "reasoning" ? null : "reasoning",
@@ -1019,6 +1047,8 @@ export function Composer(props: ComposerProps) {
 
                     <button
                       type="button"
+                      disabled={settingPending("permission_mode")}
+                      aria-busy={settingPending("permission_mode")}
                       onClick={() =>
                         setOpenPopover((v) =>
                           v === "permission" ? null : "permission",
@@ -1054,13 +1084,20 @@ export function Composer(props: ComposerProps) {
                     aria-label={t("composer.send")}
                     class="press-scale flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-25"
                   >
-                    <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
-                      <path
-                        fill-rule="evenodd"
-                        d="M10 17a.75.75 0 0 1-.75-.75V5.612L5.29 9.77a.75.75 0 0 1-1.08-1.04l5.25-5.5a.75.75 0 0 1 1.08 0l5.25 5.5a.75.75 0 1 1-1.08 1.04l-3.96-4.158V16.25A.75.75 0 0 1 10 17Z"
-                        clip-rule="evenodd"
-                      />
-                    </svg>
+                    <Show
+                      when={sending()}
+                      fallback={
+                        <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
+                          <path
+                            fill-rule="evenodd"
+                            d="M10 17a.75.75 0 0 1-.75-.75V5.612L5.29 9.77a.75.75 0 0 1-1.08-1.04l5.25-5.5a.75.75 0 0 1 1.08 0l5.25 5.5a.75.75 0 1 1-1.08 1.04l-3.96-4.158V16.25A.75.75 0 0 1 10 17Z"
+                            clip-rule="evenodd"
+                          />
+                        </svg>
+                      }
+                    >
+                      <span class="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+                    </Show>
                   </button>
                 }
               >
