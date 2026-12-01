@@ -240,7 +240,7 @@ async fn main() -> Result<()> {
             generated
         }
     };
-    agent.set_fake_installation_id(installation_id);
+    agent.set_fake_installation_id(installation_id.clone());
     agent.set_primary_route_factory(primary_route_factory);
     install_expert_route_factory(&mut agent, &config)?;
     let skill_registry = Arc::new(SkillRegistry::load(&config.config_dir, &workspace_dir)?);
@@ -318,6 +318,20 @@ async fn main() -> Result<()> {
                     location: card.location,
                 })
                 .collect();
+            let fallback_config = config.clone();
+            let factory_workspace = workspace_dir.clone();
+            let factory_installation_id = installation_id.clone();
+            let factory_skills = skill_registry.clone();
+            let session_factory: server::ServerSessionFactory =
+                Arc::new(move |resume_session_id| {
+                    spawn_server_session(
+                        &fallback_config,
+                        &factory_workspace,
+                        &factory_installation_id,
+                        factory_skills.clone(),
+                        resume_session_id,
+                    )
+                });
             server::run(
                 engine,
                 projection,
@@ -331,6 +345,7 @@ async fn main() -> Result<()> {
                 models,
                 skills,
                 initial_reasoning,
+                Some(session_factory),
             )
             .await?;
         }
@@ -404,6 +419,235 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+fn spawn_server_session(
+    fallback_config: &AppConfig,
+    workspace_dir: &std::path::Path,
+    installation_id: &str,
+    skill_registry: Arc<SkillRegistry>,
+    resume_session_id: Option<String>,
+) -> Result<server::SpawnedServerSession> {
+    let config = AppConfig::load_from_path(&fallback_config.config_path)
+        .unwrap_or_else(|_| fallback_config.clone());
+    let (_, active_provider) = config.active_provider();
+    let active_route = config.active_route();
+    let api_key_hint = format!(
+        "Set [providers.<name>.auth].credential in {} or set <NAME>_API_KEY environment variable.",
+        config.config_path.display(),
+    );
+    let provider_api_key_hints = config
+        .providers
+        .keys()
+        .map(|provider_name| {
+            (
+                provider_name.clone(),
+                provider_api_key_hint(&config, provider_name),
+            )
+        })
+        .collect::<IndexMap<_, _>>();
+
+    let mut agent = Agent::new(
+        active_route.model.clone(),
+        config.global.max_iterations,
+        config.global.max_tool_calls,
+    );
+    let startup_preferences = tui::preferences::TuiPreferences::load_from_dir(&config.config_dir);
+    let fast_mode = FastMode::load(
+        &config.config_path,
+        startup_preferences.fast_mode
+            || config.fast_mode_enabled
+            || startup_preferences.fast_mode_tier.is_some(),
+    );
+    if let Some(tier) = startup_preferences
+        .fast_mode_tier
+        .as_deref()
+        .and_then(fast_mode::FastModeTier::parse)
+    {
+        let _ = fast_mode.set(&active_route.model, Some(tier));
+    }
+    agent.set_fast_mode(fast_mode);
+    agent.auto_disable_fast_mode_for_model(agent.model())?;
+    agent.load_instruction_files_from(&config.config_dir, workspace_dir)?;
+    agent.set_default_protocol(active_provider.protocol);
+    let model_catalog = active_provider
+        .models
+        .iter()
+        .map(|(model_id, model)| (model_id.clone(), model.request_metadata()))
+        .collect::<HashMap<_, _>>();
+    agent.set_model_catalog(model_catalog);
+    agent.set_primary_route(active_route.clone());
+    let model_protocols = active_provider
+        .models
+        .iter()
+        .map(|(model_id, model)| (model_id.clone(), model.protocol))
+        .collect::<HashMap<_, _>>();
+    agent.set_model_protocols(model_protocols);
+    agent.set_subagents_policy(config.subagents.clone());
+    agent.set_compaction_config(config.global.compaction.clone());
+    agent.set_tool_timeout_secs(config.global.tool_timeout_secs);
+    agent.set_tool_parallelism(
+        config
+            .tools
+            .parallelism
+            .iter()
+            .map(|(name, mode)| (name.clone(), *mode)),
+    )?;
+    agent.set_retry_config(
+        active_provider
+            .retry
+            .clone()
+            .unwrap_or_else(|| config.global.retry.clone()),
+    );
+    agent.set_permission_mode(config.permissions.mode);
+    agent.set_fake_config(config.fake.clone());
+    let primary_route_factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
+        config.providers.clone(),
+        config.global.retry.clone(),
+        config.runtime_catalog.clone(),
+    ));
+    let prepared_active_route = primary_route_factory.prepare_route(active_route.clone())?;
+    agent.apply_prepared_route(prepared_active_route);
+    agent.set_fake_installation_id(installation_id.to_string());
+    agent.set_primary_route_factory(primary_route_factory);
+    install_expert_route_factory(&mut agent, &config)?;
+    agent.register_skill_registry(skill_registry)?;
+
+    let engine_config = session_engine_config(
+        &config,
+        provider_api_key_hints,
+        api_key_hint,
+        Some(workspace_dir.to_path_buf()),
+    );
+
+    match resume_session_id {
+        None => {
+            let recorder = Arc::new(Mutex::new(TranscriptRecorder::create(
+                &config.global.sessions_dir,
+            )?));
+            configure_agent_runtime_snapshot_provider(&mut agent, &recorder);
+            agent.set_context_scope_state(
+                recorder
+                    .lock()
+                    .expect("transcript recorder poisoned")
+                    .context_scope_state(),
+            );
+            {
+                let mut recorder = recorder.lock().expect("transcript recorder poisoned");
+                recorder.record_session_started(active_route.display_name())?;
+                recorder.record_subagents_policy(agent.subagents_policy())?;
+                recorder.record_session_workspace(transcript::workspace_root(workspace_dir))?;
+                sync_agent_context_scope_from_recorder(&mut agent, &recorder)?;
+            }
+            let model_label = active_provider.model_label(&active_route.model);
+            let reasoning_effort = agent.reasoning_effort();
+            let (engine, projection) =
+                session::SessionEngine::start(agent, recorder, model_label, engine_config)?;
+            Ok(server::SpawnedServerSession {
+                engine,
+                projection,
+                reasoning_effort,
+                context_branch: None,
+                todos: Vec::new(),
+                token_usage: None,
+            })
+        }
+        Some(raw_session_id) => {
+            let resolved_id =
+                session::resolve_session_prefix(&config.global.sessions_dir, &raw_session_id)?;
+            let prepared =
+                session::prepare_resume_package(&config.global.sessions_dir, resolved_id)?;
+            let route = session::restore::prepare_restored_model_route(
+                &agent,
+                prepared.snapshot.latest_model.as_deref(),
+                Some(&active_route),
+            );
+            let target_model = route
+                .as_ref()
+                .map(|r| r.target_model().to_string())
+                .unwrap_or_else(|| agent.model().to_string());
+            let _ = agent.auto_disable_fast_mode_for_model(&target_model);
+            session::restore::apply_prepared_restored_route(&mut agent, route);
+            session::restore::apply_restored_permission_mode(
+                &mut agent,
+                prepared.snapshot.latest_permission_mode.as_deref(),
+            );
+            agent.clear_session_reasoning_efforts();
+            let _ = session::restore::apply_restored_reasoning_effort(
+                &mut agent,
+                &prepared.snapshot.records,
+            );
+            agent.set_subagents_policy(prepared.subagents_policy.clone());
+            let restored_fake_client =
+                transcript::restore_latest_fake_client(&prepared.snapshot.records);
+            agent.set_fake_client(restored_fake_client);
+
+            let context_branch = (!prepared.snapshot.branch_id.trim().is_empty())
+                .then_some(prepared.snapshot.branch_id.clone());
+            let todos = transcript::restore_latest_todo_snapshot(&prepared.snapshot.records)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|item| server::TodoItemView {
+                    id: item.id,
+                    content: redact::restore_session_text(&prepared.session_id, &item.content),
+                    status: match item.status {
+                        workflow_state::TodoStatus::Pending => "pending",
+                        workflow_state::TodoStatus::InProgress => "in_progress",
+                        workflow_state::TodoStatus::Completed => "completed",
+                        workflow_state::TodoStatus::Blocked => "blocked",
+                        workflow_state::TodoStatus::Cancelled => "cancelled",
+                    }
+                    .to_string(),
+                })
+                .collect();
+
+            let model_label = agent
+                .primary_route()
+                .and_then(|r| {
+                    config
+                        .providers
+                        .get(&r.provider)
+                        .map(|provider| provider.model_label(&r.model))
+                })
+                .unwrap_or_else(|| agent.route_display_name());
+
+            let recorder = Arc::new(Mutex::new(prepared.recorder));
+            configure_agent_runtime_snapshot_provider(&mut agent, &recorder);
+            agent.set_context_scope_state(
+                recorder
+                    .lock()
+                    .expect("transcript recorder poisoned")
+                    .context_scope_state(),
+            );
+            {
+                let recorder = recorder.lock().expect("transcript recorder poisoned");
+                sync_agent_context_scope_from_recorder(&mut agent, &recorder)?;
+            }
+            agent.restore_runtime_snapshot(prepared.snapshot.snapshot)?;
+            let token_usage =
+                agent
+                    .session_token_usage()
+                    .ok()
+                    .map(|usage| server::TokenUsageView {
+                        used_tokens: usage.used_tokens,
+                        context_window_tokens: usage.context_window_tokens,
+                        input_tokens: usage.input_tokens,
+                        output_tokens: 0,
+                        cached_tokens: 0,
+                    });
+            let reasoning_effort = agent.reasoning_effort();
+            let (engine, projection) =
+                session::SessionEngine::start(agent, recorder, model_label, engine_config)?;
+            Ok(server::SpawnedServerSession {
+                engine,
+                projection,
+                reasoning_effort,
+                context_branch,
+                todos,
+                token_usage,
+            })
+        }
+    }
 }
 
 fn session_engine_config(

@@ -17,6 +17,7 @@ use web_push_native::p256::SecretKey;
 
 use super::auth::AuthManager;
 use super::bridge::{ServerBridge, ServerInitialState};
+use super::manager::{ServerSessionFactory, SessionManager, SpawnedServerSession};
 use super::protocol::ModelOptionView;
 use super::push::{PushManager, PushNotificationPayload};
 use super::routes::{AppState, AttachmentStore, build_router, project_history_messages};
@@ -88,7 +89,7 @@ impl TestHarness {
         let bridge = ServerBridge::start(ingress, event_rx, initial, push.clone());
         let state = AppState {
             auth: auth.clone(),
-            bridge,
+            sessions: SessionManager::from_single(bridge),
             push,
             attachments: Arc::new(AttachmentStore::default()),
             config_path: tmp.path().join("letcode.toml"),
@@ -749,7 +750,7 @@ async fn embedded_web_serves_index_and_spa_fallback() {
     );
     let router = build_router(AppState {
         auth,
-        bridge,
+        sessions: SessionManager::from_single(bridge),
         push,
         attachments: Arc::new(AttachmentStore::default()),
         config_path: tmp.path().join("letcode.toml"),
@@ -835,7 +836,7 @@ async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
     );
     let router = build_router(AppState {
         auth,
-        bridge: bridge.clone(),
+        sessions: SessionManager::from_single(bridge.clone()),
         push,
         attachments: Arc::new(AttachmentStore::default()),
         config_path: tmp.path().join("letcode.toml"),
@@ -1814,4 +1815,306 @@ credential = "sk-initial"
         }
         other => panic!("unexpected command: {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn multi_session_concurrency_and_cross_session_routing() {
+    let tmp = TempDir::new().expect("temp dir");
+    let sessions_dir = tmp.path().join("sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    let workspace_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+
+    let write_session_file = |id: &str| {
+        let record = serde_json::to_string(&TranscriptRecord {
+            session_id: id.into(),
+            sequence: 1,
+            timestamp_ms: 100,
+            context_branch_id: None,
+            event: TranscriptEvent::SessionStarted {
+                model: "openai/gpt-5".into(),
+            },
+        })
+        .unwrap();
+        std::fs::write(
+            sessions_dir.join(format!("{id}.jsonl")),
+            format!("{record}\n"),
+        )
+        .unwrap();
+    };
+    write_session_file("sess-1");
+
+    let (engine1, mut ctrl1, event_tx1) = SessionEngine::new_managed();
+    let spawned_handles: Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<
+                String,
+                (
+                    mpsc::UnboundedReceiver<SessionEngineControl>,
+                    mpsc::UnboundedSender<SessionTransportEvent>,
+                ),
+            >,
+        >,
+    > = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let next_id = Arc::new(AtomicUsize::new(2));
+    let handles_for_factory = spawned_handles.clone();
+    let sessions_dir_for_factory = sessions_dir.clone();
+
+    let factory: ServerSessionFactory = Arc::new(move |resume_id| {
+        let session_id = match resume_id {
+            Some(id) => id,
+            None => {
+                let n = next_id.fetch_add(1, Ordering::Relaxed);
+                let id = format!("sess-{n}");
+                let record = serde_json::to_string(&TranscriptRecord {
+                    session_id: id.clone(),
+                    sequence: 1,
+                    timestamp_ms: 200,
+                    context_branch_id: None,
+                    event: TranscriptEvent::SessionStarted {
+                        model: "openai/gpt-5".into(),
+                    },
+                })?;
+                std::fs::write(
+                    sessions_dir_for_factory.join(format!("{id}.jsonl")),
+                    format!("{record}\n"),
+                )?;
+                id
+            }
+        };
+        let (engine, ctrl_rx, event_tx) = SessionEngine::new_managed();
+        handles_for_factory
+            .lock()
+            .unwrap()
+            .insert(session_id.clone(), (ctrl_rx, event_tx));
+        Ok(SpawnedServerSession {
+            engine,
+            projection: crate::session::SessionEngineProjection {
+                session_id,
+                session_title: None,
+                model_id: "openai/gpt-5".to_string(),
+                model_label: "GPT-5".to_string(),
+                permission_mode_label: "default".to_string(),
+                fast_mode_tier: None,
+                api_key_configured: true,
+                fake_client: None,
+            },
+            reasoning_effort: None,
+            context_branch: None,
+            todos: Vec::new(),
+            token_usage: None,
+        })
+    });
+
+    let token = "multi-session-token".to_string();
+    let auth = Arc::new(AuthManager::new(Some(token.clone()), Vec::new()).unwrap());
+    let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
+    let initial = ServerInitialState {
+        workspace_dir: workspace_dir.clone(),
+        session_id: "sess-1".to_string(),
+        session_title: Some("First".to_string()),
+        model_id: "openai/gpt-5".to_string(),
+        model_label: "GPT-5".to_string(),
+        reasoning_effort: None,
+        permission_mode: "default".to_string(),
+        fast_mode_tier: None,
+        fake_client: None,
+        redact_enabled: false,
+        skills: Vec::new(),
+        models: Vec::new(),
+    };
+
+    let sessions = SessionManager::new(engine1, initial, push.clone(), Some(factory));
+    let router = build_router(AppState {
+        auth,
+        sessions: sessions.clone(),
+        push,
+        attachments: Arc::new(AttachmentStore::default()),
+        config_path: tmp.path().join("letcode.toml"),
+        sessions_dir: sessions_dir.clone(),
+        workspace_dir,
+        web_enabled: false,
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+    let base_url = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // Start a turn in sess-1 so it is actively running.
+    event_tx1.send(SessionTransportEvent::TurnStarted).unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let state1: Value = client
+        .get(format!("{base_url}/v1/state?session_id=sess-1"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state1["session"]["id"], "sess-1");
+    assert_eq!(state1["session"]["status"], "running");
+
+    // Create sess-2 while sess-1 is still running.
+    let create_resp = client
+        .post(format!("{base_url}/v1/sessions"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let created: Value = create_resp.json().await.unwrap();
+    assert_eq!(created["session_id"], "sess-2");
+    assert_eq!(created["snapshot"]["session"]["status"], "idle");
+
+    let (mut ctrl2, event_tx2) = spawned_handles.lock().unwrap().remove("sess-2").unwrap();
+
+    // Subscribe to sess-2 SSE and confirm cross-session status updates arrive without advancing seq.
+    let sse_resp = client
+        .get(format!("{base_url}/v1/events?session_id=sess-2"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    let mut sse_stream = sse_resp.bytes_stream();
+    let first_chunk = tokio::time::timeout(Duration::from_secs(2), sse_stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&first_chunk).contains("event: connected"));
+
+    // Send prompts to both sessions independently.
+    let p1 = client
+        .post(format!("{base_url}/v1/prompts"))
+        .bearer_auth(&token)
+        .json(&json!({ "submission_id": "sub-1", "session_id": "sess-1", "text": "hello s1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(p1.status(), StatusCode::ACCEPTED);
+    let p2 = client
+        .post(format!("{base_url}/v1/prompts"))
+        .bearer_auth(&token)
+        .json(&json!({ "submission_id": "sub-2", "session_id": "sess-2", "text": "hello s2" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(p2.status(), StatusCode::ACCEPTED);
+
+    assert!(matches!(
+        ctrl1.recv().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::Prompt(sub)) if sub.content.text == "hello s1"
+    ));
+    assert!(matches!(
+        ctrl2.recv().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::Prompt(sub)) if sub.content.text == "hello s2"
+    ));
+
+    // Request permission in sess-1 while sess-2 is running and respond via global /v1/permissions/{id}.
+    event_tx2.send(SessionTransportEvent::TurnStarted).unwrap();
+    let (perm_tx, perm_rx) = oneshot::channel();
+    event_tx1
+        .send(SessionTransportEvent::PermissionRequested {
+            event: PermissionRequestEvent {
+                call_id: "call-s1".into(),
+                tool_name: "bash".into(),
+                summary: "echo hi".into(),
+                arguments: None,
+                rationale: None,
+                origin_label: None,
+                can_allow_always: false,
+                grant_summary: None,
+            },
+            handle: RunnerPermissionRequest::new(perm_tx),
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let list: Value = client
+        .get(format!("{base_url}/v1/sessions"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let items = list["sessions"].as_array().unwrap();
+    let s1_summary = items.iter().find(|item| item["id"] == "sess-1").unwrap();
+    let s2_summary = items.iter().find(|item| item["id"] == "sess-2").unwrap();
+    assert_eq!(s1_summary["status"], "running");
+    assert_eq!(s1_summary["pending_permissions_count"], 1);
+    assert_eq!(s2_summary["status"], "running");
+
+    let state1_perm: Value = client
+        .get(format!("{base_url}/v1/state?session_id=sess-1"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let req_id = state1_perm["pending_permissions"][0]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let perm_resp = client
+        .post(format!("{base_url}/v1/permissions/{req_id}"))
+        .bearer_auth(&token)
+        .json(&json!({ "decision": "allow_once" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(perm_resp.status(), StatusCode::OK);
+    assert_eq!(perm_rx.await.unwrap(), PermissionResponse::AllowOnce);
+
+    // Switching back to running sess-1 succeeds without interrupting it.
+    let resume_resp = client
+        .post(format!("{base_url}/v1/sessions/sess-1/resume"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resume_resp.status(), StatusCode::OK);
+    let resumed: Value = resume_resp.json().await.unwrap();
+    assert_eq!(resumed["session_id"], "sess-1");
+    assert_eq!(resumed["snapshot"]["session"]["status"], "running");
+
+    // Cannot delete running sess-2, can delete once idle.
+    let del_running = client
+        .delete(format!("{base_url}/v1/sessions/sess-2"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_running.status(), StatusCode::CONFLICT);
+
+    event_tx2
+        .send(SessionTransportEvent::TurnFinished {
+            outcome: TurnOutcome::Completed,
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let del_idle = client
+        .delete(format!("{base_url}/v1/sessions/sess-2"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_idle.status(), StatusCode::NO_CONTENT);
+
+    sessions.shutdown();
+    sessions.join().await;
+    server_task.abort();
 }

@@ -6,6 +6,7 @@ import type {
   ConfigSnapshotResponse,
   PermissionDecisionKind,
   ServerSnapshot,
+  SessionActivatedResponse,
   SessionListResponse,
   SessionHistoryResponse,
   SessionMessagesResponse,
@@ -104,8 +105,16 @@ export async function logout(): Promise<void> {
   await request<void>("/v1/auth/logout", { method: "POST" });
 }
 
-export async function fetchState(): Promise<ServerSnapshot> {
-  return request<ServerSnapshot>("/v1/state");
+function withSessionQuery(path: string, sessionId?: string): string {
+  if (!sessionId) {
+    return path;
+  }
+  const sep = path.includes("?") ? "&" : "?";
+  return `${path}${sep}session_id=${encodeURIComponent(sessionId)}`;
+}
+
+export async function fetchState(sessionId?: string): Promise<ServerSnapshot> {
+  return request<ServerSnapshot>(withSessionQuery("/v1/state", sessionId));
 }
 
 export async function fetchSessions(): Promise<SessionListResponse> {
@@ -145,11 +154,13 @@ export async function submitPrompt(
   text: string,
   attachmentIds: string[],
   selectedSkills: string[] = [],
+  sessionId?: string,
 ): Promise<void> {
   await request<void>("/v1/prompts", {
     method: "POST",
     body: JSON.stringify({
       submission_id: submissionId,
+      session_id: sessionId,
       text,
       attachment_ids: attachmentIds,
       selected_skills: selectedSkills,
@@ -157,14 +168,20 @@ export async function submitPrompt(
   });
 }
 
-export async function cancelQueuedPrompt(submissionId: string): Promise<void> {
-  await request<void>(`/v1/prompts/${encodeURIComponent(submissionId)}`, {
-    method: "DELETE",
-  });
+export async function cancelQueuedPrompt(
+  submissionId: string,
+  sessionId?: string,
+): Promise<void> {
+  await request<void>(
+    withSessionQuery(`/v1/prompts/${encodeURIComponent(submissionId)}`, sessionId),
+    {
+      method: "DELETE",
+    },
+  );
 }
 
-export async function interruptTurn(): Promise<void> {
-  await request<void>("/v1/interrupt", { method: "POST" });
+export async function interruptTurn(sessionId?: string): Promise<void> {
+  await request<void>(withSessionQuery("/v1/interrupt", sessionId), { method: "POST" });
 }
 
 export async function respondPermission(
@@ -197,14 +214,19 @@ export async function cancelQuestion(
   });
 }
 
-export async function createSession(): Promise<void> {
-  await request<void>("/v1/sessions", { method: "POST" });
+export async function createSession(): Promise<SessionActivatedResponse | undefined> {
+  return request<SessionActivatedResponse | undefined>("/v1/sessions", { method: "POST" });
 }
 
-export async function resumeSession(sessionId: string): Promise<void> {
-  await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}/resume`, {
-    method: "POST",
-  });
+export async function resumeSession(
+  sessionId: string,
+): Promise<SessionActivatedResponse | undefined> {
+  return request<SessionActivatedResponse | undefined>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/resume`,
+    {
+      method: "POST",
+    },
+  );
 }
 
 export async function renameSession(sessionId: string, title: string): Promise<void> {
@@ -244,20 +266,23 @@ export async function navigateHistory(sessionId: string, targetEntryId: string):
   });
 }
 
-export async function undoTurn(): Promise<void> {
-  await request<void>("/v1/sessions/current/undo", { method: "POST" });
+export async function undoTurn(sessionId = "current"): Promise<void> {
+  await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}/undo`, { method: "POST" });
 }
 
-export async function redoTurn(): Promise<void> {
-  await request<void>("/v1/sessions/current/redo", { method: "POST" });
+export async function redoTurn(sessionId = "current"): Promise<void> {
+  await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}/redo`, { method: "POST" });
 }
 
-export async function compactSession(): Promise<void> {
-  await request<void>("/v1/sessions/current/compact", { method: "POST" });
+export async function compactSession(sessionId = "current"): Promise<void> {
+  await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}/compact`, { method: "POST" });
 }
 
-export async function updateSettings(patch: UpdateSettingsRequest): Promise<void> {
-  await request<void>("/v1/settings", {
+export async function updateSettings(
+  patch: UpdateSettingsRequest,
+  sessionId?: string,
+): Promise<void> {
+  await request<void>(withSessionQuery("/v1/settings", sessionId), {
     method: "PATCH",
     body: JSON.stringify(patch),
   });

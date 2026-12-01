@@ -109,6 +109,8 @@ pub(crate) struct AttachmentUploadResponse {
 pub(crate) struct SubmitPromptRequest {
     pub submission_id: String,
     #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
     pub text: String,
     #[serde(default)]
     pub attachment_ids: Vec<String>,
@@ -150,6 +152,8 @@ where
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct UpdateSettingsRequest {
+    #[serde(default)]
+    pub session_id: Option<String>,
     #[serde(default)]
     pub model_id: Option<String>,
     #[serde(default)]
@@ -405,6 +409,27 @@ pub(crate) struct SessionSummaryView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at_ms: Option<u64>,
     pub archived: bool,
+    pub status: SessionRunStatus,
+    pub pending_permissions_count: usize,
+    pub pending_questions_count: usize,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct SessionActivatedResponse {
+    pub session_id: String,
+    pub snapshot: ServerSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct SessionStatusChange {
+    pub session_id: String,
+    pub status: SessionRunStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub pending_permissions_count: usize,
+    pub pending_questions_count: usize,
+    pub deleted: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

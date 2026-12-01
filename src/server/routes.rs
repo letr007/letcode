@@ -38,7 +38,8 @@ use super::auth::{
     AuthError, AuthManager, build_clear_cookie, build_session_cookie, is_secure_request,
     random_token,
 };
-use super::bridge::{ReplayResult, ServerBridge};
+use super::bridge::ReplayResult;
+use super::manager::SessionManager;
 use super::protocol::{
     AgentsCatalogResponse, ApiError, AttachmentUploadResponse, ChildSessionMessagesResponse,
     ChildSessionView, ChildSessionsResponse, ConfigEntryView, ConfigSnapshotResponse,
@@ -46,9 +47,9 @@ use super::protocol::{
     HistoryToolView, LoginRequest, NavigateHistoryRequest, PROTOCOL_VERSION, PairExchangeRequest,
     PermissionDecisionRequest, ProviderConfigView, ProviderModelConfigView,
     PushSubscriptionRequest, PushUnsubscribeRequest, QuestionAnswerRequest, RenameSessionRequest,
-    SessionHistoryResponse, SessionListResponse, SessionMessagesResponse, SessionSummaryView,
-    SubmitPromptRequest, UpdateConfigRequest, UpdateExpertModelsRequest, UpdateSettingsRequest,
-    VapidPublicKeyResponse,
+    SessionHistoryResponse, SessionListResponse, SessionMessagesResponse, SessionRunStatus,
+    SessionSummaryView, SubmitPromptRequest, UpdateConfigRequest, UpdateExpertModelsRequest,
+    UpdateSettingsRequest, VapidPublicKeyResponse,
 };
 use super::push::PushManager;
 
@@ -62,7 +63,7 @@ const MAX_MESSAGES_LIMIT: usize = 200;
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub auth: Arc<AuthManager>,
-    pub bridge: Arc<ServerBridge>,
+    pub sessions: Arc<SessionManager>,
     pub push: Arc<PushManager>,
     pub attachments: Arc<AttachmentStore>,
     pub config_path: PathBuf,
@@ -168,9 +169,9 @@ pub(crate) fn build_router(state: AppState) -> Router {
         )
         .route("/v1/sessions/{id}/history", get(get_session_history))
         .route("/v1/sessions/{id}/navigate", post(navigate_history))
-        .route("/v1/sessions/current/undo", post(undo_turn))
-        .route("/v1/sessions/current/redo", post(redo_turn))
-        .route("/v1/sessions/current/compact", post(compact_session))
+        .route("/v1/sessions/{id}/undo", post(undo_turn))
+        .route("/v1/sessions/{id}/redo", post(redo_turn))
+        .route("/v1/sessions/{id}/compact", post(compact_session))
         .route("/v1/settings", patch(update_settings))
         .route("/v1/agents", get(get_agents))
         .route("/v1/agents/{name}/models", patch(update_agent_models))
@@ -310,7 +311,17 @@ async fn auth_logout(State(state): State<AppState>, headers: HeaderMap) -> Respo
     response
 }
 
-async fn get_state(State(state): State<AppState>) -> Json<super::protocol::ServerSnapshot> {
+#[derive(Deserialize, Default)]
+struct SessionQuery {
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+async fn get_state(
+    State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
+) -> Result<Json<super::protocol::ServerSnapshot>, ApiError> {
+    let bridge = state.sessions.bridge_for(query.session_id.as_deref())?;
     let workspace_dir = state.workspace_dir.clone();
     let branch = tokio::task::spawn_blocking(move || {
         super::bridge::read_workspace_git_branch(&workspace_dir)
@@ -318,35 +329,39 @@ async fn get_state(State(state): State<AppState>) -> Json<super::protocol::Serve
     .await
     .ok()
     .flatten();
-    state.bridge.refresh_runtime_status(branch);
-    Json(state.bridge.snapshot())
+    state.sessions.refresh_runtime_status(branch);
+    Ok(Json(bridge.snapshot()))
 }
 
 #[derive(Deserialize)]
 struct EventsQuery {
     after_seq: Option<u64>,
+    #[serde(default)]
+    session_id: Option<String>,
 }
 
 async fn sse_events(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<EventsQuery>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let bridge = state.sessions.bridge_for(query.session_id.as_deref())?;
     let header_cursor = headers
         .get("last-event-id")
         .and_then(|v| v.to_str().ok())
         .and_then(|raw| raw.trim().parse::<u64>().ok());
     let after_seq = header_cursor.or(query.after_seq);
 
-    let guard = state.bridge.register_sse_client();
-    let (latest_seq, replay, mut rx) = state.bridge.replay_and_subscribe(after_seq);
-    let mut shutdown_rx = state.bridge.subscribe_shutdown();
+    let guard = bridge.register_sse_client();
+    let (latest_seq, replay, mut rx) = bridge.replay_and_subscribe(after_seq);
+    let mut global_rx = state.sessions.subscribe_global();
+    let mut shutdown_rx = bridge.subscribe_shutdown();
+    let mut manager_shutdown_rx = state.sessions.subscribe_shutdown();
     let (tx, stream_rx) = mpsc::channel::<Result<Event, Infallible>>(128);
-    let bridge = state.bridge.clone();
 
     tokio::spawn(async move {
         let _guard = guard;
-        if *shutdown_rx.borrow() {
+        if *shutdown_rx.borrow() || *manager_shutdown_rx.borrow() {
             return;
         }
         let mut last_sent_seq = match replay {
@@ -356,7 +371,9 @@ async fn sse_events(
                     .event("connected")
                     .id(latest_seq.to_string())
                     .data(data);
-                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, event).await {
+                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event)
+                    .await
+                {
                     return;
                 }
                 latest_seq
@@ -364,7 +381,9 @@ async fn sse_events(
             Some(ReplayResult::ResyncRequired { latest_seq, reason }) => {
                 let data = json!({ "latest_seq": latest_seq, "reason": reason }).to_string();
                 let event = Event::default().event("resync_required").data(data);
-                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, event).await {
+                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event)
+                    .await
+                {
                     return;
                 }
                 latest_seq
@@ -378,7 +397,14 @@ async fn sse_events(
                             .event(envelope.event_type.as_str())
                             .id(envelope.seq.to_string())
                             .data(data);
-                        if !send_sse_or_shutdown(&tx, &mut shutdown_rx, event).await {
+                        if !send_sse_or_shutdown(
+                            &tx,
+                            &mut shutdown_rx,
+                            &mut manager_shutdown_rx,
+                            event,
+                        )
+                        .await
+                        {
                             return;
                         }
                     }
@@ -388,7 +414,9 @@ async fn sse_events(
                     .event("connected")
                     .id(cursor.to_string())
                     .data(data);
-                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, event).await {
+                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event)
+                    .await
+                {
                     return;
                 }
                 cursor
@@ -399,6 +427,9 @@ async fn sse_events(
             tokio::select! {
                 _ = async {
                     let _ = shutdown_rx.wait_for(|&stopped| stopped).await;
+                } => break,
+                _ = async {
+                    let _ = manager_shutdown_rx.wait_for(|&stopped| stopped).await;
                 } => break,
                 _ = tx.closed() => break,
                 received = rx.recv() => {
@@ -413,7 +444,7 @@ async fn sse_events(
                                     .event(envelope.event_type.as_str())
                                     .id(envelope.seq.to_string())
                                     .data(data);
-                                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, event).await {
+                                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event).await {
                                     break;
                                 }
                             }
@@ -427,33 +458,53 @@ async fn sse_events(
                             })
                             .to_string();
                             let event = Event::default().event("resync_required").data(data);
-                            if !send_sse_or_shutdown(&tx, &mut shutdown_rx, event).await {
+                            if !send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event).await {
                                 break;
                             }
                         }
                         Err(RecvError::Closed) => break,
                     }
                 }
+                global_received = global_rx.recv() => {
+                    match global_received {
+                        Ok(change) => {
+                            if let Ok(data) = serde_json::to_string(&change) {
+                                let event = Event::default()
+                                    .event("session_status_changed")
+                                    .data(data);
+                                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event).await {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => {}
+                        Err(RecvError::Closed) => {}
+                    }
+                }
             }
         }
     });
 
-    Sse::new(MpscEventStream(stream_rx)).keep_alive(
+    Ok(Sse::new(MpscEventStream(stream_rx)).keep_alive(
         KeepAlive::new()
             .interval(SSE_HEARTBEAT_INTERVAL)
             .text("ping"),
-    )
+    ))
 }
 
 async fn send_sse_or_shutdown(
     tx: &mpsc::Sender<Result<Event, Infallible>>,
     shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
+    manager_shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
     event: Event,
 ) -> bool {
     tokio::select! {
         biased;
         _ = async {
             let _ = shutdown_rx.wait_for(|&stopped| stopped).await;
+        } => false,
+        _ = async {
+            let _ = manager_shutdown_rx.wait_for(|&stopped| stopped).await;
         } => false,
         sent = tx.send(Ok(event)) => sent.is_ok(),
     }
@@ -560,8 +611,9 @@ async fn submit_prompt(
     State(state): State<AppState>,
     Json(payload): Json<SubmitPromptRequest>,
 ) -> Result<StatusCode, ApiError> {
+    let bridge = state.sessions.bridge_for(payload.session_id.as_deref())?;
     let attachments = state.attachments.take_many(&payload.attachment_ids)?;
-    state.bridge.submit_prompt(
+    bridge.submit_prompt(
         payload.submission_id,
         payload.text,
         attachments,
@@ -573,13 +625,19 @@ async fn submit_prompt(
 async fn cancel_prompt(
     State(state): State<AppState>,
     AxumPath(submission_id): AxumPath<String>,
+    Query(query): Query<SessionQuery>,
 ) -> Result<StatusCode, ApiError> {
-    state.bridge.cancel_queued_prompt(submission_id)?;
+    let bridge = state.sessions.bridge_for(query.session_id.as_deref())?;
+    bridge.cancel_queued_prompt(submission_id)?;
     Ok(StatusCode::ACCEPTED)
 }
 
-async fn interrupt_turn(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
-    state.bridge.interrupt()?;
+async fn interrupt_turn(
+    State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
+) -> Result<StatusCode, ApiError> {
+    let bridge = state.sessions.bridge_for(query.session_id.as_deref())?;
+    bridge.interrupt()?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -589,7 +647,7 @@ async fn respond_permission(
     Json(payload): Json<PermissionDecisionRequest>,
 ) -> Result<StatusCode, ApiError> {
     state
-        .bridge
+        .sessions
         .respond_permission(&request_id, payload.decision)?;
     Ok(StatusCode::OK)
 }
@@ -602,11 +660,11 @@ async fn respond_question(
     match payload {
         QuestionAnswerRequest::Answer { answers } => {
             state
-                .bridge
+                .sessions
                 .respond_question(&request_id, Some(answers), None)?;
         }
         QuestionAnswerRequest::Cancel { reason } => {
-            state.bridge.respond_question(&request_id, None, reason)?;
+            state.sessions.respond_question(&request_id, None, reason)?;
         }
     }
     Ok(StatusCode::OK)
@@ -622,7 +680,11 @@ async fn list_sessions(
         .map_err(|error| ApiError::internal(format!("session list join failed: {error}")))?
         .map_err(|error| ApiError::internal(error.to_string()))?;
 
-    let sessions = summaries
+    let live_statuses = state.sessions.live_statuses();
+    let live_summaries = state.sessions.live_session_summaries();
+    let mut seen_ids = std::collections::HashSet::new();
+
+    let mut sessions: Vec<SessionSummaryView> = summaries
         .into_iter()
         .filter(|summary| {
             summary
@@ -631,12 +693,15 @@ async fn list_sessions(
                 .is_none_or(|ws| ws == workspace_root)
         })
         .map(|summary| {
+            seen_ids.insert(summary.session_id.clone());
             let live_path = state
                 .sessions_dir
                 .join(format!("{}.jsonl", summary.session_id));
-            let title = summary
+            let disk_title = summary
                 .title
                 .map(|title| crate::redact::restore_session_text(&summary.session_id, &title));
+            let live = live_statuses.get(&summary.session_id);
+            let title = live.and_then(|status| status.title.clone()).or(disk_title);
             SessionSummaryView {
                 id: summary.session_id,
                 title,
@@ -644,24 +709,40 @@ async fn list_sessions(
                 workspace_root: summary.workspace,
                 updated_at_ms: summary.last_timestamp_ms.map(|ts| ts as u64),
                 archived: !live_path.exists(),
+                status: live.map(|s| s.status).unwrap_or(SessionRunStatus::Idle),
+                pending_permissions_count: live.map(|s| s.pending_permissions_count).unwrap_or(0),
+                pending_questions_count: live.map(|s| s.pending_questions_count).unwrap_or(0),
+                active: live.is_some(),
             }
         })
         .collect();
 
+    let mut extra_live: Vec<SessionSummaryView> = live_summaries
+        .into_iter()
+        .filter(|item| !seen_ids.contains(&item.id))
+        .collect();
+    extra_live.sort_by_key(|item| std::cmp::Reverse(item.updated_at_ms));
+    extra_live.extend(sessions);
+    sessions = extra_live;
+
     Ok(Json(SessionListResponse { sessions }))
 }
 
-async fn create_session(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
-    state.bridge.new_session()?;
-    Ok(StatusCode::ACCEPTED)
+async fn create_session(State(state): State<AppState>) -> Result<Response, ApiError> {
+    match state.sessions.create_session().await? {
+        Some(activated) => Ok((StatusCode::CREATED, Json(activated)).into_response()),
+        None => Ok(StatusCode::ACCEPTED.into_response()),
+    }
 }
 
 async fn resume_session(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
-) -> Result<StatusCode, ApiError> {
-    state.bridge.resume_session(session_id)?;
-    Ok(StatusCode::ACCEPTED)
+) -> Result<Response, ApiError> {
+    match state.sessions.open_session(session_id).await? {
+        Some(activated) => Ok((StatusCode::OK, Json(activated)).into_response()),
+        None => Ok(StatusCode::ACCEPTED.into_response()),
+    }
 }
 
 async fn rename_session(
@@ -669,7 +750,8 @@ async fn rename_session(
     AxumPath(session_id): AxumPath<String>,
     Json(payload): Json<RenameSessionRequest>,
 ) -> Result<StatusCode, ApiError> {
-    state.bridge.rename_session(&session_id, payload.title)?;
+    let bridge = state.sessions.loaded_bridge_for_mutation(&session_id)?;
+    bridge.rename_session(&session_id, payload.title)?;
     Ok(StatusCode::OK)
 }
 
@@ -681,12 +763,16 @@ async fn delete_session(
     if session_id.is_empty() {
         return Err(ApiError::bad_request("session_id must not be empty"));
     }
-    let current = state.bridge.current_session_id();
-    if session_id == "current" || session_id == current {
-        return Err(ApiError::conflict("cannot delete the active session"));
+    if let Some(removed) = state.sessions.prepare_delete_session(&session_id)? {
+        removed.bridge.shutdown();
+        removed.bridge.join().await;
+        if let Some(engine) = removed.engine {
+            let _ = engine.join().await;
+        }
     }
     let sessions_dir = state.sessions_dir.clone();
-    tokio::task::spawn_blocking(move || delete_session_family(&sessions_dir, &session_id))
+    let delete_id = session_id.clone();
+    tokio::task::spawn_blocking(move || delete_session_family(&sessions_dir, &delete_id))
         .await
         .map_err(|error| ApiError::internal(format!("session delete join failed: {error}")))?
         .map_err(|error| {
@@ -699,6 +785,7 @@ async fn delete_session(
                 ApiError::internal(message)
             }
         })?;
+    state.sessions.notify_session_deleted(&session_id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -713,11 +800,7 @@ async fn get_session_messages(
     AxumPath(session_id): AxumPath<String>,
     Query(query): Query<MessagesQuery>,
 ) -> Result<Json<SessionMessagesResponse>, ApiError> {
-    let resolved_id = if session_id == "current" {
-        state.bridge.current_session_id()
-    } else {
-        session_id
-    };
+    let resolved_id = state.sessions.resolve_session_id(Some(&session_id));
     let sessions_dir = state.sessions_dir.clone();
     let id_for_task = resolved_id.clone();
     let all_messages = tokio::task::spawn_blocking(move || {
@@ -749,12 +832,7 @@ async fn get_session_children(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
 ) -> Result<Json<ChildSessionsResponse>, ApiError> {
-    let current_id = state.bridge.current_session_id();
-    let resolved_id = if session_id == "current" {
-        current_id.clone()
-    } else {
-        session_id
-    };
+    let resolved_id = state.sessions.resolve_session_id(Some(&session_id));
     let sessions_dir = state.sessions_dir.clone();
     let id_for_task = resolved_id.clone();
     let mut children = tokio::task::spawn_blocking(move || {
@@ -785,8 +863,8 @@ async fn get_session_children(
     .map_err(|error| ApiError::internal(format!("children read join failed: {error}")))?
     .map_err(map_session_load_error)?;
 
-    if resolved_id == current_id {
-        for live in state.bridge.live_children() {
+    if let Ok(bridge) = state.sessions.bridge_for(Some(&resolved_id)) {
+        for live in bridge.live_children() {
             if let Some(existing) = children
                 .iter_mut()
                 .find(|c| c.child_session_id == live.child_session_id)
@@ -810,11 +888,7 @@ async fn get_child_session_messages(
     State(state): State<AppState>,
     AxumPath((session_id, child_id)): AxumPath<(String, String)>,
 ) -> Result<Json<ChildSessionMessagesResponse>, ApiError> {
-    let resolved_parent = if session_id == "current" {
-        state.bridge.current_session_id()
-    } else {
-        session_id
-    };
+    let resolved_parent = state.sessions.resolve_session_id(Some(&session_id));
     let child_id_clean = child_id.trim().to_string();
     if child_id_clean.is_empty()
         || child_id_clean.contains('/')
@@ -837,7 +911,11 @@ async fn get_child_session_messages(
     .map_err(|error| ApiError::internal(format!("child messages join failed: {error}")))?
     .map_err(map_session_load_error)?;
 
-    let active_turn = state.bridge.child_active_turn(&child_id_clean);
+    let active_turn = state
+        .sessions
+        .bridge_for(Some(&resolved_parent))
+        .ok()
+        .and_then(|bridge| bridge.child_active_turn(&child_id_clean));
     Ok(Json(ChildSessionMessagesResponse {
         parent_session_id: resolved_parent,
         child_session_id: child_id_clean,
@@ -850,11 +928,7 @@ async fn get_session_history(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
 ) -> Result<Json<SessionHistoryResponse>, ApiError> {
-    let resolved_id = if session_id == "current" {
-        state.bridge.current_session_id()
-    } else {
-        session_id
-    };
+    let resolved_id = state.sessions.resolve_session_id(Some(&session_id));
     let sessions_dir = state.sessions_dir.clone();
     let id_for_task = resolved_id.clone();
     let history = tokio::task::spawn_blocking(move || {
@@ -901,31 +975,44 @@ async fn navigate_history(
     AxumPath(session_id): AxumPath<String>,
     Json(payload): Json<NavigateHistoryRequest>,
 ) -> Result<StatusCode, ApiError> {
-    state
-        .bridge
-        .navigate_history(&session_id, payload.target_entry_id)?;
+    let bridge = state.sessions.loaded_bridge_for_mutation(&session_id)?;
+    bridge.navigate_history(&session_id, payload.target_entry_id)?;
     Ok(StatusCode::ACCEPTED)
 }
 
-async fn undo_turn(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
-    state.bridge.undo()?;
+async fn undo_turn(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    let bridge = state.sessions.loaded_bridge_for_mutation(&session_id)?;
+    bridge.undo()?;
     Ok(StatusCode::ACCEPTED)
 }
 
-async fn redo_turn(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
-    state.bridge.redo()?;
+async fn redo_turn(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    let bridge = state.sessions.loaded_bridge_for_mutation(&session_id)?;
+    bridge.redo()?;
     Ok(StatusCode::ACCEPTED)
 }
 
-async fn compact_session(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
-    state.bridge.compact()?;
+async fn compact_session(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    let bridge = state.sessions.loaded_bridge_for_mutation(&session_id)?;
+    bridge.compact()?;
     Ok(StatusCode::ACCEPTED)
 }
 
 async fn update_settings(
     State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
     Json(mut payload): Json<UpdateSettingsRequest>,
 ) -> Result<StatusCode, ApiError> {
+    let target_session = query.session_id.or_else(|| payload.session_id.take());
     let redact_enabled = payload.redact_enabled.take();
     let has_engine_updates = payload.model_id.is_some()
         || payload.reasoning_effort.is_some()
@@ -939,7 +1026,8 @@ async fn update_settings(
     }
 
     if has_engine_updates {
-        state.bridge.update_settings(payload)?;
+        let bridge = state.sessions.bridge_for(target_session.as_deref())?;
+        bridge.update_settings(payload)?;
     }
 
     if let Some(enabled) = redact_enabled {
@@ -953,7 +1041,7 @@ async fn update_settings(
         .map_err(|error| {
             ApiError::internal(format!("failed to persist redaction switch: {error:#}"))
         })?;
-        state.bridge.set_redact_enabled(enabled);
+        state.sessions.set_redact_enabled(enabled);
     }
 
     Ok(StatusCode::ACCEPTED)
@@ -995,7 +1083,7 @@ async fn update_agent_models(
     Json(payload): Json<UpdateExpertModelsRequest>,
 ) -> Result<StatusCode, ApiError> {
     state
-        .bridge
+        .sessions
         .set_expert_allowed_models(name, payload.model_ids)?;
     Ok(StatusCode::ACCEPTED)
 }

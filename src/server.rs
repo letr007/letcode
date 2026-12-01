@@ -1,6 +1,7 @@
 mod assets;
 mod auth;
 mod bridge;
+mod manager;
 mod protocol;
 mod push;
 mod routes;
@@ -21,10 +22,11 @@ use crate::config::ServerConfig;
 use crate::session::{SessionEngine, SessionEngineProjection};
 
 pub(crate) use bridge::ServerInitialState;
-pub(crate) use protocol::{ModelOptionView, SkillCardView};
+pub use manager::{ServerSessionFactory, SpawnedServerSession};
+pub(crate) use protocol::{ModelOptionView, SkillCardView, TodoItemView, TokenUsageView};
 
 use auth::{AuthManager, render_qr_terminal};
-use bridge::ServerBridge;
+use manager::SessionManager;
 use push::PushManager;
 use routes::{AppState, AttachmentStore, build_router};
 
@@ -107,14 +109,16 @@ impl ResolvedServerSettings {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
-    mut engine: SessionEngine,
+    engine: SessionEngine,
     projection: SessionEngineProjection,
     settings: ResolvedServerSettings,
     locations: ServerLocations,
     models: Vec<ModelOptionView>,
     skills: Vec<SkillCardView>,
     initial_reasoning: Option<crate::request_builder::ModelReasoningEffort>,
+    session_factory: Option<ServerSessionFactory>,
 ) -> Result<()> {
     let auth = Arc::new(AuthManager::new(
         settings.token.clone(),
@@ -141,13 +145,11 @@ pub async fn run(
         models,
     };
 
-    let ingress = engine.take_ingress();
-    let event_rx = engine.take_event_egress().into_receiver();
-    let bridge = ServerBridge::start(ingress, event_rx, initial, push.clone());
+    let sessions = SessionManager::new(engine, initial, push.clone(), session_factory);
 
     let app_state = AppState {
         auth: auth.clone(),
-        bridge: bridge.clone(),
+        sessions: sessions.clone(),
         push,
         attachments: Arc::new(AttachmentStore::default()),
         config_path: locations.config_path,
@@ -178,14 +180,14 @@ pub async fn run(
     }
 
     let (signal_tx, mut signal_rx) = watch::channel(false);
-    let shutdown_bridge = bridge.clone();
+    let shutdown_sessions = sessions.clone();
     let server = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
         let _ = signal_rx.wait_for(|&stopped| stopped).await;
-        shutdown_bridge.shutdown();
+        shutdown_sessions.shutdown();
     })
     .into_future();
     tokio::pin!(server);
@@ -194,7 +196,7 @@ pub async fn run(
         result = &mut server => result.context("HTTP server failed"),
         _ = shutdown_signal() => {
             let _ = signal_tx.send(true);
-            bridge.shutdown();
+            sessions.shutdown();
             tokio::select! {
                 result = &mut server => result.context("HTTP server failed"),
                 _ = tokio::time::sleep(GRACEFUL_SHUTDOWN_TIMEOUT) => Ok(()),
@@ -203,12 +205,9 @@ pub async fn run(
         }
     };
 
-    bridge.shutdown();
+    sessions.shutdown();
     let teardown = async {
-        bridge.join().await;
-        if let Err(error) = engine.join().await {
-            tracing::warn!(%error, "session engine shutdown failed");
-        }
+        sessions.join().await;
     };
     tokio::select! {
         _ = teardown => {}

@@ -219,6 +219,31 @@ impl SessionEngine {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_managed() -> (
+        Self,
+        mpsc::UnboundedReceiver<SessionEngineControl>,
+        mpsc::UnboundedSender<SessionTransportEvent>,
+    ) {
+        let (control_tx, control_rx) = mpsc::unbounded_channel();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let ingress = SessionEngineIngress { control_tx };
+        (
+            Self {
+                control_rx: None,
+                event_tx: Some(event_tx.clone()),
+                ingress: Some(ingress),
+                event_rx: Some(event_rx),
+                engine_task: None,
+                mcp_discovery_task: None,
+                reload_watcher: None,
+                transcript: None,
+            },
+            control_rx,
+            event_tx,
+        )
+    }
+
     /// Start the backend control loop and transfer all execution resources into it.
     pub fn start(
         mut agent: Agent,

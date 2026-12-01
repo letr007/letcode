@@ -18,6 +18,7 @@ import type {
   RunningTaskView,
   ServerEventEnvelope,
   ServerSnapshot,
+  SessionStatusChange,
   SessionSummaryView,
   SettingsSnapshotView,
   TodoItemView,
@@ -73,12 +74,42 @@ const [store, setStore] = createStore<AppStoreState>({
 
 export { store };
 
+const ACTIVE_SESSION_STORAGE_KEY = "letcode.activeSessionId";
+
 let eventSource: EventSource | null = null;
 let reconnectTimer: number | null = null;
 let reconnectAttempt = 0;
 let resyncInFlight = false;
 let wakeLockSentinel: WakeLockSentinel | null = null;
 let listenersBound = false;
+let activeSessionId: string | null = loadSavedSessionId();
+let sessionSwitchGeneration = 0;
+
+function loadSavedSessionId(): string | null {
+  try {
+    const raw = window.sessionStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
+    return raw && raw.trim().length > 0 ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function setActiveSessionId(id: string | null): void {
+  activeSessionId = id;
+  try {
+    if (id) {
+      window.sessionStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, id);
+    } else {
+      window.sessionStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota or private mode errors
+  }
+}
+
+function currentSessionId(): string | undefined {
+  return store.snapshot?.session.id ?? activeSessionId ?? undefined;
+}
 
 function clearReconnectTimer(): void {
   if (reconnectTimer !== null) {
@@ -855,14 +886,54 @@ const SSE_ENVELOPE_EVENTS = [
   "turn_finished",
 ] as const;
 
-function openEventStream(): void {
+function applySessionStatusChange(change: SessionStatusChange): void {
+  if (change.deleted) {
+    setStore("sessions", (prev) => prev.filter((item) => item.id !== change.session_id));
+    if (currentSessionId() === change.session_id) {
+      setActiveSessionId(null);
+      void resyncFromServer();
+    }
+    return;
+  }
+
+  const exists = store.sessions.some((item) => item.id === change.session_id);
+  if (!exists) {
+    void refreshSessions();
+    return;
+  }
+
+  setStore(
+    produce((s) => {
+      const target = s.sessions.find((item) => item.id === change.session_id);
+      if (!target) return;
+      target.status = change.status;
+      target.pending_permissions_count = change.pending_permissions_count;
+      target.pending_questions_count = change.pending_questions_count;
+      target.active = true;
+      if (change.title && change.title.trim().length > 0) {
+        target.title = change.title;
+      }
+      if (s.snapshot && s.snapshot.session.id === change.session_id && change.title) {
+        s.snapshot.session.title = change.title;
+      }
+    }),
+  );
+}
+
+function openEventStream(sessionIdOverride?: string): void {
   if (store.authStatus !== "authenticated") {
     return;
   }
   closeEventSource();
   setStore("connectionStatus", reconnectAttempt > 0 ? "reconnecting" : "connecting");
 
-  const url = `/v1/events?after_seq=${encodeURIComponent(String(store.latestSeq))}`;
+  const sid = sessionIdOverride ?? currentSessionId();
+  const params = new URLSearchParams();
+  params.set("after_seq", String(store.latestSeq));
+  if (sid) {
+    params.set("session_id", sid);
+  }
+  const url = `/v1/events?${params.toString()}`;
   const es = new EventSource(url, { withCredentials: true });
   eventSource = es;
 
@@ -872,6 +943,9 @@ function openEventStream(): void {
   };
 
   es.addEventListener("connected", (ev) => {
+    if (eventSource !== es) {
+      return;
+    }
     try {
       const data = JSON.parse((ev as MessageEvent<string>).data) as {
         latest_seq?: number;
@@ -887,15 +961,42 @@ function openEventStream(): void {
   });
 
   es.addEventListener("resync_required", () => {
+    if (eventSource !== es) {
+      return;
+    }
     void resyncFromServer();
+  });
+
+  es.addEventListener("session_status_changed", (ev) => {
+    if (eventSource !== es) {
+      return;
+    }
+    try {
+      const change = JSON.parse((ev as MessageEvent<string>).data) as SessionStatusChange;
+      applySessionStatusChange(change);
+    } catch {
+      // Ignore malformed status event
+    }
   });
 
   for (const eventName of SSE_ENVELOPE_EVENTS) {
     es.addEventListener(eventName, (ev) => {
+      if (eventSource !== es) {
+        return;
+      }
       try {
         const envelope = JSON.parse(
           (ev as MessageEvent<string>).data,
         ) as ServerEventEnvelope;
+        const active = currentSessionId();
+        if (
+          active &&
+          envelope.session_id &&
+          envelope.session_id !== active &&
+          envelope.type !== "session_switched"
+        ) {
+          return;
+        }
         reconnectAttempt = 0;
         if (store.connectionStatus !== "connected") {
           setStore("connectionStatus", "connected");
@@ -943,6 +1044,76 @@ async function verifyAuthAndReconnect(): Promise<void> {
   }
 }
 
+async function fetchStateWithFallback(preferredSessionId?: string | null): Promise<ServerSnapshot> {
+  if (preferredSessionId) {
+    try {
+      return await api.fetchState(preferredSessionId);
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 404) {
+        try {
+          const activated = await api.resumeSession(preferredSessionId);
+          if (activated?.snapshot) {
+            return activated.snapshot;
+          }
+        } catch {
+          setActiveSessionId(null);
+        }
+      } else {
+        throw err;
+      }
+    }
+  }
+  return api.fetchState();
+}
+
+async function activateSessionSnapshot(
+  snapshot: ServerSnapshot,
+  generation: number,
+): Promise<void> {
+  const sid = snapshot.session.id;
+  setActiveSessionId(sid);
+  closeEventSource();
+  setStore(
+    produce((s) => {
+      s.snapshot = snapshot;
+      s.latestSeq = snapshot.latest_seq;
+      s.messages = [];
+      s.nextBefore = null;
+      s.childSessions = [];
+      s.retryBanner = null;
+      s.compactionPreview = null;
+    }),
+  );
+  openEventStream(sid);
+
+  try {
+    const [history, sessionsResp, childrenResp] = await Promise.all([
+      api.fetchSessionMessages(sid),
+      api.fetchSessions(),
+      api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
+    ]);
+    if (generation !== sessionSwitchGeneration) {
+      return;
+    }
+    setStore(
+      produce((s) => {
+        const committed = (history.messages ?? []).map(normalizeHistoryMessage);
+        const liveTail = s.messages.filter((m) => m.id.startsWith("live-") || m.id.startsWith("turn-"));
+        const committedIds = new Set(committed.map((m) => m.id));
+        const extraLive = liveTail.filter((m) => !committedIds.has(m.id));
+        s.messages = [...committed, ...extraLive];
+        s.nextBefore = history.next_before ?? null;
+        s.sessions = sessionsResp.sessions ?? [];
+        s.childSessions = childrenResp.children ?? [];
+      }),
+    );
+  } catch (err) {
+    if (generation === sessionSwitchGeneration) {
+      handleActionError(err);
+    }
+  }
+}
+
 async function resyncFromServer(): Promise<void> {
   if (resyncInFlight) {
     return;
@@ -950,11 +1121,13 @@ async function resyncFromServer(): Promise<void> {
   resyncInFlight = true;
   closeEventSource();
   try {
-    const [snapshot, history, sessionsResp, childrenResp] = await Promise.all([
-      api.fetchState(),
-      api.fetchSessionMessages("current"),
+    const snapshot = await fetchStateWithFallback(currentSessionId());
+    const sid = snapshot.session.id;
+    setActiveSessionId(sid);
+    const [history, sessionsResp, childrenResp] = await Promise.all([
+      api.fetchSessionMessages(sid),
       api.fetchSessions(),
-      api.fetchSessionChildren("current").catch(() => ({ session_id: "", children: [] })),
+      api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
     setStore(
       produce((s) => {
@@ -966,7 +1139,7 @@ async function resyncFromServer(): Promise<void> {
         s.childSessions = childrenResp.children ?? [];
       }),
     );
-    openEventStream();
+    openEventStream(sid);
   } finally {
     resyncInFlight = false;
   }
@@ -974,11 +1147,13 @@ async function resyncFromServer(): Promise<void> {
 
 async function reloadCurrentSessionData(): Promise<void> {
   try {
-    const [snapshot, history, sessionsResp, childrenResp] = await Promise.all([
-      api.fetchState(),
-      api.fetchSessionMessages("current"),
+    const snapshot = await fetchStateWithFallback(currentSessionId());
+    const sid = snapshot.session.id;
+    setActiveSessionId(sid);
+    const [history, sessionsResp, childrenResp] = await Promise.all([
+      api.fetchSessionMessages(sid),
       api.fetchSessions(),
-      api.fetchSessionChildren("current").catch(() => ({ session_id: "", children: [] })),
+      api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
     setStore(
       produce((s) => {
@@ -997,9 +1172,12 @@ async function reloadCurrentSessionData(): Promise<void> {
 
 export async function refreshChildSessions(): Promise<void> {
   if (store.authStatus !== "authenticated") return;
+  const sid = currentSessionId() ?? "current";
   try {
-    const resp = await api.fetchSessionChildren("current");
-    setStore("childSessions", resp.children ?? []);
+    const resp = await api.fetchSessionChildren(sid);
+    if (currentSessionId() === sid || sid === "current") {
+      setStore("childSessions", resp.children ?? []);
+    }
   } catch {
     // Ignore transient child list errors
   }
@@ -1051,10 +1229,13 @@ async function syncPushStatus(): Promise<void> {
 }
 
 async function loadAuthenticatedWorkspace(): Promise<void> {
-  const [snapshot, history, sessionsResp] = await Promise.all([
-    api.fetchState(),
-    api.fetchSessionMessages("current"),
+  const snapshot = await fetchStateWithFallback(activeSessionId);
+  const sid = snapshot.session.id;
+  setActiveSessionId(sid);
+  const [history, sessionsResp, childrenResp] = await Promise.all([
+    api.fetchSessionMessages(sid),
     api.fetchSessions(),
+    api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
   ]);
   setStore(
     produce((s) => {
@@ -1065,9 +1246,10 @@ async function loadAuthenticatedWorkspace(): Promise<void> {
       s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
       s.nextBefore = history.next_before ?? null;
       s.sessions = sessionsResp.sessions ?? [];
+      s.childSessions = childrenResp.children ?? [];
     }),
   );
-  openEventStream();
+  openEventStream(sid);
   void syncPushStatus();
 }
 
@@ -1223,9 +1405,13 @@ export async function loadEarlierMessages(): Promise<void> {
   if (before === null || store.loadingEarlier) {
     return;
   }
+  const sid = currentSessionId() ?? "current";
   setStore("loadingEarlier", true);
   try {
-    const resp = await api.fetchSessionMessages("current", before);
+    const resp = await api.fetchSessionMessages(sid, before);
+    if (currentSessionId() !== sid && sid !== "current") {
+      return;
+    }
     setStore(
       produce((s) => {
         const existingIds = new Set(s.messages.map((m) => m.id));
@@ -1285,7 +1471,13 @@ export async function sendPrompt(
 ): Promise<boolean> {
   try {
     const submissionId = generateSubmissionId();
-    await api.submitPrompt(submissionId, text, attachmentIds, selectedSkills);
+    await api.submitPrompt(
+      submissionId,
+      text,
+      attachmentIds,
+      selectedSkills,
+      currentSessionId(),
+    );
     return true;
   } catch (err) {
     handleActionError(err);
@@ -1295,7 +1487,7 @@ export async function sendPrompt(
 
 export async function cancelPrompt(submissionId: string): Promise<void> {
   try {
-    await api.cancelQueuedPrompt(submissionId);
+    await api.cancelQueuedPrompt(submissionId, currentSessionId());
   } catch (err) {
     handleActionError(err);
   }
@@ -1303,7 +1495,7 @@ export async function cancelPrompt(submissionId: string): Promise<void> {
 
 export async function interrupt(): Promise<void> {
   try {
-    await api.interruptTurn();
+    await api.interruptTurn(currentSessionId());
   } catch (err) {
     handleActionError(err);
   }
@@ -1343,24 +1535,45 @@ export async function dismissQuestion(
 }
 
 export async function startNewSession(): Promise<void> {
+  const generation = ++sessionSwitchGeneration;
   try {
-    await api.createSession();
+    const activated = await api.createSession();
+    if (generation !== sessionSwitchGeneration) {
+      return;
+    }
+    if (activated?.snapshot) {
+      await activateSessionSnapshot(activated.snapshot, generation);
+    }
   } catch (err) {
-    handleActionError(err);
+    if (generation === sessionSwitchGeneration) {
+      handleActionError(err);
+    }
   }
 }
 
 export async function switchSession(sessionId: string): Promise<void> {
+  if (sessionId === currentSessionId()) {
+    return;
+  }
+  const generation = ++sessionSwitchGeneration;
   try {
-    await api.resumeSession(sessionId);
+    const activated = await api.resumeSession(sessionId);
+    if (generation !== sessionSwitchGeneration) {
+      return;
+    }
+    if (activated?.snapshot) {
+      await activateSessionSnapshot(activated.snapshot, generation);
+    }
   } catch (err) {
-    handleActionError(err);
+    if (generation === sessionSwitchGeneration) {
+      handleActionError(err);
+    }
   }
 }
 
 export async function renameCurrentSession(title: string): Promise<boolean> {
   try {
-    await api.renameSession("current", title);
+    await api.renameSession(currentSessionId() ?? "current", title);
     return true;
   } catch (err) {
     handleActionError(err);
@@ -1373,6 +1586,15 @@ export async function removeSession(sessionId: string): Promise<boolean> {
     await api.deleteSession(sessionId);
     setStore("sessions", (prev) => prev.filter((item) => item.id !== sessionId));
     showNotice(t("sidebar.deletedNotice"));
+    if (currentSessionId() === sessionId) {
+      const next = store.sessions.find((item) => item.id !== sessionId);
+      if (next) {
+        await switchSession(next.id);
+      } else {
+        setActiveSessionId(null);
+        await resyncFromServer();
+      }
+    }
     return true;
   } catch (err) {
     handleActionError(err);
@@ -1382,7 +1604,7 @@ export async function removeSession(sessionId: string): Promise<boolean> {
 
 export async function undo(): Promise<void> {
   try {
-    await api.undoTurn();
+    await api.undoTurn(currentSessionId() ?? "current");
     await reloadCurrentSessionData();
   } catch (err) {
     handleActionError(err);
@@ -1391,7 +1613,7 @@ export async function undo(): Promise<void> {
 
 export async function redo(): Promise<void> {
   try {
-    await api.redoTurn();
+    await api.redoTurn(currentSessionId() ?? "current");
     await reloadCurrentSessionData();
   } catch (err) {
     handleActionError(err);
@@ -1400,7 +1622,7 @@ export async function redo(): Promise<void> {
 
 export async function compact(): Promise<void> {
   try {
-    await api.compactSession();
+    await api.compactSession(currentSessionId() ?? "current");
   } catch (err) {
     handleActionError(err);
   }
@@ -1408,7 +1630,7 @@ export async function compact(): Promise<void> {
 
 export async function patchSettings(patch: UpdateSettingsRequest): Promise<boolean> {
   try {
-    await api.updateSettings(patch);
+    await api.updateSettings(patch, currentSessionId());
     return true;
   } catch (err) {
     handleActionError(err);

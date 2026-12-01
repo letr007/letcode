@@ -50,6 +50,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
   const [editingTitle, setEditingTitle] = createSignal(false);
   const [titleDraft, setTitleDraft] = createSignal("");
   const [renaming, setRenaming] = createSignal(false);
+  const [creating, setCreating] = createSignal(false);
   const [confirmDeleteId, setConfirmDeleteId] = createSignal<string | null>(null);
   const [deletingId, setDeletingId] = createSignal<string | null>(null);
 
@@ -167,10 +168,16 @@ export function SessionSidebar(props: SessionSidebarProps) {
 
         <button
           type="button"
-          disabled={!isIdle()}
-          onClick={() => {
-            void startNewSession();
-            props.onCloseMobile?.();
+          disabled={creating()}
+          onClick={async () => {
+            if (creating()) return;
+            setCreating(true);
+            try {
+              await startNewSession();
+              props.onCloseMobile?.();
+            } finally {
+              setCreating(false);
+            }
           }}
           class="press-scale mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-[12.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
         >
@@ -243,8 +250,17 @@ export function SessionSidebar(props: SessionSidebarProps) {
                       <For each={group.items}>
                         {(item) => {
                           const isActive = () => item.id === currentId();
-                          const isRunningActive = () =>
-                            isActive() && store.snapshot?.session.status !== "idle";
+                          const itemStatus = () =>
+                            isActive()
+                              ? (store.snapshot?.session.status ?? "idle")
+                              : (item.status ?? "idle");
+                          const isItemBusy = () => itemStatus() !== "idle";
+                          const pendingCount = () =>
+                            isActive()
+                              ? (store.snapshot?.pending_permissions.length ?? 0) +
+                                (store.snapshot?.pending_questions.length ?? 0)
+                              : (item.pending_permissions_count ?? 0) +
+                                (item.pending_questions_count ?? 0);
                           return (
                             <div
                               class={`group relative rounded-xl px-2.5 py-2 transition ${
@@ -263,22 +279,26 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                   <div class="flex items-center justify-between gap-1.5">
                                     <button
                                       type="button"
-                                      disabled={!isIdle() && !isActive()}
                                       onClick={() => {
                                         if (!isActive()) {
                                           void switchSession(item.id);
                                         }
                                         props.onCloseMobile?.();
                                       }}
-                                      class="min-w-0 flex-1 text-left disabled:cursor-not-allowed disabled:opacity-55"
+                                      class="min-w-0 flex-1 text-left"
                                     >
                                       <div class="flex items-center gap-1.5">
-                                        <Show when={isRunningActive()}>
+                                        <Show when={isItemBusy()}>
                                           <span class="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
                                         </Show>
                                         <span class="truncate text-[12.5px] font-medium leading-snug">
                                           {item.title || t("sidebar.untitled")}
                                         </span>
+                                        <Show when={!isActive() && pendingCount() > 0}>
+                                          <span class="ml-auto shrink-0 rounded-full border border-[var(--warn-border)] bg-[var(--warn-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-[var(--warn)]">
+                                            {pendingCount()}
+                                          </span>
+                                        </Show>
                                       </div>
                                       <div class="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
                                         <Show when={item.updated_at_ms}>
@@ -295,54 +315,56 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                     <Show
                                       when={isActive()}
                                       fallback={
-                                        <Show
-                                          when={confirmDeleteId() === item.id}
-                                          fallback={
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                setConfirmDeleteId(item.id);
-                                              }}
-                                              title={t("sidebar.delete")}
-                                              aria-label={t("sidebar.delete")}
-                                              class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] group-hover:opacity-100 focus:opacity-100"
-                                            >
-                                              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" class="h-3.5 w-3.5">
-                                                <path stroke-linecap="round" stroke-linejoin="round" d="M3 4.5h10M6 4.5V3.3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.2m-5.5 0 .6 8a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8" />
-                                              </svg>
-                                            </button>
-                                          }
-                                        >
-                                          <div class="flex shrink-0 items-center gap-1">
-                                            <button
-                                              type="button"
-                                              disabled={deletingId() === item.id}
-                                              onClick={async (e) => {
-                                                e.stopPropagation();
-                                                setDeletingId(item.id);
-                                                try {
-                                                  await removeSession(item.id);
-                                                } finally {
-                                                  setDeletingId(null);
+                                        <Show when={!isItemBusy()}>
+                                          <Show
+                                            when={confirmDeleteId() === item.id}
+                                            fallback={
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setConfirmDeleteId(item.id);
+                                                }}
+                                                title={t("sidebar.delete")}
+                                                aria-label={t("sidebar.delete")}
+                                                class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] group-hover:opacity-100 focus:opacity-100"
+                                              >
+                                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" class="h-3.5 w-3.5">
+                                                  <path stroke-linecap="round" stroke-linejoin="round" d="M3 4.5h10M6 4.5V3.3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.2m-5.5 0 .6 8a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8" />
+                                                </svg>
+                                              </button>
+                                            }
+                                          >
+                                            <div class="flex shrink-0 items-center gap-1">
+                                              <button
+                                                type="button"
+                                                disabled={deletingId() === item.id}
+                                                onClick={async (e) => {
+                                                  e.stopPropagation();
+                                                  setDeletingId(item.id);
+                                                  try {
+                                                    await removeSession(item.id);
+                                                  } finally {
+                                                    setDeletingId(null);
+                                                    setConfirmDeleteId(null);
+                                                  }
+                                                }}
+                                                class="rounded-md bg-[var(--danger-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--danger)] hover:opacity-90 disabled:opacity-50"
+                                              >
+                                                {t("sidebar.deleteConfirm")}
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
                                                   setConfirmDeleteId(null);
-                                                }
-                                              }}
-                                              class="rounded-md bg-[var(--danger-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--danger)] hover:opacity-90 disabled:opacity-50"
-                                            >
-                                              {t("sidebar.deleteConfirm")}
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                setConfirmDeleteId(null);
-                                              }}
-                                              class="rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
-                                            >
-                                              {t("sidebar.cancel")}
-                                            </button>
-                                          </div>
+                                                }}
+                                                class="rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                                              >
+                                                {t("sidebar.cancel")}
+                                              </button>
+                                            </div>
+                                          </Show>
                                         </Show>
                                       }
                                     >

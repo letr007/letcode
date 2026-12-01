@@ -123,7 +123,8 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
     }
     setError(null);
     try {
-      const resp = await api.fetchChildSessionMessages("current", childId);
+      const sessionId = store.snapshot?.session.id ?? "current";
+      const resp = await api.fetchChildSessionMessages(sessionId, childId);
       if (selectedChild()?.child_session_id === childId || selectedId() === childId) {
         setMessages(resp.messages ?? []);
         setActiveTurn(resp.active_turn ?? null);

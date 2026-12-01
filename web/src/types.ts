@@ -193,6 +193,24 @@ export interface SessionSummaryView {
   workspace_root?: string | null;
   updated_at_ms?: number | null;
   archived: boolean;
+  status?: SessionRunStatus;
+  pending_permissions_count?: number;
+  pending_questions_count?: number;
+  active?: boolean;
+}
+
+export interface SessionActivatedResponse {
+  session_id: string;
+  snapshot: ServerSnapshot;
+}
+
+export interface SessionStatusChange {
+  session_id: string;
+  status: SessionRunStatus;
+  title?: string | null;
+  pending_permissions_count: number;
+  pending_questions_count: number;
+  deleted: boolean;
 }
 
 export interface SessionListResponse {
@@ -260,6 +278,7 @@ export interface VapidPublicKeyResponse {
 export type PermissionDecisionKind = "allow_once" | "allow_always" | "deny";
 
 export interface UpdateSettingsRequest {
+  session_id?: string;
   model_id?: string;
   reasoning_effort?: string;
   permission_mode?: string;
