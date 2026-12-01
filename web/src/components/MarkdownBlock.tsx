@@ -7,6 +7,86 @@ interface MarkdownBlockProps {
   streaming?: boolean;
 }
 
+type MermaidApi = typeof import("mermaid").default;
+
+let mermaidPromise: Promise<MermaidApi> | null = null;
+let mermaidRenderCount = 0;
+let mermaidThemeObserver: MutationObserver | null = null;
+
+function mermaidTheme(): "dark" | "neutral" {
+  return document.documentElement.dataset.theme === "light" ? "neutral" : "dark";
+}
+
+function configureMermaid(mermaid: MermaidApi): void {
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: "strict",
+    theme: mermaidTheme(),
+    fontFamily: "inherit",
+  });
+}
+
+function watchMermaidTheme(): void {
+  if (mermaidThemeObserver) return;
+  mermaidThemeObserver = new MutationObserver(() => {
+    void mermaidPromise?.then((mermaid) => {
+      configureMermaid(mermaid);
+      document
+        .querySelectorAll<HTMLElement>(".mermaid-block[data-mermaid-source]")
+        .forEach((el) => void renderMermaidElement(el));
+    });
+  });
+  mermaidThemeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme"],
+  });
+}
+
+function loadMermaid(): Promise<MermaidApi> {
+  if (!mermaidPromise) {
+    mermaidPromise = import("mermaid").then((mod) => {
+      const mermaid = mod.default;
+      configureMermaid(mermaid);
+      watchMermaidTheme();
+      return mermaid;
+    });
+  }
+  return mermaidPromise;
+}
+
+async function renderMermaidElement(el: HTMLElement): Promise<void> {
+  const source = el.dataset.mermaidSource ?? "";
+  if (!source) return;
+  const version = ++mermaidRenderCount;
+  el.dataset.mermaidVersion = String(version);
+  try {
+    const mermaid = await loadMermaid();
+    const { svg } = await mermaid.render(`letcode-mermaid-${version}`, source);
+    if (el.dataset.mermaidVersion !== String(version) || !el.isConnected) return;
+    el.innerHTML = svg;
+  } catch {
+    if (el.dataset.mermaidVersion !== String(version) || !el.isConnected) return;
+    el.textContent = source;
+    el.classList.add("mermaid-error");
+  }
+}
+
+async function enhanceMermaid(root: HTMLElement): Promise<void> {
+  const codes = root.querySelectorAll<HTMLElement>("code.language-mermaid");
+  if (codes.length === 0) return;
+  await loadMermaid();
+  for (const code of Array.from(codes)) {
+    const block = code.closest<HTMLElement>(".code-block") ?? code.closest("pre");
+    if (!block || !block.isConnected) continue;
+    const source = code.textContent ?? "";
+    const container = document.createElement("div");
+    container.className = "mermaid-block";
+    container.dataset.mermaidSource = source;
+    block.replaceWith(container);
+    void renderMermaidElement(container);
+  }
+}
+
 function handleCodeCopyClick(e: MouseEvent) {
   const target = e.target as HTMLElement | null;
   const button = target?.closest<HTMLButtonElement>("button[data-copy-code]");
@@ -84,12 +164,22 @@ function applyTailFade(root: HTMLElement, addedChars: number): void {
 }
 
 function RenderedSegment(props: { block: string }) {
+  let containerRef: HTMLDivElement | undefined;
   const html = createMemo(() => renderMarkdownBlock(props.block, t("messages.copy")));
+
+  createEffect(() => {
+    const rendered = html();
+    const el = containerRef;
+    if (!el) return;
+    el.innerHTML = rendered;
+    void enhanceMermaid(el);
+  });
+
   return (
     <div
+      ref={containerRef}
       class="markdown-body"
       onClick={handleCodeCopyClick}
-      innerHTML={html()}
     />
   );
 }

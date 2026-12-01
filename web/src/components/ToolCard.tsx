@@ -149,25 +149,136 @@ function looksLikeDiff(text: string): boolean {
   return markers >= 2;
 }
 
+interface DiffRow {
+  kind: "add" | "del" | "hunk" | "meta" | "context";
+  text: string;
+  oldLine: number | null;
+  newLine: number | null;
+}
+
+function splitDiffLines(text: string): string[] {
+  if (!text) return [];
+  const lines = text.split("\n");
+  if (lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+function buildFileDiff(
+  tool: ToolCardItem,
+  args: Record<string, unknown> | null,
+): string | null {
+  if (!args) return null;
+  const rawPatch = args.patch ?? args.input;
+  if (typeof rawPatch === "string" && looksLikeDiff(rawPatch)) {
+    return rawPatch;
+  }
+  const path = typeof args.path === "string" ? args.path : "";
+  if (Array.isArray(args.edits)) {
+    const chunks: string[] = [];
+    for (const raw of args.edits) {
+      if (!raw || typeof raw !== "object") continue;
+      const edit = raw as { path?: string; find?: string; replace?: string };
+      const editPath = edit.path ?? path;
+      const findLines = splitDiffLines(edit.find ?? "");
+      const replaceLines = splitDiffLines(edit.replace ?? "");
+      chunks.push(`--- a/${editPath}`, `+++ b/${editPath}`);
+      chunks.push(
+        `@@ -${findLines.length > 0 ? 1 : 0},${findLines.length} +1,${replaceLines.length} @@`,
+      );
+      chunks.push(...findLines.map((line) => `-${line}`));
+      chunks.push(...replaceLines.map((line) => `+${line}`));
+    }
+    return chunks.length > 0 ? chunks.join("\n") : null;
+  }
+  const content = typeof args.content === "string" ? args.content : null;
+  if (path && content !== null && (tool.name === "fs__write" || tool.name === "fs__append")) {
+    const lines = splitDiffLines(content);
+    return [
+      `--- a/${path}`,
+      `+++ b/${path}`,
+      `@@ -0,0 +1,${lines.length} @@`,
+      ...lines.map((line) => `+${line}`),
+    ].join("\n");
+  }
+  return null;
+}
+
+function parseDiffRows(text: string): DiffRow[] {
+  const rows: DiffRow[] = [];
+  let oldLine = 0;
+  let newLine = 0;
+  for (const line of text.split("\n")) {
+    if (line.startsWith("@@")) {
+      const match = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (match) {
+        oldLine = Number(match[1]);
+        newLine = Number(match[2]);
+      }
+      rows.push({ kind: "hunk", text: line, oldLine: null, newLine: null });
+      continue;
+    }
+    if (
+      line.startsWith("+++") ||
+      line.startsWith("---") ||
+      line.startsWith("*** ") ||
+      line.startsWith("diff --git")
+    ) {
+      rows.push({ kind: "meta", text: line, oldLine: null, newLine: null });
+      continue;
+    }
+    if (line.startsWith("+")) {
+      rows.push({ kind: "add", text: line.slice(1), oldLine: null, newLine: newLine || null });
+      newLine += 1;
+      continue;
+    }
+    if (line.startsWith("-")) {
+      rows.push({ kind: "del", text: line.slice(1), oldLine: oldLine || null, newLine: null });
+      oldLine += 1;
+      continue;
+    }
+    rows.push({
+      kind: "context",
+      text: line.startsWith(" ") ? line.slice(1) : line,
+      oldLine: oldLine || null,
+      newLine: newLine || null,
+    });
+    oldLine += 1;
+    newLine += 1;
+  }
+  return rows;
+}
+
+function diffRowClass(kind: DiffRow["kind"]): string {
+  switch (kind) {
+    case "hunk":
+      return "diff-line-hunk";
+    case "add":
+      return "diff-line-add";
+    case "del":
+      return "diff-line-del";
+    case "meta":
+      return "text-[var(--text-muted)]";
+    default:
+      return "text-[var(--text-secondary)]";
+  }
+}
+
 function DiffPreview(props: { text: string }) {
-  const lines = createMemo(() => props.text.split("\n"));
+  const rows = createMemo(() => parseDiffRows(props.text));
   return (
     <div class="max-h-80 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1.5 font-mono text-[11.5px] leading-relaxed">
-      <For each={lines()}>
-        {(line) => {
-          const cls = line.startsWith("@@") || line.startsWith("*** ")
-            ? "diff-line-hunk"
-            : line.startsWith("+") && !line.startsWith("+++")
-              ? "diff-line-add"
-              : line.startsWith("-") && !line.startsWith("---")
-                ? "diff-line-del"
-                : "text-[var(--text-secondary)]";
-          return (
-            <div class={`whitespace-pre-wrap break-words px-2.5 ${cls}`}>
-              {line || " "}
-            </div>
-          );
-        }}
+      <For each={rows()}>
+        {(row) => (
+          <div class={`flex min-w-max ${diffRowClass(row.kind)}`}>
+            <span class="w-9 shrink-0 select-none px-1.5 text-right text-[10px] text-[var(--text-muted)]">
+              {row.oldLine ?? ""}
+            </span>
+            <span class="w-9 shrink-0 select-none px-1.5 text-right text-[10px] text-[var(--text-muted)]">
+              {row.newLine ?? ""}
+            </span>
+            <span class="whitespace-pre px-2">{row.text || " "}</span>
+          </div>
+        )}
       </For>
     </div>
   );
@@ -269,10 +380,7 @@ export function ToolCard(props: { tool: ToolCardItem }) {
   const headline = createMemo(() =>
     extractHeadline(props.tool, category(), argsObj()),
   );
-  const patchText = createMemo(() => {
-    const rawPatch = argsObj()?.patch ?? argsObj()?.input;
-    return typeof rawPatch === "string" && looksLikeDiff(rawPatch) ? rawPatch : null;
-  });
+  const patchText = createMemo(() => buildFileDiff(props.tool, argsObj()));
 
   const formattedArgs = createMemo(() => formatArgs(props.tool.arguments));
   const rawOutput = createMemo(() => props.tool.output ?? "");

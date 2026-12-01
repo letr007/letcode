@@ -48,7 +48,7 @@ export default defineConfig({
         ]
       },
       injectManifest: {
-        globPatterns: ["**/*.{js,css,html,ico,png,svg,webmanifest}"]
+        globPatterns: ["**/*.{css,html,ico,png,svg,webmanifest}", "assets/index-*.js"]
       }
     }),
     compression({
