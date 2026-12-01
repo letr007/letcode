@@ -659,7 +659,7 @@ export function Composer(props: ComposerProps) {
           {(s) => (
             <div
               class="anim-popover absolute bottom-[52px] z-30 w-[320px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)]"
-              style={{ left: `${popoverLeft()}px` }}
+              style={{ left: `clamp(0px, ${popoverLeft()}px, calc(100% - 320px))` }}
             >
               <div class="border-b border-[var(--border-subtle)] p-2">
                 <input
@@ -739,7 +739,7 @@ export function Composer(props: ComposerProps) {
         <Show when={openPopover() === "reasoning" && reasoningChoices().length > 0}>
           <div
             class="anim-popover absolute bottom-[52px] z-30 w-48 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 shadow-[var(--shadow-popover)]"
-            style={{ left: `${popoverLeft()}px` }}
+            style={{ left: `clamp(0px, ${popoverLeft()}px, calc(100% - 192px))` }}
           >
             <div class="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
               {t("settings.reasoning")}
@@ -774,7 +774,7 @@ export function Composer(props: ComposerProps) {
         </Show>
 
         <Show when={openPopover() === "permission"}>
-          <div class="anim-popover absolute bottom-[52px] right-2 z-30 w-68 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 shadow-[var(--shadow-popover)]">
+          <div class="anim-popover absolute bottom-[52px] right-0 z-30 w-[17rem] max-w-[calc(100%-0.5rem)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 shadow-[var(--shadow-popover)]">
             <div class="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
               {t("settings.permissionMode")}
             </div>

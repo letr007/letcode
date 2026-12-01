@@ -19,9 +19,9 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
   }
 
   return (
-    <div class="anim-fade-up rounded-2xl border border-[var(--warn-border)] bg-[var(--bg-surface)] p-4 text-xs shadow-[var(--shadow-composer)]">
+    <div class="anim-fade-up rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 text-xs shadow-[var(--shadow-composer)]">
       <div class="mb-2 flex flex-wrap items-center gap-2">
-        <span class="inline-flex items-center gap-1.5 rounded-md bg-[var(--warn-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--warn)]">
+        <span class="inline-flex items-center gap-1.5 rounded-md border border-[var(--warn-border)] px-2 py-0.5 text-[11px] font-semibold text-[var(--warn)]">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="h-3.5 w-3.5">
             <path stroke-linecap="round" stroke-linejoin="round" d="M8 2.2 13 4v4c0 2.9-2 4.9-5 5.8-3-.9-5-2.9-5-5.8V4l5-1.8Z" />
           </svg>
@@ -29,7 +29,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
         </span>
         <Show when={props.perm.agent_name}>
           {(agent) => (
-            <span class="rounded-md bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[11px] text-[var(--accent)]">
+            <span class="rounded-md border border-[var(--border-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
               {agent()}
             </span>
           )}
@@ -59,30 +59,39 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
         )}
       </Show>
 
-      <div class="flex flex-wrap gap-2">
+      <div class="flex flex-wrap items-start gap-2">
         <button
           type="button"
           disabled={busy()}
           onClick={() => void decide("allow_once")}
-          class="press-scale rounded-lg bg-[var(--ok)] px-3.5 py-1.5 text-xs font-semibold text-[#06150f] hover:opacity-90 disabled:opacity-50"
+          class="press-scale rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-xs font-semibold text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-50"
         >
           {t("interaction.allowOnce")}
         </button>
         <Show when={props.perm.can_allow_always}>
-          <button
-            type="button"
-            disabled={busy()}
-            onClick={() => void decide("allow_always")}
-            class="press-scale rounded-lg border border-[var(--ok-border)] bg-[var(--ok-soft)] px-3.5 py-1.5 text-xs font-medium text-[var(--ok)] hover:opacity-90 disabled:opacity-50"
-          >
-            {props.perm.grant_summary ?? t("interaction.allowAlways")}
-          </button>
+          <div class="flex min-w-0 flex-col items-start gap-1">
+            <button
+              type="button"
+              disabled={busy()}
+              onClick={() => void decide("allow_always")}
+              class="press-scale rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--text-muted)] disabled:opacity-50"
+            >
+              {t("interaction.allowAlways")}
+            </button>
+            <Show when={props.perm.grant_summary}>
+              {(scope) => (
+                <span class="max-w-[280px] text-[10.5px] leading-snug text-[var(--text-muted)]">
+                  {t("interaction.allowAlwaysScope", { scope: scope() })}
+                </span>
+              )}
+            </Show>
+          </div>
         </Show>
         <button
           type="button"
           disabled={busy()}
           onClick={() => void decide("deny")}
-          class="press-scale rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-1.5 text-xs font-medium text-[var(--danger)] hover:opacity-90 disabled:opacity-50"
+          class="press-scale rounded-lg border border-[var(--danger-border)] px-3.5 py-1.5 text-xs font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)] disabled:opacity-50"
         >
           {t("interaction.deny")}
         </button>

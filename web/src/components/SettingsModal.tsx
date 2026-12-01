@@ -434,7 +434,7 @@ export function SettingsModal(props: SettingsModalProps) {
                         onClick={() => selectTab(tab.id)}
                         class={`press-scale inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition ${
                           selected()
-                            ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                            ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                         }`}
                       >
@@ -501,8 +501,8 @@ export function SettingsModal(props: SettingsModalProps) {
                                           onClick={() => void patchSettings({ model_id: model.id })}
                                           class={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left transition ${
                                             active()
-                                              ? "text-[var(--text-primary)]"
-                                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]"
+                                              ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
+                                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                                           }`}
                                         >
                                           <div class="min-w-0">
@@ -555,10 +555,10 @@ export function SettingsModal(props: SettingsModalProps) {
                               <button
                                 type="button"
                                 onClick={() => void patchSettings({ reasoning_effort: level })}
-                                class={`press-scale rounded-lg px-3 py-1.5 font-mono text-[12px] font-medium transition ${
+                                class={`press-scale rounded-lg border px-3 py-1.5 font-mono text-[12px] font-medium transition ${
                                   s().reasoning_effort === level
-                                    ? "text-[var(--text-primary)] font-semibold"
-                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                    ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                                 }`}
                               >
                                 {level}
@@ -585,10 +585,10 @@ export function SettingsModal(props: SettingsModalProps) {
                                     fast_mode: opt.value === "off" ? null : opt.value,
                                   })
                                 }
-                                class={`press-scale rounded-xl px-3 py-2 text-left transition ${
+                                class={`press-scale rounded-xl border p-3 text-left transition ${
                                   active()
-                                    ? ""
-                                    : "hover:bg-[var(--bg-surface-hover)]/50"
+                                    ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
                                 }`}
                               >
                                 <div
@@ -635,10 +635,10 @@ export function SettingsModal(props: SettingsModalProps) {
                               type="button"
                               disabled={subagentModeBusy()}
                               onClick={() => void updateSubagentsMode(opt.value)}
-                              class={`press-scale rounded-xl px-3 py-2 text-left transition ${
+                              class={`press-scale rounded-xl border p-3 text-left transition ${
                                 active()
-                                  ? ""
-                                  : "hover:bg-[var(--bg-surface-hover)]/50"
+                                  ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
                               }`}
                             >
                               <div
@@ -696,12 +696,12 @@ export function SettingsModal(props: SettingsModalProps) {
                               <button
                                 type="button"
                                 onClick={() => void patchSettings({ permission_mode: opt.value })}
-                                class={`press-scale rounded-xl px-3 py-2 text-left transition ${
+                                class={`press-scale rounded-xl border p-3 text-left transition ${
                                   active()
                                     ? opt.danger
-                                      ? ""
-                                      : ""
-                                    : "hover:bg-[var(--bg-surface-hover)]/50"
+                                      ? "border-[var(--warn-border)] bg-[var(--warn-soft)]"
+                                      : "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
                                 }`}
                               >
                                 <div class="flex items-center justify-between gap-2">
@@ -792,10 +792,10 @@ export function SettingsModal(props: SettingsModalProps) {
                                 type="button"
                                 disabled={settingPending("fake_client")}
                                 onClick={() => void setFakeClient(opt.value)}
-                                class={`press-scale rounded-xl px-3 py-2 text-left transition ${
+                                class={`press-scale rounded-xl border p-3 text-left transition ${
                                   active()
-                                    ? ""
-                                    : "hover:bg-[var(--bg-surface-hover)]/50"
+                                    ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
                                 }`}
                               >
                                 <div class="flex items-center justify-between gap-2">
@@ -958,7 +958,7 @@ export function SettingsModal(props: SettingsModalProps) {
                               onClick={() => setTheme(mode)}
                               class={`press-scale flex flex-col gap-2 rounded-xl border p-2.5 text-left transition ${
                                 active()
-                                  ? "border-[var(--border-strong)]"
+                                  ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
                                   : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
                               }`}
                             >
@@ -1077,10 +1077,10 @@ export function SettingsModal(props: SettingsModalProps) {
                                   type="button"
                                   disabled={submitWhileRunningBusy()}
                                   onClick={() => void updateSubmitWhileRunning(opt.value)}
-                                  class={`press-scale rounded-xl px-3 py-2 text-left transition disabled:opacity-50 ${
+                                  class={`press-scale rounded-xl border p-3 text-left transition disabled:opacity-50 ${
                                     active()
-                                      ? ""
-                                      : "hover:bg-[var(--bg-surface-hover)]/50"
+                                      ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
+                                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
                                   }`}
                                 >
                                   <div

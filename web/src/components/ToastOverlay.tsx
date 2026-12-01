@@ -7,9 +7,15 @@ const NOTICE_AUTO_DISMISS_MS = 4500;
 type ToastTone = "info" | "warning" | "danger";
 
 const TONE_CLASS: Record<ToastTone, string> = {
-  info: "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]",
-  warning: "border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]",
-  danger: "border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)]",
+  info: "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]",
+  warning: "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]",
+  danger: "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]",
+};
+
+const TONE_DOT: Record<ToastTone, string> = {
+  info: "bg-[var(--text-muted)]",
+  warning: "bg-[var(--warn)]",
+  danger: "bg-[var(--danger)]",
 };
 
 function ToastItem(props: {
@@ -26,7 +32,9 @@ function ToastItem(props: {
       onClick={props.dismissOnClick ? props.onDismiss : undefined}
       class={`anim-popover pointer-events-auto flex w-full items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)] ${TONE_CLASS[props.tone]} ${props.dismissOnClick ? "cursor-pointer" : ""}`}
     >
-      <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
+      <span
+        class={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[props.tone]}`}
+      />
       <span class="min-w-0 flex-1 break-words leading-snug">{props.children}</span>
       <Show when={props.onDismiss}>
         <button
