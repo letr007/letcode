@@ -139,6 +139,13 @@ pub(crate) enum QuestionAnswerRequest {
     Cancel { reason: Option<String> },
 }
 
+fn deserialize_some_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct UpdateSettingsRequest {
     #[serde(default)]
@@ -147,8 +154,14 @@ pub(crate) struct UpdateSettingsRequest {
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub permission_mode: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_some_option")]
     pub fast_mode: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub fake_client: Option<Option<String>>,
+    #[serde(default)]
+    pub redact_enabled: Option<bool>,
+    #[serde(default)]
+    pub toggle_mcp_server: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -203,6 +216,17 @@ pub(crate) struct ModelOptionView {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub(crate) struct McpServerView {
+    pub name: String,
+    pub enabled: bool,
+    pub status: String,
+    pub tool_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub updating: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct SettingsSnapshotView {
     pub model_id: String,
     pub model_label: String,
@@ -211,6 +235,12 @@ pub(crate) struct SettingsSnapshotView {
     pub permission_mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fast_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fake_client: Option<String>,
+    pub redact_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redact_status: Option<String>,
+    pub mcp_servers: Vec<McpServerView>,
     pub models: Vec<ModelOptionView>,
 }
 
@@ -226,13 +256,20 @@ pub(crate) struct ActiveToolView {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
-pub(crate) struct ActiveTurnView {
+pub(crate) struct ActiveTurnStepView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_item_id: Option<String>,
     pub reasoning: String,
     pub reasoning_done: bool,
     pub assistant_text: String,
     pub tools: Vec<ActiveToolView>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct ActiveTurnView {
+    pub steps: Vec<ActiveTurnStepView>,
 }
 
 #[derive(Debug, Clone, Serialize)]

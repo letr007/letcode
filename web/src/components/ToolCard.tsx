@@ -43,6 +43,14 @@ function classifyTool(name: string): ToolCategory {
   return "generic";
 }
 
+function extractTitle(args: Record<string, unknown> | null): string | null {
+  const raw = args?.title;
+  if (typeof raw === "string" && raw.trim()) {
+    return raw.trim();
+  }
+  return null;
+}
+
 function extractHeadline(
   tool: ToolCardItem,
   category: ToolCategory,
@@ -61,6 +69,15 @@ function extractHeadline(
   const queryVal = args?.pattern ?? args?.query;
   if (typeof queryVal === "string" && queryVal.trim()) {
     return queryVal.trim();
+  }
+  const urlVal = args?.url;
+  if (typeof urlVal === "string" && urlVal.trim()) {
+    return urlVal.trim();
+  }
+  if (Array.isArray(args?.urls) && typeof args.urls[0] === "string" && args.urls[0].trim()) {
+    return args.urls.length > 1
+      ? `${args.urls[0].trim()} (+${args.urls.length - 1})`
+      : args.urls[0].trim();
   }
   if (tool.summary && tool.summary !== tool.name) {
     return tool.summary;
@@ -211,6 +228,7 @@ export function ToolCard(props: { tool: ToolCardItem }) {
 
   const category = createMemo(() => classifyTool(props.tool.name));
   const argsObj = createMemo(() => parseArgsObject(props.tool.arguments));
+  const title = createMemo(() => extractTitle(argsObj()));
   const headline = createMemo(() =>
     extractHeadline(props.tool, category(), argsObj()),
   );
@@ -250,14 +268,43 @@ export function ToolCard(props: { tool: ToolCardItem }) {
         <div class="flex min-w-0 items-center gap-2">
           <StatusIcon status={props.tool.status} />
           <CategoryBadgeIcon category={category()} />
-          <span class="shrink-0 font-mono text-[12px] font-medium text-[var(--text-primary)]">
-            {props.tool.name}
-          </span>
-          <Show when={headline()}>
-            {(line) => (
-              <span class="truncate font-mono text-[11.5px] text-[var(--text-muted)]">
-                {line()}
-              </span>
+          <Show
+            when={title()}
+            fallback={
+              <>
+                <span class="shrink-0 font-mono text-[12px] font-medium text-[var(--text-primary)]">
+                  {props.tool.name}
+                </span>
+                <Show when={headline()}>
+                  {(line) => (
+                    <span class="truncate font-mono text-[11.5px] text-[var(--text-muted)]">
+                      {line()}
+                    </span>
+                  )}
+                </Show>
+              </>
+            }
+          >
+            {(label) => (
+              <>
+                <span class="truncate text-[12.5px] font-medium text-[var(--text-primary)]">
+                  {label()}
+                </span>
+                <Show
+                  when={headline()}
+                  fallback={
+                    <span class="hidden shrink-0 font-mono text-[11px] text-[var(--text-muted)] sm:inline">
+                      {props.tool.name}
+                    </span>
+                  }
+                >
+                  {(line) => (
+                    <span class="hidden max-w-[40%] shrink truncate font-mono text-[11px] text-[var(--text-muted)] sm:inline">
+                      {line()}
+                    </span>
+                  )}
+                </Show>
+              </>
             )}
           </Show>
         </div>

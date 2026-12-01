@@ -1,9 +1,11 @@
 import { Show, createSignal } from "solid-js";
 import { t } from "../i18n";
 import { store } from "../store";
+import type { SettingsTab } from "./SettingsModal";
 
 interface StatusLineProps {
-  onOpenSettings?: () => void;
+  onOpenSettings?: (tab?: SettingsTab) => void;
+  onToggleTodos?: () => void;
 }
 
 function formatCompact(n: number): string {
@@ -77,6 +79,19 @@ export function StatusLine(props: StatusLineProps) {
     return id.length > 10 ? id.slice(-8) : id;
   };
 
+  const redactLabel = () => {
+    const st = snapshot()?.settings.redact_status;
+    if (!st) return t("status.redact");
+    if (st.startsWith("downloading:")) {
+      return t("status.redactDownloading", { pct: st.slice("downloading:".length) });
+    }
+    return t("status.redactLoading");
+  };
+
+  const todos = () => snapshot()?.todos ?? [];
+  const doneTodos = () =>
+    todos().filter((item) => item.status === "completed").length;
+
   return (
     <footer class="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 px-3.5 text-[11px] text-[var(--text-muted)] sm:px-5">
       <div class="flex min-w-0 items-center gap-2.5 overflow-hidden">
@@ -136,13 +151,49 @@ export function StatusLine(props: StatusLineProps) {
           {(fast) => (
             <button
               type="button"
-              onClick={() => props.onOpenSettings?.()}
+              onClick={() => props.onOpenSettings?.("model")}
               class="hidden items-center gap-1 rounded bg-[var(--warn-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--warn)] transition hover:opacity-85 sm:inline-flex"
             >
               <span>⚡</span>
               <span>{fast()}</span>
             </button>
           )}
+        </Show>
+
+        <Show when={snapshot()?.settings.redact_enabled}>
+          <button
+            type="button"
+            onClick={() => props.onOpenSettings?.("safety")}
+            class="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--ok-border)] bg-[var(--ok-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ok)] transition hover:opacity-85"
+          >
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="h-2.5 w-2.5 shrink-0">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8 2 3 4v3.8c0 3.1 2.1 5.6 5 6.4 2.9-.8 5-3.3 5-6.4V4L8 2Z" />
+            </svg>
+            <span>{redactLabel()}</span>
+          </button>
+        </Show>
+
+        <Show when={snapshot()?.settings.fake_client}>
+          {(fake) => (
+            <button
+              type="button"
+              onClick={() => props.onOpenSettings?.("safety")}
+              class="hidden shrink-0 items-center gap-1 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)] transition hover:opacity-85 sm:inline-flex"
+            >
+              <span>{t("status.fake", { client: fake() })}</span>
+            </button>
+          )}
+        </Show>
+
+        <Show when={todos().length > 0}>
+          <button
+            type="button"
+            onClick={() => props.onToggleTodos?.()}
+            class="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          >
+            <span class="text-[var(--ok)]">✓</span>
+            <span>{doneTodos()}/{todos().length}</span>
+          </button>
         </Show>
 
         <Show when={shortSessionId()}>

@@ -38,6 +38,7 @@ pub struct ServerCliOptions {
 
 pub struct ServerLocations {
     pub config_dir: PathBuf,
+    pub config_path: PathBuf,
     pub sessions_dir: PathBuf,
     pub workspace_dir: PathBuf,
 }
@@ -132,6 +133,8 @@ pub async fn run(
         reasoning_effort: initial_reasoning,
         permission_mode: projection.permission_mode_label,
         fast_mode_tier: projection.fast_mode_tier,
+        fake_client: projection.fake_client,
+        redact_enabled: crate::redact::active().is_some(),
         models,
     };
 
@@ -144,6 +147,7 @@ pub async fn run(
         bridge: bridge.clone(),
         push,
         attachments: Arc::new(AttachmentStore::default()),
+        config_path: locations.config_path,
         sessions_dir: locations.sessions_dir,
         workspace_dir: locations.workspace_dir,
         web_enabled: settings.web_enabled,

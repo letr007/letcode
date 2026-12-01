@@ -1,29 +1,186 @@
-import { For, Show, createMemo } from "solid-js";
-import { type Locale, locale, setLocale, t } from "../i18n";
-import { logout, patchSettings, store, togglePushSubscription } from "../store";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { type I18nKey, type Locale, locale, setLocale, t } from "../i18n";
+import {
+  logout,
+  patchSettings,
+  setFakeClient,
+  store,
+  toggleMcpServer,
+  togglePushSubscription,
+  toggleRedact,
+} from "../store";
 import { type ThemeMode, setTheme, theme } from "../theme";
+import type { ModelOptionView } from "../types";
+
+export type SettingsTab = "model" | "safety" | "mcp" | "general";
 
 interface SettingsModalProps {
   open: boolean;
+  initialTab?: SettingsTab;
+  onTabChange?: (tab: SettingsTab) => void;
   onClose: () => void;
 }
 
-const PERMISSION_MODES = ["safe", "default", "auto", "yolo"] as const;
-const FAST_MODES = ["off", "fast", "ultrafast"] as const;
+const PERMISSION_OPTIONS: {
+  value: string;
+  labelKey: I18nKey;
+  descKey: I18nKey;
+  danger?: boolean;
+}[] = [
+  { value: "safe", labelKey: "settings.permission.safe", descKey: "settings.permission.safeDesc" },
+  { value: "default", labelKey: "settings.permission.default", descKey: "settings.permission.defaultDesc" },
+  { value: "auto", labelKey: "settings.permission.auto", descKey: "settings.permission.autoDesc" },
+  { value: "yolo", labelKey: "settings.permission.yolo", descKey: "settings.permission.yoloDesc", danger: true },
+];
+
+const FAST_OPTIONS: {
+  value: "off" | "fast" | "ultrafast";
+  labelKey: I18nKey;
+  descKey: I18nKey;
+}[] = [
+  { value: "off", labelKey: "settings.fast.off", descKey: "settings.fast.offDesc" },
+  { value: "fast", labelKey: "settings.fast.fast", descKey: "settings.fast.fastDesc" },
+  { value: "ultrafast", labelKey: "settings.fast.ultrafast", descKey: "settings.fast.ultrafastDesc" },
+];
+
+const FAKE_OPTIONS: {
+  value: string | null;
+  id: string;
+  labelKey: I18nKey;
+  descKey: I18nKey;
+}[] = [
+  { value: null, id: "off", labelKey: "settings.fake.off", descKey: "settings.fake.offDesc" },
+  { value: "auto", id: "auto", labelKey: "settings.fake.auto", descKey: "settings.fake.autoDesc" },
+  { value: "codex", id: "codex", labelKey: "settings.fake.codex", descKey: "settings.fake.codexDesc" },
+  { value: "anthropic", id: "anthropic", labelKey: "settings.fake.anthropic", descKey: "settings.fake.anthropicDesc" },
+  { value: "antigravity", id: "antigravity", labelKey: "settings.fake.antigravity", descKey: "settings.fake.antigravityDesc" },
+];
+
 const THEMES: ThemeMode[] = ["dark", "light", "system"];
 const LOCALES: { value: Locale; label: string }[] = [
   { value: "zh-CN", label: "中文" },
   { value: "en", label: "English" },
 ];
 
+const TABS: {
+  id: SettingsTab;
+  labelKey: I18nKey;
+  descKey: I18nKey;
+}[] = [
+  { id: "model", labelKey: "settings.tab.model", descKey: "settings.section.modelDesc" },
+  { id: "safety", labelKey: "settings.tab.safety", descKey: "settings.section.safetyDesc" },
+  { id: "mcp", labelKey: "settings.tab.mcp", descKey: "settings.section.mcpDesc" },
+  { id: "general", labelKey: "settings.tab.general", descKey: "settings.section.generalDesc" },
+];
+
+function formatCtx(tokens?: number | null): string {
+  if (!tokens) return "";
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  return `${Math.round(tokens / 1000)}k`;
+}
+
+function TabIcon(props: { id: SettingsTab }) {
+  switch (props.id) {
+    case "model":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0">
+          <rect x="4" y="4" width="8" height="8" rx="1.6" />
+          <path stroke-linecap="round" d="M6.2 1.8v2.2M9.8 1.8v2.2M6.2 12v2.2M9.8 12v2.2M1.8 6.2H4M1.8 9.8H4M12 6.2h2.2M12 9.8h2.2" />
+        </svg>
+      );
+    case "safety":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M8 2 3 4v3.8c0 3.1 2.1 5.6 5 6.4 2.9-.8 5-3.3 5-6.4V4L8 2Z" />
+        </svg>
+      );
+    case "mcp":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M6 2.5v3M10 2.5v3M4 5.5h8v2a4 4 0 0 1-8 0v-2ZM8 11.5v2.2" />
+        </svg>
+      );
+    case "general":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0">
+          <path stroke-linecap="round" d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />
+          <circle cx="5.5" cy="4.5" r="1.4" fill="var(--bg-sidebar)" />
+          <circle cx="10.5" cy="8" r="1.4" fill="var(--bg-sidebar)" />
+          <circle cx="6.5" cy="11.5" r="1.4" fill="var(--bg-sidebar)" />
+        </svg>
+      );
+  }
+}
+
+function ToggleSwitch(props: {
+  checked: boolean;
+  disabled?: boolean;
+  onChange: () => void;
+  ariaLabel: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={props.checked}
+      aria-label={props.ariaLabel}
+      disabled={props.disabled}
+      onClick={() => props.onChange()}
+      class={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+        props.checked
+          ? "border-[var(--accent)] bg-[var(--accent)]"
+          : "border-[var(--border-strong)] bg-[var(--bg-input)]"
+      }`}
+    >
+      <span
+        class={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+          props.checked ? "translate-x-[17px]" : "translate-x-[2px]"
+        }`}
+      />
+    </button>
+  );
+}
+
 export function SettingsModal(props: SettingsModalProps) {
+  const [activeTab, setActiveTab] = createSignal<SettingsTab>(props.initialTab ?? "model");
+  const [modelQuery, setModelQuery] = createSignal("");
+  const [redactBusy, setRedactBusy] = createSignal(false);
+  const [copiedField, setCopiedField] = createSignal<string | null>(null);
+
+  createEffect(() => {
+    if (props.open && props.initialTab) {
+      setActiveTab(props.initialTab);
+    }
+    if (!props.open) {
+      setModelQuery("");
+    }
+  });
+
+  createEffect(() => {
+    if (!props.open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        props.onClose();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    onCleanup(() => document.removeEventListener("keydown", onKeyDown));
+  });
+
+  function selectTab(tab: SettingsTab) {
+    setActiveTab(tab);
+    props.onTabChange?.(tab);
+  }
+
   const settings = () => store.snapshot?.settings;
+  const currentTabMeta = createMemo(
+    () => TABS.find((item) => item.id === activeTab()) ?? TABS[0],
+  );
 
   const currentModelOption = createMemo(() => {
     const s = settings();
-    if (!s) {
-      return undefined;
-    }
+    if (!s) return undefined;
     return s.models.find((m) => m.id === s.model_id);
   });
 
@@ -31,29 +188,51 @@ export function SettingsModal(props: SettingsModalProps) {
     () => currentModelOption()?.reasoning_efforts ?? [],
   );
 
-  const permissionLabel = (mode: (typeof PERMISSION_MODES)[number]) => {
-    switch (mode) {
-      case "safe":
-        return t("settings.permission.safe");
-      case "default":
-        return t("settings.permission.default");
-      case "auto":
-        return t("settings.permission.auto");
-      case "yolo":
-        return t("settings.permission.yolo");
-    }
-  };
+  const groupedModels = createMemo(() => {
+    const models = settings()?.models ?? [];
+    const q = modelQuery().trim().toLowerCase();
+    const filtered = q
+      ? models.filter(
+          (m) =>
+            m.label.toLowerCase().includes(q) || m.id.toLowerCase().includes(q),
+        )
+      : models;
 
-  const fastLabel = (mode: (typeof FAST_MODES)[number]) => {
-    switch (mode) {
-      case "off":
-        return t("settings.fast.off");
-      case "fast":
-        return t("settings.fast.fast");
-      case "ultrafast":
-        return t("settings.fast.ultrafast");
+    const groups = new Map<string, ModelOptionView[]>();
+    for (const model of filtered) {
+      const slash = model.id.indexOf("/");
+      const provider = slash > 0 ? model.id.slice(0, slash) : "default";
+      const list = groups.get(provider);
+      if (list) list.push(model);
+      else groups.set(provider, [model]);
     }
-  };
+    return Array.from(groups.entries()).map(([provider, items]) => ({
+      provider,
+      items,
+    }));
+  });
+
+  const mcpServers = () => settings()?.mcp_servers ?? [];
+  const onlineMcpCount = () =>
+    mcpServers().filter((srv) => srv.status === "online").length;
+
+  async function handleToggleRedact() {
+    if (redactBusy()) return;
+    setRedactBusy(true);
+    try {
+      await toggleRedact();
+    } finally {
+      setRedactBusy(false);
+    }
+  }
+
+  function copyMeta(key: string, value: string) {
+    if (!value) return;
+    void navigator.clipboard?.writeText(value).then(() => {
+      setCopiedField(key);
+      window.setTimeout(() => setCopiedField(null), 1400);
+    });
+  }
 
   const themeLabel = (mode: ThemeMode) => {
     switch (mode) {
@@ -69,241 +248,643 @@ export function SettingsModal(props: SettingsModalProps) {
   return (
     <Show when={props.open}>
       <div
-        class="anim-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-[2px] sm:items-center sm:p-4"
+        class="anim-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-[2px] sm:items-center sm:p-5"
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             props.onClose();
           }
         }}
       >
-        <div class="anim-modal max-h-[88dvh] w-full max-w-[460px] overflow-y-auto rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:rounded-2xl">
-          <div class="mb-5 flex items-center justify-between">
-            <h2 class="text-[15px] font-semibold tracking-[-0.01em]">
-              {t("settings.title")}
-            </h2>
-            <button
-              type="button"
-              onClick={() => props.onClose()}
-              aria-label={t("settings.close")}
-              class="press-scale flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
-            >
-              <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
-                <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
-              </svg>
-            </button>
-          </div>
-
-          <div class="space-y-4 text-xs">
-            <div class="grid grid-cols-2 gap-3">
-              <div>
-                <label class="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
-                  {t("settings.language")}
-                </label>
-                <div class="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-1">
-                  <For each={LOCALES}>
-                    {(item) => (
-                      <button
-                        type="button"
-                        onClick={() => setLocale(item.value)}
-                        class={`press-scale rounded-lg py-1.5 text-xs font-medium ${
-                          locale() === item.value
-                            ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
-                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    )}
-                  </For>
-                </div>
+        <div class="anim-modal flex h-[88dvh] w-full max-w-[740px] flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:h-[min(600px,84dvh)] sm:flex-row sm:rounded-2xl">
+          <aside class="hidden w-[196px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3.5 sm:flex">
+            <div class="mb-3 px-2 pt-0.5">
+              <div class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+                {t("settings.title")}
               </div>
-
-              <div>
-                <label class="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
-                  {t("settings.theme")}
-                </label>
-                <div class="grid grid-cols-3 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-1">
-                  <For each={THEMES}>
-                    {(mode) => (
-                      <button
-                        type="button"
-                        onClick={() => setTheme(mode)}
-                        class={`press-scale rounded-lg py-1.5 text-[11.5px] font-medium ${
-                          theme() === mode
-                            ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
-                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        {themeLabel(mode)}
-                      </button>
-                    )}
-                  </For>
-                </div>
+              <div class="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
+                {store.snapshot?.workspace_name ?? "letcode"}
               </div>
             </div>
 
-            <Show when={settings()}>
-              {(s) => (
-                <>
-                  <div class="border-t border-[var(--border-subtle)] pt-4">
-                    <label class="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
-                      {t("settings.model")}
-                    </label>
-                    <div class="relative">
-                      <select
-                        value={s().model_id}
-                        onChange={(e) =>
-                          void patchSettings({ model_id: e.currentTarget.value })
-                        }
-                        class="w-full appearance-none rounded-xl border border-[var(--border-strong)] bg-[var(--bg-input)] py-2 pl-3 pr-9 text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                      >
-                        <For each={s().models}>
-                          {(model) => (
-                            <option value={model.id}>
-                              {model.label} ({model.id})
-                            </option>
-                          )}
-                        </For>
-                      </select>
-                      <svg
-                        viewBox="0 0 16 16"
-                        fill="currentColor"
-                        class="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]"
-                      >
-                        <path
-                          fill-rule="evenodd"
-                          d="M4.22 6.22a.75.75 0 0 1 1.06 0L8 8.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.28a.75.75 0 0 1 0-1.06Z"
-                          clip-rule="evenodd"
-                        />
-                      </svg>
-                    </div>
-                  </div>
+            <nav class="space-y-1">
+              <For each={TABS}>
+                {(tab) => {
+                  const selected = () => activeTab() === tab.id;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => selectTab(tab.id)}
+                      class={`press-scale flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium transition ${
+                        selected()
+                          ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <span class="flex min-w-0 items-center gap-2.5">
+                        <span class={selected() ? "text-[var(--accent)]" : "text-[var(--text-muted)]"}>
+                          <TabIcon id={tab.id} />
+                        </span>
+                        <span class="truncate">{t(tab.labelKey)}</span>
+                      </span>
 
-                  <Show when={reasoningChoices().length > 0}>
-                    <div>
-                      <label class="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+                      <Show when={tab.id === "safety" && (settings()?.redact_enabled || settings()?.fake_client)}>
+                        <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ok)]" />
+                      </Show>
+                      <Show when={tab.id === "mcp" && mcpServers().length > 0}>
+                        <span class="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                          {onlineMcpCount()}/{mcpServers().length}
+                        </span>
+                      </Show>
+                    </button>
+                  );
+                }}
+              </For>
+            </nav>
+          </aside>
+
+          <div class="flex min-h-0 flex-1 flex-col">
+            <div class="shrink-0 border-b border-[var(--border-subtle)] px-5 py-3.5 sm:px-6 sm:py-4">
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <h2 class="text-[15px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+                    {t(currentTabMeta().labelKey)}
+                  </h2>
+                  <p class="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                    {t(currentTabMeta().descKey)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => props.onClose()}
+                  aria-label={t("settings.close")}
+                  class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
+                    <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
+                  </svg>
+                </button>
+              </div>
+
+              <div class="mt-3 flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:hidden">
+                <For each={TABS}>
+                  {(tab) => {
+                    const selected = () => activeTab() === tab.id;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => selectTab(tab.id)}
+                        class={`press-scale inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition ${
+                          selected()
+                            ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        <TabIcon id={tab.id} />
+                        <span>{t(tab.labelKey)}</span>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </div>
+
+            <div class="flex-1 overflow-y-auto px-5 py-4 sm:px-6 sm:py-5">
+              <Show when={activeTab() === "model" && settings()}>
+                {(s) => (
+                  <div class="space-y-6">
+                    <section>
+                      <div class="mb-2 flex items-center justify-between gap-2">
+                        <label class="text-[12px] font-semibold text-[var(--text-primary)]">
+                          {t("settings.model")}
+                        </label>
+                        <span class="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                          {s().model_id}
+                        </span>
+                      </div>
+
+                      <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                        <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
+                          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]">
+                            <circle cx="7.2" cy="7.2" r="4.2" />
+                            <path stroke-linecap="round" d="m10.5 10.5 3 3" />
+                          </svg>
+                          <input
+                            type="text"
+                            value={modelQuery()}
+                            onInput={(e) => setModelQuery(e.currentTarget.value)}
+                            placeholder={t("settings.modelSearch")}
+                            class="w-full bg-transparent text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                          />
+                        </div>
+
+                        <div class="max-h-[210px] overflow-y-auto p-1.5">
+                          <Show
+                            when={groupedModels().length > 0}
+                            fallback={
+                              <div class="px-3 py-5 text-center text-xs text-[var(--text-muted)]">
+                                {t("composer.noModels")}
+                              </div>
+                            }
+                          >
+                            <For each={groupedModels()}>
+                              {(group) => (
+                                <div class="mb-1.5 last:mb-0">
+                                  <div class="px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    {group.provider}
+                                  </div>
+                                  <For each={group.items}>
+                                    {(model) => {
+                                      const active = () => model.id === s().model_id;
+                                      const ctx = formatCtx(model.context_window_tokens);
+                                      return (
+                                        <button
+                                          type="button"
+                                          onClick={() => void patchSettings({ model_id: model.id })}
+                                          class={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left transition ${
+                                            active()
+                                              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                              : "text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                                          }`}
+                                        >
+                                          <div class="min-w-0">
+                                            <div class="truncate text-[12.5px] font-medium">
+                                              {model.label}
+                                            </div>
+                                            <div class="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                                              {model.id}
+                                            </div>
+                                          </div>
+                                          <div class="flex shrink-0 items-center gap-2">
+                                            <Show when={ctx}>
+                                              <span class="rounded bg-[var(--bg-canvas)]/70 px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                                {ctx}
+                                              </span>
+                                            </Show>
+                                            <Show when={active()}>
+                                              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" class="h-3.5 w-3.5 text-[var(--accent)]">
+                                                <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
+                                              </svg>
+                                            </Show>
+                                          </div>
+                                        </button>
+                                      );
+                                    }}
+                                  </For>
+                                </div>
+                              )}
+                            </For>
+                          </Show>
+                        </div>
+                      </div>
+                    </section>
+
+                    <section>
+                      <label class="mb-2 block text-[12px] font-semibold text-[var(--text-primary)]">
                         {t("settings.reasoning")}
                       </label>
-                      <div class="flex flex-wrap gap-1.5">
-                        <For each={reasoningChoices()}>
-                          {(level) => (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void patchSettings({ reasoning_effort: level })
-                              }
-                              class={`press-scale rounded-lg border px-2.5 py-1.5 font-mono text-[11.5px] ${
-                                s().reasoning_effort === level
-                                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                                  : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                              }`}
-                            >
-                              {level}
-                            </button>
-                          )}
+                      <Show
+                        when={reasoningChoices().length > 0}
+                        fallback={
+                          <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs text-[var(--text-muted)]">
+                            {t("settings.reasoningNone")}
+                          </div>
+                        }
+                      >
+                        <div class="flex flex-wrap gap-1.5">
+                          <For each={reasoningChoices()}>
+                            {(level) => (
+                              <button
+                                type="button"
+                                onClick={() => void patchSettings({ reasoning_effort: level })}
+                                class={`press-scale rounded-lg border px-3 py-1.5 font-mono text-[12px] font-medium transition ${
+                                  s().reasoning_effort === level
+                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                }`}
+                              >
+                                {level}
+                              </button>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                    </section>
+
+                    <section>
+                      <label class="mb-2 block text-[12px] font-semibold text-[var(--text-primary)]">
+                        {t("settings.fastMode")}
+                      </label>
+                      <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        <For each={FAST_OPTIONS}>
+                          {(opt) => {
+                            const active = () => (s().fast_mode ?? "off") === opt.value;
+                            return (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void patchSettings({
+                                    fast_mode: opt.value === "off" ? null : opt.value,
+                                  })
+                                }
+                                class={`press-scale rounded-xl border p-3 text-left transition ${
+                                  active()
+                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                                }`}
+                              >
+                                <div
+                                  class={`text-[12.5px] font-semibold ${
+                                    active() ? "text-[var(--accent)]" : "text-[var(--text-primary)]"
+                                  }`}
+                                >
+                                  {t(opt.labelKey)}
+                                </div>
+                                <div class="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                                  {t(opt.descKey)}
+                                </div>
+                              </button>
+                            );
+                          }}
                         </For>
                       </div>
-                    </div>
-                  </Show>
-
-                  <div>
-                    <label class="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
-                      {t("settings.permissionMode")}
-                    </label>
-                    <div class="grid grid-cols-4 gap-1.5">
-                      <For each={PERMISSION_MODES}>
-                        {(mode) => (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void patchSettings({ permission_mode: mode })
-                            }
-                            class={`press-scale rounded-lg border py-1.5 text-xs font-medium ${
-                              s().permission_mode === mode
-                                ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                                : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                            }`}
-                          >
-                            {permissionLabel(mode)}
-                          </button>
-                        )}
-                      </For>
-                    </div>
+                    </section>
                   </div>
+                )}
+              </Show>
 
-                  <div>
-                    <label class="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
-                      {t("settings.fastMode")}
+              <Show when={activeTab() === "safety" && settings()}>
+                {(s) => (
+                  <div class="space-y-6">
+                    <section>
+                      <label class="mb-2 block text-[12px] font-semibold text-[var(--text-primary)]">
+                        {t("settings.permissionMode")}
+                      </label>
+                      <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <For each={PERMISSION_OPTIONS}>
+                          {(opt) => {
+                            const active = () => s().permission_mode === opt.value;
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => void patchSettings({ permission_mode: opt.value })}
+                                class={`press-scale rounded-xl border p-3 text-left transition ${
+                                  active()
+                                    ? opt.danger
+                                      ? "border-[var(--warn-border)] bg-[var(--warn-soft)]"
+                                      : "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                                }`}
+                              >
+                                <div class="flex items-center justify-between gap-2">
+                                  <span
+                                    class={`text-[12.5px] font-semibold ${
+                                      active()
+                                        ? opt.danger
+                                          ? "text-[var(--warn)]"
+                                          : "text-[var(--accent)]"
+                                        : "text-[var(--text-primary)]"
+                                    }`}
+                                  >
+                                    {t(opt.labelKey)}
+                                  </span>
+                                  <Show when={active()}>
+                                    <span
+                                      class={`h-1.5 w-1.5 rounded-full ${
+                                        opt.danger ? "bg-[var(--warn)]" : "bg-[var(--accent)]"
+                                      }`}
+                                    />
+                                  </Show>
+                                </div>
+                                <div class="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                                  {t(opt.descKey)}
+                                </div>
+                              </button>
+                            );
+                          }}
+                        </For>
+                      </div>
+                    </section>
+
+                    <section class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+                      <div class="flex items-start justify-between gap-4">
+                        <div class="min-w-0">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-[13px] font-semibold text-[var(--text-primary)]">
+                              {t("settings.redactTitle")}
+                            </span>
+                            <span
+                              class={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                                s().redact_enabled
+                                  ? "bg-[var(--ok-soft)] text-[var(--ok)]"
+                                  : "bg-[var(--bg-input)] text-[var(--text-muted)]"
+                              }`}
+                            >
+                              {s().redact_enabled
+                                ? s().redact_status
+                                  ? s().redact_status
+                                  : t("settings.redactOn")
+                                : t("settings.redactOff")}
+                            </span>
+                          </div>
+                          <p class="mt-1 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+                            {t("settings.redactDesc")}
+                          </p>
+                        </div>
+                        <ToggleSwitch
+                          checked={Boolean(s().redact_enabled)}
+                          disabled={redactBusy()}
+                          onChange={() => void handleToggleRedact()}
+                          ariaLabel={t("settings.redactTitle")}
+                        />
+                      </div>
+                    </section>
+
+                    <section>
+                      <div class="mb-2">
+                        <div class="text-[12px] font-semibold text-[var(--text-primary)]">
+                          {t("settings.fakeTitle")}
+                        </div>
+                        <div class="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                          {t("settings.fakeDesc")}
+                        </div>
+                      </div>
+                      <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <For each={FAKE_OPTIONS}>
+                          {(opt) => {
+                            const active = () =>
+                              (s().fake_client ?? null) === opt.value;
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => void setFakeClient(opt.value)}
+                                class={`press-scale rounded-xl border p-3 text-left transition ${
+                                  active()
+                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                                }`}
+                              >
+                                <div class="flex items-center justify-between gap-2">
+                                  <span
+                                    class={`text-[12.5px] font-semibold ${
+                                      active() ? "text-[var(--accent)]" : "text-[var(--text-primary)]"
+                                    }`}
+                                  >
+                                    {t(opt.labelKey)}
+                                  </span>
+                                  <span class="font-mono text-[10.5px] text-[var(--text-muted)]">
+                                    {opt.id}
+                                  </span>
+                                </div>
+                                <div class="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                                  {t(opt.descKey)}
+                                </div>
+                              </button>
+                            );
+                          }}
+                        </For>
+                      </div>
+                    </section>
+                  </div>
+                )}
+              </Show>
+
+              <Show when={activeTab() === "mcp"}>
+                <div class="space-y-3">
+                  <Show
+                    when={mcpServers().length > 0}
+                    fallback={
+                      <div class="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/50 px-5 py-8 text-center">
+                        <div class="text-[13px] font-medium text-[var(--text-primary)]">
+                          {t("settings.mcpEmpty")}
+                        </div>
+                        <p class="mt-1.5 text-[11.5px] text-[var(--text-muted)]">
+                          {t("settings.mcpEmptyHint")}
+                        </p>
+                      </div>
+                    }
+                  >
+                    <For each={mcpServers()}>
+                      {(srv) => {
+                        const statusText = () => {
+                          if (srv.updating) return t("settings.mcpUpdating");
+                          if (srv.status === "online") {
+                            return t("settings.mcpOnline", { count: srv.tool_count });
+                          }
+                          if (srv.status === "offline") return t("settings.mcpOffline");
+                          return t("settings.mcpDisabled");
+                        };
+                        const dotClass = () => {
+                          if (srv.updating) return "animate-pulse bg-[var(--warn)]";
+                          if (srv.status === "online") return "bg-[var(--ok)]";
+                          if (srv.status === "offline") return "bg-[var(--danger)]";
+                          return "bg-[var(--text-muted)]/50";
+                        };
+                        return (
+                          <div class="flex items-start justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
+                            <div class="min-w-0">
+                              <div class="flex items-center gap-2">
+                                <span class={`h-2 w-2 shrink-0 rounded-full ${dotClass()}`} />
+                                <span class="truncate font-mono text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                  {srv.name}
+                                </span>
+                                <span class="text-[11px] text-[var(--text-muted)]">
+                                  {statusText()}
+                                </span>
+                              </div>
+                              <Show when={srv.error}>
+                                {(err) => (
+                                  <div class="mt-1 break-words font-mono text-[11px] text-[var(--danger)]">
+                                    {err()}
+                                  </div>
+                                )}
+                              </Show>
+                            </div>
+                            <ToggleSwitch
+                              checked={srv.enabled}
+                              disabled={srv.updating}
+                              onChange={() => void toggleMcpServer(srv.name)}
+                              ariaLabel={srv.name}
+                            />
+                          </div>
+                        );
+                      }}
+                    </For>
+                  </Show>
+                </div>
+              </Show>
+
+              <Show when={activeTab() === "general"}>
+                <div class="space-y-6">
+                  <section>
+                    <label class="mb-2 block text-[12px] font-semibold text-[var(--text-primary)]">
+                      {t("settings.theme")}
                     </label>
-                    <div class="grid grid-cols-3 gap-1.5">
-                      <For each={FAST_MODES}>
+                    <div class="grid grid-cols-3 gap-2">
+                      <For each={THEMES}>
                         {(mode) => {
-                          const active = () => (s().fast_mode ?? "off") === mode;
+                          const active = () => theme() === mode;
                           return (
                             <button
                               type="button"
-                              onClick={() =>
-                                void patchSettings({
-                                  fast_mode: mode === "off" ? null : mode,
-                                })
-                              }
-                              class={`press-scale rounded-lg border py-1.5 text-xs font-medium ${
+                              onClick={() => setTheme(mode)}
+                              class={`press-scale flex flex-col gap-2 rounded-xl border p-2.5 text-left transition ${
                                 active()
-                                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                                  : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
                               }`}
                             >
-                              {fastLabel(mode)}
+                              <div class="flex h-7 w-full overflow-hidden rounded-md border border-[var(--border-subtle)]">
+                                <Show when={mode === "dark"}>
+                                  <div class="w-1/3 bg-[#15181e]" />
+                                  <div class="w-2/3 bg-[#0f1115]" />
+                                </Show>
+                                <Show when={mode === "light"}>
+                                  <div class="w-1/3 bg-[#f4f5f7]" />
+                                  <div class="w-2/3 bg-[#ffffff]" />
+                                </Show>
+                                <Show when={mode === "system"}>
+                                  <div class="w-1/2 bg-[#0f1115]" />
+                                  <div class="w-1/2 bg-[#ffffff]" />
+                                </Show>
+                              </div>
+                              <span
+                                class={`text-[12px] font-medium ${
+                                  active() ? "text-[var(--accent)]" : "text-[var(--text-primary)]"
+                                }`}
+                              >
+                                {themeLabel(mode)}
+                              </span>
                             </button>
                           );
                         }}
                       </For>
                     </div>
-                  </div>
-                </>
-              )}
-            </Show>
+                  </section>
 
-            <div class="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-4">
-              <div class="min-w-0">
-                <div class="text-[12.5px] font-medium text-[var(--text-primary)]">
-                  {t("settings.pushTitle")}
-                </div>
-                <div class="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  {store.pushEnabled
-                    ? t("settings.pushHint")
-                    : t("settings.pushDisabled")}
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={!store.pushEnabled || store.pushBusy}
-                onClick={() => void togglePushSubscription()}
-                class={`press-scale shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
-                  store.pushSubscribed
-                    ? "border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]"
-                    : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent-border)]"
-                }`}
-              >
-                {store.pushBusy
-                  ? "…"
-                  : store.pushSubscribed
-                    ? t("settings.pushEnabled")
-                    : t("settings.pushEnable")}
-              </button>
-            </div>
+                  <section class="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
+                    <div class="text-[12.5px] font-medium text-[var(--text-primary)]">
+                      {t("settings.language")}
+                    </div>
+                    <div class="grid grid-cols-2 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5">
+                      <For each={LOCALES}>
+                        {(item) => (
+                          <button
+                            type="button"
+                            onClick={() => setLocale(item.value)}
+                            class={`press-scale rounded-md px-3 py-1 text-xs font-medium transition ${
+                              locale() === item.value
+                                ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
+                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </section>
 
-            <div class="flex justify-end border-t border-[var(--border-subtle)] pt-4">
-              <button
-                type="button"
-                onClick={() => {
-                  props.onClose();
-                  void logout();
-                }}
-                class="press-scale rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-1.5 text-xs font-medium text-[var(--danger)] hover:opacity-90"
-              >
-                {t("settings.signOut")}
-              </button>
+                  <section class="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
+                    <div class="min-w-0">
+                      <div class="text-[12.5px] font-medium text-[var(--text-primary)]">
+                        {t("settings.pushTitle")}
+                      </div>
+                      <div class="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                        {store.pushEnabled
+                          ? t("settings.pushHint")
+                          : t("settings.pushDisabled")}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!store.pushEnabled || store.pushBusy}
+                      onClick={() => void togglePushSubscription()}
+                      class={`press-scale shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
+                        store.pushSubscribed
+                          ? "border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]"
+                          : "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:border-[var(--accent-border)]"
+                      }`}
+                    >
+                      {store.pushBusy
+                        ? "…"
+                        : store.pushSubscribed
+                          ? t("settings.pushEnabled")
+                          : t("settings.pushEnable")}
+                    </button>
+                  </section>
+
+                  <Show when={store.snapshot}>
+                    {(snap) => (
+                      <section class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
+                        <div class="border-b border-[var(--border-subtle)] px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                          {t("settings.workspaceTitle")}
+                        </div>
+                        <div class="divide-y divide-[var(--border-subtle)]">
+                          <div class="flex items-center justify-between gap-3 px-4 py-2.5">
+                            <span class="shrink-0 text-[var(--text-muted)]">
+                              {t("settings.workspacePath")}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => copyMeta("path", snap().workspace_dir)}
+                              class="truncate font-mono text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                              title={snap().workspace_dir}
+                            >
+                              {copiedField() === "path" ? t("messages.copied") : snap().workspace_dir}
+                            </button>
+                          </div>
+                          <Show when={snap().git_branch}>
+                            {(branch) => (
+                              <div class="flex items-center justify-between gap-3 px-4 py-2.5">
+                                <span class="shrink-0 text-[var(--text-muted)]">
+                                  {t("settings.workspaceBranch")}
+                                </span>
+                                <span class="truncate font-mono text-[11.5px] text-[var(--text-secondary)]">
+                                  {branch()}
+                                </span>
+                              </div>
+                            )}
+                          </Show>
+                          <div class="flex items-center justify-between gap-3 px-4 py-2.5">
+                            <span class="shrink-0 text-[var(--text-muted)]">
+                              {t("settings.workspaceSession")}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => copyMeta("session", snap().session.id)}
+                              class="truncate font-mono text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                              title={snap().session.id}
+                            >
+                              {copiedField() === "session" ? t("messages.copied") : snap().session.id}
+                            </button>
+                          </div>
+                        </div>
+                      </section>
+                    )}
+                  </Show>
+
+                  <section class="flex items-center justify-between gap-4 rounded-xl border border-[var(--danger-border)]/70 bg-[var(--danger-soft)]/40 px-4 py-3">
+                    <div class="min-w-0">
+                      <div class="text-[12.5px] font-medium text-[var(--text-primary)]">
+                        {t("settings.accountTitle")}
+                      </div>
+                      <div class="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                        {t("settings.accountHint")}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        props.onClose();
+                        void logout();
+                      }}
+                      class="press-scale shrink-0 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-1.5 text-xs font-medium text-[var(--danger)] hover:opacity-90"
+                    >
+                      {t("settings.signOut")}
+                    </button>
+                  </section>
+                </div>
+              </Show>
             </div>
           </div>
         </div>

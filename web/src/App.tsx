@@ -4,8 +4,9 @@ import { InteractionCards } from "./components/InteractionCards";
 import { LoginScreen } from "./components/LoginScreen";
 import { MessageList } from "./components/MessageList";
 import { SessionSidebar } from "./components/SessionSidebar";
-import { SettingsModal } from "./components/SettingsModal";
+import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { StatusLine } from "./components/StatusLine";
+import { TodoTray } from "./components/TodoTray";
 import { initLocale, locale, setLocale, t } from "./i18n";
 import {
   clearErrorBanner,
@@ -29,7 +30,27 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = createSignal(readSidebarCollapsed());
   const [drawerOpen, setDrawerOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [settingsTab, setSettingsTab] = createSignal<SettingsTab>("model");
+  const [todoOpen, setTodoOpen] = createSignal(false);
+  const [todoForceEmpty, setTodoForceEmpty] = createSignal(false);
   const [viewportHeight, setViewportHeight] = createSignal<string>("100dvh");
+
+  function openSettings(tab?: SettingsTab) {
+    if (tab) {
+      setSettingsTab(tab);
+    }
+    setSettingsOpen(true);
+  }
+
+  function handleToggleTodos() {
+    const hasTodos = (store.snapshot?.todos.length ?? 0) > 0;
+    if (hasTodos) {
+      setTodoForceEmpty(false);
+      setTodoOpen((v) => !v);
+    } else {
+      setTodoForceEmpty((v) => !v);
+    }
+  }
 
   initLocale();
   initTheme();
@@ -250,7 +271,7 @@ export function App() {
 
               <button
                 type="button"
-                onClick={() => setSettingsOpen(true)}
+                onClick={() => openSettings("model")}
                 class="press-scale flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                 title={t("app.settings")}
                 aria-label={t("app.settings")}
@@ -357,7 +378,16 @@ export function App() {
             </div>
 
             <InteractionCards />
-            <Composer onOpenSettings={() => setSettingsOpen(true)} />
+            <TodoTray
+              open={todoOpen()}
+              forceShowEmpty={todoForceEmpty()}
+              onToggle={() => setTodoOpen((v) => !v)}
+              onDismissEmpty={() => setTodoForceEmpty(false)}
+            />
+            <Composer
+              onOpenSettings={openSettings}
+              onToggleTodos={handleToggleTodos}
+            />
 
             <div
               class="accordion-grid shrink-0"
@@ -387,11 +417,16 @@ export function App() {
             />
           </div>
 
-          <StatusLine onOpenSettings={() => setSettingsOpen(true)} />
+          <StatusLine
+            onOpenSettings={openSettings}
+            onToggleTodos={handleToggleTodos}
+          />
         </div>
 
         <SettingsModal
           open={settingsOpen()}
+          initialTab={settingsTab()}
+          onTabChange={setSettingsTab}
           onClose={() => setSettingsOpen(false)}
         />
       </div>

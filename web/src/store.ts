@@ -4,6 +4,7 @@ import * as api from "./api";
 import { ApiClientError } from "./api";
 import { t } from "./i18n";
 import type {
+  ActiveTurnStepView,
   ActiveTurnView,
   BannerState,
   ConnectionStatus,
@@ -98,6 +99,10 @@ export function clearNoticeBanner(): void {
   setStore("noticeBanner", null);
 }
 
+export function showNotice(message: string, code?: string): void {
+  setStore("noticeBanner", { message, code });
+}
+
 function notifyIfHidden(title: string, body: string, tag: string): void {
   if (!document.hidden || !("Notification" in window)) {
     return;
@@ -127,47 +132,81 @@ function ensureActiveTurn(s: AppStoreState): ActiveTurnView {
     throw new Error("snapshot unavailable");
   }
   if (!s.snapshot.active_turn) {
-    s.snapshot.active_turn = {
-      message_id: null,
-      reasoning: "",
-      reasoning_done: false,
-      assistant_text: "",
-      tools: [],
-    };
+    s.snapshot.active_turn = { steps: [] };
+  }
+  if (!Array.isArray(s.snapshot.active_turn.steps)) {
+    s.snapshot.active_turn.steps = [];
   }
   return s.snapshot.active_turn;
 }
 
+function emptyTurnStep(): ActiveTurnStepView {
+  return {
+    message_id: null,
+    reasoning_item_id: null,
+    reasoning: "",
+    reasoning_done: false,
+    assistant_text: "",
+    tools: [],
+  };
+}
+
+function findActiveTool(
+  active: ActiveTurnView | null | undefined,
+  callId: string,
+) {
+  const steps = active?.steps;
+  if (!steps) return undefined;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const found = steps[i].tools.find((t) => t.call_id === callId);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function currentStepForTool(active: ActiveTurnView): ActiveTurnStepView {
+  if (active.steps.length === 0) {
+    active.steps.push(emptyTurnStep());
+  }
+  const step = active.steps[active.steps.length - 1];
+  if (step.reasoning.length > 0) {
+    step.reasoning_done = true;
+  }
+  return step;
+}
+
 function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string): void {
   const active = s.snapshot?.active_turn;
-  if (!active) {
+  if (!active || !Array.isArray(active.steps)) {
     return;
   }
-  const hasContent =
-    active.assistant_text.trim().length > 0 ||
-    active.reasoning.trim().length > 0 ||
-    active.tools.length > 0;
-  if (!hasContent) {
-    return;
-  }
-  const msgId = active.message_id ?? fallbackId;
-  if (s.messages.some((m) => m.id === msgId)) {
-    return;
-  }
-  s.messages.push({
-    id: msgId,
-    role: "assistant",
-    text: active.assistant_text,
-    reasoning: active.reasoning.length > 0 ? active.reasoning : null,
-    attachments: [],
-    tools: active.tools.map((t) => ({
-      call_id: t.call_id,
-      name: t.name,
-      summary: t.summary,
-      arguments: t.arguments ?? null,
-      status: t.status,
-      output: t.output.length > 0 ? t.output : null,
-    })),
+  active.steps.forEach((step, idx) => {
+    const hasContent =
+      step.assistant_text.trim().length > 0 ||
+      step.reasoning.trim().length > 0 ||
+      step.tools.length > 0;
+    if (!hasContent) {
+      return;
+    }
+    const msgId = step.message_id ?? `${fallbackId}-${idx}`;
+    if (s.messages.some((m) => m.id === msgId)) {
+      return;
+    }
+    s.messages.push({
+      id: msgId,
+      role: "assistant",
+      text: step.assistant_text,
+      reasoning: step.reasoning.length > 0 ? step.reasoning : null,
+      attachments: [],
+      tools: step.tools.map((tool) => ({
+        call_id: tool.call_id,
+        name: tool.name,
+        summary: tool.summary,
+        arguments: tool.arguments ?? null,
+        status: tool.status,
+        output: tool.output.length > 0 ? tool.output : null,
+      })),
+    });
   });
 }
 
@@ -183,13 +222,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         produce((s) => {
           if (!s.snapshot) return;
           s.snapshot.session.status = "running";
-          s.snapshot.active_turn = {
-            message_id: null,
-            reasoning: "",
-            reasoning_done: false,
-            assistant_text: "",
-            tools: [],
-          };
+          s.snapshot.active_turn = { steps: [] };
           s.retryBanner = null;
         }),
       );
@@ -227,27 +260,70 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
     }
 
     case "reasoning_delta": {
-      const p = envelope.payload as { item_id: string; delta: string };
+      const p = envelope.payload as { item_id?: string | null; delta: string };
+      const itemId = p.item_id ?? null;
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
           const active = ensureActiveTurn(s);
-          active.reasoning += p.delta ?? "";
+          const last = active.steps[active.steps.length - 1];
+          const reuse =
+            last !== undefined &&
+            !last.reasoning_done &&
+            last.tools.length === 0 &&
+            last.assistant_text.length === 0 &&
+            (!itemId || !last.reasoning_item_id || last.reasoning_item_id === itemId);
+          const step = reuse ? last : emptyTurnStep();
+          if (!reuse) {
+            active.steps.push(step);
+          }
+          if (itemId) {
+            step.reasoning_item_id = itemId;
+          }
+          step.reasoning += p.delta ?? "";
         }),
       );
       break;
     }
 
     case "reasoning_done": {
-      const p = envelope.payload as { item_id: string; text: string };
+      const p = envelope.payload as { item_id?: string | null; text: string };
+      const itemId = p.item_id ?? null;
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
           const active = ensureActiveTurn(s);
-          if (p.text) {
-            active.reasoning = p.text;
+          let target: ActiveTurnStepView | undefined;
+          if (itemId) {
+            for (let i = active.steps.length - 1; i >= 0; i -= 1) {
+              if (active.steps[i].reasoning_item_id === itemId) {
+                target = active.steps[i];
+                break;
+              }
+            }
           }
-          active.reasoning_done = true;
+          if (!target) {
+            const last = active.steps[active.steps.length - 1];
+            if (
+              last &&
+              !last.reasoning_done &&
+              last.tools.length === 0 &&
+              last.assistant_text.length === 0
+            ) {
+              target = last;
+            }
+          }
+          if (!target) {
+            target = emptyTurnStep();
+            active.steps.push(target);
+          }
+          if (itemId) {
+            target.reasoning_item_id = itemId;
+          }
+          if (p.text) {
+            target.reasoning = p.text;
+          }
+          target.reasoning_done = true;
         }),
       );
       break;
@@ -255,14 +331,27 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
 
     case "assistant_delta": {
       const p = envelope.payload as { message_id?: string | null; delta: string };
+      const messageId = p.message_id ?? null;
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
           const active = ensureActiveTurn(s);
-          if (p.message_id) {
-            active.message_id = p.message_id;
+          const last = active.steps[active.steps.length - 1];
+          const reuse =
+            last !== undefined &&
+            last.tools.length === 0 &&
+            (!messageId || !last.message_id || last.message_id === messageId);
+          const step = reuse ? last : emptyTurnStep();
+          if (!reuse) {
+            active.steps.push(step);
           }
-          active.assistant_text += p.delta ?? "";
+          if (step.reasoning.length > 0) {
+            step.reasoning_done = true;
+          }
+          if (messageId) {
+            step.message_id = messageId;
+          }
+          step.assistant_text += p.delta ?? "";
         }),
       );
       break;
@@ -272,9 +361,10 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       const p = envelope.payload as { message_id?: string | null };
       setStore(
         produce((s) => {
-          if (!s.snapshot?.active_turn) return;
+          const steps = s.snapshot?.active_turn?.steps;
+          if (!steps || steps.length === 0) return;
           if (p.message_id) {
-            s.snapshot.active_turn.message_id = p.message_id;
+            steps[steps.length - 1].message_id = p.message_id;
           }
         }),
       );
@@ -287,8 +377,9 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         produce((s) => {
           if (!s.snapshot) return;
           const active = ensureActiveTurn(s);
-          if (!active.tools.some((t) => t.call_id === p.call_id)) {
-            active.tools.push({
+          if (!findActiveTool(active, p.call_id)) {
+            const step = currentStepForTool(active);
+            step.tools.push({
               call_id: p.call_id,
               name: p.name,
               summary: p.name,
@@ -313,14 +404,15 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         produce((s) => {
           if (!s.snapshot) return;
           const active = ensureActiveTurn(s);
-          const existing = active.tools.find((t) => t.call_id === p.call_id);
+          const existing = findActiveTool(active, p.call_id);
           if (existing) {
             existing.name = p.name;
             existing.summary = p.summary;
             existing.arguments = p.arguments ?? null;
             existing.status = "running";
           } else {
-            active.tools.push({
+            const step = currentStepForTool(active);
+            step.tools.push({
               call_id: p.call_id,
               name: p.name,
               summary: p.summary,
@@ -338,9 +430,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       const p = envelope.payload as { call_id: string; stream: string; chunk: string };
       setStore(
         produce((s) => {
-          const tool = s.snapshot?.active_turn?.tools.find(
-            (t) => t.call_id === p.call_id,
-          );
+          const tool = findActiveTool(s.snapshot?.active_turn, p.call_id);
           if (tool) {
             tool.output += p.chunk ?? "";
           }
@@ -359,9 +449,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       };
       setStore(
         produce((s) => {
-          const tool = s.snapshot?.active_turn?.tools.find(
-            (t) => t.call_id === p.call_id,
-          );
+          const tool = findActiveTool(s.snapshot?.active_turn, p.call_id);
           if (tool) {
             tool.summary = p.summary;
             tool.status = p.outcome;
@@ -378,9 +466,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       const p = envelope.payload as { call_id: string; name: string };
       setStore(
         produce((s) => {
-          const tool = s.snapshot?.active_turn?.tools.find(
-            (t) => t.call_id === p.call_id,
-          );
+          const tool = findActiveTool(s.snapshot?.active_turn, p.call_id);
           if (tool) {
             tool.status = "cancelled";
           }
@@ -1241,12 +1327,39 @@ export async function compact(): Promise<void> {
   }
 }
 
-export async function patchSettings(patch: UpdateSettingsRequest): Promise<void> {
+export async function patchSettings(patch: UpdateSettingsRequest): Promise<boolean> {
   try {
     await api.updateSettings(patch);
+    return true;
   } catch (err) {
     handleActionError(err);
+    return false;
   }
+}
+
+export async function toggleRedact(): Promise<boolean> {
+  const next = !(store.snapshot?.settings.redact_enabled ?? false);
+  const ok = await patchSettings({ redact_enabled: next });
+  if (ok) {
+    showNotice(t(next ? "settings.redactEnabledNotice" : "settings.redactDisabledNotice"));
+  }
+  return ok;
+}
+
+export async function setFakeClient(client: string | null): Promise<boolean> {
+  const ok = await patchSettings({ fake_client: client });
+  if (ok) {
+    showNotice(
+      client
+        ? t("settings.fakeSetNotice", { client })
+        : t("settings.fakeOffNotice"),
+    );
+  }
+  return ok;
+}
+
+export async function toggleMcpServer(name: string): Promise<boolean> {
+  return patchSettings({ toggle_mcp_server: name });
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {

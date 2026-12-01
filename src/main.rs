@@ -315,6 +315,7 @@ async fn main() -> Result<()> {
                 settings,
                 server::ServerLocations {
                     config_dir: config.config_dir.clone(),
+                    config_path: config.config_path.clone(),
                     sessions_dir: config.global.sessions_dir.clone(),
                     workspace_dir: workspace_dir.clone(),
                 },

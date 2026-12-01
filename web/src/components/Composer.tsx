@@ -7,14 +7,19 @@ import {
   patchSettings,
   redo,
   sendPrompt,
+  setFakeClient,
+  showNotice,
   startNewSession,
   store,
+  toggleRedact,
   undo,
 } from "../store";
 import type { AttachmentUploadResponse, ModelOptionView } from "../types";
+import type { SettingsTab } from "./SettingsModal";
 
 interface ComposerProps {
-  onOpenSettings?: () => void;
+  onOpenSettings?: (tab?: SettingsTab) => void;
+  onToggleTodos?: () => void;
 }
 
 type PopoverKind = "model" | "reasoning" | "permission" | null;
@@ -123,6 +128,24 @@ export function Composer(props: ComposerProps) {
       descKey: "composer.slash.redo",
       requiresIdle: true,
       run: () => void redo(),
+    },
+    {
+      name: "/todo",
+      descKey: "composer.slash.todo",
+      requiresIdle: false,
+      run: () => props.onToggleTodos?.(),
+    },
+    {
+      name: "/fake",
+      descKey: "composer.slash.fake",
+      requiresIdle: false,
+      run: () => props.onOpenSettings?.("safety"),
+    },
+    {
+      name: "/redact",
+      descKey: "composer.slash.redact",
+      requiresIdle: false,
+      run: () => void toggleRedact(),
     },
     {
       name: "/settings",
@@ -238,10 +261,33 @@ export function Composer(props: ComposerProps) {
 
   async function handleSubmit() {
     const trimmed = text().trim();
-    const exactCmd = slashCommands.find((cmd) => cmd.name === trimmed.toLowerCase());
-    if (exactCmd && attachments().length === 0) {
-      executeSlashCommand(exactCmd);
-      return;
+    if (attachments().length === 0) {
+      const lower = trimmed.toLowerCase();
+      if (lower.startsWith("/fake ")) {
+        const arg = lower.slice(6).trim();
+        setText("");
+        if (textareaRef) {
+          textareaRef.style.height = "auto";
+        }
+        if (arg === "off" || arg === "none") {
+          void setFakeClient(null);
+        } else if (
+          arg === "auto" ||
+          arg === "codex" ||
+          arg === "anthropic" ||
+          arg === "antigravity"
+        ) {
+          void setFakeClient(arg);
+        } else {
+          showNotice(t("settings.fakeInvalid", { value: arg }));
+        }
+        return;
+      }
+      const exactCmd = slashCommands.find((cmd) => cmd.name === lower);
+      if (exactCmd) {
+        executeSlashCommand(exactCmd);
+        return;
+      }
     }
 
     const currentAttachments = attachments();

@@ -20,12 +20,25 @@ export interface ModelOptionView {
   reasoning_efforts: string[];
 }
 
+export interface McpServerView {
+  name: string;
+  enabled: boolean;
+  status: "online" | "offline" | "disabled" | string;
+  tool_count: number;
+  error?: string | null;
+  updating: boolean;
+}
+
 export interface SettingsSnapshotView {
   model_id: string;
   model_label: string;
   reasoning_effort?: string | null;
   permission_mode: string;
   fast_mode?: string | null;
+  fake_client?: string | null;
+  redact_enabled?: boolean;
+  redact_status?: string | null;
+  mcp_servers?: McpServerView[];
   models: ModelOptionView[];
 }
 
@@ -38,12 +51,17 @@ export interface ActiveToolView {
   output: string;
 }
 
-export interface ActiveTurnView {
+export interface ActiveTurnStepView {
   message_id?: string | null;
+  reasoning_item_id?: string | null;
   reasoning: string;
   reasoning_done: boolean;
   assistant_text: string;
   tools: ActiveToolView[];
+}
+
+export interface ActiveTurnView {
+  steps: ActiveTurnStepView[];
 }
 
 export interface QueuedPromptView {
@@ -187,6 +205,9 @@ export interface UpdateSettingsRequest {
   reasoning_effort?: string;
   permission_mode?: string;
   fast_mode?: string | null;
+  fake_client?: string | null;
+  redact_enabled?: boolean;
+  toggle_mcp_server?: string;
 }
 
 export interface BannerState {

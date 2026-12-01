@@ -53,6 +53,7 @@ pub(crate) struct AppState {
     pub bridge: Arc<ServerBridge>,
     pub push: Arc<PushManager>,
     pub attachments: Arc<AttachmentStore>,
+    pub config_path: PathBuf,
     pub sessions_dir: PathBuf,
     pub workspace_dir: PathBuf,
     pub web_enabled: bool,
@@ -286,13 +287,13 @@ async fn auth_logout(State(state): State<AppState>, headers: HeaderMap) -> Respo
 
 async fn get_state(State(state): State<AppState>) -> Json<super::protocol::ServerSnapshot> {
     let workspace_dir = state.workspace_dir.clone();
-    if let Ok(branch) = tokio::task::spawn_blocking(move || {
+    let branch = tokio::task::spawn_blocking(move || {
         super::bridge::read_workspace_git_branch(&workspace_dir)
     })
     .await
-    {
-        state.bridge.refresh_git_branch(branch);
-    }
+    .ok()
+    .flatten();
+    state.bridge.refresh_runtime_status(branch);
     Json(state.bridge.snapshot())
 }
 
@@ -670,9 +671,38 @@ async fn compact_session(State(state): State<AppState>) -> Result<StatusCode, Ap
 
 async fn update_settings(
     State(state): State<AppState>,
-    Json(payload): Json<UpdateSettingsRequest>,
+    Json(mut payload): Json<UpdateSettingsRequest>,
 ) -> Result<StatusCode, ApiError> {
-    state.bridge.update_settings(payload)?;
+    let redact_enabled = payload.redact_enabled.take();
+    let has_engine_updates = payload.model_id.is_some()
+        || payload.reasoning_effort.is_some()
+        || payload.permission_mode.is_some()
+        || payload.fast_mode.is_some()
+        || payload.fake_client.is_some()
+        || payload.toggle_mcp_server.is_some();
+
+    if !has_engine_updates && redact_enabled.is_none() {
+        return Err(ApiError::bad_request("no settings fields provided"));
+    }
+
+    if has_engine_updates {
+        state.bridge.update_settings(payload)?;
+    }
+
+    if let Some(enabled) = redact_enabled {
+        let config_path = state.config_path.clone();
+        let sessions_dir = state.sessions_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::config::persist_redact_switch(&config_path, &sessions_dir, enabled)
+        })
+        .await
+        .map_err(|error| ApiError::internal(format!("redaction task failed: {error}")))?
+        .map_err(|error| {
+            ApiError::internal(format!("failed to persist redaction switch: {error:#}"))
+        })?;
+        state.bridge.set_redact_enabled(enabled);
+    }
+
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -757,10 +787,8 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                 None => pending_reasoning = Some(content.clone()),
             },
             TranscriptEvent::AssistantTurn(turn) => {
-                let reasoning = turn
-                    .reasoning_content
-                    .clone()
-                    .or_else(|| pending_reasoning.take());
+                let fallback_reasoning = pending_reasoning.take();
+                let reasoning = turn.reasoning_content.clone().or(fallback_reasoning);
                 let text = turn.text.clone().unwrap_or_default();
                 let mut tools = Vec::new();
                 let msg_idx = messages.len();
@@ -804,9 +832,8 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                 calls,
                 ..
             } => {
-                let reasoning = reasoning_content
-                    .clone()
-                    .or_else(|| pending_reasoning.take());
+                let fallback_reasoning = pending_reasoning.take();
+                let reasoning = reasoning_content.clone().or(fallback_reasoning);
                 let msg_idx = messages.len();
                 let mut tools = Vec::new();
                 for call in calls {

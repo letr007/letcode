@@ -126,48 +126,6 @@ function CopyButton(props: { text: string }) {
   );
 }
 
-function TodoStatusIcon(props: { status: string }) {
-  switch (props.status) {
-    case "completed":
-      return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ok)]">
-          <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
-        </svg>
-      );
-    case "in_progress":
-      return (
-        <span class="mt-1 h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-[var(--accent)]" />
-      );
-    case "blocked":
-      return (
-        <span class="mt-1 h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--danger)]" />
-      );
-    case "cancelled":
-      return (
-        <span class="mt-1.5 h-0.5 w-2.5 shrink-0 rounded-full bg-[var(--text-muted)]" />
-      );
-    default:
-      return (
-        <span class="mt-1 h-2.5 w-2.5 shrink-0 rounded-full border border-[var(--border-strong)]" />
-      );
-  }
-}
-
-function todoStatusLabel(status: string): string {
-  switch (status) {
-    case "completed":
-      return t("todo.completed");
-    case "in_progress":
-      return t("todo.in_progress");
-    case "blocked":
-      return t("todo.blocked");
-    case "cancelled":
-      return t("todo.cancelled");
-    default:
-      return t("todo.pending");
-  }
-}
-
 function MessageRow(props: { message: HistoryMessageView }) {
   const tools = () => props.message.tools ?? [];
   const attachments = () => props.message.attachments ?? [];
@@ -191,19 +149,19 @@ function MessageRow(props: { message: HistoryMessageView }) {
             <Show when={props.message.reasoning}>
               {(reasoning) => <ReasoningBlock text={reasoning()} />}
             </Show>
-            <Show when={tools().length > 0}>
-              <div class="space-y-1.5">
-                <For each={tools()}>
-                  {(tool) => <ToolCard tool={tool} />}
-                </For>
-              </div>
-            </Show>
             <Show when={(props.message.text ?? "").trim().length > 0}>
               <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
                 <MarkdownBlock content={props.message.text ?? ""} />
               </div>
               <div class="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
                 <CopyButton text={props.message.text ?? ""} />
+              </div>
+            </Show>
+            <Show when={tools().length > 0}>
+              <div class="space-y-1.5">
+                <For each={tools()}>
+                  {(tool) => <ToolCard tool={tool} />}
+                </For>
               </div>
             </Show>
           </div>
@@ -241,7 +199,6 @@ function MessageRow(props: { message: HistoryMessageView }) {
 export function MessageList() {
   let containerRef: HTMLDivElement | undefined;
   const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
-  const [todosOpen, setTodosOpen] = createSignal(true);
 
   function handleScroll() {
     if (!containerRef) {
@@ -262,13 +219,17 @@ export function MessageList() {
 
   createEffect(() => {
     const count = store.messages.length;
-    const activeTextLen = store.snapshot?.active_turn?.assistant_text?.length ?? 0;
-    const activeToolsLen = store.snapshot?.active_turn?.tools?.length ?? 0;
-    const reasoningLen = store.snapshot?.active_turn?.reasoning?.length ?? 0;
+    const steps = store.snapshot?.active_turn?.steps ?? [];
+    let progress = 0;
+    for (const step of steps) {
+      progress +=
+        step.assistant_text.length + step.reasoning.length + step.tools.length * 16;
+      for (const tool of step.tools) {
+        progress += tool.output.length;
+      }
+    }
     void count;
-    void activeTextLen;
-    void activeToolsLen;
-    void reasoningLen;
+    void progress;
     if (pinnedToBottom() && containerRef) {
       requestAnimationFrame(() => {
         if (containerRef) {
@@ -279,10 +240,21 @@ export function MessageList() {
   });
 
   const activeTurn = () => store.snapshot?.active_turn ?? null;
-  const todos = () => store.snapshot?.todos ?? [];
-  const completedTodos = () =>
-    todos().filter((item) => item.status === "completed").length;
+  const activeSteps = () => activeTurn()?.steps ?? [];
   const hasMessages = () => store.messages.length > 0 || activeTurn() !== null;
+  const showWaitingIndicator = () => {
+    const turn = activeTurn();
+    if (!turn) return false;
+    const steps = turn.steps ?? [];
+    if (steps.length === 0) return true;
+    const last = steps[steps.length - 1];
+    if (last.reasoning.length > 0 && !last.reasoning_done) return false;
+    if (last.assistant_text.length > 0 && last.tools.length === 0) return false;
+    if (last.tools.some((tool) => tool.status === "running" || tool.status === "pending")) {
+      return false;
+    }
+    return true;
+  };
 
   return (
     <div class="relative flex-1 overflow-hidden">
@@ -307,111 +279,52 @@ export function MessageList() {
             </div>
           </Show>
 
-          <Show when={todos().length > 0}>
-            <div class="anim-fade-up overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
-              <button
-                type="button"
-                onClick={() => setTodosOpen((v) => !v)}
-                class="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition hover:bg-[var(--bg-surface-hover)]/60"
-              >
-                <div class="flex items-center gap-2.5">
-                  <span class="text-[12px] font-semibold text-[var(--text-primary)]">
-                    {t("messages.todos")}
-                  </span>
-                  <div class="h-1.5 w-20 overflow-hidden rounded-full bg-[var(--border-subtle)]">
-                    <div
-                      class="h-full rounded-full bg-[var(--ok)] transition-all duration-300"
-                      style={{
-                        width: `${Math.round((completedTodos() / todos().length) * 100)}%`,
-                      }}
-                    />
-                  </div>
-                  <span class="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                    {completedTodos()}/{todos().length}
-                  </span>
-                </div>
-                <svg
-                  viewBox="0 0 16 16"
-                  fill="currentColor"
-                  class={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-200 ${
-                    todosOpen() ? "rotate-90" : ""
-                  }`}
-                >
-                  <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
-                </svg>
-              </button>
-
-              <div class="accordion-grid" data-open={todosOpen() ? "true" : "false"}>
-                <div class="accordion-inner">
-                  <div class="space-y-1.5 border-t border-[var(--border-subtle)] px-4 py-2.5">
-                    <For each={todos()}>
-                      {(item) => (
-                        <div class="flex items-start gap-2.5 text-[12.5px] leading-snug">
-                          <TodoStatusIcon status={item.status} />
-                          <span
-                            class={`flex-1 break-words ${
-                              item.status === "completed" ||
-                              item.status === "cancelled"
-                                ? "text-[var(--text-muted)] line-through"
-                                : "text-[var(--text-primary)]"
-                            }`}
-                          >
-                            {item.content}
-                          </span>
-                          <span class="shrink-0 text-[11px] text-[var(--text-muted)]">
-                            {todoStatusLabel(item.status)}
-                          </span>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </Show>
-
           <For each={store.messages}>
             {(message) => <MessageRow message={message} />}
           </For>
 
           <Show when={activeTurn()}>
-            {(turn) => (
-              <div class="anim-fade-up space-y-3">
-                <Show when={(turn().reasoning ?? "").length > 0}>
-                  <ReasoningBlock
-                    text={turn().reasoning}
-                    streaming={!turn().reasoning_done}
-                  />
-                </Show>
-                <Show when={(turn().tools ?? []).length > 0}>
-                  <div class="space-y-1.5">
-                    <For each={turn().tools ?? []}>
-                      {(tool) => <ToolCard tool={tool} />}
-                    </For>
-                  </div>
-                </Show>
-                <Show when={(turn().assistant_text ?? "").length > 0}>
-                  <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
-                    <MarkdownBlock content={turn().assistant_text} streaming />
-                    <span class="stream-caret" aria-hidden="true" />
-                  </div>
-                </Show>
-                <Show
-                  when={
-                    (turn().assistant_text ?? "").length === 0 &&
-                    (turn().tools ?? []).length === 0 &&
-                    (turn().reasoning ?? "").length === 0
-                  }
-                >
-                  <div class="inline-flex items-center gap-2 py-1 text-xs">
-                    <span class="h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" />
-                    <span class="shimmer-text font-medium">
-                      {t("messages.running")}
-                    </span>
-                  </div>
-                </Show>
-              </div>
-            )}
+            <div class="space-y-5">
+              <For each={activeSteps()}>
+                {(step, index) => {
+                  const isLastStep = () => index() === activeSteps().length - 1;
+                  return (
+                    <div class="anim-fade-up space-y-3">
+                      <Show when={(step.reasoning ?? "").length > 0}>
+                        <ReasoningBlock
+                          text={step.reasoning}
+                          streaming={!step.reasoning_done}
+                        />
+                      </Show>
+                      <Show when={(step.assistant_text ?? "").length > 0}>
+                        <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
+                          <MarkdownBlock content={step.assistant_text} streaming={isLastStep() && (step.tools ?? []).length === 0} />
+                          <Show when={isLastStep() && (step.tools ?? []).length === 0}>
+                            <span class="stream-caret" aria-hidden="true" />
+                          </Show>
+                        </div>
+                      </Show>
+                      <Show when={(step.tools ?? []).length > 0}>
+                        <div class="space-y-1.5">
+                          <For each={step.tools ?? []}>
+                            {(tool) => <ToolCard tool={tool} />}
+                          </For>
+                        </div>
+                      </Show>
+                    </div>
+                  );
+                }}
+              </For>
+
+              <Show when={showWaitingIndicator()}>
+                <div class="inline-flex items-center gap-2 py-1 text-xs">
+                  <span class="h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" />
+                  <span class="shimmer-text font-medium">
+                    {t("messages.running")}
+                  </span>
+                </div>
+              </Show>
+            </div>
           </Show>
 
           <Show when={store.compactionPreview !== null}>

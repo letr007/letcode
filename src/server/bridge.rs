@@ -9,7 +9,9 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Sleep};
 
+use crate::fake::FakeClient;
 use crate::fast_mode::FastModeTier;
+use crate::mcp::{McpServerCatalogEntry, McpServerStatus};
 use crate::permission::PermissionMode;
 use crate::request_builder::ModelReasoningEffort;
 use crate::session::runner::PermissionResponse;
@@ -18,14 +20,15 @@ use crate::session::{
     SessionEngineIngress, SessionTransportEvent, ToolOutcome, TurnOutcome,
 };
 use crate::tool::{QuestionRequest, QuestionResponse};
+use crate::transcript::restore_latest_todo_snapshot;
 use crate::user_content::{UserImageAttachment, UserMessageContent, UserMessageSubmission};
 use crate::workflow_state::TodoStatus;
 
 use super::protocol::{
-    ActiveToolView, ActiveTurnView, ApiError, ModelOptionView, PROTOCOL_VERSION,
-    PendingPermissionView, PendingQuestionView, PermissionDecisionKind, QueuedPromptView,
-    ServerEventEnvelope, ServerSnapshot, SessionMetaView, SessionRunStatus, SettingsSnapshotView,
-    TodoItemView, TokenUsageView, UpdateSettingsRequest,
+    ActiveToolView, ActiveTurnStepView, ActiveTurnView, ApiError, McpServerView, ModelOptionView,
+    PROTOCOL_VERSION, PendingPermissionView, PendingQuestionView, PermissionDecisionKind,
+    QueuedPromptView, ServerEventEnvelope, ServerSnapshot, SessionMetaView, SessionRunStatus,
+    SettingsSnapshotView, TodoItemView, TokenUsageView, UpdateSettingsRequest,
 };
 use super::push::{PushManager, PushNotificationPayload};
 
@@ -46,6 +49,8 @@ pub(crate) struct ServerInitialState {
     pub reasoning_effort: Option<ModelReasoningEffort>,
     pub permission_mode: String,
     pub fast_mode_tier: Option<FastModeTier>,
+    pub fake_client: Option<FakeClient>,
+    pub redact_enabled: bool,
     pub models: Vec<ModelOptionView>,
 }
 
@@ -122,6 +127,12 @@ impl BridgeState {
                     .map(|effort| effort.as_str().to_string()),
                 permission_mode: initial.permission_mode,
                 fast_mode: initial.fast_mode_tier.map(|tier| tier.as_str().to_string()),
+                fake_client: initial
+                    .fake_client
+                    .map(|client| client.as_str().to_string()),
+                redact_enabled: initial.redact_enabled,
+                redact_status: current_redact_status(),
+                mcp_servers: Vec::new(),
                 models: initial.models,
             },
             active_turn: None,
@@ -267,11 +278,22 @@ impl ServerBridge {
             .snapshot()
     }
 
-    pub(crate) fn refresh_git_branch(&self, branch: Option<String>) {
-        self.state
-            .write()
-            .expect("bridge state lock poisoned")
-            .git_branch = branch;
+    pub(crate) fn refresh_runtime_status(&self, branch: Option<String>) {
+        let mut state = self.state.write().expect("bridge state lock poisoned");
+        state.git_branch = branch;
+        state.settings.redact_enabled = crate::redact::active().is_some();
+        state.settings.redact_status = current_redact_status();
+    }
+
+    pub(crate) fn set_redact_enabled(&self, enabled: bool) {
+        let envelope = {
+            let mut state = self.state.write().expect("bridge state lock poisoned");
+            state.settings.redact_enabled = enabled;
+            state.settings.redact_status = current_redact_status();
+            let settings = state.settings.clone();
+            state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
+        };
+        let _ = self.broadcast_tx.send(envelope);
     }
 
     pub(crate) fn current_session_id(&self) -> String {
@@ -611,6 +633,22 @@ impl ServerBridge {
             };
             commands.push(SessionCommand::SetFastMode(tier));
         }
+        if let Some(fake_opt) = request.fake_client {
+            let client = match fake_opt.as_deref().map(str::trim) {
+                None | Some("") | Some("off") => None,
+                Some(other) => Some(FakeClient::parse(other).ok_or_else(|| {
+                    ApiError::bad_request(format!("unknown fake_client: {other}"))
+                })?),
+            };
+            commands.push(SessionCommand::SetFakeClient(client));
+        }
+        if let Some(server_name) = request.toggle_mcp_server {
+            let server_name = server_name.trim().to_string();
+            if server_name.is_empty() {
+                return Err(ApiError::bad_request("toggle_mcp_server must not be empty"));
+            }
+            commands.push(SessionCommand::ToggleMcpServer(server_name));
+        }
         if commands.is_empty() {
             return Err(ApiError::bad_request("no settings fields provided"));
         }
@@ -740,10 +778,7 @@ impl ServerBridge {
                 let active = state
                     .active_turn
                     .get_or_insert_with(ActiveTurnView::default);
-                if message_id.is_some() {
-                    active.message_id = message_id.clone();
-                }
-                active.assistant_text.push_str(&delta);
+                push_assistant_delta(active, message_id.as_deref(), &delta);
                 state.push_event(
                     "assistant_delta",
                     json!({ "message_id": message_id, "delta": delta }),
@@ -754,7 +789,8 @@ impl ServerBridge {
                 let active = state
                     .active_turn
                     .get_or_insert_with(ActiveTurnView::default);
-                active.reasoning.push_str(&delta);
+                let item_id_opt = (!item_id.is_empty()).then_some(item_id.as_str());
+                push_reasoning_delta(active, item_id_opt, &delta);
                 state.push_event(
                     "reasoning_delta",
                     json!({ "item_id": item_id, "delta": delta }),
@@ -767,7 +803,7 @@ impl ServerBridge {
             } => {
                 let mut state = self.state.write().expect("bridge state lock poisoned");
                 if let Some(active) = state.active_turn.as_mut()
-                    && let Some(tool) = active.tools.iter_mut().find(|t| t.call_id == call_id)
+                    && let Some(tool) = find_active_tool_mut(active, &call_id)
                     && tool.output.len() < MAX_TOOL_OUTPUT_SNAPSHOT_BYTES
                 {
                     let remain = MAX_TOOL_OUTPUT_SNAPSHOT_BYTES - tool.output.len();
@@ -831,10 +867,8 @@ impl ServerBridge {
                     let active = state
                         .active_turn
                         .get_or_insert_with(ActiveTurnView::default);
-                    if !ev.text.is_empty() {
-                        active.reasoning = ev.text.clone();
-                    }
-                    active.reasoning_done = true;
+                    let item_id_opt = (!ev.item_id.is_empty()).then_some(ev.item_id.as_str());
+                    finish_reasoning(active, item_id_opt, &ev.text);
                     state.push_event(
                         "reasoning_done",
                         json!({ "item_id": ev.item_id, "text": ev.text }),
@@ -845,6 +879,12 @@ impl ServerBridge {
             SessionTransportEvent::AssistantDone { message_id } => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
+                    if let Some(active) = state.active_turn.as_mut()
+                        && let Some(id) = message_id.as_ref()
+                        && let Some(step) = active.steps.last_mut()
+                    {
+                        step.message_id = Some(id.clone());
+                    }
                     state.push_event("assistant_done", json!({ "message_id": message_id }))
                 };
                 let _ = self.broadcast_tx.send(envelope);
@@ -855,8 +895,9 @@ impl ServerBridge {
                     let active = state
                         .active_turn
                         .get_or_insert_with(ActiveTurnView::default);
-                    if !active.tools.iter().any(|t| t.call_id == ev.call_id) {
-                        active.tools.push(ActiveToolView {
+                    if find_active_tool_mut(active, &ev.call_id).is_none() {
+                        let step = current_step_for_tool_mut(active);
+                        step.tools.push(ActiveToolView {
                             call_id: ev.call_id.clone(),
                             name: ev.name.clone(),
                             summary: ev.name.clone(),
@@ -878,13 +919,14 @@ impl ServerBridge {
                     let active = state
                         .active_turn
                         .get_or_insert_with(ActiveTurnView::default);
-                    if let Some(tool) = active.tools.iter_mut().find(|t| t.call_id == ev.call_id) {
+                    if let Some(tool) = find_active_tool_mut(active, &ev.call_id) {
                         tool.name = ev.name.clone();
                         tool.summary = ev.summary.clone();
                         tool.arguments = ev.arguments.clone();
                         tool.status = "running".to_string();
                     } else {
-                        active.tools.push(ActiveToolView {
+                        let step = current_step_for_tool_mut(active);
+                        step.tools.push(ActiveToolView {
                             call_id: ev.call_id.clone(),
                             name: ev.name.clone(),
                             summary: ev.summary.clone(),
@@ -913,8 +955,7 @@ impl ServerBridge {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     if let Some(active) = state.active_turn.as_mut()
-                        && let Some(tool) =
-                            active.tools.iter_mut().find(|t| t.call_id == ev.call_id)
+                        && let Some(tool) = find_active_tool_mut(active, &ev.call_id)
                     {
                         tool.summary = ev.summary.clone();
                         tool.status = outcome.to_string();
@@ -942,8 +983,7 @@ impl ServerBridge {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     if let Some(active) = state.active_turn.as_mut()
-                        && let Some(tool) =
-                            active.tools.iter_mut().find(|t| t.call_id == ev.call_id)
+                        && let Some(tool) = find_active_tool_mut(active, &ev.call_id)
                     {
                         tool.status = "cancelled".to_string();
                     }
@@ -1241,6 +1281,63 @@ impl ServerBridge {
                 };
                 let _ = self.broadcast_tx.send(envelope);
             }
+            SessionTransportEvent::FakeClientChanged { client } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.settings.fake_client = client.map(|c| c.as_str().to_string());
+                    let settings = state.settings.clone();
+                    state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::McpToolsDiscovered(entries) => {
+                let servers = entries
+                    .into_iter()
+                    .map(|entry| mcp_server_view(entry, false))
+                    .collect();
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.settings.mcp_servers = servers;
+                    let settings = state.settings.clone();
+                    state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::McpServerUpdated(entry) => {
+                let view = mcp_server_view(entry, false);
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    if let Some(existing) = state
+                        .settings
+                        .mcp_servers
+                        .iter_mut()
+                        .find(|s| s.name == view.name)
+                    {
+                        *existing = view;
+                    } else {
+                        state.settings.mcp_servers.push(view);
+                    }
+                    let settings = state.settings.clone();
+                    state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::McpServerUpdating { name, updating } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    if let Some(existing) = state
+                        .settings
+                        .mcp_servers
+                        .iter_mut()
+                        .find(|s| s.name == name)
+                    {
+                        existing.updating = updating;
+                    }
+                    let settings = state.settings.clone();
+                    state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
             SessionTransportEvent::ModelCatalogUpdated(ev) => {
                 let models = ev
                     .models
@@ -1300,9 +1397,19 @@ impl ServerBridge {
                     }
                     _ => None,
                 });
+                let restored_todos = restore_latest_todo_snapshot(&records)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|item| TodoItemView {
+                        id: item.id,
+                        content: item.content,
+                        status: todo_status_str(item.status).to_string(),
+                    })
+                    .collect();
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     state.context_branch = (!branch_id.trim().is_empty()).then_some(branch_id);
+                    state.todos = restored_todos;
                     state.session = SessionMetaView {
                         id: session_id.clone(),
                         title: restored_title,
@@ -1742,6 +1849,99 @@ impl DeltaCoalescer {
     }
 }
 
+fn push_reasoning_delta(active: &mut ActiveTurnView, item_id: Option<&str>, delta: &str) {
+    let reuse = active.steps.last().is_some_and(|step| {
+        !step.reasoning_done
+            && step.tools.is_empty()
+            && step.assistant_text.is_empty()
+            && (item_id.is_none()
+                || step.reasoning_item_id.is_none()
+                || step.reasoning_item_id.as_deref() == item_id)
+    });
+    if !reuse {
+        active.steps.push(ActiveTurnStepView::default());
+    }
+    let step = active.steps.last_mut().expect("step inserted");
+    if let Some(id) = item_id {
+        step.reasoning_item_id = Some(id.to_string());
+    }
+    step.reasoning.push_str(delta);
+}
+
+fn finish_reasoning(active: &mut ActiveTurnView, item_id: Option<&str>, text: &str) {
+    let target_idx = if let Some(id) = item_id {
+        active
+            .steps
+            .iter()
+            .rposition(|step| step.reasoning_item_id.as_deref() == Some(id))
+    } else {
+        None
+    }
+    .or_else(|| {
+        active.steps.last().and_then(|step| {
+            (!step.reasoning_done && step.tools.is_empty() && step.assistant_text.is_empty())
+                .then_some(active.steps.len() - 1)
+        })
+    });
+
+    let step = match target_idx {
+        Some(idx) => &mut active.steps[idx],
+        None => {
+            active.steps.push(ActiveTurnStepView::default());
+            active.steps.last_mut().expect("step inserted")
+        }
+    };
+    if let Some(id) = item_id {
+        step.reasoning_item_id = Some(id.to_string());
+    }
+    if !text.is_empty() {
+        step.reasoning = text.to_string();
+    }
+    step.reasoning_done = true;
+}
+
+fn push_assistant_delta(active: &mut ActiveTurnView, message_id: Option<&str>, delta: &str) {
+    let reuse = active.steps.last().is_some_and(|step| {
+        step.tools.is_empty()
+            && (message_id.is_none()
+                || step.message_id.is_none()
+                || step.message_id.as_deref() == message_id)
+    });
+    if !reuse {
+        active.steps.push(ActiveTurnStepView::default());
+    }
+    let step = active.steps.last_mut().expect("step inserted");
+    if !step.reasoning.is_empty() {
+        step.reasoning_done = true;
+    }
+    if let Some(id) = message_id {
+        step.message_id = Some(id.to_string());
+    }
+    step.assistant_text.push_str(delta);
+}
+
+fn current_step_for_tool_mut(active: &mut ActiveTurnView) -> &mut ActiveTurnStepView {
+    if active.steps.is_empty() {
+        active.steps.push(ActiveTurnStepView::default());
+    }
+    let step = active.steps.last_mut().expect("step inserted");
+    if !step.reasoning.is_empty() {
+        step.reasoning_done = true;
+    }
+    step
+}
+
+fn find_active_tool_mut<'a>(
+    active: &'a mut ActiveTurnView,
+    call_id: &str,
+) -> Option<&'a mut ActiveToolView> {
+    active
+        .steps
+        .iter_mut()
+        .rev()
+        .find_map(|step| step.tools.iter_mut().find(|t| t.call_id == call_id))
+}
+
 fn todo_status_str(status: TodoStatus) -> &'static str {
     match status {
         TodoStatus::Pending => "pending",
@@ -1749,6 +1949,36 @@ fn todo_status_str(status: TodoStatus) -> &'static str {
         TodoStatus::Blocked => "blocked",
         TodoStatus::Completed => "completed",
         TodoStatus::Cancelled => "cancelled",
+    }
+}
+
+fn current_redact_status() -> Option<String> {
+    crate::redact::active()?;
+    crate::redact::preparing().map(|state| match state {
+        crate::redact::Preparing::Downloading { done, total } if total > 0 => {
+            format!(
+                "downloading:{}%",
+                (done.saturating_mul(100) / total).min(100)
+            )
+        }
+        crate::redact::Preparing::Downloading { .. } => "downloading".to_string(),
+        crate::redact::Preparing::Loading => "loading".to_string(),
+    })
+}
+
+fn mcp_server_view(entry: McpServerCatalogEntry, updating: bool) -> McpServerView {
+    let (status, tool_count, error) = match entry.status {
+        McpServerStatus::Disabled => ("disabled".to_string(), 0, None),
+        McpServerStatus::Online { tool_count } => ("online".to_string(), tool_count, None),
+        McpServerStatus::Offline { message } => ("offline".to_string(), 0, Some(message)),
+    };
+    McpServerView {
+        name: entry.name,
+        enabled: entry.enabled,
+        status,
+        tool_count,
+        error,
+        updating,
     }
 }
 

@@ -69,6 +69,8 @@ impl TestHarness {
             reasoning_effort: Some(ModelReasoningEffort::Medium),
             permission_mode: "default".to_string(),
             fast_mode_tier: None,
+            fake_client: None,
+            redact_enabled: false,
             models: vec![ModelOptionView {
                 id: "openai/gpt-5".to_string(),
                 label: "GPT-5".to_string(),
@@ -88,6 +90,7 @@ impl TestHarness {
             bridge,
             push,
             attachments: Arc::new(AttachmentStore::default()),
+            config_path: tmp.path().join("letcode.toml"),
             sessions_dir,
             workspace_dir,
             web_enabled: false,
@@ -736,6 +739,8 @@ async fn embedded_web_serves_index_and_spa_fallback() {
             reasoning_effort: None,
             permission_mode: "default".to_string(),
             fast_mode_tier: None,
+            fake_client: None,
+            redact_enabled: false,
             models: Vec::new(),
         },
         push.clone(),
@@ -745,6 +750,7 @@ async fn embedded_web_serves_index_and_spa_fallback() {
         bridge,
         push,
         attachments: Arc::new(AttachmentStore::default()),
+        config_path: tmp.path().join("letcode.toml"),
         sessions_dir,
         workspace_dir,
         web_enabled: true,
@@ -818,6 +824,8 @@ async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
             reasoning_effort: None,
             permission_mode: "default".to_string(),
             fast_mode_tier: None,
+            fake_client: None,
+            redact_enabled: false,
             models: Vec::new(),
         },
         push.clone(),
@@ -827,6 +835,7 @@ async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
         bridge: bridge.clone(),
         push,
         attachments: Arc::new(AttachmentStore::default()),
+        config_path: tmp.path().join("letcode.toml"),
         sessions_dir,
         workspace_dir,
         web_enabled: false,
@@ -904,6 +913,8 @@ async fn prompt_submission_projects_idle_immediately_and_queues_while_running() 
             reasoning_effort: None,
             permission_mode: "default".to_string(),
             fast_mode_tier: None,
+            fake_client: None,
+            redact_enabled: false,
             models: Vec::new(),
         },
         push,
@@ -985,4 +996,203 @@ async fn prompt_submission_projects_idle_immediately_and_queues_while_running() 
 
     bridge.shutdown();
     bridge.join().await;
+}
+
+#[tokio::test]
+async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
+    let mut h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+
+    let set_fake = client
+        .patch(format!("{}/v1/settings", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({ "fake_client": "codex" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(set_fake.status(), StatusCode::ACCEPTED);
+    assert!(matches!(
+        h.engine.recv_control().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::SetFakeClient(Some(
+            crate::fake::FakeClient::Codex
+        )))
+    ));
+
+    let clear_both = client
+        .patch(format!("{}/v1/settings", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({ "fake_client": null, "fast_mode": null }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clear_both.status(), StatusCode::ACCEPTED);
+    assert!(matches!(
+        h.engine.recv_control().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::SetFastMode(None))
+    ));
+    assert!(matches!(
+        h.engine.recv_control().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::SetFakeClient(None))
+    ));
+
+    let toggle_mcp = client
+        .patch(format!("{}/v1/settings", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({ "toggle_mcp_server": "docs" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(toggle_mcp.status(), StatusCode::ACCEPTED);
+    assert!(matches!(
+        h.engine.recv_control().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::ToggleMcpServer(name)) if name == "docs"
+    ));
+
+    h.event_tx
+        .send(SessionTransportEvent::FakeClientChanged {
+            client: Some(crate::fake::FakeClient::Anthropic),
+        })
+        .unwrap();
+    h.event_tx
+        .send(SessionTransportEvent::McpToolsDiscovered(vec![
+            crate::mcp::McpServerCatalogEntry {
+                name: "docs".to_string(),
+                enabled: true,
+                status: crate::mcp::McpServerStatus::Online { tool_count: 3 },
+            },
+        ]))
+        .unwrap();
+    h.event_tx
+        .send(SessionTransportEvent::SessionResumed {
+            session_id: "sess-resumed".to_string(),
+            branch_id: "main".to_string(),
+            records: vec![TranscriptRecord {
+                session_id: "sess-resumed".to_string(),
+                sequence: 1,
+                timestamp_ms: 100,
+                context_branch_id: None,
+                event: TranscriptEvent::TodoSnapshot {
+                    items: vec![crate::agent::TodoItem {
+                        id: "t1".to_string(),
+                        content: "Wire todo panel".to_string(),
+                        status: crate::workflow_state::TodoStatus::InProgress,
+                    }],
+                },
+            }],
+            model_id: None,
+            expert_models: indexmap::IndexMap::new(),
+            token_usage: None,
+            messages: Vec::new(),
+            runtime_context: {
+                let projected =
+                    crate::transcript::transcript_projection::project_runtime_restore_snapshot(
+                        "sess-resumed".to_string(),
+                        Vec::new(),
+                        crate::transcript::transcript_projection::SessionContextCursor {
+                            branch_id: Some(crate::transcript::ROOT_CONTEXT_BRANCH_ID.into()),
+                            leaf_sequence: None,
+                        },
+                        &[],
+                    )
+                    .unwrap();
+                crate::runtime_context::RuntimeActiveContext::try_from(&projected.snapshot).unwrap()
+            },
+        })
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let state: Value = client
+        .get(format!("{}/v1/state", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state["settings"]["fake_client"], "anthropic");
+    assert_eq!(state["settings"]["mcp_servers"][0]["name"], "docs");
+    assert_eq!(state["settings"]["mcp_servers"][0]["tool_count"], 3);
+    assert_eq!(state["todos"][0]["content"], "Wire todo panel");
+    assert_eq!(state["todos"][0]["status"], "in_progress");
+}
+
+#[tokio::test]
+async fn active_turn_preserves_interleaved_reasoning_text_and_tools_order() {
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+
+    h.event_tx.send(SessionTransportEvent::TurnStarted).unwrap();
+    h.event_tx
+        .send(SessionTransportEvent::ReasoningDelta(
+            crate::session::ReasoningDeltaEvent::new("r1", "think 1"),
+        ))
+        .unwrap();
+    h.event_tx
+        .send(SessionTransportEvent::ReasoningDone(
+            crate::session::ReasoningDoneEvent::new("r1", "think 1"),
+        ))
+        .unwrap();
+    h.event_tx
+        .send(SessionTransportEvent::AssistantDelta(
+            AssistantDeltaEvent::new("first text"),
+        ))
+        .unwrap();
+    h.event_tx
+        .send(SessionTransportEvent::ToolStarted(
+            crate::session::ToolStartedEvent {
+                call_id: "c1".to_string(),
+                name: "shell__exec".to_string(),
+                summary: "run ls".to_string(),
+                arguments: Some(r#"{"command":"ls","title":"列出文件"}"#.to_string()),
+            },
+        ))
+        .unwrap();
+    h.event_tx
+        .send(SessionTransportEvent::ToolFinished(
+            crate::session::ToolFinishedEvent {
+                call_id: "c1".to_string(),
+                name: "shell__exec".to_string(),
+                summary: "ok".to_string(),
+                outcome: crate::session::ToolOutcome::Success,
+                output: Some("Cargo.toml".to_string()),
+            },
+        ))
+        .unwrap();
+    h.event_tx
+        .send(SessionTransportEvent::ReasoningDelta(
+            crate::session::ReasoningDeltaEvent::new("r2", "think 2"),
+        ))
+        .unwrap();
+    h.event_tx
+        .send(SessionTransportEvent::ReasoningDone(
+            crate::session::ReasoningDoneEvent::new("r2", "think 2"),
+        ))
+        .unwrap();
+    h.event_tx
+        .send(SessionTransportEvent::AssistantDelta(
+            AssistantDeltaEvent::new("final answer"),
+        ))
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let state: Value = client
+        .get(format!("{}/v1/state", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let steps = state["active_turn"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0]["reasoning"], "think 1");
+    assert_eq!(steps[0]["reasoning_done"], true);
+    assert_eq!(steps[0]["assistant_text"], "first text");
+    assert_eq!(steps[0]["tools"][0]["call_id"], "c1");
+    assert_eq!(steps[1]["reasoning"], "think 2");
+    assert_eq!(steps[1]["reasoning_done"], true);
+    assert_eq!(steps[1]["assistant_text"], "final answer");
+    assert_eq!(steps[1]["tools"].as_array().unwrap().len(), 0);
 }
