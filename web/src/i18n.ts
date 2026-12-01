@@ -111,6 +111,10 @@ const EN = {
   "todo.toggle": "Toggle task list",
   "todo.close": "Hide task list",
 
+  "tasks.running": "Running tasks ({count})",
+  "tasks.subagent": "Subagent",
+  "tasks.shell": "Background shell",
+
   "status.redact": "Redact",
   "status.redactLoading": "Redact · loading",
   "status.redactDownloading": "Redact · {pct}",
@@ -336,6 +340,10 @@ const ZH_CN: Record<I18nKey, string> = {
   "todo.allDone": "全部任务已完成",
   "todo.toggle": "展开或收起任务清单",
   "todo.close": "隐藏任务清单",
+
+  "tasks.running": "运行任务（{count}）",
+  "tasks.subagent": "子代理",
+  "tasks.shell": "后台命令",
 
   "status.redact": "脱敏",
   "status.redactLoading": "脱敏 · 加载中",

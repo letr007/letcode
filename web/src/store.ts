@@ -14,6 +14,7 @@ import type {
   PendingQuestionView,
   PermissionDecisionKind,
   QueuedPromptView,
+  RunningTaskView,
   ServerEventEnvelope,
   ServerSnapshot,
   SessionSummaryView,
@@ -577,6 +578,12 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       break;
     }
 
+    case "tasks_snapshot": {
+      const p = envelope.payload as { tasks: RunningTaskView[] };
+      setStore("snapshot", "tasks", p.tasks);
+      break;
+    }
+
     case "todo_snapshot": {
       const p = envelope.payload as { items: TodoItemView[] };
       setStore("snapshot", "todos", p.items ?? []);
@@ -689,6 +696,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
             };
             s.snapshot.active_turn = null;
             s.snapshot.queued_prompts = [];
+            s.snapshot.tasks = [];
             s.snapshot.pending_permissions = [];
             s.snapshot.pending_questions = [];
             if (p.kind === "new") {
@@ -811,6 +819,7 @@ const SSE_ENVELOPE_EVENTS = [
   "question_requested",
   "question_resolved",
   "todo_snapshot",
+  "tasks_snapshot",
   "token_usage",
   "retry_lifecycle",
   "compaction_state",

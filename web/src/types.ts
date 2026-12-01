@@ -70,6 +70,14 @@ export interface QueuedPromptView {
   attachment_count: number;
 }
 
+export interface RunningTaskView {
+  id: string;
+  kind: "subagent" | "shell";
+  name: string;
+  title: string;
+  detail: string;
+}
+
 export interface TodoItemView {
   id: string;
   content: string;
@@ -129,6 +137,7 @@ export interface ServerSnapshot {
   active_turn?: ActiveTurnView | null;
   queued_prompts: QueuedPromptView[];
   todos: TodoItemView[];
+  tasks: RunningTaskView[];
   token_usage?: TokenUsageView | null;
   pending_permissions: PendingPermissionView[];
   pending_questions: PendingQuestionView[];

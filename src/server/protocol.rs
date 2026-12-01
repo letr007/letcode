@@ -324,6 +324,22 @@ pub(crate) struct PendingQuestionView {
     pub child_session_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RunningTaskKind {
+    Subagent,
+    Shell,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct RunningTaskView {
+    pub id: String,
+    pub kind: RunningTaskKind,
+    pub name: String,
+    pub title: String,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ServerSnapshot {
     pub protocol_version: u32,
@@ -341,6 +357,7 @@ pub(crate) struct ServerSnapshot {
     pub active_turn: Option<ActiveTurnView>,
     pub queued_prompts: Vec<QueuedPromptView>,
     pub todos: Vec<TodoItemView>,
+    pub tasks: Vec<RunningTaskView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_usage: Option<TokenUsageView>,
     pub pending_permissions: Vec<PendingPermissionView>,

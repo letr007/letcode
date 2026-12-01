@@ -4,6 +4,7 @@ mod bridge;
 mod protocol;
 mod push;
 mod routes;
+mod running_tasks;
 
 use std::env;
 use std::future::IntoFuture;

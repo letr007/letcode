@@ -7,6 +7,7 @@ import { SessionSidebar } from "./components/SessionSidebar";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { StatusLine } from "./components/StatusLine";
 import { TodoTray } from "./components/TodoTray";
+import { TaskTray } from "./components/TaskTray";
 import { initLocale, locale, setLocale, t } from "./i18n";
 import {
   clearErrorBanner,
@@ -98,6 +99,7 @@ export function App() {
     store.messages.length === 0 &&
     !store.snapshot?.active_turn &&
     (store.snapshot?.todos.length ?? 0) === 0 &&
+    (store.snapshot?.tasks.length ?? 0) === 0 &&
     store.compactionPreview === null;
 
   const connectionMeta = () => {
@@ -378,6 +380,7 @@ export function App() {
             </div>
 
             <InteractionCards />
+            <TaskTray />
             <TodoTray
               open={todoOpen()}
               forceShowEmpty={todoForceEmpty()}

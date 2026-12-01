@@ -31,6 +31,7 @@ use super::protocol::{
     SettingsSnapshotView, TodoItemView, TokenUsageView, UpdateSettingsRequest,
 };
 use super::push::{PushManager, PushNotificationPayload};
+use super::running_tasks::RunningTasks;
 
 const MAX_BUFFER_EVENTS: usize = 3_000;
 const MAX_BUFFER_BYTES: usize = 8 * 1024 * 1024;
@@ -90,6 +91,7 @@ struct BridgeState {
     queued_prompts: Vec<QueuedPromptView>,
     projected_user_submissions: HashSet<String>,
     todos: Vec<TodoItemView>,
+    tasks: RunningTasks,
     token_usage: Option<TokenUsageView>,
     pending_permissions: Vec<PendingPermissionView>,
     pending_questions: Vec<PendingQuestionView>,
@@ -139,6 +141,7 @@ impl BridgeState {
             queued_prompts: Vec::new(),
             projected_user_submissions: HashSet::new(),
             todos: Vec::new(),
+            tasks: RunningTasks::default(),
             token_usage: None,
             pending_permissions: Vec::new(),
             pending_questions: Vec::new(),
@@ -161,6 +164,7 @@ impl BridgeState {
             active_turn: self.active_turn.clone(),
             queued_prompts: self.queued_prompts.clone(),
             todos: self.todos.clone(),
+            tasks: self.tasks.snapshot(),
             token_usage: self.token_usage.clone(),
             pending_permissions: self.pending_permissions.clone(),
             pending_questions: self.pending_questions.clone(),
@@ -820,6 +824,11 @@ impl ServerBridge {
     }
 
     fn handle_event(self: &Arc<Self>, event: SessionTransportEvent) {
+        let tasks_changed = {
+            let mut state = self.state.write().expect("bridge state lock poisoned");
+            let session_id = state.session.id.clone();
+            state.tasks.apply(&event, &session_id)
+        };
         match event {
             SessionTransportEvent::TurnStarted => {
                 let envelope = {
@@ -1569,6 +1578,14 @@ impl ServerBridge {
                 }
             }
             _ => {}
+        }
+        if tasks_changed {
+            let envelope = {
+                let mut state = self.state.write().expect("bridge state lock poisoned");
+                let tasks = state.tasks.snapshot();
+                state.push_event("tasks_snapshot", json!({ "tasks": tasks }))
+            };
+            let _ = self.broadcast_tx.send(envelope);
         }
     }
 
