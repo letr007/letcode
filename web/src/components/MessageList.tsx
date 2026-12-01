@@ -241,6 +241,20 @@ function MessageRow(props: { message: HistoryMessageView }) {
 export function MessageList() {
   let containerRef: HTMLDivElement | undefined;
   const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
+  const [showSkeleton, setShowSkeleton] = createSignal(false);
+
+  createEffect(() => {
+    const loading =
+      Boolean(store.sessionTransition) &&
+      store.messages.length === 0 &&
+      !store.snapshot?.active_turn;
+    if (!loading) {
+      setShowSkeleton(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowSkeleton(true), 200);
+    onCleanup(() => window.clearTimeout(timer));
+  });
 
   function handleScroll() {
     if (!containerRef) {
@@ -308,6 +322,17 @@ export function MessageList() {
         class="h-full overflow-y-auto px-4 py-6 sm:px-6"
       >
         <div class="mx-auto max-w-[780px] space-y-6">
+          <Show when={showSkeleton()}>
+            <div class="space-y-5" aria-hidden="true">
+              <div class="ml-auto h-9 w-[42%] rounded-2xl rounded-br-sm bg-[var(--bg-surface)]" />
+              <div class="space-y-2.5">
+                <div class="h-3 w-11/12 rounded bg-[var(--bg-surface)]" />
+                <div class="h-3 w-4/5 rounded bg-[var(--bg-surface)]" />
+                <div class="h-3 w-2/3 rounded bg-[var(--bg-surface)]" />
+              </div>
+            </div>
+          </Show>
+
           <Show when={store.nextBefore !== null}>
             <div class="flex justify-center">
               <button

@@ -468,7 +468,6 @@ export function SettingsModal(props: SettingsModalProps) {
                                       return (
                                         <button
                                           type="button"
-                                          disabled={settingPending("model_id")}
                                           onClick={() => void patchSettings({ model_id: model.id })}
                                           class={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left transition ${
                                             active()
@@ -525,7 +524,6 @@ export function SettingsModal(props: SettingsModalProps) {
                             {(level) => (
                               <button
                                 type="button"
-                                disabled={settingPending("reasoning_effort")}
                                 onClick={() => void patchSettings({ reasoning_effort: level })}
                                 class={`press-scale rounded-lg border px-3 py-1.5 font-mono text-[12px] font-medium transition ${
                                   s().reasoning_effort === level
@@ -552,7 +550,6 @@ export function SettingsModal(props: SettingsModalProps) {
                             return (
                               <button
                                 type="button"
-                                disabled={settingPending("fast_mode")}
                                 onClick={() =>
                                   void patchSettings({
                                     fast_mode: opt.value === "off" ? null : opt.value,
@@ -668,7 +665,6 @@ export function SettingsModal(props: SettingsModalProps) {
                             return (
                               <button
                                 type="button"
-                                disabled={settingPending("permission_mode")}
                                 onClick={() => void patchSettings({ permission_mode: opt.value })}
                                 class={`press-scale rounded-xl border p-3 text-left transition ${
                                   active()
@@ -741,7 +737,6 @@ export function SettingsModal(props: SettingsModalProps) {
                         </div>
                         <ToggleSwitch
                           checked={Boolean(s().redact_enabled)}
-                          disabled={settingPending("redact_enabled")}
                           onChange={() => void toggleRedact()}
                           ariaLabel={t("settings.redactTitle")}
                         />

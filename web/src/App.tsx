@@ -116,12 +116,24 @@ export function App() {
     );
   };
 
+  const [showSessionProgress, setShowSessionProgress] = createSignal(false);
+
+  createEffect(() => {
+    if (!store.sessionTransition) {
+      setShowSessionProgress(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowSessionProgress(true), 200);
+    onCleanup(() => window.clearTimeout(timer));
+  });
+
   const sessionStatus = () => store.snapshot?.session.status ?? "idle";
   const hasDockedTray = () =>
     (store.snapshot?.tasks.length ?? 0) > 0 ||
     (store.snapshot?.todos.length ?? 0) > 0 ||
     todoForceEmpty();
   const isEmptySession = () =>
+    !store.sessionTransition &&
     store.messages.length === 0 &&
     !store.snapshot?.active_turn &&
     (store.snapshot?.todos.length ?? 0) === 0 &&
@@ -329,6 +341,12 @@ export function App() {
           <ToastOverlay />
 
           <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            <Show when={showSessionProgress()}>
+              <div class="session-progress-track" aria-hidden="true">
+                <div class="session-progress-bar" />
+              </div>
+            </Show>
+
             <div
               class="stage-messages flex min-h-0 flex-col overflow-hidden"
               style={{
@@ -390,15 +408,6 @@ export function App() {
               onToggleTodos={handleToggleTodos}
               onOpenHelp={() => setHelpOpen(true)}
             />
-
-            <Show when={store.sessionTransition}>
-              <div class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[var(--bg-canvas)]/30">
-                <div class="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)] shadow-[var(--shadow-popover)]">
-                  <span class="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--accent)]" />
-                  <span>{t("messages.loading")}</span>
-                </div>
-              </div>
-            </Show>
 
             <div
               class="stage-spacer"

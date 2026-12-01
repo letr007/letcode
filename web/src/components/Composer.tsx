@@ -673,7 +673,6 @@ export function Composer(props: ComposerProps) {
                             return (
                               <button
                                 type="button"
-                                disabled={settingPending("model_id")}
                                 onClick={() => {
                                   setOpenPopover(null);
                                   setModelFilter("");
@@ -729,7 +728,6 @@ export function Composer(props: ComposerProps) {
                 return (
                   <button
                     type="button"
-                    disabled={settingPending("reasoning_effort")}
                     onClick={() => {
                       setOpenPopover(null);
                       void patchSettings({ reasoning_effort: level });
@@ -764,7 +762,6 @@ export function Composer(props: ComposerProps) {
                 return (
                   <button
                     type="button"
-                    disabled={settingPending("permission_mode")}
                     onClick={() => {
                       setOpenPopover(null);
                       void patchSettings({ permission_mode: opt.value });
@@ -993,7 +990,6 @@ export function Composer(props: ComposerProps) {
                   <>
                     <button
                       type="button"
-                      disabled={settingPending("model_id")}
                       aria-busy={settingPending("model_id")}
                       onClick={() =>
                         setOpenPopover((v) => (v === "model" ? null : "model"))
@@ -1017,7 +1013,6 @@ export function Composer(props: ComposerProps) {
                     <Show when={reasoningChoices().length > 0}>
                       <button
                         type="button"
-                        disabled={settingPending("reasoning_effort")}
                         aria-busy={settingPending("reasoning_effort")}
                         onClick={() =>
                           setOpenPopover((v) =>
@@ -1047,7 +1042,6 @@ export function Composer(props: ComposerProps) {
 
                     <button
                       type="button"
-                      disabled={settingPending("permission_mode")}
                       aria-busy={settingPending("permission_mode")}
                       onClick={() =>
                         setOpenPopover((v) =>

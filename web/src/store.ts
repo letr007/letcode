@@ -117,6 +117,57 @@ function currentSessionId(): string | undefined {
   return store.snapshot?.session.id ?? activeSessionId ?? undefined;
 }
 
+const SESSION_CACHE_LIMIT = 8;
+
+interface SessionCacheEntry {
+  snapshot: ServerSnapshot;
+  messages: HistoryMessageView[];
+  nextBefore: number | null;
+  childSessions: ChildSessionView[];
+}
+
+const sessionCache = new Map<string, SessionCacheEntry>();
+
+function cacheSession(entry: SessionCacheEntry): void {
+  const id = entry.snapshot.session.id;
+  sessionCache.delete(id);
+  sessionCache.set(id, entry);
+  while (sessionCache.size > SESSION_CACHE_LIMIT) {
+    const oldest = sessionCache.keys().next().value;
+    if (oldest === undefined) break;
+    sessionCache.delete(oldest);
+  }
+}
+
+function cacheCurrentSession(): void {
+  const snapshot = store.snapshot;
+  if (!snapshot) return;
+  cacheSession({
+    snapshot,
+    messages: [...store.messages],
+    nextBefore: store.nextBefore,
+    childSessions: [...store.childSessions],
+  });
+}
+
+function restoreCachedSession(sessionId: string): boolean {
+  const entry = sessionCache.get(sessionId);
+  if (!entry) return false;
+  setActiveSessionId(sessionId);
+  setStore(
+    produce((s) => {
+      s.snapshot = entry.snapshot;
+      s.latestSeq = entry.snapshot.latest_seq;
+      s.messages = entry.messages;
+      s.nextBefore = entry.nextBefore;
+      s.childSessions = entry.childSessions;
+      s.retryBanner = null;
+      s.compactionPreview = null;
+    }),
+  );
+  return true;
+}
+
 const OPTIMISTIC_SETTING_KEYS = [
   "model_id",
   "reasoning_effort",
@@ -1140,9 +1191,16 @@ async function fetchStateWithFallback(preferredSessionId?: string | null): Promi
   return api.fetchState();
 }
 
+type SessionPrefetch = {
+  history?: Awaited<ReturnType<typeof api.fetchSessionMessages>>;
+  sessions?: Awaited<ReturnType<typeof api.fetchSessions>>;
+  children?: Awaited<ReturnType<typeof api.fetchSessionChildren>>;
+};
+
 async function activateSessionSnapshot(
   snapshot: ServerSnapshot,
   generation: number,
+  prefetch?: SessionPrefetch,
 ): Promise<void> {
   const sid = snapshot.session.id;
   setActiveSessionId(sid);
@@ -1152,9 +1210,6 @@ async function activateSessionSnapshot(
     produce((s) => {
       s.snapshot = snapshot;
       s.latestSeq = snapshot.latest_seq;
-      s.messages = [];
-      s.nextBefore = null;
-      s.childSessions = [];
       s.retryBanner = null;
       s.compactionPreview = null;
     }),
@@ -1163,25 +1218,23 @@ async function activateSessionSnapshot(
 
   try {
     const [history, sessionsResp, childrenResp] = await Promise.all([
-      api.fetchSessionMessages(sid),
-      api.fetchSessions(),
-      api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
+      prefetch?.history ?? api.fetchSessionMessages(sid),
+      prefetch?.sessions ?? api.fetchSessions(),
+      prefetch?.children ??
+        api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
     if (generation !== sessionSwitchGeneration) {
       return;
     }
     setStore(
       produce((s) => {
-        const committed = (history.messages ?? []).map(normalizeHistoryMessage);
-        const liveTail = s.messages.filter((m) => m.id.startsWith("live-") || m.id.startsWith("turn-"));
-        const committedIds = new Set(committed.map((m) => m.id));
-        const extraLive = liveTail.filter((m) => !committedIds.has(m.id));
-        s.messages = [...committed, ...extraLive];
+        s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
         s.sessions = sessionsResp.sessions ?? [];
         s.childSessions = childrenResp.children ?? [];
       }),
     );
+    cacheCurrentSession();
   } catch (err) {
     if (generation === sessionSwitchGeneration) {
       handleActionError(err);
@@ -1214,6 +1267,7 @@ async function resyncFromServer(): Promise<void> {
         s.childSessions = childrenResp.children ?? [];
       }),
     );
+    cacheCurrentSession();
     openEventStream(sid);
   } finally {
     resyncInFlight = false;
@@ -1245,6 +1299,7 @@ async function reloadCurrentSessionData(): Promise<void> {
         s.childSessions = childrenResp.children ?? [];
       }),
     );
+    cacheCurrentSession();
   } catch (err) {
     if (generation === sessionSwitchGeneration) {
       handleActionError(err);
@@ -1270,6 +1325,7 @@ function handleUnauthorized(): void {
   releaseWakeLock();
   sessionSwitchGeneration += 1;
   clearPendingSettings();
+  sessionCache.clear();
   setStore(
     produce((s) => {
       s.authStatus = "unauthenticated";
@@ -1334,6 +1390,7 @@ async function loadAuthenticatedWorkspace(): Promise<void> {
       s.childSessions = childrenResp.children ?? [];
     }),
   );
+  cacheCurrentSession();
   openEventStream(sid);
   void syncPushStatus();
 }
@@ -1507,6 +1564,7 @@ export async function loadEarlierMessages(): Promise<void> {
         s.nextBefore = resp.next_before ?? null;
       }),
     );
+    cacheCurrentSession();
   } catch (err) {
     handleActionError(err);
   } finally {
@@ -1647,13 +1705,22 @@ export async function switchSession(sessionId: string): Promise<void> {
   }
   const generation = ++sessionSwitchGeneration;
   setStore("sessionTransition", { kind: "switch", sessionId });
+  closeEventSource();
+  restoreCachedSession(sessionId);
   try {
-    const activated = await api.resumeSession(sessionId);
+    const [activated, history, childrenResp] = await Promise.all([
+      api.resumeSession(sessionId),
+      api.fetchSessionMessages(sessionId).catch(() => undefined),
+      api.fetchSessionChildren(sessionId).catch(() => undefined),
+    ]);
     if (generation !== sessionSwitchGeneration) {
       return;
     }
     if (activated?.snapshot) {
-      await activateSessionSnapshot(activated.snapshot, generation);
+      await activateSessionSnapshot(activated.snapshot, generation, {
+        history,
+        children: childrenResp,
+      });
     }
   } catch (err) {
     if (generation === sessionSwitchGeneration) {
