@@ -479,6 +479,11 @@ pub enum ContentPart {
         media_type: String,
         data: Vec<u8>,
     },
+    File {
+        filename: String,
+        media_type: String,
+        data: Vec<u8>,
+    },
     Reasoning {
         item_id: String,
         text: String,

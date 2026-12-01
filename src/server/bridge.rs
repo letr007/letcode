@@ -17,7 +17,7 @@ use crate::request_builder::ModelReasoningEffort;
 use crate::session::runner::PermissionResponse;
 use crate::session::{
     PermissionRequestEvent, RunnerPermissionRequest, RunnerQuestionRequest, SessionCommand,
-    SessionEngineIngress, SessionTransportEvent, ToolOutcome, TurnOutcome,
+    SessionEngineIngress, SessionEvent, SessionTransportEvent, ToolOutcome, TurnOutcome,
 };
 use crate::tool::{QuestionRequest, QuestionResponse};
 use crate::transcript::restore_latest_todo_snapshot;
@@ -25,8 +25,8 @@ use crate::user_content::{UserImageAttachment, UserMessageContent, UserMessageSu
 use crate::workflow_state::TodoStatus;
 
 use super::protocol::{
-    ActiveToolView, ActiveTurnStepView, ActiveTurnView, ApiError, McpServerView, McpToolView,
-    ModelOptionView, PROTOCOL_VERSION, PendingPermissionView, PendingQuestionView,
+    ActiveToolView, ActiveTurnStepView, ActiveTurnView, ApiError, ChildSessionView, McpServerView,
+    McpToolView, ModelOptionView, PROTOCOL_VERSION, PendingPermissionView, PendingQuestionView,
     PermissionDecisionKind, QueuedPromptView, ServerEventEnvelope, ServerSnapshot, SessionMetaView,
     SessionRunStatus, SettingsSnapshotView, SkillCardView, TodoItemView, TokenUsageView,
     UpdateSettingsRequest,
@@ -80,6 +80,13 @@ struct PendingQuestionEntry {
     handle: RunnerQuestionRequest,
 }
 
+struct ChildLiveState {
+    agent_name: String,
+    status: String,
+    active_turn: Option<ActiveTurnView>,
+    updated_at_ms: u64,
+}
+
 struct BridgeState {
     latest_seq: u64,
     oldest_seq: u64,
@@ -90,6 +97,7 @@ struct BridgeState {
     session: SessionMetaView,
     settings: SettingsSnapshotView,
     active_turn: Option<ActiveTurnView>,
+    child_turns: HashMap<String, ChildLiveState>,
     queued_prompts: Vec<QueuedPromptView>,
     projected_user_submissions: HashSet<String>,
     todos: Vec<TodoItemView>,
@@ -141,6 +149,7 @@ impl BridgeState {
                 models: initial.models,
             },
             active_turn: None,
+            child_turns: HashMap::new(),
             queued_prompts: Vec::new(),
             projected_user_submissions: HashSet::new(),
             todos: Vec::new(),
@@ -312,6 +321,32 @@ impl ServerBridge {
             .clone()
     }
 
+    pub(crate) fn child_active_turn(&self, child_session_id: &str) -> Option<ActiveTurnView> {
+        self.state
+            .read()
+            .expect("bridge state lock poisoned")
+            .child_turns
+            .get(child_session_id)
+            .and_then(|entry| entry.active_turn.clone())
+    }
+
+    pub(crate) fn live_children(&self) -> Vec<ChildSessionView> {
+        self.state
+            .read()
+            .expect("bridge state lock poisoned")
+            .child_turns
+            .iter()
+            .map(|(child_id, entry)| ChildSessionView {
+                child_session_id: child_id.clone(),
+                agent_name: entry.agent_name.clone(),
+                status: entry.status.clone(),
+                summary: String::new(),
+                timestamp_ms: entry.updated_at_ms,
+                pool_ordinal: 0,
+            })
+            .collect()
+    }
+
     pub(crate) fn replay_and_subscribe(
         &self,
         after_seq: Option<u64>,
@@ -355,7 +390,7 @@ impl ServerBridge {
         }
         if content.is_empty() {
             return Err(ApiError::bad_request(
-                "prompt must include non-empty text or at least one image attachment",
+                "prompt must include non-empty text or at least one attachment",
             ));
         }
         {
@@ -834,6 +869,7 @@ impl ServerBridge {
                 chunk,
             } => {
                 let mut state = self.state.write().expect("bridge state lock poisoned");
+                let chunk = crate::redact::restore_session_text(&state.session.id, &chunk);
                 if let Some(active) = state.active_turn.as_mut()
                     && let Some(tool) = find_active_tool_mut(active, &call_id)
                     && tool.output.len() < MAX_TOOL_OUTPUT_SNAPSHOT_BYTES
@@ -953,21 +989,27 @@ impl ServerBridge {
             SessionTransportEvent::ToolStarted(ev) => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
+                    let session_id = state.session.id.clone();
+                    let summary = crate::redact::restore_session_text(&session_id, &ev.summary);
+                    let arguments = ev
+                        .arguments
+                        .as_deref()
+                        .map(|raw| crate::redact::restore_session_text(&session_id, raw));
                     let active = state
                         .active_turn
                         .get_or_insert_with(ActiveTurnView::default);
                     if let Some(tool) = find_active_tool_mut(active, &ev.call_id) {
                         tool.name = ev.name.clone();
-                        tool.summary = ev.summary.clone();
-                        tool.arguments = ev.arguments.clone();
+                        tool.summary = summary.clone();
+                        tool.arguments = arguments.clone();
                         tool.status = "running".to_string();
                     } else {
                         let step = current_step_for_tool_mut(active);
                         step.tools.push(ActiveToolView {
                             call_id: ev.call_id.clone(),
                             name: ev.name.clone(),
-                            summary: ev.summary.clone(),
-                            arguments: ev.arguments.clone(),
+                            summary: summary.clone(),
+                            arguments: arguments.clone(),
                             status: "running".to_string(),
                             output: String::new(),
                         });
@@ -977,8 +1019,8 @@ impl ServerBridge {
                         json!({
                             "call_id": ev.call_id,
                             "name": ev.name,
-                            "summary": ev.summary,
-                            "arguments": ev.arguments,
+                            "summary": summary,
+                            "arguments": arguments,
                         }),
                     )
                 };
@@ -991,12 +1033,18 @@ impl ServerBridge {
                 };
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
+                    let session_id = state.session.id.clone();
+                    let summary = crate::redact::restore_session_text(&session_id, &ev.summary);
+                    let output = ev
+                        .output
+                        .as_deref()
+                        .map(|raw| crate::redact::restore_session_text(&session_id, raw));
                     if let Some(active) = state.active_turn.as_mut()
                         && let Some(tool) = find_active_tool_mut(active, &ev.call_id)
                     {
-                        tool.summary = ev.summary.clone();
+                        tool.summary = summary.clone();
                         tool.status = outcome.to_string();
-                        if let Some(output) = &ev.output
+                        if let Some(output) = &output
                             && tool.output.is_empty()
                         {
                             tool.output =
@@ -1008,9 +1056,9 @@ impl ServerBridge {
                         json!({
                             "call_id": ev.call_id,
                             "name": ev.name,
-                            "summary": ev.summary,
+                            "summary": summary,
                             "outcome": outcome,
-                            "output": ev.output,
+                            "output": output,
                         }),
                     )
                 };
@@ -1137,17 +1185,21 @@ impl ServerBridge {
                 }
             }
             SessionTransportEvent::TodoSnapshot(ev) => {
-                let items = ev
-                    .items
-                    .into_iter()
-                    .map(|item| TodoItemView {
-                        id: item.id,
-                        content: item.content,
-                        status: todo_status_str(item.status).to_string(),
-                    })
-                    .collect::<Vec<_>>();
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
+                    let session_id = state.session.id.clone();
+                    let items = ev
+                        .items
+                        .into_iter()
+                        .map(|item| TodoItemView {
+                            id: item.id,
+                            content: crate::redact::restore_session_text(
+                                &session_id,
+                                &item.content,
+                            ),
+                            status: todo_status_str(item.status).to_string(),
+                        })
+                        .collect::<Vec<_>>();
                     state.todos = items.clone();
                     state.push_event("todo_snapshot", json!({ "items": items }))
                 };
@@ -1221,6 +1273,9 @@ impl ServerBridge {
             SessionTransportEvent::CompactionCommitted { summary } => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
+                    let summary = summary
+                        .as_deref()
+                        .map(|text| crate::redact::restore_session_text(&state.session.id, text));
                     if state.session.status == SessionRunStatus::Compacting {
                         state.session.status = SessionRunStatus::Idle;
                     }
@@ -1459,6 +1514,7 @@ impl ServerBridge {
                         status: SessionRunStatus::Idle,
                     };
                     state.active_turn = None;
+                    state.child_turns.clear();
                     state.queued_prompts.clear();
                     state.projected_user_submissions.clear();
                     state.todos.clear();
@@ -1483,7 +1539,8 @@ impl ServerBridge {
                 self.clear_pending_interactions();
                 let restored_title = records.iter().rev().find_map(|record| match &record.event {
                     crate::transcript::TranscriptEvent::SessionTitle { title } => {
-                        let trimmed = title.trim();
+                        let restored = crate::redact::restore_session_text(&session_id, title);
+                        let trimmed = restored.trim();
                         (!trimmed.is_empty()).then(|| trimmed.to_string())
                     }
                     _ => None,
@@ -1493,7 +1550,7 @@ impl ServerBridge {
                     .into_iter()
                     .map(|item| TodoItemView {
                         id: item.id,
-                        content: item.content,
+                        content: crate::redact::restore_session_text(&session_id, &item.content),
                         status: todo_status_str(item.status).to_string(),
                     })
                     .collect();
@@ -1524,6 +1581,7 @@ impl ServerBridge {
                         cached_tokens: u.cached_tokens,
                     });
                     state.active_turn = None;
+                    state.child_turns.clear();
                     state.queued_prompts.clear();
                     state.projected_user_submissions.clear();
                     state.pending_permissions.clear();
@@ -1540,6 +1598,7 @@ impl ServerBridge {
                 state.context_branch = (!branch_id.trim().is_empty()).then_some(branch_id);
             }
             SessionTransportEvent::SessionTitleUpdated { session_id, title } => {
+                let title = crate::redact::restore_session_text(&session_id, &title);
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     if state.session.id == session_id {
@@ -1552,20 +1611,217 @@ impl ServerBridge {
                 };
                 let _ = self.broadcast_tx.send(envelope);
             }
+            SessionTransportEvent::ChildSessionEvent {
+                child_session_id,
+                agent_name,
+                parent_tool_call_id,
+                event,
+            } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    let parent_session_id = state.session.id.clone();
+                    let restore = |text: &str| {
+                        let first = crate::redact::restore_session_text(&child_session_id, text);
+                        crate::redact::restore_session_text(&parent_session_id, &first)
+                    };
+                    let entry = state
+                        .child_turns
+                        .entry(child_session_id.clone())
+                        .or_insert_with(|| ChildLiveState {
+                            agent_name: agent_name
+                                .clone()
+                                .unwrap_or_else(|| "subagent".to_string()),
+                            status: "running".to_string(),
+                            active_turn: None,
+                            updated_at_ms: now_unix_ms(),
+                        });
+                    if let Some(name) = agent_name.as_ref().filter(|n| !n.trim().is_empty()) {
+                        entry.agent_name = name.clone();
+                    }
+                    entry.updated_at_ms = now_unix_ms();
+                    let mut notify = false;
+                    match event {
+                        SessionEvent::TurnStarted => {
+                            entry.status = "running".to_string();
+                            entry.active_turn = Some(ActiveTurnView::default());
+                            notify = true;
+                        }
+                        SessionEvent::AssistantDelta(ev) => {
+                            let active = entry
+                                .active_turn
+                                .get_or_insert_with(ActiveTurnView::default);
+                            push_assistant_delta(active, ev.message_id.as_deref(), &ev.delta);
+                        }
+                        SessionEvent::ReasoningDelta(ev) => {
+                            let active = entry
+                                .active_turn
+                                .get_or_insert_with(ActiveTurnView::default);
+                            let item_id = (!ev.item_id.is_empty()).then_some(ev.item_id.as_str());
+                            push_reasoning_delta(active, item_id, &ev.delta);
+                        }
+                        SessionEvent::ReasoningDone(ev) => {
+                            let active = entry
+                                .active_turn
+                                .get_or_insert_with(ActiveTurnView::default);
+                            let item_id = (!ev.item_id.is_empty()).then_some(ev.item_id.as_str());
+                            finish_reasoning(active, item_id, &restore(&ev.text));
+                            notify = true;
+                        }
+                        SessionEvent::AssistantDone { message_id } => {
+                            if let Some(active) = entry.active_turn.as_mut()
+                                && let Some(id) = message_id
+                                && let Some(step) = active.steps.last_mut()
+                            {
+                                step.message_id = Some(id);
+                            }
+                            notify = true;
+                        }
+                        SessionEvent::ToolPending(ev) => {
+                            let active = entry
+                                .active_turn
+                                .get_or_insert_with(ActiveTurnView::default);
+                            if find_active_tool_mut(active, &ev.call_id).is_none() {
+                                let step = current_step_for_tool_mut(active);
+                                step.tools.push(ActiveToolView {
+                                    call_id: ev.call_id,
+                                    name: ev.name.clone(),
+                                    summary: ev.name,
+                                    arguments: None,
+                                    status: "pending".to_string(),
+                                    output: String::new(),
+                                });
+                            }
+                        }
+                        SessionEvent::ToolStarted(ev) => {
+                            let summary = restore(&ev.summary);
+                            let arguments = ev.arguments.as_deref().map(restore);
+                            let active = entry
+                                .active_turn
+                                .get_or_insert_with(ActiveTurnView::default);
+                            if let Some(tool) = find_active_tool_mut(active, &ev.call_id) {
+                                tool.name = ev.name;
+                                tool.summary = summary;
+                                tool.arguments = arguments;
+                                tool.status = "running".to_string();
+                            } else {
+                                let step = current_step_for_tool_mut(active);
+                                step.tools.push(ActiveToolView {
+                                    call_id: ev.call_id,
+                                    name: ev.name,
+                                    summary,
+                                    arguments,
+                                    status: "running".to_string(),
+                                    output: String::new(),
+                                });
+                            }
+                            notify = true;
+                        }
+                        SessionEvent::ToolOutputDelta(ev) => {
+                            let chunk = restore(&ev.chunk);
+                            if let Some(active) = entry.active_turn.as_mut()
+                                && let Some(tool) = find_active_tool_mut(active, &ev.call_id)
+                                && tool.output.len() < MAX_TOOL_OUTPUT_SNAPSHOT_BYTES
+                            {
+                                let remain = MAX_TOOL_OUTPUT_SNAPSHOT_BYTES - tool.output.len();
+                                tool.output.push_str(truncate_utf8(&chunk, remain));
+                            }
+                        }
+                        SessionEvent::ToolFinished(ev) => {
+                            let outcome = match ev.outcome {
+                                ToolOutcome::Success => "success",
+                                ToolOutcome::Failure => "failure",
+                            };
+                            let summary = restore(&ev.summary);
+                            let output = ev.output.as_deref().map(restore);
+                            if let Some(active) = entry.active_turn.as_mut()
+                                && let Some(tool) = find_active_tool_mut(active, &ev.call_id)
+                            {
+                                tool.summary = summary;
+                                tool.status = outcome.to_string();
+                                if let Some(output) = output
+                                    && tool.output.is_empty()
+                                {
+                                    tool.output =
+                                        truncate_utf8(&output, MAX_TOOL_OUTPUT_SNAPSHOT_BYTES)
+                                            .to_string();
+                                }
+                            }
+                            notify = true;
+                        }
+                        SessionEvent::ToolCancelled(ev) => {
+                            if let Some(active) = entry.active_turn.as_mut()
+                                && let Some(tool) = find_active_tool_mut(active, &ev.call_id)
+                            {
+                                tool.status = "cancelled".to_string();
+                            }
+                            notify = true;
+                        }
+                        SessionEvent::TurnFinished { outcome } => {
+                            entry.status = match outcome {
+                                TurnOutcome::Completed => "completed",
+                                TurnOutcome::Failed => "failed",
+                                TurnOutcome::Interrupted => "cancelled",
+                                TurnOutcome::Aborted => "cancelled",
+                            }
+                            .to_string();
+                            entry.active_turn = None;
+                            notify = true;
+                        }
+                        SessionEvent::Interrupted => {
+                            entry.status = "cancelled".to_string();
+                            entry.active_turn = None;
+                            notify = true;
+                        }
+                        SessionEvent::Done => {
+                            entry.active_turn = None;
+                            notify = true;
+                        }
+                        _ => {}
+                    }
+                    let status = entry.status.clone();
+                    let name = entry.agent_name.clone();
+                    notify.then(|| {
+                        state.push_event(
+                            "child_session_activity",
+                            json!({
+                                "child_session_id": child_session_id,
+                                "agent_name": name,
+                                "parent_tool_call_id": parent_tool_call_id,
+                                "status": status,
+                            }),
+                        )
+                    })
+                };
+                if let Some(envelope) = envelope {
+                    let _ = self.broadcast_tx.send(envelope);
+                }
+            }
             SessionTransportEvent::BackgroundSubagentCompleted {
                 parent_tool_call_id,
                 result,
             } => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
+                    let status_str = format!("{:?}", result.status).to_ascii_lowercase();
+                    if let Some(entry) = state.child_turns.get_mut(&result.child_session_id) {
+                        entry.status = status_str.clone();
+                        entry.active_turn = None;
+                    }
+                    let summary = crate::redact::restore_session_text(
+                        &state.session.id,
+                        &crate::redact::restore_session_text(
+                            &result.child_session_id,
+                            &result.summary,
+                        ),
+                    );
                     state.push_event(
                         "child_session_summary",
                         json!({
                             "child_session_id": result.child_session_id,
                             "agent_name": result.agent_name,
                             "parent_tool_call_id": parent_tool_call_id,
-                            "status": format!("{:?}", result.status).to_ascii_lowercase(),
-                            "summary": result.summary,
+                            "status": status_str,
+                            "summary": summary,
                         }),
                     )
                 };
@@ -1682,16 +1938,28 @@ impl ServerBridge {
             "perm-{}",
             self.next_request_id.fetch_add(1, Ordering::Relaxed)
         );
+        let restore_id = child_session_id
+            .clone()
+            .unwrap_or_else(|| self.current_session_id());
+        let parent_id = self.current_session_id();
+        let restore = |text: &str| {
+            let restored = crate::redact::restore_session_text(&restore_id, text);
+            if restore_id != parent_id {
+                crate::redact::restore_session_text(&parent_id, &restored)
+            } else {
+                restored
+            }
+        };
         let view = PendingPermissionView {
             request_id: request_id.clone(),
             call_id: event.call_id,
             tool_name: event.tool_name.clone(),
-            summary: event.summary,
-            arguments: event.arguments,
-            rationale: event.rationale,
+            summary: restore(&event.summary),
+            arguments: event.arguments.as_deref().map(restore),
+            rationale: event.rationale.as_deref().map(restore),
             origin_label: event.origin_label,
             can_allow_always: event.can_allow_always,
-            grant_summary: event.grant_summary,
+            grant_summary: event.grant_summary.as_deref().map(restore),
             child_session_id,
             agent_name: agent_name.clone(),
         };
@@ -1739,9 +2007,34 @@ impl ServerBridge {
         child_session_id: Option<String>,
     ) {
         let request_id = format!("q-{}", self.next_request_id.fetch_add(1, Ordering::Relaxed));
+        let restore_id = child_session_id
+            .clone()
+            .unwrap_or_else(|| self.current_session_id());
+        let parent_id = self.current_session_id();
+        let restore = |text: &str| {
+            let restored = crate::redact::restore_session_text(&restore_id, text);
+            if restore_id != parent_id {
+                crate::redact::restore_session_text(&parent_id, &restored)
+            } else {
+                restored
+            }
+        };
+        let questions = request
+            .questions
+            .into_iter()
+            .map(|mut q| {
+                q.question = restore(&q.question);
+                q.header = restore(&q.header);
+                for opt in &mut q.options {
+                    opt.label = restore(&opt.label);
+                    opt.description = restore(&opt.description);
+                }
+                q
+            })
+            .collect();
         let view = PendingQuestionView {
             request_id: request_id.clone(),
-            questions: request.questions,
+            questions,
             child_session_id,
         };
         self.pending_questions

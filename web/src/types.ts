@@ -89,6 +89,28 @@ export interface RunningTaskView {
   name: string;
   title: string;
   detail: string;
+  child_session_id?: string | null;
+}
+
+export interface ChildSessionView {
+  child_session_id: string;
+  agent_name: string;
+  status: string;
+  summary: string;
+  timestamp_ms: number;
+  pool_ordinal: number;
+}
+
+export interface ChildSessionsResponse {
+  session_id: string;
+  children: ChildSessionView[];
+}
+
+export interface ChildSessionMessagesResponse {
+  parent_session_id: string;
+  child_session_id: string;
+  messages: HistoryMessageView[];
+  active_turn?: ActiveTurnView | null;
 }
 
 export interface TodoItemView {

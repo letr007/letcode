@@ -1,5 +1,7 @@
 import type {
   AttachmentUploadResponse,
+  ChildSessionMessagesResponse,
+  ChildSessionsResponse,
   PermissionDecisionKind,
   ServerSnapshot,
   SessionListResponse,
@@ -217,6 +219,19 @@ export async function deleteSession(sessionId: string): Promise<void> {
 
 export async function fetchSessionHistory(sessionId: string): Promise<SessionHistoryResponse> {
   return request<SessionHistoryResponse>(`/v1/sessions/${encodeURIComponent(sessionId)}/history`);
+}
+
+export async function fetchSessionChildren(sessionId: string): Promise<ChildSessionsResponse> {
+  return request<ChildSessionsResponse>(`/v1/sessions/${encodeURIComponent(sessionId)}/children`);
+}
+
+export async function fetchChildSessionMessages(
+  sessionId: string,
+  childId: string,
+): Promise<ChildSessionMessagesResponse> {
+  return request<ChildSessionMessagesResponse>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/children/${encodeURIComponent(childId)}/messages`,
+  );
 }
 
 export async function navigateHistory(sessionId: string, targetEntryId: string): Promise<void> {

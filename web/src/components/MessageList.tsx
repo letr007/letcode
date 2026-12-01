@@ -186,9 +186,38 @@ function MessageRow(props: { message: HistoryMessageView }) {
                 <For each={attachments()}>
                   {(att) => (
                     <span class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
-                      <svg viewBox="0 0 16 16" fill="currentColor" class="h-3 w-3 text-[var(--accent)]">
-                        <path d="M2.5 3A1.5 1.5 0 0 0 1 4.5v7A1.5 1.5 0 0 0 2.5 13h11a1.5 1.5 0 0 0 1.5-1.5v-7A1.5 1.5 0 0 0 13.5 3h-11Zm1.75 7.5 2.15-2.15a.5.5 0 0 1 .7 0l1.4 1.4 1.9-1.9a.5.5 0 0 1 .7 0l2.15 2.15v.5a.5.5 0 0 1-.5.5h-8a.5.5 0 0 1-.5-.5v-.5Z" />
-                      </svg>
+                      <Show
+                        when={att.mime.startsWith("image/")}
+                        fallback={
+                          <Show
+                            when={att.mime.startsWith("audio/")}
+                            fallback={
+                              <Show
+                                when={att.mime.startsWith("video/")}
+                                fallback={
+                                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3 w-3 text-[var(--accent)]">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 2.5h5.2L12.5 5.8V13.5H4V2.5Z" />
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 2.5V6h3.5" />
+                                  </svg>
+                                }
+                              >
+                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3 w-3 text-[var(--accent)]">
+                                  <rect x="2" y="3.5" width="8.5" height="9" rx="1.5" />
+                                  <path stroke-linecap="round" stroke-linejoin="round" d="m10.5 6.5 3.5-2v7l-3.5-2" />
+                                </svg>
+                              </Show>
+                            }
+                          >
+                            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3 w-3 text-[var(--accent)]">
+                              <path stroke-linecap="round" d="M3 7v2M5.5 4.8v6.4M8 3.2v9.6M10.5 5.2v5.6M13 7v2" />
+                            </svg>
+                          </Show>
+                        }
+                      >
+                        <svg viewBox="0 0 16 16" fill="currentColor" class="h-3 w-3 text-[var(--accent)]">
+                          <path d="M2.5 3A1.5 1.5 0 0 0 1 4.5v7A1.5 1.5 0 0 0 2.5 13h11a1.5 1.5 0 0 0 1.5-1.5v-7A1.5 1.5 0 0 0 13.5 3h-11Zm1.75 7.5 2.15-2.15a.5.5 0 0 1 .7 0l1.4 1.4 1.9-1.9a.5.5 0 0 1 .7 0l2.15 2.15v.5a.5.5 0 0 1-.5.5h-8a.5.5 0 0 1-.5-.5v-.5Z" />
+                        </svg>
+                      </Show>
                       <span>{att.label}</span>
                     </span>
                   )}
@@ -329,9 +358,14 @@ export function MessageList() {
               </For>
 
               <Show when={showWaitingIndicator()}>
-                <div class="inline-flex items-center gap-2 py-1 text-xs">
-                  <span class="h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" />
-                  <span class="shimmer-text font-medium">
+                <div class="inline-flex items-center gap-2.5 py-1 text-xs">
+                  <span class="tui-scanner inline-flex items-center gap-[2px]" aria-hidden="true">
+                    <span class="tui-scanner-cell" style={{ "--i": "0" }} />
+                    <span class="tui-scanner-cell" style={{ "--i": "1" }} />
+                    <span class="tui-scanner-cell" style={{ "--i": "2" }} />
+                    <span class="tui-scanner-cell" style={{ "--i": "3" }} />
+                  </span>
+                  <span class="font-mono text-[11.5px] text-[var(--text-muted)]">
                     {t("messages.running")}
                   </span>
                 </div>
@@ -340,10 +374,15 @@ export function MessageList() {
           </Show>
 
           <Show when={store.compactionPreview !== null}>
-            <div class="anim-fade-up rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
-              <div class="mb-1.5 flex items-center gap-2 font-medium text-[var(--accent)]">
-                <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
-                <span class="shimmer-text">{t("messages.compacting")}</span>
+            <div class="anim-fade-up rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
+              <div class="mb-1.5 flex items-center gap-2 font-mono text-[11.5px] text-[var(--text-secondary)]">
+                <span class="tui-scanner inline-flex items-center gap-[2px]" aria-hidden="true">
+                  <span class="tui-scanner-cell" style={{ "--i": "0" }} />
+                  <span class="tui-scanner-cell" style={{ "--i": "1" }} />
+                  <span class="tui-scanner-cell" style={{ "--i": "2" }} />
+                  <span class="tui-scanner-cell" style={{ "--i": "3" }} />
+                </span>
+                <span>{t("messages.compacting")}</span>
               </div>
               <Show when={store.compactionPreview}>
                 {(preview) => (

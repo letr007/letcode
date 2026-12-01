@@ -1424,3 +1424,283 @@ async fn delete_session_selected_skills_mcp_tools_and_missing_history_404() {
         "search"
     );
 }
+
+#[tokio::test]
+async fn redacted_transcript_and_session_title_are_restored_in_web_api() {
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let sessions_dir = h._tmp.path().join("sessions");
+    let maps_dir = sessions_dir.join("maps");
+    std::fs::create_dir_all(&maps_dir).unwrap();
+
+    let map_key = "EMAIL:abcdefgh";
+    let placeholder = "{|>EMAIL:abcdefgh<|}";
+    std::fs::write(
+        maps_dir.join("sess-redacted.json"),
+        serde_json::to_vec(&json!({ map_key: "alice@example.com" })).unwrap(),
+    )
+    .unwrap();
+
+    let records = [
+        TranscriptRecord {
+            session_id: "sess-redacted".into(),
+            sequence: 1,
+            timestamp_ms: 100,
+            context_branch_id: None,
+            event: TranscriptEvent::SessionTitle {
+                title: format!("Email {placeholder}"),
+            },
+        },
+        TranscriptRecord {
+            session_id: "sess-redacted".into(),
+            sequence: 2,
+            timestamp_ms: 101,
+            context_branch_id: None,
+            event: TranscriptEvent::UserMessage {
+                content: UserMessageContent::from(format!("contact {placeholder}")),
+            },
+        },
+        TranscriptRecord {
+            session_id: "sess-redacted".into(),
+            sequence: 3,
+            timestamp_ms: 102,
+            context_branch_id: None,
+            event: TranscriptEvent::AssistantMessage {
+                content: format!("sent to {placeholder}"),
+            },
+        },
+    ];
+    let body = records
+        .iter()
+        .map(|r| serde_json::to_string(r).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(
+        sessions_dir.join("sess-redacted.jsonl"),
+        format!("{body}\n"),
+    )
+    .unwrap();
+
+    let previous = crate::redact::active_snapshot();
+    crate::redact::install(false, h._tmp.path(), &sessions_dir);
+
+    let list_res: Value = client
+        .get(format!("{}/v1/sessions", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let msgs_res: Value = client
+        .get(format!("{}/v1/sessions/sess-redacted/messages", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let hist_res: Value = client
+        .get(format!("{}/v1/sessions/sess-redacted/history", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    crate::redact::restore_active(previous);
+
+    let session_title = list_res["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "sess-redacted")
+        .and_then(|s| s["title"].as_str())
+        .unwrap();
+    assert_eq!(session_title, "Email alice@example.com");
+    assert_eq!(msgs_res["messages"][0]["text"], "contact alice@example.com");
+    assert_eq!(msgs_res["messages"][1]["text"], "sent to alice@example.com");
+    assert!(hist_res["entries"].as_array().unwrap().iter().any(|entry| {
+        entry["label"]
+            .as_str()
+            .is_some_and(|label| label.contains("alice@example.com"))
+    }));
+}
+
+#[tokio::test]
+async fn multimedia_attachment_upload_accepts_pdf_audio_video_and_rejects_unknown() {
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let boundary = "----letcodeMediaBoundary";
+
+    let build_body = |name: &str, mime: &str, bytes: &[u8]| {
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        body
+    };
+
+    for (name, mime) in [
+        ("spec.pdf", "application/pdf"),
+        ("voice.mp3", "audio/mpeg"),
+        ("clip.mp4", "video/mp4"),
+    ] {
+        let resp = client
+            .post(format!("{}/v1/attachments", h.base_url))
+            .bearer_auth(&h.token)
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(build_body(name, mime, b"sample-bytes"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED, "failed for {mime}");
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["mime"], mime);
+        assert_eq!(body["label"], name);
+    }
+
+    let bad_resp = client
+        .post(format!("{}/v1/attachments", h.base_url))
+        .bearer_auth(&h.token)
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(build_body("archive.zip", "application/zip", b"zipdata"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn child_sessions_and_child_messages_endpoints_project_and_restore() {
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let sessions_dir = h._tmp.path().join("sessions");
+    let children_dir = sessions_dir.join("children");
+    std::fs::create_dir_all(&children_dir).unwrap();
+
+    let parent_records = [
+        TranscriptRecord {
+            session_id: "sess-test-1".into(),
+            sequence: 1,
+            timestamp_ms: 100,
+            context_branch_id: None,
+            event: TranscriptEvent::SubagentStarted {
+                run_id: "run-1".into(),
+                parent_session_id: "sess-test-1".into(),
+                parent_run_id: "root".into(),
+                child_session_id: "child-1".into(),
+                agent_name: "explorer".into(),
+                summary: "inspect server routes".into(),
+                pool_ordinal: 1,
+            },
+        },
+        TranscriptRecord {
+            session_id: "sess-test-1".into(),
+            sequence: 2,
+            timestamp_ms: 200,
+            context_branch_id: None,
+            event: TranscriptEvent::SubagentResult {
+                run_id: "run-1".into(),
+                parent_session_id: "sess-test-1".into(),
+                parent_run_id: "root".into(),
+                child_session_id: "child-1".into(),
+                agent_name: "explorer".into(),
+                status: "completed".into(),
+                summary: "found 3 routes".into(),
+                structured_result: None,
+            },
+        },
+    ];
+    let parent_body = parent_records
+        .iter()
+        .map(|r| serde_json::to_string(r).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(
+        sessions_dir.join("sess-test-1.jsonl"),
+        format!("{parent_body}\n"),
+    )
+    .unwrap();
+
+    let child_records = [
+        TranscriptRecord {
+            session_id: "child-1".into(),
+            sequence: 1,
+            timestamp_ms: 110,
+            context_branch_id: None,
+            event: TranscriptEvent::UserMessage {
+                content: UserMessageContent::from("list routes in src/server/routes.rs"),
+            },
+        },
+        TranscriptRecord {
+            session_id: "child-1".into(),
+            sequence: 2,
+            timestamp_ms: 150,
+            context_branch_id: None,
+            event: TranscriptEvent::AssistantMessage {
+                content: "Found /v1/state, /v1/events, and /v1/prompts.".into(),
+            },
+        },
+    ];
+    let child_body = child_records
+        .iter()
+        .map(|r| serde_json::to_string(r).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(
+        children_dir.join("child-1.jsonl"),
+        format!("{child_body}\n"),
+    )
+    .unwrap();
+
+    let list_res: Value = client
+        .get(format!("{}/v1/sessions/current/children", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let children = list_res["children"].as_array().unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0]["child_session_id"], "child-1");
+    assert_eq!(children[0]["agent_name"], "explorer");
+    assert_eq!(children[0]["status"], "completed");
+
+    let msgs_res: Value = client
+        .get(format!(
+            "{}/v1/sessions/current/children/child-1/messages",
+            h.base_url
+        ))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let messages = msgs_res["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["role"], "user");
+    assert_eq!(
+        messages[1]["text"],
+        "Found /v1/state, /v1/events, and /v1/prompts."
+    );
+}

@@ -43,7 +43,7 @@ pub(crate) fn model_request_from_prompt_plan(
                             parts.push(ContentPart::Text(text));
                         }
                         crate::user_content::UserMessagePart::Image { attachment }
-                            if !route.capabilities.input_images =>
+                            if attachment.is_image() && !route.capabilities.input_images =>
                         {
                             parts.push(ContentPart::Text(attachment.placeholder_summary()));
                         }
@@ -51,15 +51,23 @@ pub(crate) fn model_request_from_prompt_plan(
                             let prefix = format!("data:{};base64,", attachment.mime);
                             let encoded =
                                 attachment.data_url.strip_prefix(&prefix).ok_or_else(|| {
-                                    format!("invalid image data URL for {}", attachment.id)
+                                    format!("invalid media data URL for {}", attachment.id)
                                 })?;
                             let data = STANDARD
                                 .decode(encoded)
-                                .map_err(|error| format!("invalid image data: {error}"))?;
-                            parts.push(ContentPart::Image {
-                                media_type: attachment.mime,
-                                data,
-                            });
+                                .map_err(|error| format!("invalid media data: {error}"))?;
+                            if attachment.is_image() {
+                                parts.push(ContentPart::Image {
+                                    media_type: attachment.mime,
+                                    data,
+                                });
+                            } else {
+                                parts.push(ContentPart::File {
+                                    filename: attachment.label,
+                                    media_type: attachment.mime,
+                                    data,
+                                });
+                            }
                         }
                     }
                 }

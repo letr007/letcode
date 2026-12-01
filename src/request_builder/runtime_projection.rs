@@ -32,7 +32,7 @@ pub(crate) fn project_model_images(frames: &mut [ProtocolFrame], model: &ModelRe
                     && content
                         .parts()
                         .iter()
-                        .any(|part| matches!(part, UserMessagePart::Image { .. })) =>
+                        .any(|part| matches!(part, UserMessagePart::Image { attachment } if attachment.is_image())) =>
             {
                 let selected_skills = content.selected_skills.clone();
                 let parts = content
@@ -40,9 +40,12 @@ pub(crate) fn project_model_images(frames: &mut [ProtocolFrame], model: &ModelRe
                     .into_iter()
                     .map(|part| match part {
                         UserMessagePart::Text { text } => UserMessagePart::Text { text },
-                        UserMessagePart::Image { attachment } => UserMessagePart::Text {
-                            text: attachment.placeholder_summary(),
-                        },
+                        UserMessagePart::Image { attachment } if attachment.is_image() => {
+                            UserMessagePart::Text {
+                                text: attachment.placeholder_summary(),
+                            }
+                        }
+                        other => other,
                     })
                     .collect();
                 *content =

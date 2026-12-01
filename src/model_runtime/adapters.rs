@@ -452,6 +452,27 @@ impl ProtocolBinding for AnthropicBinding {
                             cache_control: None,
                         });
                     }
+                    ContentPart::File {
+                        filename,
+                        media_type,
+                        data,
+                    } => {
+                        if media_type != "application/pdf" {
+                            return Err(unsupported(
+                                "input_file",
+                                &format!("Anthropic does not support {media_type} attachments"),
+                            ));
+                        }
+                        content.push(AnthropicBlock::Document {
+                            source: AnthropicImageSource {
+                                source_type: "base64".into(),
+                                media_type: media_type.clone(),
+                                data: base64_encode(data),
+                            },
+                            title: (!filename.is_empty()).then(|| filename.clone()),
+                            cache_control: None,
+                        });
+                    }
                     ContentPart::ToolCall {
                         id,
                         name,
@@ -803,6 +824,14 @@ enum AnthropicBlock {
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_control: Option<AnthropicCacheControl>,
     },
+    #[serde(rename = "document")]
+    Document {
+        source: AnthropicImageSource,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<AnthropicCacheControl>,
+    },
     #[serde(rename = "tool_use")]
     ToolUse {
         id: String,
@@ -840,6 +869,7 @@ impl AnthropicBlock {
         match self {
             Self::Text { cache_control, .. }
             | Self::Image { cache_control, .. }
+            | Self::Document { cache_control, .. }
             | Self::ToolUse { cache_control, .. }
             | Self::ToolResult { cache_control, .. } => {
                 *cache_control = cache;
@@ -2122,11 +2152,27 @@ enum CompletionsContent {
     Text { text: String },
     #[serde(rename = "image_url")]
     Image { image_url: CompletionsImageUrl },
+    #[serde(rename = "file")]
+    File { file: CompletionsFile },
+    #[serde(rename = "input_audio")]
+    InputAudio { input_audio: CompletionsInputAudio },
 }
 
 #[derive(Debug, Serialize)]
 struct CompletionsImageUrl {
     url: String,
+}
+
+#[derive(Debug, Serialize)]
+struct CompletionsFile {
+    filename: String,
+    file_data: String,
+}
+
+#[derive(Debug, Serialize)]
+struct CompletionsInputAudio {
+    data: String,
+    format: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -2224,6 +2270,45 @@ impl CompletionsRequest {
                                 url: format!("data:{media_type};base64,{}", base64_encode(data)),
                             },
                         });
+                    }
+                    ContentPart::File {
+                        filename,
+                        media_type,
+                        data,
+                    } => {
+                        if media_type == "application/pdf" {
+                            content.push(CompletionsContent::File {
+                                file: CompletionsFile {
+                                    filename: filename.clone(),
+                                    file_data: format!(
+                                        "data:{media_type};base64,{}",
+                                        base64_encode(data)
+                                    ),
+                                },
+                            });
+                        } else if matches!(
+                            media_type.as_str(),
+                            "audio/wav" | "audio/x-wav" | "audio/mpeg" | "audio/mp3"
+                        ) {
+                            let format = if media_type.contains("wav") {
+                                "wav"
+                            } else {
+                                "mp3"
+                            };
+                            content.push(CompletionsContent::InputAudio {
+                                input_audio: CompletionsInputAudio {
+                                    data: base64_encode(data),
+                                    format,
+                                },
+                            });
+                        } else {
+                            return Err(unsupported(
+                                "input_file",
+                                &format!(
+                                    "Chat Completions does not support {media_type} attachments"
+                                ),
+                            ));
+                        }
                     }
                     ContentPart::Reasoning { text, .. }
                         if binding.flavor == CompletionsFlavor::DeepSeek =>
@@ -2851,6 +2936,8 @@ enum ResponsesContentBlock {
     InputText { text: String },
     #[serde(rename = "input_image")]
     InputImage { image_url: String },
+    #[serde(rename = "input_file")]
+    InputFile { filename: String, file_data: String },
     #[serde(rename = "output_text")]
     OutputText { text: String },
 }
@@ -3115,10 +3202,12 @@ fn responses_prompt_unit_origins(
     );
     for (message, origin) in input.messages.iter().zip(input.message_origins.iter()) {
         let mut count = 0usize;
-        let has_visible = message
-            .content
-            .iter()
-            .any(|part| matches!(part, ContentPart::Text(_) | ContentPart::Image { .. }));
+        let has_visible = message.content.iter().any(|part| {
+            matches!(
+                part,
+                ContentPart::Text(_) | ContentPart::Image { .. } | ContentPart::File { .. }
+            )
+        });
         count += usize::from(has_visible);
         for part in &message.content {
             match part {
@@ -3160,6 +3249,7 @@ fn append_message(
     };
     let mut text = Vec::new();
     let mut images = Vec::new();
+    let mut files = Vec::new();
     let mut replays = Vec::new();
     let mut tool_calls = Vec::new();
     let mut tool_outputs = Vec::new();
@@ -3175,6 +3265,22 @@ fn append_message(
                     ));
                 }
                 images.push(format!("data:{media_type};base64,{}", base64_encode(data)));
+            }
+            ContentPart::File {
+                filename,
+                media_type,
+                data,
+            } => {
+                if media_type != "application/pdf" {
+                    return Err(unsupported(
+                        "input_file",
+                        &format!("OpenAI Responses does not support {media_type} attachments"),
+                    ));
+                }
+                files.push((
+                    filename.clone(),
+                    format!("data:{media_type};base64,{}", base64_encode(data)),
+                ));
             }
             ContentPart::Reasoning {
                 item_id,
@@ -3223,7 +3329,7 @@ fn append_message(
             }
         }
     }
-    if !text.is_empty() || !images.is_empty() {
+    if !text.is_empty() || !images.is_empty() || !files.is_empty() {
         let mut content = text
             .into_iter()
             .map(|text| match message.role {
@@ -3236,6 +3342,12 @@ fn append_message(
                 .into_iter()
                 .map(|image_url| ResponsesContentBlock::InputImage { image_url }),
         );
+        content.extend(files.into_iter().map(|(filename, file_data)| {
+            ResponsesContentBlock::InputFile {
+                filename,
+                file_data,
+            }
+        }));
         let role = if message.role == MessageRole::Tool {
             "user"
         } else {
@@ -3734,6 +3846,16 @@ impl ProtocolBinding for GoogleBinding {
                         if !self.capabilities.input_images {
                             return Err(unsupported("input_images", "capability disabled"));
                         }
+                        parts.push(serde_json::json!({
+                            "inlineData": {
+                                "mimeType": media_type,
+                                "data": base64_encode(data),
+                            }
+                        }));
+                    }
+                    ContentPart::File {
+                        media_type, data, ..
+                    } => {
                         parts.push(serde_json::json!({
                             "inlineData": {
                                 "mimeType": media_type,

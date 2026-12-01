@@ -94,27 +94,18 @@ export function StatusLine(props: StatusLineProps) {
     todos().filter((item) => item.status === "completed").length;
 
   return (
-    <footer class="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 px-3.5 text-[11px] text-[var(--text-muted)] sm:px-5">
+    <div class="shrink-0 px-3.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] pt-1 sm:px-6">
+      <div class="mx-auto flex min-h-6 max-w-[780px] flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-[11px] text-[var(--text-muted)]">
       <div class="flex min-w-0 items-center gap-2.5 overflow-hidden">
         <Show
           when={status() === "running" || status() === "compacting"}
           fallback={
-            <Show
-              when={hasPendingApproval()}
-              fallback={
-                <span
-                  class="text-[11px] leading-none text-[var(--accent)]"
-                  title={t("app.status.connected")}
-                >
-                  ◆
-                </span>
-              }
-            >
+            <Show when={hasPendingApproval()}>
               <span
-                class="animate-pulse text-[11px] leading-none text-[var(--warn)]"
+                class="font-mono text-[10.5px] font-semibold text-[var(--warn)]"
                 title={t("interaction.permission")}
               >
-                ▲
+                [!]
               </span>
             </Show>
           }
@@ -165,9 +156,9 @@ export function StatusLine(props: StatusLineProps) {
           <button
             type="button"
             onClick={() => props.onOpenSettings?.("safety")}
-            class="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--ok-border)] bg-[var(--ok-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ok)] transition hover:opacity-85"
+            class="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           >
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="h-2.5 w-2.5 shrink-0">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]">
               <path stroke-linecap="round" stroke-linejoin="round" d="M8 2 3 4v3.8c0 3.1 2.1 5.6 5 6.4 2.9-.8 5-3.3 5-6.4V4L8 2Z" />
             </svg>
             <span>{redactLabel()}</span>
@@ -179,7 +170,7 @@ export function StatusLine(props: StatusLineProps) {
             <button
               type="button"
               onClick={() => props.onOpenSettings?.("safety")}
-              class="hidden shrink-0 items-center gap-1 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)] transition hover:opacity-85 sm:inline-flex"
+              class="hidden shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:inline-flex"
             >
               <span>{t("status.fake", { client: fake() })}</span>
             </button>
@@ -294,6 +285,7 @@ export function StatusLine(props: StatusLineProps) {
           / commands
         </button>
       </div>
-    </footer>
+      </div>
+    </div>
   );
 }

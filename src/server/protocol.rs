@@ -355,6 +355,8 @@ pub(crate) struct RunningTaskView {
     pub name: String,
     pub title: String,
     pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -469,4 +471,29 @@ pub(crate) struct SessionMessagesResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_before: Option<usize>,
     pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ChildSessionView {
+    pub child_session_id: String,
+    pub agent_name: String,
+    pub status: String,
+    pub summary: String,
+    pub timestamp_ms: u64,
+    pub pool_ordinal: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ChildSessionsResponse {
+    pub session_id: String,
+    pub children: Vec<ChildSessionView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ChildSessionMessagesResponse {
+    pub parent_session_id: String,
+    pub child_session_id: String,
+    pub messages: Vec<HistoryMessageView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_turn: Option<ActiveTurnView>,
 }

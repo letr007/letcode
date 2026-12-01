@@ -20,21 +20,39 @@ impl UserImageAttachment {
         let label = label.into();
         let mime = mime.into();
         let data_url = format!("data:{mime};base64,{}", STANDARD.encode(bytes));
+        let prefix = if mime.starts_with("image/") {
+            "image"
+        } else {
+            "media"
+        };
         Self {
-            id: format!("image-{}", stable_hash64(&data_url)),
+            id: format!("{prefix}-{}", stable_hash64(&data_url)),
             label,
             mime,
             data_url,
         }
     }
 
+    pub fn is_image(&self) -> bool {
+        self.mime.starts_with("image/")
+    }
+
     pub fn placeholder_summary(&self) -> String {
-        format!("[Image: {}]", self.label)
+        if self.is_image() {
+            format!("[Image: {}]", self.label)
+        } else {
+            format!("[File: {} ({})]", self.label, self.mime)
+        }
     }
 
     pub fn prompt_plan_placeholder(&self) -> String {
+        let kind = if self.is_image() {
+            "ImageAttachment"
+        } else {
+            "MediaAttachment"
+        };
         format!(
-            "[ImageAttachment id={} label={} mime={} content_hash={}]",
+            "[{kind} id={} label={} mime={} content_hash={}]",
             self.id,
             self.label,
             self.mime,
@@ -46,6 +64,9 @@ impl UserImageAttachment {
     /// transport size. Clipboard images are PNG data URLs, so decoding only
     /// the fixed PNG signature and IHDR prefix avoids expanding their payload.
     pub fn visual_token_charge(&self) -> u64 {
+        if !self.is_image() {
+            return (self.data_url.len() as u64 / 128).clamp(512, 16_384);
+        }
         png_dimensions(&self.data_url)
             .map(|(width, height)| {
                 width

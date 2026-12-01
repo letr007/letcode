@@ -25,9 +25,66 @@ import type { SettingsTab } from "./SettingsModal";
 
 interface ComposerProps {
   onOpenSettings?: (tab?: SettingsTab) => void;
+  onOpenSkills?: () => void;
+  onOpenSubagents?: () => void;
   onToggleTodos?: () => void;
   onOpenHistory: () => void;
   onOpenHelp?: () => void;
+  dockedTop?: boolean;
+}
+
+interface ComposerAttachment extends AttachmentUploadResponse {
+  previewUrl?: string;
+}
+
+const SUPPORTED_MEDIA_EXTENSIONS = new Set([
+  "png",
+  "jpg",
+  "jpeg",
+  "webp",
+  "gif",
+  "svg",
+  "heic",
+  "pdf",
+  "mp3",
+  "wav",
+  "ogg",
+  "m4a",
+  "flac",
+  "aac",
+  "mp4",
+  "webm",
+  "mov",
+]);
+
+function isSupportedMediaFile(file: File): boolean {
+  const mime = (file.type || "").toLowerCase();
+  if (
+    mime.startsWith("image/") ||
+    mime.startsWith("audio/") ||
+    mime.startsWith("video/") ||
+    mime === "application/pdf"
+  ) {
+    return true;
+  }
+  const dot = file.name.lastIndexOf(".");
+  if (dot >= 0) {
+    return SUPPORTED_MEDIA_EXTENSIONS.has(file.name.slice(dot + 1).toLowerCase());
+  }
+  return false;
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
+}
+
+function mediaBadgeLabel(mime: string): string {
+  if (mime === "application/pdf") return "PDF";
+  if (mime.startsWith("audio/")) return "AUDIO";
+  if (mime.startsWith("video/")) return "VIDEO";
+  return "FILE";
 }
 
 type PopoverKind = "model" | "reasoning" | "permission" | null;
@@ -58,7 +115,7 @@ function formatCtx(tokens?: number | null): string {
 
 export function Composer(props: ComposerProps) {
   const [text, setText] = createSignal("");
-  const [attachments, setAttachments] = createSignal<AttachmentUploadResponse[]>([]);
+  const [attachments, setAttachments] = createSignal<ComposerAttachment[]>([]);
   const [uploading, setUploading] = createSignal(false);
   const [sending, setSending] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
@@ -168,7 +225,13 @@ export function Composer(props: ComposerProps) {
       name: "/skills",
       descKey: "composer.slash.skills",
       requiresIdle: false,
-      run: () => props.onOpenSettings?.("mcp"),
+      run: () => props.onOpenSkills?.(),
+    },
+    {
+      name: "/subagents",
+      descKey: "composer.slash.subagents",
+      requiresIdle: false,
+      run: () => props.onOpenSubagents?.(),
     },
     {
       name: "/thoughts",
@@ -223,6 +286,11 @@ export function Composer(props: ComposerProps) {
     onCleanup(() => {
       document.removeEventListener("pointerdown", onDocPointerDown);
       document.removeEventListener("keydown", onDocKeyDown);
+      for (const item of attachments()) {
+        if (item.previewUrl) {
+          URL.revokeObjectURL(item.previewUrl);
+        }
+      }
     });
   });
 
@@ -246,16 +314,23 @@ export function Composer(props: ComposerProps) {
   }
 
   async function uploadFiles(files: File[]) {
-    const images = files.filter((file) => file.type.startsWith("image/"));
-    if (images.length === 0) {
+    const supported = files.filter(isSupportedMediaFile);
+    if (supported.length === 0) {
+      if (files.length > 0) {
+        setUploadError(t("composer.unsupportedMedia"));
+      }
       return;
     }
     setUploadError(null);
     setUploading(true);
     try {
-      for (const file of images) {
+      for (const file of supported) {
         const uploaded = await api.uploadAttachment(file);
-        setAttachments((prev) => [...prev, uploaded]);
+        const previewUrl =
+          uploaded.mime.startsWith("image/") || file.type.startsWith("image/")
+            ? URL.createObjectURL(file)
+            : undefined;
+        setAttachments((prev) => [...prev, { ...uploaded, previewUrl }]);
       }
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : t("composer.uploadFailed"));
@@ -274,9 +349,9 @@ export function Composer(props: ComposerProps) {
     }
     const files: File[] = [];
     for (const item of Array.from(items)) {
-      if (item.kind === "file" && item.type.startsWith("image/")) {
+      if (item.kind === "file") {
         const file = item.getAsFile();
-        if (file) {
+        if (file && isSupportedMediaFile(file)) {
           files.push(file);
         }
       }
@@ -297,7 +372,13 @@ export function Composer(props: ComposerProps) {
   }
 
   function removeAttachment(id: string) {
-    setAttachments((prev) => prev.filter((item) => item.attachment_id !== id));
+    setAttachments((prev) => {
+      const target = prev.find((item) => item.attachment_id === id);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+      }
+      return prev.filter((item) => item.attachment_id !== id);
+    });
   }
 
   async function handleSubmit() {
@@ -378,6 +459,11 @@ export function Composer(props: ComposerProps) {
         setHistoryCursor(null);
         setHistoryDraft("");
         setText("");
+        for (const item of currentAttachments) {
+          if (item.previewUrl) {
+            URL.revokeObjectURL(item.previewUrl);
+          }
+        }
         setAttachments([]);
         clearAttachedSkills();
         if (textareaRef) {
@@ -476,17 +562,16 @@ export function Composer(props: ComposerProps) {
     return found ? t(found.labelKey) : (mode ?? "");
   };
 
-  const canSend = () =>
-    !sending() &&
-    !uploading() &&
-    (text().trim().length > 0 || attachments().length > 0);
+  const hasInput = () => text().trim().length > 0 || attachments().length > 0;
+  const canSend = () => !sending() && !uploading() && hasInput();
+  const showStop = () => isRunning() && !hasInput();
 
   return (
     <div
       ref={rootRef}
-      class="shrink-0 bg-[var(--bg-canvas)] px-3.5 pb-[max(0.95rem,env(safe-area-inset-bottom))] pt-2 sm:px-6"
+      class={props.dockedTop ? "relative" : "relative"}
     >
-      <div class="relative mx-auto max-w-[780px] space-y-2">
+      <div class="relative space-y-2">
         <Show when={uploadError()}>
           {(err) => (
             <div class="anim-fade-up rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-1.5 text-xs text-[var(--danger)]">
@@ -690,10 +775,12 @@ export function Composer(props: ComposerProps) {
           }}
           onDragLeave={() => setDragging(false)}
           onDrop={handleDrop}
-          class={`relative rounded-2xl border bg-[var(--bg-surface)] shadow-[var(--shadow-composer)] transition-colors ${
+          class={`relative border bg-[var(--bg-surface)] shadow-[var(--shadow-composer)] transition-colors ${
+            props.dockedTop ? "rounded-b-xl rounded-t-none" : "rounded-xl"
+          } ${
             dragging()
               ? "border-dashed border-[var(--accent)] bg-[var(--accent-soft)]"
-              : "border-[var(--border-strong)] focus-within:border-[var(--accent-border)]"
+              : "border-[var(--border-strong)] focus-within:border-[var(--text-muted)]"
           }`}
         >
           <Show when={dragging()}>
@@ -703,7 +790,7 @@ export function Composer(props: ComposerProps) {
           </Show>
 
           <Show when={attachments().length > 0 || store.attachedSkills.length > 0}>
-            <div class="flex flex-wrap gap-1.5 px-3.5 pt-3">
+            <div class="flex flex-wrap items-center gap-2 px-3.5 pt-3">
               <For each={store.attachedSkills}>
                 {(skill) => (
                   <div class="anim-fade-up inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-xs text-[var(--accent)]">
@@ -725,24 +812,79 @@ export function Composer(props: ComposerProps) {
               </For>
               <For each={attachments()}>
                 {(att) => (
-                  <div class="anim-fade-up inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1 text-xs text-[var(--text-secondary)]">
-                    <svg viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5 text-[var(--accent)]">
-                      <path d="M2.5 3A1.5 1.5 0 0 0 1 4.5v7A1.5 1.5 0 0 0 2.5 13h11a1.5 1.5 0 0 0 1.5-1.5v-7A1.5 1.5 0 0 0 13.5 3h-11Zm1.75 7.5 2.15-2.15a.5.5 0 0 1 .7 0l1.4 1.4 1.9-1.9a.5.5 0 0 1 .7 0l2.15 2.15v.5a.5.5 0 0 1-.5.5h-8a.5.5 0 0 1-.5-.5v-.5Z" />
-                    </svg>
-                    <span class="max-w-[160px] truncate font-mono text-[11px] text-[var(--text-primary)]">
-                      {att.label}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => removeAttachment(att.attachment_id)}
-                      aria-label={t("composer.removeAttachment")}
-                      class="rounded p-0.5 text-[var(--text-muted)] transition hover:text-[var(--danger)]"
-                    >
-                      <svg viewBox="0 0 16 16" fill="currentColor" class="h-3 w-3">
-                        <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
-                      </svg>
-                    </button>
-                  </div>
+                  <Show
+                    when={att.previewUrl}
+                    fallback={
+                      <div class="anim-fade-up relative inline-flex h-14 max-w-[208px] items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 pr-3">
+                        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
+                          <Show
+                            when={att.mime.startsWith("audio/")}
+                            fallback={
+                              <Show
+                                when={att.mime.startsWith("video/")}
+                                fallback={
+                                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" class="h-4 w-4">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 2.5h5.2L12.5 5.8V13.5H4V2.5Z" />
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 2.5V6h3.5" />
+                                  </svg>
+                                }
+                              >
+                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" class="h-4 w-4">
+                                  <rect x="2" y="3.5" width="8.5" height="9" rx="1.5" />
+                                  <path stroke-linecap="round" stroke-linejoin="round" d="m10.5 6.5 3.5-2v7l-3.5-2" />
+                                </svg>
+                              </Show>
+                            }
+                          >
+                            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4">
+                              <path stroke-linecap="round" d="M3 7v2M5.5 4.8v6.4M8 3.2v9.6M10.5 5.2v5.6M13 7v2" />
+                            </svg>
+                          </Show>
+                        </div>
+                        <div class="min-w-0">
+                          <div class="truncate text-[11.5px] font-medium text-[var(--text-primary)]" title={att.label}>
+                            {att.label}
+                          </div>
+                          <div class="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+                            <span>{mediaBadgeLabel(att.mime)}</span>
+                            <span>·</span>
+                            <span>{formatFileSize(att.size_bytes)}</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeAttachment(att.attachment_id)}
+                          aria-label={t("composer.removeAttachment")}
+                          class="press-scale absolute -right-1.5 -top-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] shadow-sm transition hover:border-[var(--danger)] hover:bg-[var(--danger)] hover:text-white"
+                        >
+                          <svg viewBox="0 0 16 16" fill="currentColor" class="h-2.5 w-2.5">
+                            <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
+                          </svg>
+                        </button>
+                      </div>
+                    }
+                  >
+                    {(url) => (
+                      <div class="anim-fade-up relative h-14 w-14 shrink-0">
+                        <img
+                          src={url()}
+                          alt={att.label}
+                          title={att.label}
+                          class="h-full w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] object-cover"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeAttachment(att.attachment_id)}
+                          aria-label={t("composer.removeAttachment")}
+                          class="press-scale absolute -right-1.5 -top-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] shadow-sm transition hover:border-[var(--danger)] hover:bg-[var(--danger)] hover:text-white"
+                        >
+                          <svg viewBox="0 0 16 16" fill="currentColor" class="h-2.5 w-2.5">
+                            <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
+                          </svg>
+                        </button>
+                      </div>
+                    )}
+                  </Show>
                 )}
               </For>
             </div>
@@ -772,7 +914,7 @@ export function Composer(props: ComposerProps) {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/*,audio/*,video/*,application/pdf,.pdf"
                 multiple
                 class="hidden"
                 onChange={(e) => {
@@ -790,11 +932,29 @@ export function Composer(props: ComposerProps) {
                 aria-label={t("composer.attach")}
                 class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" class="h-4 w-4">
-                  <rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2.5" />
-                  <circle cx="7" cy="8" r="1.15" fill="currentColor" stroke="none" />
-                  <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 14 4-4 2.8 2.8 2.4-2.4 3.8 3.6" />
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4">
+                  <path stroke-linecap="round" d="M10 4.5v11M4.5 10h11" />
                 </svg>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => props.onOpenSkills?.()}
+                title={t("skills.title")}
+                aria-label={t("skills.title")}
+                class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium transition ${
+                  store.attachedSkills.length > 0
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M8 2.2 9.4 6l3.8 1.4-3.8 1.4L8 12.6 6.6 8.8 2.8 7.4 6.6 6 8 2.2Z" />
+                </svg>
+                <span class="hidden sm:inline">{t("composer.skillsButton")}</span>
+                <Show when={store.attachedSkills.length > 0}>
+                  <span class="font-mono text-[10.5px]">{store.attachedSkills.length}</span>
+                </Show>
               </button>
 
               <Show when={settings()}>
@@ -875,35 +1035,38 @@ export function Composer(props: ComposerProps) {
               </Show>
             </div>
 
-            <div class="flex shrink-0 items-center gap-1.5">
-              <Show when={isRunning()}>
+            <div class="flex shrink-0 items-center">
+              <Show
+                when={showStop()}
+                fallback={
+                  <button
+                    type="button"
+                    disabled={!canSend()}
+                    onClick={() => void handleSubmit()}
+                    title={t("composer.send")}
+                    aria-label={t("composer.send")}
+                    class="press-scale flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-25"
+                  >
+                    <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
+                      <path
+                        fill-rule="evenodd"
+                        d="M10 17a.75.75 0 0 1-.75-.75V5.612L5.29 9.77a.75.75 0 0 1-1.08-1.04l5.25-5.5a.75.75 0 0 1 1.08 0l5.25 5.5a.75.75 0 1 1-1.08 1.04l-3.96-4.158V16.25A.75.75 0 0 1 10 17Z"
+                        clip-rule="evenodd"
+                      />
+                    </svg>
+                  </button>
+                }
+              >
                 <button
                   type="button"
                   onClick={() => void interrupt()}
                   title={t("composer.stop")}
-                  class="press-scale inline-flex h-8 items-center gap-1.5 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 text-xs font-medium text-[var(--danger)] hover:opacity-90"
+                  aria-label={t("composer.stop")}
+                  class="press-scale flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--danger)] text-white hover:opacity-90"
                 >
-                  <span class="h-2.5 w-2.5 rounded-[2px] bg-[var(--danger)]" />
-                  <span class="hidden sm:inline">{t("composer.stop")}</span>
+                  <span class="h-2.5 w-2.5 rounded-[2px] bg-current" />
                 </button>
               </Show>
-
-              <button
-                type="button"
-                disabled={!canSend()}
-                onClick={() => void handleSubmit()}
-                title={t("composer.send")}
-                aria-label={t("composer.send")}
-                class="press-scale flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-30"
-              >
-                <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
-                  <path
-                    fill-rule="evenodd"
-                    d="M10 17a.75.75 0 0 1-.75-.75V5.612L5.29 9.77a.75.75 0 0 1-1.08-1.04l5.25-5.5a.75.75 0 0 1 1.08 0l5.25 5.5a.75.75 0 1 1-1.08 1.04l-3.96-4.158V16.25A.75.75 0 0 1 10 17Z"
-                    clip-rule="evenodd"
-                  />
-                </svg>
-              </button>
             </div>
           </div>
         </div>

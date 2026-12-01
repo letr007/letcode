@@ -9,12 +9,9 @@ import {
   toolsMode,
 } from "../preferences";
 import {
-  attachSkill,
-  detachSkill,
   logout,
   patchSettings,
   setFakeClient,
-  showNotice,
   store,
   toggleMcpServer,
   togglePushSubscription,
@@ -155,7 +152,6 @@ function ToggleSwitch(props: {
 export function SettingsModal(props: SettingsModalProps) {
   const [activeTab, setActiveTab] = createSignal<SettingsTab>(props.initialTab ?? "model");
   const [modelQuery, setModelQuery] = createSignal("");
-  const [skillQuery, setSkillQuery] = createSignal("");
   const [expandedMcp, setExpandedMcp] = createSignal<Record<string, boolean>>({});
   const [redactBusy, setRedactBusy] = createSignal(false);
   const [copiedField, setCopiedField] = createSignal<string | null>(null);
@@ -166,7 +162,6 @@ export function SettingsModal(props: SettingsModalProps) {
     }
     if (!props.open) {
       setModelQuery("");
-      setSkillQuery("");
     }
   });
 
@@ -229,16 +224,6 @@ export function SettingsModal(props: SettingsModalProps) {
   const mcpServers = () => settings()?.mcp_servers ?? [];
   const onlineMcpCount = () =>
     mcpServers().filter((srv) => srv.status === "online").length;
-  const filteredSkills = createMemo(() => {
-    const list = settings()?.skills ?? [];
-    const q = skillQuery().trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (item) =>
-        item.name.toLowerCase().includes(q) ||
-        item.description.toLowerCase().includes(q),
-    );
-  });
 
   async function handleToggleRedact() {
     if (redactBusy()) return;
@@ -572,11 +557,17 @@ export function SettingsModal(props: SettingsModalProps) {
                                     {t(opt.labelKey)}
                                   </span>
                                   <Show when={active()}>
-                                    <span
-                                      class={`h-1.5 w-1.5 rounded-full ${
-                                        opt.danger ? "bg-[var(--warn)]" : "bg-[var(--accent)]"
+                                    <svg
+                                      viewBox="0 0 16 16"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      stroke-width="2"
+                                      class={`h-3.5 w-3.5 shrink-0 ${
+                                        opt.danger ? "text-[var(--warn)]" : "text-[var(--accent)]"
                                       }`}
-                                    />
+                                    >
+                                      <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
+                                    </svg>
                                   </Show>
                                 </div>
                                 <div class="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
@@ -701,11 +692,11 @@ export function SettingsModal(props: SettingsModalProps) {
                             if (srv.status === "offline") return t("settings.mcpOffline");
                             return t("settings.mcpDisabled");
                           };
-                          const dotClass = () => {
-                            if (srv.updating) return "animate-pulse bg-[var(--warn)]";
-                            if (srv.status === "online") return "bg-[var(--ok)]";
-                            if (srv.status === "offline") return "bg-[var(--danger)]";
-                            return "bg-[var(--text-muted)]/50";
+                          const statusColor = () => {
+                            if (srv.updating) return "text-[var(--warn)]";
+                            if (srv.status === "online") return "text-[var(--text-secondary)]";
+                            if (srv.status === "offline") return "text-[var(--danger)]";
+                            return "text-[var(--text-muted)]";
                           };
                           const tools = () => srv.tools ?? [];
                           const isExpanded = () => Boolean(expandedMcp()[srv.name]);
@@ -725,11 +716,10 @@ export function SettingsModal(props: SettingsModalProps) {
                                   class="min-w-0 flex-1 text-left disabled:cursor-default"
                                 >
                                   <div class="flex items-center gap-2">
-                                    <span class={`h-2 w-2 shrink-0 rounded-full ${dotClass()}`} />
                                     <span class="truncate font-mono text-[12.5px] font-semibold text-[var(--text-primary)]">
                                       {srv.name}
                                     </span>
-                                    <span class="text-[11px] text-[var(--text-muted)]">
+                                    <span class={`font-mono text-[11px] ${statusColor()}`}>
                                       {statusText()}
                                     </span>
                                     <Show when={canExpand()}>
@@ -785,88 +775,6 @@ export function SettingsModal(props: SettingsModalProps) {
                           );
                         }}
                       </For>
-                    </Show>
-                  </section>
-
-                  <section class="space-y-2.5">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-[12px] font-semibold text-[var(--text-primary)]">
-                        {t("settings.skillsTitle")}
-                      </span>
-                      <span class="font-mono text-[11px] text-[var(--text-muted)]">
-                        {(settings()?.skills ?? []).length}
-                      </span>
-                    </div>
-
-                    <Show
-                      when={(settings()?.skills ?? []).length > 0}
-                      fallback={
-                        <div class="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/50 px-5 py-6 text-center text-[12px] text-[var(--text-muted)]">
-                          {t("settings.skillsEmpty")}
-                        </div>
-                      }
-                    >
-                      <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-                        <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
-                          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]">
-                            <circle cx="7.2" cy="7.2" r="4.2" />
-                            <path stroke-linecap="round" d="m10.5 10.5 3 3" />
-                          </svg>
-                          <input
-                            type="text"
-                            value={skillQuery()}
-                            onInput={(e) => setSkillQuery(e.currentTarget.value)}
-                            placeholder={t("settings.skillsSearch")}
-                            class="w-full bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-                          />
-                        </div>
-                        <div class="max-h-[220px] divide-y divide-[var(--border-subtle)]/70 overflow-y-auto">
-                          <For each={filteredSkills()}>
-                            {(skill) => {
-                              const attached = () => store.attachedSkills.includes(skill.name);
-                              return (
-                                <div class="flex items-start justify-between gap-3 px-3.5 py-2.5">
-                                  <div class="min-w-0">
-                                    <div class="flex flex-wrap items-center gap-1.5">
-                                      <span class="font-mono text-[12px] font-semibold text-[var(--text-primary)]">
-                                        {skill.name}
-                                      </span>
-                                      <Show when={skill.location}>
-                                        <span class="rounded bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-                                          {skill.location}
-                                        </span>
-                                      </Show>
-                                    </div>
-                                    <Show when={skill.description}>
-                                      <p class="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[var(--text-muted)]">
-                                        {skill.description}
-                                      </p>
-                                    </Show>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (attached()) {
-                                        detachSkill(skill.name);
-                                      } else {
-                                        attachSkill(skill.name);
-                                        showNotice(t("composer.skillAttached", { name: skill.name }));
-                                      }
-                                    }}
-                                    class={`press-scale shrink-0 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
-                                      attached()
-                                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                  >
-                                    {attached() ? t("settings.skillsAttached") : t("settings.skillsAttach")}
-                                  </button>
-                                </div>
-                              );
-                            }}
-                          </For>
-                        </div>
-                      </div>
                     </Show>
                   </section>
                 </div>

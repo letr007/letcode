@@ -1,4 +1,4 @@
-import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { Composer } from "./components/Composer";
 import { HelpModal } from "./components/HelpModal";
 import { HistoryTree } from "./components/HistoryTree";
@@ -7,7 +7,9 @@ import { LoginScreen } from "./components/LoginScreen";
 import { MessageList } from "./components/MessageList";
 import { SessionSidebar } from "./components/SessionSidebar";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
+import { SkillsModal } from "./components/SkillsModal";
 import { StatusLine } from "./components/StatusLine";
+import { SubagentDrawer } from "./components/SubagentDrawer";
 import { TodoTray } from "./components/TodoTray";
 import { TaskTray } from "./components/TaskTray";
 import { initLocale, locale, setLocale, t } from "./i18n";
@@ -21,6 +23,13 @@ import { initTheme, setTheme, theme } from "./theme";
 
 const SIDEBAR_STORAGE_KEY = "letcode.sidebarCollapsed";
 
+const WELCOME_ART_ROWS: readonly [string, string][] = [
+  ["▄          ▄  ", "             ▄     "],
+  ["█    █▀▀█ ▀█▀▀", "█▀▀▀ █▀▀█ █▀▀█ █▀▀█"],
+  ["█    █▀▀▀  █  ", "█    █  █ █  █ █▀▀▀"],
+  ["▀▀▀▀ ▀▀▀▀  ▀▀▀", "▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀"],
+];
+
 function readSidebarCollapsed(): boolean {
   try {
     return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
@@ -33,7 +42,15 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = createSignal(readSidebarCollapsed());
   const [drawerOpen, setDrawerOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [skillsOpen, setSkillsOpen] = createSignal(false);
+  const [subagentsOpen, setSubagentsOpen] = createSignal(false);
+  const [subagentInitialId, setSubagentInitialId] = createSignal<string | null>(null);
   const [helpOpen, setHelpOpen] = createSignal(false);
+
+  function openSubagents(childSessionId?: string | null) {
+    setSubagentInitialId(childSessionId ?? null);
+    setSubagentsOpen(true);
+  }
   const [historySessionId, setHistorySessionId] = createSignal<string | null>(null);
   const openHistory = () => {
     const id = store.snapshot?.session.id;
@@ -108,6 +125,10 @@ export function App() {
   };
 
   const sessionStatus = () => store.snapshot?.session.status ?? "idle";
+  const hasDockedTray = () =>
+    (store.snapshot?.tasks.length ?? 0) > 0 ||
+    (store.snapshot?.todos.length ?? 0) > 0 ||
+    todoForceEmpty();
   const isEmptySession = () =>
     store.messages.length === 0 &&
     !store.snapshot?.active_turn &&
@@ -115,32 +136,16 @@ export function App() {
     (store.snapshot?.tasks.length ?? 0) === 0 &&
     store.compactionPreview === null;
 
-  const connectionMeta = () => {
+  const connectionLabel = () => {
     switch (store.connectionStatus) {
       case "connected":
-        return {
-          dot: "bg-[var(--ok)]",
-          label: t("app.status.connected"),
-          showBadge: false,
-        };
+        return null;
       case "connecting":
-        return {
-          dot: "bg-[var(--warn)] animate-pulse",
-          label: t("app.status.connecting"),
-          showBadge: true,
-        };
+        return t("app.status.connecting");
       case "reconnecting":
-        return {
-          dot: "bg-[var(--warn)] animate-pulse",
-          label: t("app.status.reconnecting"),
-          showBadge: true,
-        };
+        return t("app.status.reconnecting");
       default:
-        return {
-          dot: "bg-[var(--danger)]",
-          label: t("app.status.disconnected"),
-          showBadge: true,
-        };
+        return t("app.status.disconnected");
     }
   };
 
@@ -222,26 +227,24 @@ export function App() {
                 </button>
               </Show>
 
-              <div class="flex min-w-0 items-center gap-2">
-                <span
-                  class={`h-2 w-2 shrink-0 rounded-full ${connectionMeta().dot}`}
-                  title={connectionMeta().label}
-                />
+              <div class="flex min-w-0 items-center gap-2.5">
                 <h1 class="truncate text-[13.5px] font-semibold tracking-[-0.012em] text-[var(--text-primary)]">
                   {store.snapshot?.session.title ||
                     store.snapshot?.workspace_name ||
                     "letcode"}
                 </h1>
 
-                <Show when={connectionMeta().showBadge}>
-                  <span class="shrink-0 rounded-full border border-[var(--warn-border)] bg-[var(--warn-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--warn)]">
-                    {connectionMeta().label}
-                  </span>
+                <Show when={connectionLabel()}>
+                  {(label) => (
+                    <span class="shrink-0 rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--warn)]">
+                      {label()}
+                    </span>
+                  )}
                 </Show>
 
-                <Show when={!connectionMeta().showBadge && sessionStatus() !== "idle"}>
-                  <span class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]">
-                    <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
+                <Show when={!connectionLabel() && sessionStatus() !== "idle"}>
+                  <span class="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] text-[var(--text-muted)]">
+                    <span class="h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
                     <span>
                       {sessionStatus() === "compacting"
                         ? t("app.status.compacting")
@@ -253,6 +256,24 @@ export function App() {
             </div>
 
             <div class="flex shrink-0 items-center gap-1">
+              <Show when={store.childSessions.length > 0}>
+                <button
+                  type="button"
+                  onClick={() => openSubagents(null)}
+                  title={t("subagents.title")}
+                  class="press-scale inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0">
+                    <rect x="2.2" y="2.5" width="4.8" height="4.5" rx="1" />
+                    <rect x="9" y="9" width="4.8" height="4.5" rx="1" />
+                    <path stroke-linecap="round" d="M7 4.8h2.5a1.5 1.5 0 0 1 1.5 1.5V9M4.6 7v2.5A1.5 1.5 0 0 0 6.1 11H9" />
+                  </svg>
+                  <span class="hidden sm:inline">{t("subagents.title")}</span>
+                  <span class="font-mono text-[10.5px] text-[var(--text-muted)]">
+                    {store.childSessions.length}
+                  </span>
+                </button>
+              </Show>
               <button
                 type="button"
                 onClick={toggleThemeQuick}
@@ -315,8 +336,7 @@ export function App() {
 
           <Show when={store.retryBanner}>
             {(banner) => (
-              <div class="anim-fade-up flex items-center gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-soft)] px-4 py-2 text-xs text-[var(--warn)]">
-                <span class="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--warn)]" />
+              <div class="anim-fade-up flex items-center gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-soft)] px-4 py-2 font-mono text-xs text-[var(--warn)]">
                 <span>{banner()}</span>
               </div>
             )}
@@ -375,71 +395,65 @@ export function App() {
             >
               <div class="accordion-inner">
                 <div class="mx-auto flex max-w-[780px] flex-col items-center px-4 pb-6 pt-4 text-center">
-                  <img
-                    src="/icon.svg"
-                    alt="letcode"
-                    class="mb-4 h-12 w-12 rounded-[14px] shadow-[var(--shadow-composer)]"
-                  />
-                  <h2 class="text-[22px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
-                    {t("messages.emptyTitle")}
-                  </h2>
-                  <p class="mt-1.5 max-w-md text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
-                    {t("messages.emptySubtitle", {
-                      workspace: store.snapshot?.workspace_name ?? "letcode",
-                    })}
-                  </p>
+                  <pre
+                    aria-label="letcode"
+                    class="select-none font-mono text-[10.5px] leading-[1.14] sm:text-[13.5px]"
+                  >
+                    <For each={WELCOME_ART_ROWS}>
+                      {([left, right]) => (
+                        <div>
+                          <span class="text-[var(--text-muted)]">{left} </span>
+                          <span class="font-bold text-[var(--text-primary)]">{right}</span>
+                        </div>
+                      )}
+                    </For>
+                  </pre>
+                  <div class="mt-3 font-mono text-[11.5px] text-[var(--text-muted)]">
+                    {store.snapshot?.workspace_name ?? "letcode"}
+                  </div>
                 </div>
               </div>
             </div>
 
             <InteractionCards />
-            <TaskTray />
-            <TodoTray
-              open={todoOpen()}
-              forceShowEmpty={todoForceEmpty()}
-              onToggle={() => setTodoOpen((v) => !v)}
-              onDismissEmpty={() => setTodoForceEmpty(false)}
-            />
-            <Composer
-              onOpenHistory={openHistory}
+
+            <div class="shrink-0 bg-[var(--bg-canvas)] px-3.5 pb-1 pt-2 sm:px-6">
+              <div class="mx-auto w-full max-w-[780px]">
+                <Show when={hasDockedTray()}>
+                  <div class="overflow-hidden rounded-t-xl border border-b-0 border-[var(--border-strong)] bg-[var(--bg-sidebar)] divide-y divide-[var(--border-subtle)]">
+                    <TaskTray onInspectSubagent={openSubagents} />
+                    <TodoTray
+                      open={todoOpen()}
+                      forceShowEmpty={todoForceEmpty()}
+                      onToggle={() => setTodoOpen((v) => !v)}
+                      onDismissEmpty={() => setTodoForceEmpty(false)}
+                    />
+                  </div>
+                </Show>
+
+                <Composer
+                  dockedTop={hasDockedTray()}
+                  onOpenHistory={openHistory}
+                  onOpenSettings={openSettings}
+                  onOpenSkills={() => setSkillsOpen(true)}
+                  onOpenSubagents={() => openSubagents(null)}
+                  onToggleTodos={handleToggleTodos}
+                  onOpenHelp={() => setHelpOpen(true)}
+                />
+              </div>
+            </div>
+
+            <StatusLine
               onOpenSettings={openSettings}
               onToggleTodos={handleToggleTodos}
               onOpenHelp={() => setHelpOpen(true)}
             />
 
             <div
-              class="accordion-grid shrink-0"
-              data-open={isEmptySession() ? "true" : "false"}
-            >
-              <div class="accordion-inner">
-                <div class="mx-auto flex max-w-[780px] flex-wrap items-center justify-center gap-2 px-4 pb-4 pt-2 text-[11.5px] text-[var(--text-muted)]">
-                  <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
-                    {t("messages.hintEnter")}
-                  </span>
-                  <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
-                    {t("messages.hintNewline")}
-                  </span>
-                  <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
-                    {t("messages.hintSlash")}
-                  </span>
-                  <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
-                    {t("messages.hintPaste")}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div
               class="stage-spacer"
               style={{ "flex-grow": isEmptySession() ? "1.35" : "0" }}
             />
           </div>
-
-          <StatusLine
-            onOpenSettings={openSettings}
-            onToggleTodos={handleToggleTodos}
-            onOpenHelp={() => setHelpOpen(true)}
-          />
         </div>
 
         <Show when={historySessionId()} keyed>
@@ -450,6 +464,12 @@ export function App() {
           initialTab={settingsTab()}
           onTabChange={setSettingsTab}
           onClose={() => setSettingsOpen(false)}
+        />
+        <SkillsModal open={skillsOpen()} onClose={() => setSkillsOpen(false)} />
+        <SubagentDrawer
+          open={subagentsOpen()}
+          initialChildId={subagentInitialId()}
+          onClose={() => setSubagentsOpen(false)}
         />
         <HelpModal open={helpOpen()} onClose={() => setHelpOpen(false)} />
       </div>

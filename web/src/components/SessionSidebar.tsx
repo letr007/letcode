@@ -254,7 +254,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                               }`}
                             >
                               <Show when={isActive()}>
-                                <span class="absolute bottom-2.5 left-0 top-2.5 w-[2.5px] rounded-full bg-[var(--accent)]" />
+                                <span class="absolute bottom-2.5 left-0 top-2.5 w-[2px] rounded-full bg-[var(--text-primary)]" />
                               </Show>
 
                               <Show
@@ -274,7 +274,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                     >
                                       <div class="flex items-center gap-1.5">
                                         <Show when={isRunningActive()}>
-                                          <span class="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent)]" />
+                                          <span class="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
                                         </Show>
                                         <span class="truncate text-[12.5px] font-medium leading-snug">
                                           {item.title || t("sidebar.untitled")}

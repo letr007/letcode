@@ -179,17 +179,17 @@ function StatusIcon(props: { status: string }) {
   switch (props.status) {
     case "running":
       return (
-        <span class="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)]" />
+        <span class="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
       );
     case "success":
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" class="h-3.5 w-3.5 shrink-0 text-[var(--ok)]">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]">
           <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
         </svg>
       );
     case "failure":
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" class="h-3.5 w-3.5 shrink-0 text-[var(--danger)]">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5 shrink-0 text-[var(--danger)]">
           <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 4.5 7 7m0-7-7 7" />
         </svg>
       );
@@ -202,7 +202,7 @@ function StatusIcon(props: { status: string }) {
       );
     default:
       return (
-        <span class="h-2 w-2 shrink-0 rounded-full bg-[var(--text-muted)]" />
+        <span class="h-2.5 w-2.5 shrink-0 rounded-[2px] border border-[var(--border-strong)]" />
       );
   }
 }

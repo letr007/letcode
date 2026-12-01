@@ -7,6 +7,7 @@ import type {
   ActiveTurnStepView,
   ActiveTurnView,
   BannerState,
+  ChildSessionView,
   ConnectionStatus,
   HistoryAttachmentView,
   HistoryMessageView,
@@ -36,6 +37,8 @@ interface AppStoreState {
   connectionStatus: ConnectionStatus;
   latestSeq: number;
   sessions: SessionSummaryView[];
+  childSessions: ChildSessionView[];
+  childActivityVersion: number;
   pushEnabled: boolean;
   pushSubscribed: boolean;
   pushBusy: boolean;
@@ -56,6 +59,8 @@ const [store, setStore] = createStore<AppStoreState>({
   connectionStatus: "disconnected",
   latestSeq: 0,
   sessions: [],
+  childSessions: [],
+  childActivityVersion: 0,
   pushEnabled: false,
   pushSubscribed: false,
   pushBusy: false,
@@ -732,6 +737,12 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       break;
     }
 
+    case "child_session_activity": {
+      setStore("childActivityVersion", (v) => v + 1);
+      void refreshChildSessions();
+      break;
+    }
+
     case "child_session_summary": {
       const p = envelope.payload as {
         agent_name?: string | null;
@@ -743,6 +754,8 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         message: `${label} (${p.status}): ${p.summary}`,
         code: "child_session_summary",
       });
+      setStore("childActivityVersion", (v) => v + 1);
+      void refreshChildSessions();
       break;
     }
 
@@ -828,6 +841,7 @@ const SSE_ENVELOPE_EVENTS = [
   "settings_changed",
   "session_switched",
   "session_title_updated",
+  "child_session_activity",
   "child_session_summary",
   "notice",
   "error",
@@ -930,10 +944,11 @@ async function resyncFromServer(): Promise<void> {
   resyncInFlight = true;
   closeEventSource();
   try {
-    const [snapshot, history, sessionsResp] = await Promise.all([
+    const [snapshot, history, sessionsResp, childrenResp] = await Promise.all([
       api.fetchState(),
       api.fetchSessionMessages("current"),
       api.fetchSessions(),
+      api.fetchSessionChildren("current").catch(() => ({ session_id: "", children: [] })),
     ]);
     setStore(
       produce((s) => {
@@ -942,6 +957,7 @@ async function resyncFromServer(): Promise<void> {
         s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
         s.sessions = sessionsResp.sessions;
+        s.childSessions = childrenResp.children ?? [];
       }),
     );
     openEventStream();
@@ -952,10 +968,11 @@ async function resyncFromServer(): Promise<void> {
 
 async function reloadCurrentSessionData(): Promise<void> {
   try {
-    const [snapshot, history, sessionsResp] = await Promise.all([
+    const [snapshot, history, sessionsResp, childrenResp] = await Promise.all([
       api.fetchState(),
       api.fetchSessionMessages("current"),
       api.fetchSessions(),
+      api.fetchSessionChildren("current").catch(() => ({ session_id: "", children: [] })),
     ]);
     setStore(
       produce((s) => {
@@ -964,10 +981,21 @@ async function reloadCurrentSessionData(): Promise<void> {
         s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
         s.sessions = sessionsResp.sessions ?? [];
+        s.childSessions = childrenResp.children ?? [];
       }),
     );
   } catch (err) {
     handleActionError(err);
+  }
+}
+
+export async function refreshChildSessions(): Promise<void> {
+  if (store.authStatus !== "authenticated") return;
+  try {
+    const resp = await api.fetchSessionChildren("current");
+    setStore("childSessions", resp.children ?? []);
+  } catch {
+    // Ignore transient child list errors
   }
 }
 

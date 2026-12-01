@@ -21,13 +21,16 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
 use crate::session::archive::{delete_session_family, merged_session_summaries};
+use crate::session::child_view::project_session_members;
 use crate::session::lifecycle::ResolveSessionError;
 use crate::session::resolve_session_prefix;
 use crate::transcript::transcript_projection::{
     SessionContextCursor, SessionHistoryEntryKind, project_session_history_tree,
     selected_source_records,
 };
-use crate::transcript::{TranscriptEvent, TranscriptRecord, read_records};
+use crate::transcript::{
+    TranscriptEvent, TranscriptRecord, read_child_session_records_allow_partial_tail, read_records,
+};
 use crate::user_content::UserImageAttachment;
 
 use super::assets;
@@ -37,7 +40,8 @@ use super::auth::{
 };
 use super::bridge::{ReplayResult, ServerBridge};
 use super::protocol::{
-    ApiError, AttachmentUploadResponse, HealthResponse, HistoryAttachmentView, HistoryEntryView,
+    ApiError, AttachmentUploadResponse, ChildSessionMessagesResponse, ChildSessionView,
+    ChildSessionsResponse, HealthResponse, HistoryAttachmentView, HistoryEntryView,
     HistoryMessageView, HistoryToolView, LoginRequest, NavigateHistoryRequest, PROTOCOL_VERSION,
     PairExchangeRequest, PermissionDecisionRequest, PushSubscriptionRequest,
     PushUnsubscribeRequest, QuestionAnswerRequest, RenameSessionRequest, SessionHistoryResponse,
@@ -46,7 +50,7 @@ use super::protocol::{
 };
 use super::push::PushManager;
 
-const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 const MAX_STORED_ATTACHMENTS: usize = 32;
 const ATTACHMENT_TTL: Duration = Duration::from_secs(30 * 60);
 const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
@@ -155,6 +159,11 @@ pub(crate) fn build_router(state: AppState) -> Router {
             patch(rename_session).delete(delete_session),
         )
         .route("/v1/sessions/{id}/messages", get(get_session_messages))
+        .route("/v1/sessions/{id}/children", get(get_session_children))
+        .route(
+            "/v1/sessions/{id}/children/{child_id}/messages",
+            get(get_child_session_messages),
+        )
         .route("/v1/sessions/{id}/history", get(get_session_history))
         .route("/v1/sessions/{id}/navigate", post(navigate_history))
         .route("/v1/sessions/current/undo", post(undo_turn))
@@ -455,6 +464,43 @@ impl Stream for MpscEventStream {
     }
 }
 
+fn infer_media_mime(label: &str, raw_mime: &str) -> String {
+    let trimmed = raw_mime.trim().to_ascii_lowercase();
+    if is_supported_media_mime(&trimmed) {
+        return trimmed;
+    }
+    let ext = Path::new(label)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("png") => "image/png".to_string(),
+        Some("jpg" | "jpeg") => "image/jpeg".to_string(),
+        Some("webp") => "image/webp".to_string(),
+        Some("gif") => "image/gif".to_string(),
+        Some("svg") => "image/svg+xml".to_string(),
+        Some("heic") => "image/heic".to_string(),
+        Some("pdf") => "application/pdf".to_string(),
+        Some("mp3") => "audio/mpeg".to_string(),
+        Some("wav") => "audio/wav".to_string(),
+        Some("ogg") => "audio/ogg".to_string(),
+        Some("m4a") => "audio/mp4".to_string(),
+        Some("flac") => "audio/flac".to_string(),
+        Some("aac") => "audio/aac".to_string(),
+        Some("mp4") => "video/mp4".to_string(),
+        Some("webm") => "video/webm".to_string(),
+        Some("mov") => "video/quicktime".to_string(),
+        _ => trimmed,
+    }
+}
+
+fn is_supported_media_mime(mime: &str) -> bool {
+    mime.starts_with("image/")
+        || mime.starts_with("audio/")
+        || mime.starts_with("video/")
+        || mime == "application/pdf"
+}
+
 async fn upload_attachment(
     State(state): State<AppState>,
     mut multipart: Multipart,
@@ -468,14 +514,15 @@ async fn upload_attachment(
             .file_name()
             .map(str::to_string)
             .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| "image".to_string());
-        let mime = field
+            .unwrap_or_else(|| "attachment".to_string());
+        let raw_mime = field
             .content_type()
             .map(str::to_string)
             .unwrap_or_else(|| "application/octet-stream".to_string());
-        if !mime.starts_with("image/") {
+        let mime = infer_media_mime(&label, &raw_mime);
+        if !is_supported_media_mime(&mime) {
             return Err(ApiError::bad_request(format!(
-                "only image attachments are supported, got {mime}"
+                "unsupported media type: {mime} (supported: image, audio, video, PDF)"
             )));
         }
         let bytes = field
@@ -483,10 +530,10 @@ async fn upload_attachment(
             .await
             .map_err(|error| ApiError::bad_request(format!("failed to read upload: {error}")))?;
         if bytes.is_empty() {
-            return Err(ApiError::bad_request("uploaded image is empty"));
+            return Err(ApiError::bad_request("uploaded attachment is empty"));
         }
         if bytes.len() > MAX_ATTACHMENT_BYTES {
-            return Err(ApiError::bad_request("image exceeds 10 MB limit"));
+            return Err(ApiError::bad_request("attachment exceeds 20 MB limit"));
         }
         let size_bytes = bytes.len();
         let attachment = UserImageAttachment::from_bytes(&label, &mime, &bytes);
@@ -582,9 +629,12 @@ async fn list_sessions(
             let live_path = state
                 .sessions_dir
                 .join(format!("{}.jsonl", summary.session_id));
+            let title = summary
+                .title
+                .map(|title| crate::redact::restore_session_text(&summary.session_id, &title));
             SessionSummaryView {
                 id: summary.session_id,
-                title: summary.title,
+                title,
                 model: summary.model,
                 workspace_root: summary.workspace,
                 updated_at_ms: summary.last_timestamp_ms.map(|ts| ts as u64),
@@ -687,6 +737,107 @@ async fn get_session_messages(
         messages: page,
         next_before,
         total,
+    }))
+}
+
+async fn get_session_children(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<Json<ChildSessionsResponse>, ApiError> {
+    let current_id = state.bridge.current_session_id();
+    let resolved_id = if session_id == "current" {
+        current_id.clone()
+    } else {
+        session_id
+    };
+    let sessions_dir = state.sessions_dir.clone();
+    let id_for_task = resolved_id.clone();
+    let mut children = tokio::task::spawn_blocking(move || {
+        let direct = sessions_dir.join(format!("{id_for_task}.jsonl"));
+        if !direct.is_file() {
+            return Ok::<_, anyhow::Error>(Vec::new());
+        }
+        let members = project_session_members(&sessions_dir, &id_for_task)?;
+        Ok(members
+            .into_iter()
+            .map(|child| {
+                let summary = crate::redact::restore_session_text(
+                    &id_for_task,
+                    &crate::redact::restore_session_text(&child.child_session_id, &child.summary),
+                );
+                ChildSessionView {
+                    child_session_id: child.child_session_id,
+                    agent_name: child.agent_name,
+                    status: child.status,
+                    summary,
+                    timestamp_ms: child.timestamp_ms as u64,
+                    pool_ordinal: child.pool_ordinal,
+                }
+            })
+            .collect::<Vec<_>>())
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("children read join failed: {error}")))?
+    .map_err(map_session_load_error)?;
+
+    if resolved_id == current_id {
+        for live in state.bridge.live_children() {
+            if let Some(existing) = children
+                .iter_mut()
+                .find(|c| c.child_session_id == live.child_session_id)
+            {
+                if existing.status.eq_ignore_ascii_case("running") || live.status == "running" {
+                    existing.status = live.status;
+                }
+            } else {
+                children.push(live);
+            }
+        }
+    }
+
+    Ok(Json(ChildSessionsResponse {
+        session_id: resolved_id,
+        children,
+    }))
+}
+
+async fn get_child_session_messages(
+    State(state): State<AppState>,
+    AxumPath((session_id, child_id)): AxumPath<(String, String)>,
+) -> Result<Json<ChildSessionMessagesResponse>, ApiError> {
+    let resolved_parent = if session_id == "current" {
+        state.bridge.current_session_id()
+    } else {
+        session_id
+    };
+    let child_id_clean = child_id.trim().to_string();
+    if child_id_clean.is_empty()
+        || child_id_clean.contains('/')
+        || child_id_clean.contains('\\')
+        || child_id_clean.contains("..")
+    {
+        return Err(ApiError::bad_request("invalid child_id"));
+    }
+    let sessions_dir = state.sessions_dir.clone();
+    let parent_for_task = resolved_parent.clone();
+    let child_for_task = child_id_clean.clone();
+    let messages = tokio::task::spawn_blocking(move || {
+        let mut records =
+            read_child_session_records_allow_partial_tail(&sessions_dir, &child_for_task)?;
+        restore_transcript_records_for_session(&mut records, &child_for_task);
+        restore_transcript_records_for_session(&mut records, &parent_for_task);
+        Ok::<_, anyhow::Error>(project_history_messages(&records))
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("child messages join failed: {error}")))?
+    .map_err(map_session_load_error)?;
+
+    let active_turn = state.bridge.child_active_turn(&child_id_clean);
+    Ok(Json(ChildSessionMessagesResponse {
+        parent_session_id: resolved_parent,
+        child_session_id: child_id_clean,
+        messages,
+        active_turn,
     }))
 }
 
@@ -878,7 +1029,106 @@ fn load_session_records(
         let resolved = resolve_session_prefix(sessions_dir, session_id)?;
         sessions_dir.join(format!("{resolved}.jsonl"))
     };
-    read_records(&path)
+    let mut records = read_records(&path)?;
+    restore_transcript_records(&mut records);
+    Ok(records)
+}
+
+fn restore_transcript_records(records: &mut [TranscriptRecord]) {
+    let Some(session_id) = records.first().map(|record| record.session_id.clone()) else {
+        return;
+    };
+    restore_transcript_records_for_session(records, &session_id);
+}
+
+fn restore_transcript_records_for_session(records: &mut [TranscriptRecord], session_id: &str) {
+    let Some(redactor) = crate::redact::installed() else {
+        return;
+    };
+    let Some(values) = crate::redact::session_restore_map(&redactor, Some(session_id)) else {
+        return;
+    };
+    for record in records {
+        restore_transcript_event(&values, &mut record.event);
+    }
+}
+
+fn restore_transcript_event(values: &crate::redact::RestoreMap, event: &mut TranscriptEvent) {
+    use crate::redact::{restore_text, restore_value};
+    use crate::user_content::{UserMessageContent, UserMessagePart};
+
+    match event {
+        TranscriptEvent::UserMessage { content } => {
+            let skills = content.selected_skills.clone();
+            let parts = content
+                .parts()
+                .into_iter()
+                .map(|part| match part {
+                    UserMessagePart::Text { text } => UserMessagePart::Text {
+                        text: restore_text(values, &text),
+                    },
+                    part => part,
+                })
+                .collect();
+            *content = UserMessageContent::from_parts(parts).with_selected_skills(skills);
+        }
+        TranscriptEvent::AssistantMessage { content } => {
+            *content = restore_text(values, content);
+        }
+        TranscriptEvent::ReasoningMessage { content, .. } => {
+            *content = restore_text(values, content);
+        }
+        TranscriptEvent::ContextCompaction(compaction) => {
+            compaction.summary = restore_text(values, &compaction.summary);
+        }
+        TranscriptEvent::ToolCallStarted { args, .. } => {
+            restore_value(values, args);
+        }
+        TranscriptEvent::ToolCallFinished { output, .. } => {
+            if let Some(data) = output.data.as_mut() {
+                restore_value(values, data);
+            }
+            if let Some(error) = output.error.as_mut() {
+                error.message = restore_text(values, &error.message);
+            }
+        }
+        TranscriptEvent::AssistantTurn(turn) => {
+            if let Some(text) = turn.text.as_mut() {
+                *text = restore_text(values, text);
+            }
+            if let Some(reasoning) = turn.reasoning_content.as_mut() {
+                *reasoning = restore_text(values, reasoning);
+            }
+            for call in &mut turn.calls {
+                call.arguments_json = restore_text(values, &call.arguments_json);
+            }
+        }
+        TranscriptEvent::AssistantToolCallBatch {
+            text,
+            reasoning_content,
+            calls,
+            ..
+        } => {
+            if let Some(text) = text.as_mut() {
+                *text = restore_text(values, text);
+            }
+            if let Some(reasoning) = reasoning_content.as_mut() {
+                *reasoning = restore_text(values, reasoning);
+            }
+            for call in calls {
+                call.arguments_json = restore_text(values, &call.arguments_json);
+            }
+        }
+        TranscriptEvent::SessionTitle { title } => {
+            *title = restore_text(values, title);
+        }
+        TranscriptEvent::TodoSnapshot { items } => {
+            for item in items {
+                item.content = restore_text(values, &item.content);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<HistoryMessageView> {
