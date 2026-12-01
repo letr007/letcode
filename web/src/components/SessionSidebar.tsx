@@ -14,6 +14,7 @@ import type { SessionSummaryView } from "../types";
 interface SessionSidebarProps {
   onCloseMobile?: () => void;
   onCollapseDesktop?: () => void;
+  onOpenHistory: () => void;
 }
 
 type GroupKey = "today" | "yesterday" | "week" | "older";
@@ -380,6 +381,14 @@ export function SessionSidebar(props: SessionSidebarProps) {
             <span>{t("sidebar.compact")}</span>
           </button>
         </div>
+        <button
+          type="button"
+          disabled={!isIdle()}
+          onClick={() => { props.onOpenHistory(); props.onCloseMobile?.(); }}
+          class="mt-2 w-full rounded-lg px-2 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+        >
+          {t("history.title")}
+        </button>
       </div>
     </div>
   );

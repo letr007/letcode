@@ -164,6 +164,21 @@ export interface SessionListResponse {
   sessions: SessionSummaryView[];
 }
 
+export interface HistoryEntryView {
+  id: string;
+  parent_id: string | null;
+  sequence: number;
+  branch_id: string;
+  kind: "user" | "assistant" | "other";
+  label: string;
+}
+
+export interface SessionHistoryResponse {
+  session_id: string;
+  entries: HistoryEntryView[];
+  current_entry_id: string | null;
+}
+
 export interface HistoryAttachmentView {
   id: string;
   label: string;

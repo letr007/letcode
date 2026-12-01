@@ -592,6 +592,18 @@ impl ServerBridge {
         self.submit_command(SessionCommand::RenameSession(title))
     }
 
+    pub(crate) fn navigate_history(
+        &self,
+        session_id: &str,
+        target_entry_id: String,
+    ) -> Result<(), ApiError> {
+        self.ensure_idle()?;
+        if session_id != self.current_session_id() {
+            return Err(ApiError::conflict("the active session has changed"));
+        }
+        self.submit_command(SessionCommand::NavigateHistory { target_entry_id })
+    }
+
     pub(crate) fn undo(&self) -> Result<(), ApiError> {
         self.ensure_idle()?;
         self.submit_command(SessionCommand::Undo)

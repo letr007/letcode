@@ -20,6 +20,7 @@ import type { SettingsTab } from "./SettingsModal";
 interface ComposerProps {
   onOpenSettings?: (tab?: SettingsTab) => void;
   onToggleTodos?: () => void;
+  onOpenHistory: () => void;
 }
 
 type PopoverKind = "model" | "reasoning" | "permission" | null;
@@ -128,6 +129,12 @@ export function Composer(props: ComposerProps) {
       descKey: "composer.slash.redo",
       requiresIdle: true,
       run: () => void redo(),
+    },
+    {
+      name: "/tree",
+      descKey: "history.title",
+      requiresIdle: true,
+      run: () => props.onOpenHistory(),
     },
     {
       name: "/todo",

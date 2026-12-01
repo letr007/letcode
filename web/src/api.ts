@@ -3,6 +3,7 @@ import type {
   PermissionDecisionKind,
   ServerSnapshot,
   SessionListResponse,
+  SessionHistoryResponse,
   SessionMessagesResponse,
   UpdateSettingsRequest,
   VapidPublicKeyResponse,
@@ -199,6 +200,17 @@ export async function renameSession(sessionId: string, title: string): Promise<v
   await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}`, {
     method: "PATCH",
     body: JSON.stringify({ title }),
+  });
+}
+
+export async function fetchSessionHistory(sessionId: string): Promise<SessionHistoryResponse> {
+  return request<SessionHistoryResponse>(`/v1/sessions/${encodeURIComponent(sessionId)}/history`);
+}
+
+export async function navigateHistory(sessionId: string, targetEntryId: string): Promise<void> {
+  await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}/navigate`, {
+    method: "POST",
+    body: JSON.stringify({ target_entry_id: targetEntryId }),
   });
 }
 

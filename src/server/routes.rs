@@ -22,6 +22,10 @@ use tokio::sync::mpsc;
 
 use crate::session::archive::merged_session_summaries;
 use crate::session::resolve_session_prefix;
+use crate::transcript::transcript_projection::{
+    SessionContextCursor, SessionHistoryEntryKind, project_session_history_tree,
+    selected_source_records,
+};
 use crate::transcript::{TranscriptEvent, TranscriptRecord, read_records};
 use crate::user_content::UserImageAttachment;
 
@@ -32,11 +36,12 @@ use super::auth::{
 };
 use super::bridge::{ReplayResult, ServerBridge};
 use super::protocol::{
-    ApiError, AttachmentUploadResponse, HealthResponse, HistoryAttachmentView, HistoryMessageView,
-    HistoryToolView, LoginRequest, PROTOCOL_VERSION, PairExchangeRequest,
-    PermissionDecisionRequest, PushSubscriptionRequest, PushUnsubscribeRequest,
-    QuestionAnswerRequest, RenameSessionRequest, SessionListResponse, SessionMessagesResponse,
-    SessionSummaryView, SubmitPromptRequest, UpdateSettingsRequest, VapidPublicKeyResponse,
+    ApiError, AttachmentUploadResponse, HealthResponse, HistoryAttachmentView, HistoryEntryView,
+    HistoryMessageView, HistoryToolView, LoginRequest, NavigateHistoryRequest, PROTOCOL_VERSION,
+    PairExchangeRequest, PermissionDecisionRequest, PushSubscriptionRequest,
+    PushUnsubscribeRequest, QuestionAnswerRequest, RenameSessionRequest, SessionHistoryResponse,
+    SessionListResponse, SessionMessagesResponse, SessionSummaryView, SubmitPromptRequest,
+    UpdateSettingsRequest, VapidPublicKeyResponse,
 };
 use super::push::PushManager;
 
@@ -146,6 +151,8 @@ pub(crate) fn build_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/resume", post(resume_session))
         .route("/v1/sessions/{id}", patch(rename_session))
         .route("/v1/sessions/{id}/messages", get(get_session_messages))
+        .route("/v1/sessions/{id}/history", get(get_session_history))
+        .route("/v1/sessions/{id}/navigate", post(navigate_history))
         .route("/v1/sessions/current/undo", post(undo_turn))
         .route("/v1/sessions/current/redo", post(redo_turn))
         .route("/v1/sessions/current/compact", post(compact_session))
@@ -654,6 +661,61 @@ async fn get_session_messages(
     }))
 }
 
+async fn get_session_history(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<Json<SessionHistoryResponse>, ApiError> {
+    let sessions_dir = state.sessions_dir.clone();
+    let history = tokio::task::spawn_blocking(move || {
+        let records = load_session_records(&sessions_dir, &session_id)?;
+        let selected = selected_source_records(
+            &records,
+            SessionContextCursor {
+                branch_id: None,
+                leaf_sequence: None,
+            },
+        )?;
+        let current_entry_id = project_session_history_tree(&selected)
+            .last()
+            .map(|entry| entry.id.clone());
+        let entries = project_session_history_tree(&records)
+            .into_iter()
+            .map(|entry| HistoryEntryView {
+                id: entry.id,
+                parent_id: entry.parent_id,
+                sequence: entry.sequence,
+                branch_id: entry.branch_id,
+                kind: match entry.kind {
+                    SessionHistoryEntryKind::User => "user",
+                    SessionHistoryEntryKind::Assistant => "assistant",
+                    SessionHistoryEntryKind::Other => "other",
+                },
+                label: entry.label,
+            })
+            .collect();
+        Ok::<_, anyhow::Error>(SessionHistoryResponse {
+            session_id,
+            entries,
+            current_entry_id,
+        })
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("history read join failed: {error}")))?
+    .map_err(|error| ApiError::internal(error.to_string()))?;
+    Ok(Json(history))
+}
+
+async fn navigate_history(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    Json(payload): Json<NavigateHistoryRequest>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .bridge
+        .navigate_history(&session_id, payload.target_entry_id)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
 async fn undo_turn(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
     state.bridge.undo()?;
     Ok(StatusCode::ACCEPTED)
@@ -739,6 +801,21 @@ fn load_session_history_messages(
     sessions_dir: &Path,
     session_id: &str,
 ) -> anyhow::Result<Vec<HistoryMessageView>> {
+    let records = load_session_records(sessions_dir, session_id)?;
+    let selected = selected_source_records(
+        &records,
+        SessionContextCursor {
+            branch_id: None,
+            leaf_sequence: None,
+        },
+    )?;
+    Ok(project_history_messages(&selected))
+}
+
+fn load_session_records(
+    sessions_dir: &Path,
+    session_id: &str,
+) -> anyhow::Result<Vec<TranscriptRecord>> {
     let direct = sessions_dir.join(format!("{session_id}.jsonl"));
     let path = if direct.is_file() {
         direct
@@ -746,8 +823,7 @@ fn load_session_history_messages(
         let resolved = resolve_session_prefix(sessions_dir, session_id)?;
         sessions_dir.join(format!("{resolved}.jsonl"))
     };
-    let records = read_records(&path)?;
-    Ok(project_history_messages(&records))
+    read_records(&path)
 }
 
 pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<HistoryMessageView> {

@@ -424,6 +424,28 @@ pub(crate) struct HistoryMessageView {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub(crate) struct HistoryEntryView {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub sequence: u64,
+    pub branch_id: String,
+    pub kind: &'static str,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct SessionHistoryResponse {
+    pub session_id: String,
+    pub entries: Vec<HistoryEntryView>,
+    pub current_entry_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct NavigateHistoryRequest {
+    pub target_entry_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct SessionMessagesResponse {
     pub session_id: String,
     pub messages: Vec<HistoryMessageView>,

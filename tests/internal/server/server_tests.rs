@@ -1196,3 +1196,122 @@ async fn active_turn_preserves_interleaved_reasoning_text_and_tools_order() {
     assert_eq!(steps[1]["assistant_text"], "final answer");
     assert_eq!(steps[1]["tools"].as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn history_tree_preserves_branches_and_messages_follow_checkout() {
+    let mut h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let events = [
+        (
+            None,
+            TranscriptEvent::UserMessage {
+                content: "First prompt".into(),
+            },
+        ),
+        (
+            None,
+            TranscriptEvent::AssistantMessage {
+                content: "First answer".into(),
+            },
+        ),
+        (
+            None,
+            TranscriptEvent::UserMessage {
+                content: "Original continuation".into(),
+            },
+        ),
+        (
+            None,
+            TranscriptEvent::ContextBranchCreated {
+                branch_id: "alternate".into(),
+                parent_branch_id: crate::transcript::ROOT_CONTEXT_BRANCH_ID.into(),
+                base_sequence: 2,
+                label: None,
+            },
+        ),
+        (
+            None,
+            TranscriptEvent::ContextCheckout {
+                branch_id: "alternate".into(),
+                leaf_sequence: 2,
+            },
+        ),
+        (
+            Some("alternate"),
+            TranscriptEvent::UserMessage {
+                content: "Alternate continuation".into(),
+            },
+        ),
+    ];
+    let journal = events
+        .into_iter()
+        .enumerate()
+        .map(|(index, (branch, event))| {
+            serde_json::to_string(&TranscriptRecord {
+                session_id: "sess-test-1".into(),
+                sequence: index as u64 + 1,
+                timestamp_ms: 100,
+                context_branch_id: branch.map(str::to_string),
+                event,
+            })
+            .unwrap()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(h._tmp.path().join("sessions/sess-test-1.jsonl"), journal).unwrap();
+    let response = client
+        .get(format!("{}/v1/sessions/sess-test-1/history", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let history: Value = response.json().await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{history}");
+    assert_eq!(history["current_entry_id"], "entry-6");
+    assert_eq!(history["entries"].as_array().unwrap().len(), 4);
+    assert_eq!(history["entries"][2]["parent_id"], "entry-2");
+    assert_eq!(history["entries"][3]["parent_id"], "entry-2");
+    assert_eq!(history["entries"][3]["branch_id"], "alternate");
+    let messages: Value = client
+        .get(format!("{}/v1/sessions/current/messages", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let texts: Vec<_> = messages["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        texts,
+        ["First prompt", "First answer", "Alternate continuation"]
+    );
+    let response = client
+        .post(format!("{}/v1/sessions/sess-test-1/navigate", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({"target_entry_id":"entry-2"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert!(matches!(h.engine.recv_control().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::NavigateHistory { target_entry_id }) if target_entry_id == "entry-2"));
+    let response = client
+        .post(format!("{}/v1/sessions/other-session/navigate", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({"target_entry_id":"entry-2"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(h.engine.try_recv_control().is_err());
+}

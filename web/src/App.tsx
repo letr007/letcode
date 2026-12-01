@@ -1,4 +1,5 @@
-import { Show, createSignal, onCleanup, onMount } from "solid-js";
+import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { HistoryTree } from "./components/HistoryTree";
 import { Composer } from "./components/Composer";
 import { InteractionCards } from "./components/InteractionCards";
 import { LoginScreen } from "./components/LoginScreen";
@@ -31,6 +32,13 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = createSignal(readSidebarCollapsed());
   const [drawerOpen, setDrawerOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [historySessionId, setHistorySessionId] = createSignal<string | null>(null);
+  const openHistory = () => setHistorySessionId(store.snapshot!.session.id);
+  createEffect(() => {
+    if (store.snapshot?.session.id !== historySessionId() || store.snapshot?.session.status !== "idle") {
+      setHistorySessionId(null);
+    }
+  });
   const [settingsTab, setSettingsTab] = createSignal<SettingsTab>("model");
   const [todoOpen, setTodoOpen] = createSignal(false);
   const [todoForceEmpty, setTodoForceEmpty] = createSignal(false);
@@ -160,7 +168,7 @@ export function App() {
           }`}
         >
           <div class="h-full w-[264px]">
-            <SessionSidebar onCollapseDesktop={toggleDesktopSidebar} />
+            <SessionSidebar onCollapseDesktop={toggleDesktopSidebar} onOpenHistory={openHistory} />
           </div>
         </aside>
 
@@ -174,7 +182,7 @@ export function App() {
             }}
           >
             <div class="anim-drawer h-full w-[280px] max-w-[85vw] border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] shadow-[var(--shadow-elevated)]">
-              <SessionSidebar onCloseMobile={() => setDrawerOpen(false)} />
+              <SessionSidebar onCloseMobile={() => setDrawerOpen(false)} onOpenHistory={openHistory} />
             </div>
           </div>
         </Show>
@@ -388,6 +396,7 @@ export function App() {
               onDismissEmpty={() => setTodoForceEmpty(false)}
             />
             <Composer
+              onOpenHistory={openHistory}
               onOpenSettings={openSettings}
               onToggleTodos={handleToggleTodos}
             />
@@ -426,6 +435,9 @@ export function App() {
           />
         </div>
 
+        <Show when={historySessionId()} keyed>
+          {(sessionId) => <HistoryTree sessionId={sessionId} onClose={() => setHistorySessionId(null)} />}
+        </Show>
         <SettingsModal
           open={settingsOpen()}
           initialTab={settingsTab()}
