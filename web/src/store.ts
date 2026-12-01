@@ -43,6 +43,7 @@ interface AppStoreState {
   noticeBanner: BannerState | null;
   retryBanner: string | null;
   compactionPreview: string | null;
+  attachedSkills: string[];
 }
 
 const [store, setStore] = createStore<AppStoreState>({
@@ -62,6 +63,7 @@ const [store, setStore] = createStore<AppStoreState>({
   noticeBanner: null,
   retryBanner: null,
   compactionPreview: null,
+  attachedSkills: [],
 });
 
 export { store };
@@ -937,7 +939,7 @@ async function resyncFromServer(): Promise<void> {
       produce((s) => {
         s.snapshot = snapshot;
         s.latestSeq = snapshot.latest_seq;
-        s.messages = history.messages;
+        s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
         s.sessions = sessionsResp.sessions;
       }),
@@ -1225,13 +1227,31 @@ function generateSubmissionId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+export function attachSkill(name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed || store.attachedSkills.includes(trimmed)) {
+    return false;
+  }
+  setStore("attachedSkills", (prev) => [...prev, trimmed]);
+  return true;
+}
+
+export function detachSkill(name: string): void {
+  setStore("attachedSkills", (prev) => prev.filter((item) => item !== name));
+}
+
+export function clearAttachedSkills(): void {
+  setStore("attachedSkills", []);
+}
+
 export async function sendPrompt(
   text: string,
   attachmentIds: string[],
+  selectedSkills: string[] = [],
 ): Promise<boolean> {
   try {
     const submissionId = generateSubmissionId();
-    await api.submitPrompt(submissionId, text, attachmentIds);
+    await api.submitPrompt(submissionId, text, attachmentIds, selectedSkills);
     return true;
   } catch (err) {
     handleActionError(err);
@@ -1307,6 +1327,18 @@ export async function switchSession(sessionId: string): Promise<void> {
 export async function renameCurrentSession(title: string): Promise<boolean> {
   try {
     await api.renameSession("current", title);
+    return true;
+  } catch (err) {
+    handleActionError(err);
+    return false;
+  }
+}
+
+export async function removeSession(sessionId: string): Promise<boolean> {
+  try {
+    await api.deleteSession(sessionId);
+    setStore("sessions", (prev) => prev.filter((item) => item.id !== sessionId));
+    showNotice(t("sidebar.deletedNotice"));
     return true;
   } catch (err) {
     handleActionError(err);

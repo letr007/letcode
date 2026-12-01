@@ -1,9 +1,20 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { type I18nKey, type Locale, locale, setLocale, t } from "../i18n";
 import {
+  type ThoughtsDisplayMode,
+  type ToolsDisplayMode,
+  setThoughtsMode,
+  setToolsMode,
+  thoughtsMode,
+  toolsMode,
+} from "../preferences";
+import {
+  attachSkill,
+  detachSkill,
   logout,
   patchSettings,
   setFakeClient,
+  showNotice,
   store,
   toggleMcpServer,
   togglePushSubscription,
@@ -144,6 +155,8 @@ function ToggleSwitch(props: {
 export function SettingsModal(props: SettingsModalProps) {
   const [activeTab, setActiveTab] = createSignal<SettingsTab>(props.initialTab ?? "model");
   const [modelQuery, setModelQuery] = createSignal("");
+  const [skillQuery, setSkillQuery] = createSignal("");
+  const [expandedMcp, setExpandedMcp] = createSignal<Record<string, boolean>>({});
   const [redactBusy, setRedactBusy] = createSignal(false);
   const [copiedField, setCopiedField] = createSignal<string | null>(null);
 
@@ -153,6 +166,7 @@ export function SettingsModal(props: SettingsModalProps) {
     }
     if (!props.open) {
       setModelQuery("");
+      setSkillQuery("");
     }
   });
 
@@ -215,6 +229,16 @@ export function SettingsModal(props: SettingsModalProps) {
   const mcpServers = () => settings()?.mcp_servers ?? [];
   const onlineMcpCount = () =>
     mcpServers().filter((srv) => srv.status === "online").length;
+  const filteredSkills = createMemo(() => {
+    const list = settings()?.skills ?? [];
+    const q = skillQuery().trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (item) =>
+        item.name.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q),
+    );
+  });
 
   async function handleToggleRedact() {
     if (redactBusy()) return;
@@ -649,67 +673,202 @@ export function SettingsModal(props: SettingsModalProps) {
               </Show>
 
               <Show when={activeTab() === "mcp"}>
-                <div class="space-y-3">
-                  <Show
-                    when={mcpServers().length > 0}
-                    fallback={
-                      <div class="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/50 px-5 py-8 text-center">
-                        <div class="text-[13px] font-medium text-[var(--text-primary)]">
-                          {t("settings.mcpEmpty")}
+                <div class="space-y-6">
+                  <section class="space-y-2.5">
+                    <div class="text-[12px] font-semibold text-[var(--text-primary)]">
+                      {t("settings.mcpTitle")}
+                    </div>
+                    <Show
+                      when={mcpServers().length > 0}
+                      fallback={
+                        <div class="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/50 px-5 py-6 text-center">
+                          <div class="text-[12.5px] font-medium text-[var(--text-primary)]">
+                            {t("settings.mcpEmpty")}
+                          </div>
+                          <p class="mt-1 text-[11.5px] text-[var(--text-muted)]">
+                            {t("settings.mcpEmptyHint")}
+                          </p>
                         </div>
-                        <p class="mt-1.5 text-[11.5px] text-[var(--text-muted)]">
-                          {t("settings.mcpEmptyHint")}
-                        </p>
-                      </div>
-                    }
-                  >
-                    <For each={mcpServers()}>
-                      {(srv) => {
-                        const statusText = () => {
-                          if (srv.updating) return t("settings.mcpUpdating");
-                          if (srv.status === "online") {
-                            return t("settings.mcpOnline", { count: srv.tool_count });
-                          }
-                          if (srv.status === "offline") return t("settings.mcpOffline");
-                          return t("settings.mcpDisabled");
-                        };
-                        const dotClass = () => {
-                          if (srv.updating) return "animate-pulse bg-[var(--warn)]";
-                          if (srv.status === "online") return "bg-[var(--ok)]";
-                          if (srv.status === "offline") return "bg-[var(--danger)]";
-                          return "bg-[var(--text-muted)]/50";
-                        };
-                        return (
-                          <div class="flex items-start justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
-                            <div class="min-w-0">
-                              <div class="flex items-center gap-2">
-                                <span class={`h-2 w-2 shrink-0 rounded-full ${dotClass()}`} />
-                                <span class="truncate font-mono text-[12.5px] font-semibold text-[var(--text-primary)]">
-                                  {srv.name}
-                                </span>
-                                <span class="text-[11px] text-[var(--text-muted)]">
-                                  {statusText()}
-                                </span>
-                              </div>
-                              <Show when={srv.error}>
-                                {(err) => (
-                                  <div class="mt-1 break-words font-mono text-[11px] text-[var(--danger)]">
-                                    {err()}
+                      }
+                    >
+                      <For each={mcpServers()}>
+                        {(srv) => {
+                          const statusText = () => {
+                            if (srv.updating) return t("settings.mcpUpdating");
+                            if (srv.status === "online") {
+                              return t("settings.mcpOnline", { count: srv.tool_count });
+                            }
+                            if (srv.status === "offline") return t("settings.mcpOffline");
+                            return t("settings.mcpDisabled");
+                          };
+                          const dotClass = () => {
+                            if (srv.updating) return "animate-pulse bg-[var(--warn)]";
+                            if (srv.status === "online") return "bg-[var(--ok)]";
+                            if (srv.status === "offline") return "bg-[var(--danger)]";
+                            return "bg-[var(--text-muted)]/50";
+                          };
+                          const tools = () => srv.tools ?? [];
+                          const isExpanded = () => Boolean(expandedMcp()[srv.name]);
+                          const canExpand = () => srv.status === "online" && tools().length > 0;
+                          return (
+                            <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                              <div class="flex items-start justify-between gap-4 px-4 py-3">
+                                <button
+                                  type="button"
+                                  disabled={!canExpand()}
+                                  onClick={() =>
+                                    setExpandedMcp((prev) => ({
+                                      ...prev,
+                                      [srv.name]: !prev[srv.name],
+                                    }))
+                                  }
+                                  class="min-w-0 flex-1 text-left disabled:cursor-default"
+                                >
+                                  <div class="flex items-center gap-2">
+                                    <span class={`h-2 w-2 shrink-0 rounded-full ${dotClass()}`} />
+                                    <span class="truncate font-mono text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                      {srv.name}
+                                    </span>
+                                    <span class="text-[11px] text-[var(--text-muted)]">
+                                      {statusText()}
+                                    </span>
+                                    <Show when={canExpand()}>
+                                      <svg
+                                        viewBox="0 0 16 16"
+                                        fill="currentColor"
+                                        class={`h-3 w-3 text-[var(--text-muted)] transition-transform duration-200 ${
+                                          isExpanded() ? "rotate-90" : ""
+                                        }`}
+                                      >
+                                        <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
+                                      </svg>
+                                    </Show>
                                   </div>
-                                )}
+                                  <Show when={srv.error}>
+                                    {(err) => (
+                                      <div class="mt-1 break-words font-mono text-[11px] text-[var(--danger)]">
+                                        {err()}
+                                      </div>
+                                    )}
+                                  </Show>
+                                </button>
+                                <ToggleSwitch
+                                  checked={srv.enabled}
+                                  disabled={srv.updating}
+                                  onChange={() => void toggleMcpServer(srv.name)}
+                                  ariaLabel={srv.name}
+                                />
+                              </div>
+                              <Show when={canExpand()}>
+                                <div class="accordion-grid" data-open={isExpanded() ? "true" : "false"}>
+                                  <div class="accordion-inner">
+                                    <div class="max-h-40 divide-y divide-[var(--border-subtle)]/70 overflow-y-auto border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 px-4 py-1.5">
+                                      <For each={tools()}>
+                                        {(tool) => (
+                                          <div class="py-1.5">
+                                            <div class="font-mono text-[11.5px] font-medium text-[var(--text-primary)]">
+                                              {tool.name}
+                                            </div>
+                                            <Show when={tool.description}>
+                                              <div class="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-muted)]">
+                                                {tool.description}
+                                              </div>
+                                            </Show>
+                                          </div>
+                                        )}
+                                      </For>
+                                    </div>
+                                  </div>
+                                </div>
                               </Show>
                             </div>
-                            <ToggleSwitch
-                              checked={srv.enabled}
-                              disabled={srv.updating}
-                              onChange={() => void toggleMcpServer(srv.name)}
-                              ariaLabel={srv.name}
-                            />
-                          </div>
-                        );
-                      }}
-                    </For>
-                  </Show>
+                          );
+                        }}
+                      </For>
+                    </Show>
+                  </section>
+
+                  <section class="space-y-2.5">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-[12px] font-semibold text-[var(--text-primary)]">
+                        {t("settings.skillsTitle")}
+                      </span>
+                      <span class="font-mono text-[11px] text-[var(--text-muted)]">
+                        {(settings()?.skills ?? []).length}
+                      </span>
+                    </div>
+
+                    <Show
+                      when={(settings()?.skills ?? []).length > 0}
+                      fallback={
+                        <div class="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/50 px-5 py-6 text-center text-[12px] text-[var(--text-muted)]">
+                          {t("settings.skillsEmpty")}
+                        </div>
+                      }
+                    >
+                      <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                        <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
+                          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]">
+                            <circle cx="7.2" cy="7.2" r="4.2" />
+                            <path stroke-linecap="round" d="m10.5 10.5 3 3" />
+                          </svg>
+                          <input
+                            type="text"
+                            value={skillQuery()}
+                            onInput={(e) => setSkillQuery(e.currentTarget.value)}
+                            placeholder={t("settings.skillsSearch")}
+                            class="w-full bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                          />
+                        </div>
+                        <div class="max-h-[220px] divide-y divide-[var(--border-subtle)]/70 overflow-y-auto">
+                          <For each={filteredSkills()}>
+                            {(skill) => {
+                              const attached = () => store.attachedSkills.includes(skill.name);
+                              return (
+                                <div class="flex items-start justify-between gap-3 px-3.5 py-2.5">
+                                  <div class="min-w-0">
+                                    <div class="flex flex-wrap items-center gap-1.5">
+                                      <span class="font-mono text-[12px] font-semibold text-[var(--text-primary)]">
+                                        {skill.name}
+                                      </span>
+                                      <Show when={skill.location}>
+                                        <span class="rounded bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                                          {skill.location}
+                                        </span>
+                                      </Show>
+                                    </div>
+                                    <Show when={skill.description}>
+                                      <p class="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[var(--text-muted)]">
+                                        {skill.description}
+                                      </p>
+                                    </Show>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (attached()) {
+                                        detachSkill(skill.name);
+                                      } else {
+                                        attachSkill(skill.name);
+                                        showNotice(t("composer.skillAttached", { name: skill.name }));
+                                      }
+                                    }}
+                                    class={`press-scale shrink-0 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                                      attached()
+                                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                  >
+                                    {attached() ? t("settings.skillsAttached") : t("settings.skillsAttach")}
+                                  </button>
+                                </div>
+                              );
+                            }}
+                          </For>
+                        </div>
+                      </div>
+                    </Show>
+                  </section>
                 </div>
               </Show>
 
@@ -781,6 +940,54 @@ export function SettingsModal(props: SettingsModalProps) {
                           </button>
                         )}
                       </For>
+                    </div>
+                  </section>
+
+                  <section class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
+                    <div class="border-b border-[var(--border-subtle)] px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      {t("settings.displayTitle")}
+                    </div>
+                    <div class="divide-y divide-[var(--border-subtle)]">
+                      <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+                        <span class="font-medium text-[var(--text-primary)]">
+                          {t("settings.thoughtsMode")}
+                        </span>
+                        <div class="grid grid-cols-3 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5">
+                          {(["collapse", "expand", "hide"] as ThoughtsDisplayMode[]).map((mode) => (
+                            <button
+                              type="button"
+                              onClick={() => setThoughtsMode(mode)}
+                              class={`press-scale rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                                thoughtsMode() === mode
+                                  ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
+                                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              {t(`settings.thoughts.${mode}`)}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+                        <span class="font-medium text-[var(--text-primary)]">
+                          {t("settings.toolsMode")}
+                        </span>
+                        <div class="grid grid-cols-2 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5">
+                          {(["compact", "expanded"] as ToolsDisplayMode[]).map((mode) => (
+                            <button
+                              type="button"
+                              onClick={() => setToolsMode(mode)}
+                              class={`press-scale rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                                toolsMode() === mode
+                                  ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
+                                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              {t(`settings.tools.${mode}`)}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     </div>
                   </section>
 

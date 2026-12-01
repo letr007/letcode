@@ -1,6 +1,7 @@
 import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
-import { HistoryTree } from "./components/HistoryTree";
 import { Composer } from "./components/Composer";
+import { HelpModal } from "./components/HelpModal";
+import { HistoryTree } from "./components/HistoryTree";
 import { InteractionCards } from "./components/InteractionCards";
 import { LoginScreen } from "./components/LoginScreen";
 import { MessageList } from "./components/MessageList";
@@ -32,8 +33,12 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = createSignal(readSidebarCollapsed());
   const [drawerOpen, setDrawerOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [helpOpen, setHelpOpen] = createSignal(false);
   const [historySessionId, setHistorySessionId] = createSignal<string | null>(null);
-  const openHistory = () => setHistorySessionId(store.snapshot!.session.id);
+  const openHistory = () => {
+    const id = store.snapshot?.session.id;
+    if (id) setHistorySessionId(id);
+  };
   createEffect(() => {
     if (store.snapshot?.session.id !== historySessionId() || store.snapshot?.session.status !== "idle") {
       setHistorySessionId(null);
@@ -399,6 +404,7 @@ export function App() {
               onOpenHistory={openHistory}
               onOpenSettings={openSettings}
               onToggleTodos={handleToggleTodos}
+              onOpenHelp={() => setHelpOpen(true)}
             />
 
             <div
@@ -432,6 +438,7 @@ export function App() {
           <StatusLine
             onOpenSettings={openSettings}
             onToggleTodos={handleToggleTodos}
+            onOpenHelp={() => setHelpOpen(true)}
           />
         </div>
 
@@ -444,6 +451,7 @@ export function App() {
           onTabChange={setSettingsTab}
           onClose={() => setSettingsOpen(false)}
         />
+        <HelpModal open={helpOpen()} onClose={() => setHelpOpen(false)} />
       </div>
     </Show>
   );

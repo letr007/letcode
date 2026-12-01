@@ -2,7 +2,13 @@ import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-j
 import * as api from "../api";
 import { type I18nKey, t } from "../i18n";
 import {
+  setThoughtsMode,
+  setToolsMode,
+} from "../preferences";
+import {
+  clearAttachedSkills,
   compact,
+  detachSkill,
   interrupt,
   patchSettings,
   redo,
@@ -21,6 +27,7 @@ interface ComposerProps {
   onOpenSettings?: (tab?: SettingsTab) => void;
   onToggleTodos?: () => void;
   onOpenHistory: () => void;
+  onOpenHelp?: () => void;
 }
 
 type PopoverKind = "model" | "reasoning" | "permission" | null;
@@ -59,6 +66,9 @@ export function Composer(props: ComposerProps) {
   const [openPopover, setOpenPopover] = createSignal<PopoverKind>(null);
   const [modelFilter, setModelFilter] = createSignal("");
   const [slashIndex, setSlashIndex] = createSignal(0);
+  const [promptHistory, setPromptHistory] = createSignal<string[]>([]);
+  const [historyCursor, setHistoryCursor] = createSignal<number | null>(null);
+  const [historyDraft, setHistoryDraft] = createSignal("");
 
   let fileInputRef: HTMLInputElement | undefined;
   let textareaRef: HTMLTextAreaElement | undefined;
@@ -153,6 +163,30 @@ export function Composer(props: ComposerProps) {
       descKey: "composer.slash.redact",
       requiresIdle: false,
       run: () => void toggleRedact(),
+    },
+    {
+      name: "/skills",
+      descKey: "composer.slash.skills",
+      requiresIdle: false,
+      run: () => props.onOpenSettings?.("mcp"),
+    },
+    {
+      name: "/thoughts",
+      descKey: "composer.slash.thoughts",
+      requiresIdle: false,
+      run: () => props.onOpenSettings?.("general"),
+    },
+    {
+      name: "/tools",
+      descKey: "composer.slash.tools",
+      requiresIdle: false,
+      run: () => props.onOpenSettings?.("general"),
+    },
+    {
+      name: "/help",
+      descKey: "composer.slash.help",
+      requiresIdle: false,
+      run: () => props.onOpenHelp?.(),
     },
     {
       name: "/settings",
@@ -290,6 +324,35 @@ export function Composer(props: ComposerProps) {
         }
         return;
       }
+      if (lower.startsWith("/thoughts ")) {
+        const arg = lower.slice(10).trim();
+        setText("");
+        if (textareaRef) textareaRef.style.height = "auto";
+        if (arg === "collapse" || arg === "compact" || arg === "off") {
+          setThoughtsMode("collapse");
+          showNotice(t("composer.thoughtsSet", { mode: t("settings.thoughts.collapse") }));
+        } else if (arg === "expand" || arg === "full" || arg === "on") {
+          setThoughtsMode("expand");
+          showNotice(t("composer.thoughtsSet", { mode: t("settings.thoughts.expand") }));
+        } else if (arg === "hide" || arg === "none") {
+          setThoughtsMode("hide");
+          showNotice(t("composer.thoughtsSet", { mode: t("settings.thoughts.hide") }));
+        }
+        return;
+      }
+      if (lower.startsWith("/tools ")) {
+        const arg = lower.slice(7).trim();
+        setText("");
+        if (textareaRef) textareaRef.style.height = "auto";
+        if (arg === "compact" || arg === "collapse" || arg === "collapsed") {
+          setToolsMode("compact");
+          showNotice(t("composer.toolsSet", { mode: t("settings.tools.compact") }));
+        } else if (arg === "expanded" || arg === "expand" || arg === "detailed" || arg === "full") {
+          setToolsMode("expanded");
+          showNotice(t("composer.toolsSet", { mode: t("settings.tools.expanded") }));
+        }
+        return;
+      }
       const exactCmd = slashCommands.find((cmd) => cmd.name === lower);
       if (exactCmd) {
         executeSlashCommand(exactCmd);
@@ -304,10 +367,19 @@ export function Composer(props: ComposerProps) {
     setSending(true);
     try {
       const ids = currentAttachments.map((item) => item.attachment_id);
-      const ok = await sendPrompt(trimmed, ids);
+      const skills = [...store.attachedSkills];
+      const ok = await sendPrompt(trimmed, ids, skills);
       if (ok) {
+        if (trimmed) {
+          setPromptHistory((prev) =>
+            prev[prev.length - 1] === trimmed ? prev : [...prev.slice(-49), trimmed],
+          );
+        }
+        setHistoryCursor(null);
+        setHistoryDraft("");
         setText("");
         setAttachments([]);
+        clearAttachedSkills();
         if (textareaRef) {
           textareaRef.style.height = "auto";
         }
@@ -342,6 +414,54 @@ export function Composer(props: ComposerProps) {
         e.preventDefault();
         setText("");
         return;
+      }
+    }
+
+    if (
+      (e.key === "ArrowUp" || e.key === "ArrowDown") &&
+      !e.shiftKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.isComposing
+    ) {
+      const hist = promptHistory();
+      const ta = textareaRef;
+      const singleLine = !text().includes("\n");
+      if (hist.length > 0 && singleLine && ta) {
+        if (
+          e.key === "ArrowUp" &&
+          (text().length === 0 || historyCursor() !== null || ta.selectionStart === 0)
+        ) {
+          e.preventDefault();
+          const cur = historyCursor();
+          if (cur === null) {
+            setHistoryDraft(text());
+            const next = hist.length - 1;
+            setHistoryCursor(next);
+            setText(hist[next]);
+          } else if (cur > 0) {
+            const next = cur - 1;
+            setHistoryCursor(next);
+            setText(hist[next]);
+          }
+          requestAnimationFrame(() => resizeTextarea());
+          return;
+        }
+        if (e.key === "ArrowDown" && historyCursor() !== null) {
+          e.preventDefault();
+          const cur = historyCursor()!;
+          if (cur < hist.length - 1) {
+            const next = cur + 1;
+            setHistoryCursor(next);
+            setText(hist[next]);
+          } else {
+            setHistoryCursor(null);
+            setText(historyDraft());
+          }
+          requestAnimationFrame(() => resizeTextarea());
+          return;
+        }
       }
     }
 
@@ -582,8 +702,27 @@ export function Composer(props: ComposerProps) {
             </div>
           </Show>
 
-          <Show when={attachments().length > 0}>
+          <Show when={attachments().length > 0 || store.attachedSkills.length > 0}>
             <div class="flex flex-wrap gap-1.5 px-3.5 pt-3">
+              <For each={store.attachedSkills}>
+                {(skill) => (
+                  <div class="anim-fade-up inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-xs text-[var(--accent)]">
+                    <span class="font-mono text-[11px] font-medium">
+                      ${skill}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => detachSkill(skill)}
+                      aria-label={t("composer.skillRemove")}
+                      class="rounded p-0.5 opacity-75 transition hover:opacity-100"
+                    >
+                      <svg viewBox="0 0 16 16" fill="currentColor" class="h-3 w-3">
+                        <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
+                      </svg>
+                    </button>
+                  </div>
+                )}
+              </For>
               <For each={attachments()}>
                 {(att) => (
                   <div class="anim-fade-up inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1 text-xs text-[var(--text-secondary)]">

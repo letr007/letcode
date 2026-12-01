@@ -112,6 +112,8 @@ pub(crate) struct SubmitPromptRequest {
     pub text: String,
     #[serde(default)]
     pub attachment_ids: Vec<String>,
+    #[serde(default)]
+    pub selected_skills: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -216,6 +218,12 @@ pub(crate) struct ModelOptionView {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub(crate) struct McpToolView {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct McpServerView {
     pub name: String,
     pub enabled: bool,
@@ -224,6 +232,14 @@ pub(crate) struct McpServerView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub updating: bool,
+    pub tools: Vec<McpToolView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct SkillCardView {
+    pub name: String,
+    pub description: String,
+    pub location: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -241,6 +257,7 @@ pub(crate) struct SettingsSnapshotView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub redact_status: Option<String>,
     pub mcp_servers: Vec<McpServerView>,
+    pub skills: Vec<SkillCardView>,
     pub models: Vec<ModelOptionView>,
 }
 

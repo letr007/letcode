@@ -309,6 +309,15 @@ async fn main() -> Result<()> {
                         .collect(),
                 })
                 .collect();
+            let skills = skill_registry
+                .cards()
+                .into_iter()
+                .map(|card| server::SkillCardView {
+                    name: card.name,
+                    description: card.description,
+                    location: card.location,
+                })
+                .collect();
             server::run(
                 engine,
                 projection,
@@ -320,6 +329,7 @@ async fn main() -> Result<()> {
                     workspace_dir: workspace_dir.clone(),
                 },
                 models,
+                skills,
                 initial_reasoning,
             )
             .await?;

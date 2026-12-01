@@ -1,5 +1,6 @@
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { t } from "../i18n";
+import { toolsMode } from "../preferences";
 
 const OUTPUT_PREVIEW_LIMIT = 20 * 1024;
 
@@ -222,9 +223,13 @@ function statusMeta(status: string): { label: string; color: string } {
 }
 
 export function ToolCard(props: { tool: ToolCardItem }) {
-  const [expanded, setExpanded] = createSignal(false);
+  const [expanded, setExpanded] = createSignal(toolsMode() === "expanded");
   const [showFullOutput, setShowFullOutput] = createSignal(false);
   const [copiedOutput, setCopiedOutput] = createSignal(false);
+
+  createEffect(() => {
+    setExpanded(toolsMode() === "expanded");
+  });
 
   const category = createMemo(() => classifyTool(props.tool.name));
   const argsObj = createMemo(() => parseArgsObject(props.tool.arguments));

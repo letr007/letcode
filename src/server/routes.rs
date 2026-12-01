@@ -20,7 +20,8 @@ use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
-use crate::session::archive::merged_session_summaries;
+use crate::session::archive::{delete_session_family, merged_session_summaries};
+use crate::session::lifecycle::ResolveSessionError;
 use crate::session::resolve_session_prefix;
 use crate::transcript::transcript_projection::{
     SessionContextCursor, SessionHistoryEntryKind, project_session_history_tree,
@@ -149,7 +150,10 @@ pub(crate) fn build_router(state: AppState) -> Router {
         .route("/v1/questions/{request_id}", post(respond_question))
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}/resume", post(resume_session))
-        .route("/v1/sessions/{id}", patch(rename_session))
+        .route(
+            "/v1/sessions/{id}",
+            patch(rename_session).delete(delete_session),
+        )
         .route("/v1/sessions/{id}/messages", get(get_session_messages))
         .route("/v1/sessions/{id}/history", get(get_session_history))
         .route("/v1/sessions/{id}/navigate", post(navigate_history))
@@ -505,9 +509,12 @@ async fn submit_prompt(
     Json(payload): Json<SubmitPromptRequest>,
 ) -> Result<StatusCode, ApiError> {
     let attachments = state.attachments.take_many(&payload.attachment_ids)?;
-    state
-        .bridge
-        .submit_prompt(payload.submission_id, payload.text, attachments)?;
+    state.bridge.submit_prompt(
+        payload.submission_id,
+        payload.text,
+        attachments,
+        payload.selected_skills,
+    )?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -611,6 +618,35 @@ async fn rename_session(
     Ok(StatusCode::OK)
 }
 
+async fn delete_session(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    let session_id = session_id.trim().to_string();
+    if session_id.is_empty() {
+        return Err(ApiError::bad_request("session_id must not be empty"));
+    }
+    let current = state.bridge.current_session_id();
+    if session_id == "current" || session_id == current {
+        return Err(ApiError::conflict("cannot delete the active session"));
+    }
+    let sessions_dir = state.sessions_dir.clone();
+    tokio::task::spawn_blocking(move || delete_session_family(&sessions_dir, &session_id))
+        .await
+        .map_err(|error| ApiError::internal(format!("session delete join failed: {error}")))?
+        .map_err(|error| {
+            let message = error.to_string();
+            if message.contains("not found") {
+                ApiError::not_found(message)
+            } else if message.contains("is busy") {
+                ApiError::conflict(message)
+            } else {
+                ApiError::internal(message)
+            }
+        })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Deserialize)]
 struct MessagesQuery {
     before: Option<usize>,
@@ -634,14 +670,7 @@ async fn get_session_messages(
     })
     .await
     .map_err(|error| ApiError::internal(format!("history read join failed: {error}")))?
-    .map_err(|error| {
-        let message = error.to_string();
-        if message.contains("no session found") || message.contains("No such file") {
-            ApiError::not_found(message)
-        } else {
-            ApiError::internal(message)
-        }
-    })?;
+    .map_err(map_session_load_error)?;
 
     let total = all_messages.len();
     let limit = query
@@ -665,9 +694,15 @@ async fn get_session_history(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
 ) -> Result<Json<SessionHistoryResponse>, ApiError> {
+    let resolved_id = if session_id == "current" {
+        state.bridge.current_session_id()
+    } else {
+        session_id
+    };
     let sessions_dir = state.sessions_dir.clone();
+    let id_for_task = resolved_id.clone();
     let history = tokio::task::spawn_blocking(move || {
-        let records = load_session_records(&sessions_dir, &session_id)?;
+        let records = load_session_records(&sessions_dir, &id_for_task)?;
         let selected = selected_source_records(
             &records,
             SessionContextCursor {
@@ -694,14 +729,14 @@ async fn get_session_history(
             })
             .collect();
         Ok::<_, anyhow::Error>(SessionHistoryResponse {
-            session_id,
+            session_id: id_for_task,
             entries,
             current_entry_id,
         })
     })
     .await
     .map_err(|error| ApiError::internal(format!("history read join failed: {error}")))?
-    .map_err(|error| ApiError::internal(error.to_string()))?;
+    .map_err(map_session_load_error)?;
     Ok(Json(history))
 }
 
@@ -810,6 +845,26 @@ fn load_session_history_messages(
         },
     )?;
     Ok(project_history_messages(&selected))
+}
+
+fn map_session_load_error(error: anyhow::Error) -> ApiError {
+    if let Some(resolve_err) = error.downcast_ref::<ResolveSessionError>() {
+        return match resolve_err {
+            ResolveSessionError::NotFound { .. } => ApiError::not_found(resolve_err.to_string()),
+            ResolveSessionError::EmptyQuery | ResolveSessionError::Ambiguous { .. } => {
+                ApiError::bad_request(resolve_err.to_string())
+            }
+            ResolveSessionError::ListFailed(_) => ApiError::internal(resolve_err.to_string()),
+        };
+    }
+    if error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+    }) {
+        return ApiError::not_found(error.to_string());
+    }
+    ApiError::internal(error.to_string())
 }
 
 fn load_session_records(

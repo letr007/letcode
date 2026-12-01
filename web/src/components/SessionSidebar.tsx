@@ -3,6 +3,7 @@ import { type I18nKey, formatRelativeTime, t } from "../i18n";
 import {
   compact,
   redo,
+  removeSession,
   renameCurrentSession,
   startNewSession,
   store,
@@ -49,6 +50,8 @@ export function SessionSidebar(props: SessionSidebarProps) {
   const [editingTitle, setEditingTitle] = createSignal(false);
   const [titleDraft, setTitleDraft] = createSignal("");
   const [renaming, setRenaming] = createSignal(false);
+  const [confirmDeleteId, setConfirmDeleteId] = createSignal<string | null>(null);
+  const [deletingId, setDeletingId] = createSignal<string | null>(null);
 
   const isIdle = () => store.snapshot?.session.status === "idle";
   const currentId = () => store.snapshot?.session.id ?? "";
@@ -289,7 +292,60 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                       </div>
                                     </button>
 
-                                    <Show when={isActive()}>
+                                    <Show
+                                      when={isActive()}
+                                      fallback={
+                                        <Show
+                                          when={confirmDeleteId() === item.id}
+                                          fallback={
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setConfirmDeleteId(item.id);
+                                              }}
+                                              title={t("sidebar.delete")}
+                                              aria-label={t("sidebar.delete")}
+                                              class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] group-hover:opacity-100 focus:opacity-100"
+                                            >
+                                              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" class="h-3.5 w-3.5">
+                                                <path stroke-linecap="round" stroke-linejoin="round" d="M3 4.5h10M6 4.5V3.3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.2m-5.5 0 .6 8a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8" />
+                                              </svg>
+                                            </button>
+                                          }
+                                        >
+                                          <div class="flex shrink-0 items-center gap-1">
+                                            <button
+                                              type="button"
+                                              disabled={deletingId() === item.id}
+                                              onClick={async (e) => {
+                                                e.stopPropagation();
+                                                setDeletingId(item.id);
+                                                try {
+                                                  await removeSession(item.id);
+                                                } finally {
+                                                  setDeletingId(null);
+                                                  setConfirmDeleteId(null);
+                                                }
+                                              }}
+                                              class="rounded-md bg-[var(--danger-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--danger)] hover:opacity-90 disabled:opacity-50"
+                                            >
+                                              {t("sidebar.deleteConfirm")}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setConfirmDeleteId(null);
+                                              }}
+                                              class="rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                                            >
+                                              {t("sidebar.cancel")}
+                                            </button>
+                                          </div>
+                                        </Show>
+                                      }
+                                    >
                                       <button
                                         type="button"
                                         onClick={beginRename}
@@ -384,10 +440,19 @@ export function SessionSidebar(props: SessionSidebarProps) {
         <button
           type="button"
           disabled={!isIdle()}
-          onClick={() => { props.onOpenHistory(); props.onCloseMobile?.(); }}
-          class="mt-2 w-full rounded-lg px-2 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+          onClick={() => {
+            props.onOpenHistory();
+            props.onCloseMobile?.();
+          }}
+          class="press-scale mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
         >
-          {t("history.title")}
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
+            <circle cx="4.5" cy="3.5" r="1.5" />
+            <circle cx="4.5" cy="12.5" r="1.5" />
+            <circle cx="11.5" cy="8" r="1.5" />
+            <path stroke-linecap="round" d="M4.5 5v6M4.5 9.5c0-1.5 2-1.5 5.5-1.5" />
+          </svg>
+          <span>{t("history.title")}</span>
         </button>
       </div>
     </div>

@@ -1,14 +1,24 @@
 import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import { t } from "../i18n";
+import { thoughtsMode } from "../preferences";
 import { loadEarlierMessages, store } from "../store";
 import type { HistoryMessageView } from "../types";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { ToolCard } from "./ToolCard";
 
 function ReasoningBlock(props: { text: string; streaming?: boolean }) {
-  const [open, setOpen] = createSignal(false);
+  const [open, setOpen] = createSignal(thoughtsMode() === "expand");
   const [elapsedSec, setElapsedSec] = createSignal(0);
   let peekRef: HTMLPreElement | undefined;
+
+  createEffect(() => {
+    const mode = thoughtsMode();
+    if (mode === "expand") {
+      setOpen(true);
+    } else if (mode === "collapse") {
+      setOpen(false);
+    }
+  });
 
   createEffect(() => {
     if (!props.streaming) {
@@ -33,6 +43,7 @@ function ReasoningBlock(props: { text: string; streaming?: boolean }) {
     elapsedSec() >= 0.2 ? ` · ${elapsedSec().toFixed(1)}s` : "";
 
   return (
+    <Show when={thoughtsMode() !== "hide"}>
     <div class="border-l-2 border-[var(--border-strong)] pl-3">
       <button
         type="button"
@@ -81,6 +92,7 @@ function ReasoningBlock(props: { text: string; streaming?: boolean }) {
         </div>
       </div>
     </div>
+    </Show>
   );
 }
 

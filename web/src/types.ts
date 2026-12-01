@@ -20,6 +20,11 @@ export interface ModelOptionView {
   reasoning_efforts: string[];
 }
 
+export interface McpToolView {
+  name: string;
+  description: string;
+}
+
 export interface McpServerView {
   name: string;
   enabled: boolean;
@@ -27,6 +32,13 @@ export interface McpServerView {
   tool_count: number;
   error?: string | null;
   updating: boolean;
+  tools?: McpToolView[];
+}
+
+export interface SkillCardView {
+  name: string;
+  description: string;
+  location: string;
 }
 
 export interface SettingsSnapshotView {
@@ -39,6 +51,7 @@ export interface SettingsSnapshotView {
   redact_enabled?: boolean;
   redact_status?: string | null;
   mcp_servers?: McpServerView[];
+  skills?: SkillCardView[];
   models: ModelOptionView[];
 }
 

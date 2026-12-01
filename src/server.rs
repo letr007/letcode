@@ -21,7 +21,7 @@ use crate::config::ServerConfig;
 use crate::session::{SessionEngine, SessionEngineProjection};
 
 pub(crate) use bridge::ServerInitialState;
-pub(crate) use protocol::ModelOptionView;
+pub(crate) use protocol::{ModelOptionView, SkillCardView};
 
 use auth::{AuthManager, render_qr_terminal};
 use bridge::ServerBridge;
@@ -113,6 +113,7 @@ pub async fn run(
     settings: ResolvedServerSettings,
     locations: ServerLocations,
     models: Vec<ModelOptionView>,
+    skills: Vec<SkillCardView>,
     initial_reasoning: Option<crate::request_builder::ModelReasoningEffort>,
 ) -> Result<()> {
     let auth = Arc::new(AuthManager::new(
@@ -136,6 +137,7 @@ pub async fn run(
         fast_mode_tier: projection.fast_mode_tier,
         fake_client: projection.fake_client,
         redact_enabled: crate::redact::active().is_some(),
+        skills,
         models,
     };
 

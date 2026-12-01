@@ -6,6 +6,7 @@ import type { SettingsTab } from "./SettingsModal";
 interface StatusLineProps {
   onOpenSettings?: (tab?: SettingsTab) => void;
   onToggleTodos?: () => void;
+  onOpenHelp?: () => void;
 }
 
 function formatCompact(n: number): string {
@@ -285,9 +286,13 @@ export function StatusLine(props: StatusLineProps) {
         </Show>
 
         <span class="hidden opacity-35 sm:inline">·</span>
-        <span class="hidden text-[10.5px] text-[var(--text-muted)] sm:inline">
+        <button
+          type="button"
+          onClick={() => props.onOpenHelp?.()}
+          class="hidden text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)] sm:inline"
+        >
           / commands
-        </span>
+        </button>
       </div>
     </footer>
   );

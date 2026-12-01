@@ -25,10 +25,11 @@ use crate::user_content::{UserImageAttachment, UserMessageContent, UserMessageSu
 use crate::workflow_state::TodoStatus;
 
 use super::protocol::{
-    ActiveToolView, ActiveTurnStepView, ActiveTurnView, ApiError, McpServerView, ModelOptionView,
-    PROTOCOL_VERSION, PendingPermissionView, PendingQuestionView, PermissionDecisionKind,
-    QueuedPromptView, ServerEventEnvelope, ServerSnapshot, SessionMetaView, SessionRunStatus,
-    SettingsSnapshotView, TodoItemView, TokenUsageView, UpdateSettingsRequest,
+    ActiveToolView, ActiveTurnStepView, ActiveTurnView, ApiError, McpServerView, McpToolView,
+    ModelOptionView, PROTOCOL_VERSION, PendingPermissionView, PendingQuestionView,
+    PermissionDecisionKind, QueuedPromptView, ServerEventEnvelope, ServerSnapshot, SessionMetaView,
+    SessionRunStatus, SettingsSnapshotView, SkillCardView, TodoItemView, TokenUsageView,
+    UpdateSettingsRequest,
 };
 use super::push::{PushManager, PushNotificationPayload};
 use super::running_tasks::RunningTasks;
@@ -52,6 +53,7 @@ pub(crate) struct ServerInitialState {
     pub fast_mode_tier: Option<FastModeTier>,
     pub fake_client: Option<FakeClient>,
     pub redact_enabled: bool,
+    pub skills: Vec<SkillCardView>,
     pub models: Vec<ModelOptionView>,
 }
 
@@ -135,6 +137,7 @@ impl BridgeState {
                 redact_enabled: initial.redact_enabled,
                 redact_status: current_redact_status(),
                 mcp_servers: Vec::new(),
+                skills: initial.skills,
                 models: initial.models,
             },
             active_turn: None,
@@ -336,12 +339,20 @@ impl ServerBridge {
         submission_id: String,
         text: String,
         attachments: Vec<UserImageAttachment>,
+        selected_skills: Vec<String>,
     ) -> Result<bool, ApiError> {
         let submission_id = submission_id.trim().to_string();
         if submission_id.is_empty() {
             return Err(ApiError::bad_request("submission_id must not be empty"));
         }
-        let content = UserMessageContent::new(text, attachments);
+        let mut content = UserMessageContent::new(text, attachments);
+        let mut seen_skills = HashSet::new();
+        for skill in selected_skills {
+            let trimmed = skill.trim();
+            if !trimmed.is_empty() && seen_skills.insert(trimmed.to_string()) {
+                content.selected_skills.push(trimmed.to_string());
+            }
+        }
         if content.is_empty() {
             return Err(ApiError::bad_request(
                 "prompt must include non-empty text or at least one image attachment",
@@ -598,7 +609,12 @@ impl ServerBridge {
         target_entry_id: String,
     ) -> Result<(), ApiError> {
         self.ensure_idle()?;
-        if session_id != self.current_session_id() {
+        let target_entry_id = target_entry_id.trim().to_string();
+        if target_entry_id.is_empty() {
+            return Err(ApiError::bad_request("target_entry_id must not be empty"));
+        }
+        let current = self.current_session_id();
+        if session_id != "current" && session_id != current {
             return Err(ApiError::conflict("the active session has changed"));
         }
         self.submit_command(SessionCommand::NavigateHistory { target_entry_id })
@@ -1312,31 +1328,85 @@ impl ServerBridge {
                 let _ = self.broadcast_tx.send(envelope);
             }
             SessionTransportEvent::McpToolsDiscovered(entries) => {
-                let servers = entries
-                    .into_iter()
-                    .map(|entry| mcp_server_view(entry, false))
-                    .collect();
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
-                    state.settings.mcp_servers = servers;
+                    let existing_tools: HashMap<String, Vec<McpToolView>> = state
+                        .settings
+                        .mcp_servers
+                        .drain(..)
+                        .map(|s| (s.name, s.tools))
+                        .collect();
+                    state.settings.mcp_servers = entries
+                        .into_iter()
+                        .map(|entry| {
+                            let is_online = matches!(entry.status, McpServerStatus::Online { .. });
+                            let tools = if is_online {
+                                existing_tools.get(&entry.name).cloned().unwrap_or_default()
+                            } else {
+                                Vec::new()
+                            };
+                            mcp_server_view(entry, false, tools)
+                        })
+                        .collect();
                     let settings = state.settings.clone();
                     state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
                 };
                 let _ = self.broadcast_tx.send(envelope);
             }
             SessionTransportEvent::McpServerUpdated(entry) => {
-                let view = mcp_server_view(entry, false);
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    let is_online = matches!(entry.status, McpServerStatus::Online { .. });
+                    if let Some(existing) = state
+                        .settings
+                        .mcp_servers
+                        .iter_mut()
+                        .find(|s| s.name == entry.name)
+                    {
+                        let tools = if is_online {
+                            std::mem::take(&mut existing.tools)
+                        } else {
+                            Vec::new()
+                        };
+                        *existing = mcp_server_view(entry, false, tools);
+                    } else {
+                        state
+                            .settings
+                            .mcp_servers
+                            .push(mcp_server_view(entry, false, Vec::new()));
+                    }
+                    let settings = state.settings.clone();
+                    state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::McpServerToolsUpdated { name, tools } => {
+                let tool_views: Vec<McpToolView> = tools
+                    .into_iter()
+                    .map(|tool| McpToolView {
+                        name: tool.name,
+                        description: tool.description,
+                    })
+                    .collect();
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     if let Some(existing) = state
                         .settings
                         .mcp_servers
                         .iter_mut()
-                        .find(|s| s.name == view.name)
+                        .find(|s| s.name == name)
                     {
-                        *existing = view;
+                        existing.tools = tool_views;
                     } else {
-                        state.settings.mcp_servers.push(view);
+                        state.settings.mcp_servers.push(McpServerView {
+                            name,
+                            enabled: true,
+                            status: "online".to_string(),
+                            tool_count: tool_views.len(),
+                            error: None,
+                            updating: false,
+                            tools: tool_views,
+                        });
                     }
                     let settings = state.settings.clone();
                     state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
@@ -1995,7 +2065,11 @@ fn current_redact_status() -> Option<String> {
     })
 }
 
-fn mcp_server_view(entry: McpServerCatalogEntry, updating: bool) -> McpServerView {
+fn mcp_server_view(
+    entry: McpServerCatalogEntry,
+    updating: bool,
+    tools: Vec<McpToolView>,
+) -> McpServerView {
     let (status, tool_count, error) = match entry.status {
         McpServerStatus::Disabled => ("disabled".to_string(), 0, None),
         McpServerStatus::Online { tool_count } => ("online".to_string(), tool_count, None),
@@ -2008,6 +2082,7 @@ fn mcp_server_view(entry: McpServerCatalogEntry, updating: bool) -> McpServerVie
         tool_count,
         error,
         updating,
+        tools,
     }
 }
 

@@ -46,16 +46,22 @@ impl RunningTasks {
                 command,
                 title,
             } if owner.as_deref().is_none_or(|owner| owner == session_id) => {
-                self.items.push(RunningTask {
-                    view: RunningTaskView {
-                        id: task_id.clone(),
-                        kind: RunningTaskKind::Shell,
-                        name: "shell".to_string(),
-                        title: title.clone().unwrap_or_else(|| command.clone()),
-                        detail: command.clone(),
-                    },
-                    run_id: None,
-                });
+                let view = RunningTaskView {
+                    id: task_id.clone(),
+                    kind: RunningTaskKind::Shell,
+                    name: "shell".to_string(),
+                    title: title.clone().unwrap_or_else(|| command.clone()),
+                    detail: command.clone(),
+                };
+                if let Some(existing) = self
+                    .items
+                    .iter_mut()
+                    .find(|t| t.view.kind == RunningTaskKind::Shell && t.view.id == *task_id)
+                {
+                    existing.view = view;
+                } else {
+                    self.items.push(RunningTask { view, run_id: None });
+                }
                 true
             }
             SessionTransportEvent::BackgroundShellCompleted { task_id } => {
@@ -99,16 +105,22 @@ impl RunningTasks {
             .filter(|title| !title.trim().is_empty())
             .unwrap_or(&detail)
             .to_string();
-        self.items.push(RunningTask {
-            view: RunningTaskView {
-                id: event.call_id.clone(),
-                kind: RunningTaskKind::Subagent,
-                name: name.to_string(),
-                title,
-                detail,
-            },
-            run_id: None,
-        });
+        let view = RunningTaskView {
+            id: event.call_id.clone(),
+            kind: RunningTaskKind::Subagent,
+            name: name.to_string(),
+            title,
+            detail,
+        };
+        if let Some(existing) = self
+            .items
+            .iter_mut()
+            .find(|t| t.view.kind == RunningTaskKind::Subagent && t.view.id == event.call_id)
+        {
+            existing.view = view;
+        } else {
+            self.items.push(RunningTask { view, run_id: None });
+        }
         true
     }
 

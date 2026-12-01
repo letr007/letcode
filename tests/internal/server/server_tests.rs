@@ -71,6 +71,7 @@ impl TestHarness {
             fast_mode_tier: None,
             fake_client: None,
             redact_enabled: false,
+            skills: Vec::new(),
             models: vec![ModelOptionView {
                 id: "openai/gpt-5".to_string(),
                 label: "GPT-5".to_string(),
@@ -741,6 +742,7 @@ async fn embedded_web_serves_index_and_spa_fallback() {
             fast_mode_tier: None,
             fake_client: None,
             redact_enabled: false,
+            skills: Vec::new(),
             models: Vec::new(),
         },
         push.clone(),
@@ -826,6 +828,7 @@ async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
             fast_mode_tier: None,
             fake_client: None,
             redact_enabled: false,
+            skills: Vec::new(),
             models: Vec::new(),
         },
         push.clone(),
@@ -915,6 +918,7 @@ async fn prompt_submission_projects_idle_immediately_and_queues_while_running() 
             fast_mode_tier: None,
             fake_client: None,
             redact_enabled: false,
+            skills: Vec::new(),
             models: Vec::new(),
         },
         push,
@@ -923,7 +927,12 @@ async fn prompt_submission_projects_idle_immediately_and_queues_while_running() 
     let (_, _, mut rx) = bridge.replay_and_subscribe(None);
 
     bridge
-        .submit_prompt("sub-1".to_string(), "hello".to_string(), Vec::new())
+        .submit_prompt(
+            "sub-1".to_string(),
+            "hello".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
         .unwrap();
     let ev1 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
         .await
@@ -955,7 +964,12 @@ async fn prompt_submission_projects_idle_immediately_and_queues_while_running() 
     assert!(bridge.snapshot().queued_prompts.is_empty());
 
     bridge
-        .submit_prompt("sub-2".to_string(), "follow up".to_string(), Vec::new())
+        .submit_prompt(
+            "sub-2".to_string(),
+            "follow up".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
         .unwrap();
     let ev3 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
         .await
@@ -1314,4 +1328,99 @@ async fn history_tree_preserves_branches_and_messages_follow_checkout() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert!(h.engine.try_recv_control().is_err());
+}
+
+#[tokio::test]
+async fn delete_session_selected_skills_mcp_tools_and_missing_history_404() {
+    let mut h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+
+    let missing_history = client
+        .get(format!("{}/v1/sessions/nonexistent/history", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_history.status(), StatusCode::NOT_FOUND);
+
+    let active_delete = client
+        .delete(format!("{}/v1/sessions/sess-test-1", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(active_delete.status(), StatusCode::CONFLICT);
+
+    let dead_session = h._tmp.path().join("sessions/sess-old.jsonl");
+    let record = serde_json::to_string(&TranscriptRecord {
+        session_id: "sess-old".into(),
+        sequence: 1,
+        timestamp_ms: 100,
+        context_branch_id: None,
+        event: TranscriptEvent::UserMessage {
+            content: UserMessageContent::from("old"),
+        },
+    })
+    .unwrap();
+    std::fs::write(&dead_session, format!("{record}\n")).unwrap();
+    let delete_ok = client
+        .delete(format!("{}/v1/sessions/sess-old", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delete_ok.status(), StatusCode::NO_CONTENT);
+    assert!(!dead_session.exists());
+
+    let prompt_resp = client
+        .post(format!("{}/v1/prompts", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "submission_id": "sub-skill",
+            "text": "check docs",
+            "selected_skills": ["zh-tech-writing", "zh-tech-writing"],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(prompt_resp.status(), StatusCode::ACCEPTED);
+    match h.engine.recv_control().await.unwrap() {
+        SessionEngineControl::Command(SessionEngineCommand::Prompt(sub)) => {
+            assert_eq!(sub.content.selected_skills, vec!["zh-tech-writing"]);
+        }
+        other => panic!("unexpected control: {other:?}"),
+    }
+
+    h.event_tx
+        .send(SessionTransportEvent::McpToolsDiscovered(vec![
+            crate::mcp::McpServerCatalogEntry {
+                name: "docs".to_string(),
+                enabled: true,
+                status: crate::mcp::McpServerStatus::Online { tool_count: 1 },
+            },
+        ]))
+        .unwrap();
+    h.event_tx
+        .send(SessionTransportEvent::McpServerToolsUpdated {
+            name: "docs".to_string(),
+            tools: vec![crate::mcp::McpToolCatalogEntry {
+                name: "search".to_string(),
+                description: "Search docs".to_string(),
+            }],
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let state: Value = client
+        .get(format!("{}/v1/state", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        state["settings"]["mcp_servers"][0]["tools"][0]["name"],
+        "search"
+    );
 }

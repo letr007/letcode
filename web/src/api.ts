@@ -49,10 +49,14 @@ async function request<T>(
     window.clearTimeout(timer);
   }
 
-  if (response.status === 204 || response.status === 202 || response.status === 200) {
+  if (response.ok) {
     const contentLength = response.headers.get("content-length");
     const contentType = response.headers.get("content-type") ?? "";
-    if (contentLength === "0" || !contentType.includes("application/json")) {
+    if (
+      response.status === 204 ||
+      contentLength === "0" ||
+      !contentType.includes("application/json")
+    ) {
       return undefined as T;
     }
   }
@@ -135,6 +139,7 @@ export async function submitPrompt(
   submissionId: string,
   text: string,
   attachmentIds: string[],
+  selectedSkills: string[] = [],
 ): Promise<void> {
   await request<void>("/v1/prompts", {
     method: "POST",
@@ -142,6 +147,7 @@ export async function submitPrompt(
       submission_id: submissionId,
       text,
       attachment_ids: attachmentIds,
+      selected_skills: selectedSkills,
     }),
   });
 }
@@ -200,6 +206,12 @@ export async function renameSession(sessionId: string, title: string): Promise<v
   await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}`, {
     method: "PATCH",
     body: JSON.stringify({ title }),
+  });
+}
+
+export async function deleteSession(sessionId: string): Promise<void> {
+  await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "DELETE",
   });
 }
 
