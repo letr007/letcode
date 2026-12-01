@@ -245,6 +245,10 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
             );
           }
           if (!s.messages.some((m) => m.id === id)) {
+            commitActiveTurnToMessages(s, `turn-${envelope.seq}`);
+            if (s.snapshot?.active_turn) {
+              s.snapshot.active_turn = { steps: [] };
+            }
             s.messages.push({
               id,
               role: "user",
