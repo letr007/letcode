@@ -497,3 +497,112 @@ pub(crate) struct ChildSessionMessagesResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_turn: Option<ActiveTurnView>,
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ExpertAgentView {
+    pub agent_name: String,
+    pub route_id: String,
+    pub allowed_models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct AgentsCatalogResponse {
+    pub experts: Vec<ExpertAgentView>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct UpdateExpertModelsRequest {
+    pub model_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ProviderModelConfigView {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ProviderConfigView {
+    pub name: String,
+    pub protocol: String,
+    pub base_url: String,
+    pub has_credential: bool,
+    pub default_model: String,
+    pub models: Vec<ProviderModelConfigView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ConfigEntryView {
+    pub path: Vec<String>,
+    pub section: String,
+    pub label: String,
+    pub display: String,
+    pub kind: String,
+    pub sensitive: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ConfigSnapshotResponse {
+    pub config_path: String,
+    pub active_provider: String,
+    pub subagents_mode: String,
+    pub providers: Vec<ProviderConfigView>,
+    pub entries: Vec<ConfigEntryView>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ConfigEntryUpdate {
+    pub path: Vec<String>,
+    pub kind: String,
+    pub value: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct UpsertProviderRequest {
+    pub name: String,
+    pub protocol: String,
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    pub default_model: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct UpsertModelRequest {
+    pub provider: String,
+    pub model_id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct DeleteModelRequest {
+    pub provider: String,
+    pub model_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct UpdateConfigRequest {
+    #[serde(default)]
+    pub active_provider: Option<String>,
+    #[serde(default)]
+    pub subagents_mode: Option<String>,
+    #[serde(default)]
+    pub set_entry: Option<ConfigEntryUpdate>,
+    #[serde(default)]
+    pub upsert_provider: Option<UpsertProviderRequest>,
+    #[serde(default)]
+    pub delete_provider: Option<String>,
+    #[serde(default)]
+    pub upsert_model: Option<UpsertModelRequest>,
+    #[serde(default)]
+    pub delete_model: Option<DeleteModelRequest>,
+}

@@ -249,23 +249,34 @@
 @keyframes tui-scan {
   0%,
   100% {
-    opacity: 0.2;
-    transform: scaleY(0.75);
+    opacity: 0.16;
   }
-  40% {
+  42% {
     opacity: 1;
-    transform: scaleY(1);
   }
+}
+
+@keyframes stream-token-fade {
+  from {
+    opacity: 0.25;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.stream-token-fade {
+  animation: stream-token-fade 210ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
 .tui-scanner-cell {
   display: inline-block;
-  width: 3px;
-  height: 9px;
+  width: 6px;
+  height: 6px;
   border-radius: 1px;
-  background-color: var(--accent);
+  background-color: var(--text-primary);
   animation: tui-scan 1.15s ease-in-out infinite;
-  animation-delay: calc(var(--i, 0) * 110ms);
+  animation-delay: calc(var(--i, 0) * 95ms);
 }
 
 .stage-spacer {

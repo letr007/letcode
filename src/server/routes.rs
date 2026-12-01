@@ -40,13 +40,15 @@ use super::auth::{
 };
 use super::bridge::{ReplayResult, ServerBridge};
 use super::protocol::{
-    ApiError, AttachmentUploadResponse, ChildSessionMessagesResponse, ChildSessionView,
-    ChildSessionsResponse, HealthResponse, HistoryAttachmentView, HistoryEntryView,
-    HistoryMessageView, HistoryToolView, LoginRequest, NavigateHistoryRequest, PROTOCOL_VERSION,
-    PairExchangeRequest, PermissionDecisionRequest, PushSubscriptionRequest,
-    PushUnsubscribeRequest, QuestionAnswerRequest, RenameSessionRequest, SessionHistoryResponse,
-    SessionListResponse, SessionMessagesResponse, SessionSummaryView, SubmitPromptRequest,
-    UpdateSettingsRequest, VapidPublicKeyResponse,
+    AgentsCatalogResponse, ApiError, AttachmentUploadResponse, ChildSessionMessagesResponse,
+    ChildSessionView, ChildSessionsResponse, ConfigEntryView, ConfigSnapshotResponse,
+    ExpertAgentView, HealthResponse, HistoryAttachmentView, HistoryEntryView, HistoryMessageView,
+    HistoryToolView, LoginRequest, NavigateHistoryRequest, PROTOCOL_VERSION, PairExchangeRequest,
+    PermissionDecisionRequest, ProviderConfigView, ProviderModelConfigView,
+    PushSubscriptionRequest, PushUnsubscribeRequest, QuestionAnswerRequest, RenameSessionRequest,
+    SessionHistoryResponse, SessionListResponse, SessionMessagesResponse, SessionSummaryView,
+    SubmitPromptRequest, UpdateConfigRequest, UpdateExpertModelsRequest, UpdateSettingsRequest,
+    VapidPublicKeyResponse,
 };
 use super::push::PushManager;
 
@@ -170,6 +172,9 @@ pub(crate) fn build_router(state: AppState) -> Router {
         .route("/v1/sessions/current/redo", post(redo_turn))
         .route("/v1/sessions/current/compact", post(compact_session))
         .route("/v1/settings", patch(update_settings))
+        .route("/v1/agents", get(get_agents))
+        .route("/v1/agents/{name}/models", patch(update_agent_models))
+        .route("/v1/config", get(get_config).patch(update_config))
         .route("/v1/push/vapid-public-key", get(get_vapid_public_key))
         .route(
             "/v1/push/subscriptions",
@@ -952,6 +957,377 @@ async fn update_settings(
     }
 
     Ok(StatusCode::ACCEPTED)
+}
+
+async fn get_agents(
+    State(state): State<AppState>,
+) -> Result<Json<AgentsCatalogResponse>, ApiError> {
+    let config_path = state.config_path.clone();
+    let experts = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<ExpertAgentView>> {
+        let config = crate::config::AppConfig::load_from_path(&config_path)?;
+        Ok(crate::delegation::supported_agent_names()
+            .map(|agent_name| ExpertAgentView {
+                agent_name: agent_name.to_string(),
+                route_id: config
+                    .expert_route_for(agent_name)
+                    .map(|route| route.display_name())
+                    .unwrap_or_default(),
+                allowed_models: config
+                    .agents
+                    .allowed_models_for(agent_name)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(crate::config::ModelRoute::display_name)
+                    .collect(),
+            })
+            .collect())
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("agents read join failed: {error}")))?
+    .map_err(|error| ApiError::internal(format!("failed to load agents config: {error:#}")))?;
+
+    Ok(Json(AgentsCatalogResponse { experts }))
+}
+
+async fn update_agent_models(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+    Json(payload): Json<UpdateExpertModelsRequest>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .bridge
+        .set_expert_allowed_models(name, payload.model_ids)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn get_config(
+    State(state): State<AppState>,
+) -> Result<Json<ConfigSnapshotResponse>, ApiError> {
+    let config_path = state.config_path.clone();
+    let snapshot = tokio::task::spawn_blocking(move || build_config_snapshot(&config_path))
+        .await
+        .map_err(|error| ApiError::internal(format!("config read join failed: {error}")))?
+        .map_err(|error| ApiError::internal(format!("failed to load config: {error:#}")))?;
+    Ok(Json(snapshot))
+}
+
+async fn update_config(
+    State(state): State<AppState>,
+    Json(payload): Json<UpdateConfigRequest>,
+) -> Result<Json<ConfigSnapshotResponse>, ApiError> {
+    let config_path = state.config_path.clone();
+    let updated = tokio::task::spawn_blocking(move || apply_config_update(&config_path, payload))
+        .await
+        .map_err(|error| ApiError::internal(format!("config update join failed: {error}")))?
+        .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
+    Ok(Json(updated))
+}
+
+fn api_protocol_str(protocol: crate::config::ApiProtocol) -> &'static str {
+    match protocol {
+        crate::config::ApiProtocol::Responses => "responses",
+        crate::config::ApiProtocol::Completions => "completions",
+        crate::config::ApiProtocol::Anthropic => "anthropic",
+        crate::config::ApiProtocol::Google => "google",
+    }
+}
+
+fn subagent_mode_str(mode: crate::config::SubagentMode) -> &'static str {
+    match mode {
+        crate::config::SubagentMode::Expert => "expert",
+        crate::config::SubagentMode::Swarm => "swarm",
+    }
+}
+
+fn config_entry_kind_str(kind: crate::config::ConfigEntryKind) -> &'static str {
+    match kind {
+        crate::config::ConfigEntryKind::Text => "text",
+        crate::config::ConfigEntryKind::Integer => "integer",
+        crate::config::ConfigEntryKind::Float => "float",
+        crate::config::ConfigEntryKind::Bool => "bool",
+        crate::config::ConfigEntryKind::Array => "array",
+        crate::config::ConfigEntryKind::ReadOnly => "readonly",
+    }
+}
+
+fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotResponse> {
+    let config = crate::config::AppConfig::load_from_path(config_path)?;
+    let raw_text = std::fs::read_to_string(config_path)?;
+    let document = raw_text.parse::<toml_edit::DocumentMut>()?;
+    let (active_provider_name, _) = config.active_provider();
+
+    let providers = config
+        .providers
+        .iter()
+        .map(|(name, provider)| {
+            let models = provider
+                .models
+                .iter()
+                .map(|(id, model)| ProviderModelConfigView {
+                    id: id.clone(),
+                    label: provider.model_label(id),
+                    context_window: model.context_window,
+                    reasoning_effort: model
+                        .reasoning_effort
+                        .as_ref()
+                        .map(|effort| effort.as_str().to_string()),
+                })
+                .collect();
+            ProviderConfigView {
+                name: name.clone(),
+                protocol: api_protocol_str(provider.protocol).to_string(),
+                base_url: provider.base_url.clone(),
+                has_credential: !provider.api_key.trim().is_empty(),
+                default_model: provider.default_model.clone(),
+                models,
+            }
+        })
+        .collect();
+
+    let entries = crate::config::config_entries_in(&document)
+        .into_iter()
+        .filter(|entry| {
+            matches!(
+                entry.path.first().map(String::as_str),
+                Some("global" | "permissions" | "subagents" | "tools" | "fake" | "server")
+            )
+        })
+        .map(|entry| ConfigEntryView {
+            path: entry.path,
+            section: entry.section,
+            label: entry.label,
+            display: entry.display,
+            kind: config_entry_kind_str(entry.kind).to_string(),
+            sensitive: entry.sensitive,
+        })
+        .collect();
+
+    Ok(ConfigSnapshotResponse {
+        config_path: config_path.display().to_string(),
+        active_provider: active_provider_name.to_string(),
+        subagents_mode: subagent_mode_str(config.subagents.mode).to_string(),
+        providers,
+        entries,
+    })
+}
+
+fn apply_config_update(
+    config_path: &Path,
+    payload: UpdateConfigRequest,
+) -> anyhow::Result<ConfigSnapshotResponse> {
+    use crate::config::{
+        ConfigScalar, remove_config_table, save_config_document, set_config_scalar,
+    };
+
+    let raw_text = std::fs::read_to_string(config_path)?;
+    let mut document = raw_text.parse::<toml_edit::DocumentMut>()?;
+    let mut changed = false;
+
+    if let Some(active) = payload.active_provider {
+        let trimmed = active.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("active_provider must not be empty");
+        }
+        set_config_scalar(
+            &mut document,
+            &["active_provider"],
+            ConfigScalar::String(trimmed.to_string()),
+        )?;
+        changed = true;
+    }
+
+    if let Some(mode) = payload.subagents_mode {
+        let trimmed = mode.trim().to_ascii_lowercase();
+        if !matches!(trimmed.as_str(), "expert" | "swarm") {
+            anyhow::bail!("subagents_mode must be expert or swarm");
+        }
+        set_config_scalar(
+            &mut document,
+            &["subagents", "mode"],
+            ConfigScalar::String(trimmed),
+        )?;
+        changed = true;
+    }
+
+    if let Some(entry) = payload.set_entry {
+        if entry.path.is_empty() {
+            anyhow::bail!("config entry path must not be empty");
+        }
+        let path_refs: Vec<&str> = entry.path.iter().map(String::as_str).collect();
+        let scalar = match entry.kind.as_str() {
+            "bool" => ConfigScalar::Bool(entry.value.trim().parse::<bool>()?),
+            "integer" => ConfigScalar::Integer(entry.value.trim().parse::<i64>()?),
+            "float" => ConfigScalar::Float(entry.value.trim().parse::<f64>()?),
+            "array" => ConfigScalar::Array(
+                entry
+                    .value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+            ),
+            _ => ConfigScalar::String(entry.value),
+        };
+        set_config_scalar(&mut document, &path_refs, scalar)?;
+        changed = true;
+    }
+
+    if let Some(prov) = payload.upsert_provider {
+        let name = prov.name.trim();
+        let protocol = prov.protocol.trim().to_ascii_lowercase();
+        let base_url = prov.base_url.trim();
+        let default_model = prov.default_model.trim();
+        if name.is_empty() || base_url.is_empty() || default_model.is_empty() {
+            anyhow::bail!("provider name, base_url, and default_model are required");
+        }
+        if !matches!(
+            protocol.as_str(),
+            "responses" | "completions" | "anthropic" | "google"
+        ) {
+            anyhow::bail!("unsupported protocol: {protocol}");
+        }
+        set_config_scalar(
+            &mut document,
+            &["providers", name, "protocol"],
+            ConfigScalar::String(protocol.clone()),
+        )?;
+        set_config_scalar(
+            &mut document,
+            &["providers", name, "default_model"],
+            ConfigScalar::String(default_model.to_string()),
+        )?;
+        set_config_scalar(
+            &mut document,
+            &["providers", name, "endpoints", "base_url"],
+            ConfigScalar::String(base_url.to_string()),
+        )?;
+        let auth_exists = document
+            .get("providers")
+            .and_then(|item| item.get(name))
+            .and_then(|item| item.get("auth"))
+            .is_some();
+        if !auth_exists {
+            let (auth_type, header_name) = match protocol.as_str() {
+                "anthropic" => ("header", Some("x-api-key")),
+                "google" => ("header", Some("x-goog-api-key")),
+                _ => ("bearer", None),
+            };
+            set_config_scalar(
+                &mut document,
+                &["providers", name, "auth", "type"],
+                ConfigScalar::String(auth_type.to_string()),
+            )?;
+            if let Some(header) = header_name {
+                set_config_scalar(
+                    &mut document,
+                    &["providers", name, "auth", "name"],
+                    ConfigScalar::String(header.to_string()),
+                )?;
+            }
+        }
+        if let Some(api_key) = prov.api_key
+            && !api_key.trim().is_empty()
+        {
+            set_config_scalar(
+                &mut document,
+                &["providers", name, "auth", "credential"],
+                ConfigScalar::String(api_key.trim().to_string()),
+            )?;
+        }
+        let has_default_model_table = document
+            .get("providers")
+            .and_then(|item| item.get(name))
+            .and_then(|item| item.get("models"))
+            .and_then(|item| item.get(default_model))
+            .is_some();
+        if !has_default_model_table {
+            crate::config::set_config_item(
+                &mut document,
+                &["providers", name, "models", default_model],
+                toml_edit::Item::Table(toml_edit::Table::new()),
+            )?;
+        }
+        changed = true;
+    }
+
+    if let Some(provider_name) = payload.delete_provider {
+        let name = provider_name.trim();
+        if name.is_empty() {
+            anyhow::bail!("provider name must not be empty");
+        }
+        remove_config_table(&mut document, &["providers", name])?;
+        changed = true;
+    }
+
+    if let Some(model) = payload.upsert_model {
+        let provider = model.provider.trim();
+        let model_id = model.model_id.trim();
+        if provider.is_empty() || model_id.is_empty() {
+            anyhow::bail!("provider and model_id are required");
+        }
+        let exists = document
+            .get("providers")
+            .and_then(|item| item.get(provider))
+            .and_then(|item| item.get("models"))
+            .and_then(|item| item.get(model_id))
+            .is_some();
+        if !exists {
+            crate::config::set_config_item(
+                &mut document,
+                &["providers", provider, "models", model_id],
+                toml_edit::Item::Table(toml_edit::Table::new()),
+            )?;
+        }
+        if let Some(display_name) = model.display_name
+            && !display_name.trim().is_empty()
+        {
+            set_config_scalar(
+                &mut document,
+                &["providers", provider, "models", model_id, "display_name"],
+                ConfigScalar::String(display_name.trim().to_string()),
+            )?;
+        }
+        if let Some(ctx) = model.context_window {
+            set_config_scalar(
+                &mut document,
+                &["providers", provider, "models", model_id, "context_window"],
+                ConfigScalar::Integer(ctx as i64),
+            )?;
+        }
+        if let Some(effort) = model.reasoning_effort
+            && !effort.trim().is_empty()
+        {
+            set_config_scalar(
+                &mut document,
+                &[
+                    "providers",
+                    provider,
+                    "models",
+                    model_id,
+                    "reasoning_effort",
+                ],
+                ConfigScalar::String(effort.trim().to_string()),
+            )?;
+        }
+        changed = true;
+    }
+
+    if let Some(del) = payload.delete_model {
+        let provider = del.provider.trim();
+        let model_id = del.model_id.trim();
+        if provider.is_empty() || model_id.is_empty() {
+            anyhow::bail!("provider and model_id are required");
+        }
+        remove_config_table(&mut document, &["providers", provider, "models", model_id])?;
+        changed = true;
+    }
+
+    if !changed {
+        anyhow::bail!("no configuration updates provided");
+    }
+    save_config_document(config_path, &document)?;
+    build_config_snapshot(config_path)
 }
 
 async fn get_vapid_public_key(State(state): State<AppState>) -> Json<VapidPublicKeyResponse> {

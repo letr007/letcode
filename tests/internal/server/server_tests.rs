@@ -1139,7 +1139,17 @@ async fn active_turn_preserves_interleaved_reasoning_text_and_tools_order() {
     h.event_tx.send(SessionTransportEvent::TurnStarted).unwrap();
     h.event_tx
         .send(SessionTransportEvent::ReasoningDelta(
-            crate::session::ReasoningDeltaEvent::new("r1", "think 1"),
+            crate::session::ReasoningDeltaEvent::new("r1", "think "),
+        ))
+        .unwrap();
+    h.event_tx
+        .send(SessionTransportEvent::AssistantDelta(
+            AssistantDeltaEvent::new(""),
+        ))
+        .unwrap();
+    h.event_tx
+        .send(SessionTransportEvent::ReasoningDelta(
+            crate::session::ReasoningDeltaEvent::new("r1", "1"),
         ))
         .unwrap();
     h.event_tx
@@ -1703,4 +1713,105 @@ async fn child_sessions_and_child_messages_endpoints_project_and_restore() {
         messages[1]["text"],
         "Found /v1/state, /v1/events, and /v1/prompts."
     );
+}
+
+#[tokio::test]
+async fn agents_and_config_endpoints_manage_providers_subagents_and_expert_models() {
+    let mut h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let config_path = h._tmp.path().join("letcode.toml");
+    std::fs::write(
+        &config_path,
+        r#"active_provider = "openai"
+
+[subagents]
+mode = "expert"
+
+[providers.openai]
+protocol = "responses"
+default_model = "gpt-5"
+
+[providers.openai.endpoints]
+base_url = "https://api.openai.com/v1"
+
+[providers.openai.auth]
+type = "bearer"
+credential = "sk-initial"
+
+[providers.openai.models.gpt-5]
+"#,
+    )
+    .unwrap();
+
+    let cfg: Value = client
+        .get(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cfg["active_provider"], "openai");
+    assert_eq!(cfg["subagents_mode"], "expert");
+    assert_eq!(cfg["providers"][0]["name"], "openai");
+    assert_eq!(cfg["providers"][0]["has_credential"], true);
+
+    let updated: Value = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "subagents_mode": "swarm",
+            "upsert_provider": {
+                "name": "anthropic",
+                "protocol": "anthropic",
+                "base_url": "https://api.anthropic.com",
+                "default_model": "claude-sonnet-4-5",
+                "api_key": "sk-ant-test"
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(updated["subagents_mode"], "swarm");
+    assert_eq!(updated["providers"].as_array().unwrap().len(), 2);
+
+    let agents: Value = client
+        .get(format!("{}/v1/agents", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        agents["experts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["agent_name"] == "explorer")
+    );
+
+    let patch_models = client
+        .patch(format!("{}/v1/agents/explorer/models", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({ "model_ids": ["openai/gpt-5"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch_models.status(), StatusCode::ACCEPTED);
+    match h.engine.recv_control().await.unwrap() {
+        SessionEngineControl::Command(SessionEngineCommand::SetExpertAllowedModels {
+            agent_name,
+            model_ids,
+        }) => {
+            assert_eq!(agent_name, "explorer");
+            assert_eq!(model_ids, vec!["openai/gpt-5"]);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
 }

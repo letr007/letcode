@@ -1,8 +1,10 @@
-import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { AgentsModal } from "./components/AgentsModal";
 import { Composer } from "./components/Composer";
 import { HelpModal } from "./components/HelpModal";
 import { HistoryTree } from "./components/HistoryTree";
 import { InteractionCards } from "./components/InteractionCards";
+import { LetcodeLogo } from "./components/LetcodeLogo";
 import { LoginScreen } from "./components/LoginScreen";
 import { MessageList } from "./components/MessageList";
 import { SessionSidebar } from "./components/SessionSidebar";
@@ -10,25 +12,14 @@ import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { SkillsModal } from "./components/SkillsModal";
 import { StatusLine } from "./components/StatusLine";
 import { SubagentDrawer } from "./components/SubagentDrawer";
+import { ToastOverlay } from "./components/ToastOverlay";
 import { TodoTray } from "./components/TodoTray";
 import { TaskTray } from "./components/TaskTray";
 import { initLocale, locale, setLocale, t } from "./i18n";
-import {
-  clearErrorBanner,
-  clearNoticeBanner,
-  initApp,
-  store,
-} from "./store";
+import { initApp, store } from "./store";
 import { initTheme, setTheme, theme } from "./theme";
 
 const SIDEBAR_STORAGE_KEY = "letcode.sidebarCollapsed";
-
-const WELCOME_ART_ROWS: readonly [string, string][] = [
-  ["▄          ▄  ", "             ▄     "],
-  ["█    █▀▀█ ▀█▀▀", "█▀▀▀ █▀▀█ █▀▀█ █▀▀█"],
-  ["█    █▀▀▀  █  ", "█    █  █ █  █ █▀▀▀"],
-  ["▀▀▀▀ ▀▀▀▀  ▀▀▀", "▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀"],
-];
 
 function readSidebarCollapsed(): boolean {
   try {
@@ -43,6 +34,7 @@ export function App() {
   const [drawerOpen, setDrawerOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [skillsOpen, setSkillsOpen] = createSignal(false);
+  const [agentsOpen, setAgentsOpen] = createSignal(false);
   const [subagentsOpen, setSubagentsOpen] = createSignal(false);
   const [subagentInitialId, setSubagentInitialId] = createSignal<string | null>(null);
   const [helpOpen, setHelpOpen] = createSignal(false);
@@ -334,43 +326,7 @@ export function App() {
             </div>
           </header>
 
-          <Show when={store.retryBanner}>
-            {(banner) => (
-              <div class="anim-fade-up flex items-center gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-soft)] px-4 py-2 font-mono text-xs text-[var(--warn)]">
-                <span>{banner()}</span>
-              </div>
-            )}
-          </Show>
-
-          <Show when={store.errorBanner}>
-            {(banner) => (
-              <div class="anim-fade-up flex items-center justify-between gap-3 border-b border-[var(--danger-border)] bg-[var(--danger-soft)] px-4 py-2 text-xs text-[var(--danger)]">
-                <span class="break-words">{banner().message}</span>
-                <button
-                  type="button"
-                  onClick={() => clearErrorBanner()}
-                  class="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium transition hover:bg-black/10"
-                >
-                  {t("app.dismiss")}
-                </button>
-              </div>
-            )}
-          </Show>
-
-          <Show when={store.noticeBanner}>
-            {(banner) => (
-              <div class="anim-fade-up flex items-center justify-between gap-3 border-b border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2 text-xs text-[var(--text-primary)]">
-                <span class="break-words">{banner().message}</span>
-                <button
-                  type="button"
-                  onClick={() => clearNoticeBanner()}
-                  class="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
-                >
-                  {t("app.dismiss")}
-                </button>
-              </div>
-            )}
-          </Show>
+          <ToastOverlay />
 
           <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
             <div
@@ -394,21 +350,9 @@ export function App() {
               data-open={isEmptySession() ? "true" : "false"}
             >
               <div class="accordion-inner">
-                <div class="mx-auto flex max-w-[780px] flex-col items-center px-4 pb-6 pt-4 text-center">
-                  <pre
-                    aria-label="letcode"
-                    class="select-none font-mono text-[10.5px] leading-[1.14] sm:text-[13.5px]"
-                  >
-                    <For each={WELCOME_ART_ROWS}>
-                      {([left, right]) => (
-                        <div>
-                          <span class="text-[var(--text-muted)]">{left} </span>
-                          <span class="font-bold text-[var(--text-primary)]">{right}</span>
-                        </div>
-                      )}
-                    </For>
-                  </pre>
-                  <div class="mt-3 font-mono text-[11.5px] text-[var(--text-muted)]">
+                <div class="mx-auto flex max-w-[780px] flex-col items-center px-4 pb-7 pt-4 text-center">
+                  <LetcodeLogo class="h-11 w-auto select-none sm:h-16" />
+                  <div class="mt-3.5 font-mono text-[11.5px] text-[var(--text-muted)]">
                     {store.snapshot?.workspace_name ?? "letcode"}
                   </div>
                 </div>
@@ -436,6 +380,7 @@ export function App() {
                   onOpenHistory={openHistory}
                   onOpenSettings={openSettings}
                   onOpenSkills={() => setSkillsOpen(true)}
+                  onOpenAgents={() => setAgentsOpen(true)}
                   onOpenSubagents={() => openSubagents(null)}
                   onToggleTodos={handleToggleTodos}
                   onOpenHelp={() => setHelpOpen(true)}
@@ -463,9 +408,11 @@ export function App() {
           open={settingsOpen()}
           initialTab={settingsTab()}
           onTabChange={setSettingsTab}
+          onOpenAgents={() => setAgentsOpen(true)}
           onClose={() => setSettingsOpen(false)}
         />
         <SkillsModal open={skillsOpen()} onClose={() => setSkillsOpen(false)} />
+        <AgentsModal open={agentsOpen()} onClose={() => setAgentsOpen(false)} />
         <SubagentDrawer
           open={subagentsOpen()}
           initialChildId={subagentInitialId()}

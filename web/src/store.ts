@@ -273,6 +273,9 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
 
     case "reasoning_delta": {
       const p = envelope.payload as { item_id?: string | null; delta: string };
+      if (!p.delta) {
+        break;
+      }
       const itemId = p.item_id ?? null;
       setStore(
         produce((s) => {
@@ -343,6 +346,9 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
 
     case "assistant_delta": {
       const p = envelope.payload as { message_id?: string | null; delta: string };
+      if (!p.delta) {
+        break;
+      }
       const messageId = p.message_id ?? null;
       setStore(
         produce((s) => {

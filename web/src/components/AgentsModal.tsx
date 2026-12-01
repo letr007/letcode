@@ -1,0 +1,308 @@
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import * as api from "../api";
+import { t } from "../i18n";
+import { showNotice, store } from "../store";
+import type { ExpertAgentView } from "../types";
+
+interface AgentsModalProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+export function AgentsModal(props: AgentsModalProps) {
+  const [experts, setExperts] = createSignal<ExpertAgentView[]>([]);
+  const [selectedName, setSelectedName] = createSignal<string | null>(null);
+  const [draftModels, setDraftModels] = createSignal<string[]>([]);
+  const [modelFilter, setModelFilter] = createSignal("");
+  const [loading, setLoading] = createSignal(false);
+  const [saving, setSaving] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+
+  async function loadAgents() {
+    setLoading(true);
+    setError(null);
+    try {
+      const resp = await api.fetchAgents();
+      setExperts(resp.experts ?? []);
+      const cur = selectedName();
+      const target =
+        (cur && resp.experts.find((item) => item.agent_name === cur)) ||
+        resp.experts[0] ||
+        null;
+      if (target) {
+        setSelectedName(target.agent_name);
+        setDraftModels([...target.allowed_models]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("store.unexpectedError"));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  createEffect(() => {
+    if (!props.open) {
+      setModelFilter("");
+      return;
+    }
+    void loadAgents();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        props.onClose();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    onCleanup(() => document.removeEventListener("keydown", onKeyDown));
+  });
+
+  const selectedExpert = createMemo(() => {
+    const name = selectedName();
+    return experts().find((item) => item.agent_name === name) ?? experts()[0] ?? null;
+  });
+
+  function selectExpert(expert: ExpertAgentView) {
+    setSelectedName(expert.agent_name);
+    setDraftModels([...expert.allowed_models]);
+    setError(null);
+  }
+
+  function toggleModel(modelId: string) {
+    setDraftModels((prev) =>
+      prev.includes(modelId)
+        ? prev.filter((id) => id !== modelId)
+        : [...prev, modelId],
+    );
+  }
+
+  const allModels = () => store.snapshot?.settings.models ?? [];
+  const filteredModels = createMemo(() => {
+    const q = modelFilter().trim().toLowerCase();
+    const list = allModels();
+    if (!q) return list;
+    return list.filter(
+      (m) => m.label.toLowerCase().includes(q) || m.id.toLowerCase().includes(q),
+    );
+  });
+
+  const isDirty = createMemo(() => {
+    const expert = selectedExpert();
+    if (!expert) return false;
+    const a = [...expert.allowed_models].sort().join("\n");
+    const b = [...draftModels()].sort().join("\n");
+    return a !== b;
+  });
+
+  async function saveAllowedModels(nextModels: string[]) {
+    const expert = selectedExpert();
+    if (!expert || saving()) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await api.updateAgentModels(expert.agent_name, nextModels);
+      setExperts((prev) =>
+        prev.map((item) =>
+          item.agent_name === expert.agent_name
+            ? { ...item, allowed_models: [...nextModels] }
+            : item,
+        ),
+      );
+      setDraftModels([...nextModels]);
+      showNotice(t("agents.saved", { name: expert.agent_name }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("store.unexpectedError"));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Show when={props.open}>
+      <div
+        class="anim-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-[2px] sm:items-center sm:p-4"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) {
+            props.onClose();
+          }
+        }}
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("agents.title")}
+          class="anim-modal flex h-[84dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-elevated)] sm:h-[76dvh] sm:rounded-xl"
+        >
+          <div class="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
+            <div class="min-w-0">
+              <h2 class="text-[14.5px] font-semibold text-[var(--text-primary)]">
+                {t("agents.title")}
+              </h2>
+              <p class="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                {t("agents.subtitle")}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => props.onClose()}
+              aria-label={t("settings.close")}
+              class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+            >
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4">
+                <path stroke-linecap="round" d="M5 5l10 10M15 5 5 15" />
+              </svg>
+            </button>
+          </div>
+
+          <Show when={error()}>
+            {(err) => (
+              <div class="border-b border-[var(--danger-border)] bg-[var(--danger-soft)] px-5 py-2 text-xs text-[var(--danger)]">
+                {err()}
+              </div>
+            )}
+          </Show>
+
+          <Show
+            when={!loading() || experts().length > 0}
+            fallback={
+              <div class="flex flex-1 items-center justify-center text-xs text-[var(--text-muted)]">
+                {t("messages.loading")}
+              </div>
+            }
+          >
+            <div class="flex min-h-0 flex-1 flex-col sm:flex-row">
+              <nav class="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2 sm:w-[220px] sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r">
+                <For each={experts()}>
+                  {(expert) => {
+                    const active = () =>
+                      selectedExpert()?.agent_name === expert.agent_name;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => selectExpert(expert)}
+                        class={`shrink-0 rounded-lg border px-2.5 py-2 text-left transition sm:w-full ${
+                          active()
+                            ? "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                            : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="font-mono text-[12px] font-semibold">
+                            {expert.agent_name}
+                          </span>
+                          <span class="font-mono text-[10px] text-[var(--text-muted)]">
+                            {expert.allowed_models.length > 0
+                              ? t("agents.selectedCount", {
+                                  count: expert.allowed_models.length,
+                                })
+                              : t("agents.allAllowed")}
+                          </span>
+                        </div>
+                        <Show when={expert.route_id}>
+                          <div class="mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                            {expert.route_id}
+                          </div>
+                        </Show>
+                      </button>
+                    );
+                  }}
+                </For>
+              </nav>
+
+              <Show when={selectedExpert()}>
+                {(expert) => (
+                  <div class="flex min-h-0 flex-1 flex-col">
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2.5 text-xs">
+                      <div class="min-w-0">
+                        <span class="font-mono font-semibold text-[var(--text-primary)]">
+                          {expert().agent_name}
+                        </span>
+                        <Show when={expert().route_id}>
+                          <span class="ml-2 font-mono text-[11px] text-[var(--text-muted)]">
+                            {t("agents.defaultRoute")} · {expert().route_id}
+                          </span>
+                        </Show>
+                      </div>
+                      <div class="flex items-center gap-1.5">
+                        <Show when={draftModels().length > 0}>
+                          <button
+                            type="button"
+                            disabled={saving()}
+                            onClick={() => void saveAllowedModels([])}
+                            class="rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                          >
+                            {t("agents.resetDefault")}
+                          </button>
+                        </Show>
+                        <button
+                          type="button"
+                          disabled={saving() || !isDirty()}
+                          onClick={() => void saveAllowedModels(draftModels())}
+                          class="press-scale rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-[11.5px] font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
+                        >
+                          {t("settings.providers.save")}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="border-b border-[var(--border-subtle)] px-4 py-2">
+                      <input
+                        type="text"
+                        value={modelFilter()}
+                        onInput={(e) => setModelFilter(e.currentTarget.value)}
+                        placeholder={t("settings.modelSearch")}
+                        class="w-full bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                      />
+                    </div>
+
+                    <div class="min-h-0 flex-1 overflow-y-auto p-3">
+                      <div class="space-y-1">
+                        <For each={filteredModels()}>
+                          {(model) => {
+                            const checked = () => draftModels().includes(model.id);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => toggleModel(model.id)}
+                                class={`flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left transition ${
+                                  checked()
+                                    ? "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                                    : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                                }`}
+                              >
+                                <div class="min-w-0">
+                                  <div class="truncate text-[12.5px] font-medium">
+                                    {model.label}
+                                  </div>
+                                  <div class="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                                    {model.id}
+                                  </div>
+                                </div>
+                                <span
+                                  class={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                                    checked()
+                                      ? "border-[var(--text-primary)] bg-[var(--text-primary)] text-[var(--bg-canvas)]"
+                                      : "border-[var(--border-strong)]"
+                                  }`}
+                                >
+                                  <Show when={checked()}>
+                                    <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" class="h-2.5 w-2.5">
+                                      <path stroke-linecap="round" stroke-linejoin="round" d="M2.2 6.3 4.7 8.8 9.8 3.5" />
+                                    </svg>
+                                  </Show>
+                                </span>
+                              </button>
+                            );
+                          }}
+                        </For>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </div>
+    </Show>
+  );
+}

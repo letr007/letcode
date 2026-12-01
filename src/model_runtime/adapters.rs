@@ -1590,7 +1590,7 @@ impl CompletionsDecoder {
                 self.usage = Some(usage);
             }
             for choice in parsed.choices {
-                if let Some(content) = choice.delta.content {
+                if let Some(content) = choice.delta.content.filter(|text| !text.is_empty()) {
                     output.push(ModelEvent::TextDelta { text: content });
                 }
                 if let Some(reasoning) = [

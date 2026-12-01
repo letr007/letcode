@@ -26,6 +26,7 @@ import type { SettingsTab } from "./SettingsModal";
 interface ComposerProps {
   onOpenSettings?: (tab?: SettingsTab) => void;
   onOpenSkills?: () => void;
+  onOpenAgents?: () => void;
   onOpenSubagents?: () => void;
   onToggleTodos?: () => void;
   onOpenHistory: () => void;
@@ -226,6 +227,12 @@ export function Composer(props: ComposerProps) {
       descKey: "composer.slash.skills",
       requiresIdle: false,
       run: () => props.onOpenSkills?.(),
+    },
+    {
+      name: "/agents",
+      descKey: "composer.slash.agents",
+      requiresIdle: false,
+      run: () => props.onOpenAgents?.(),
     },
     {
       name: "/subagents",

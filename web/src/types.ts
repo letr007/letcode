@@ -273,3 +273,75 @@ export interface BannerState {
   message: string;
   code?: string;
 }
+
+export interface ExpertAgentView {
+  agent_name: string;
+  route_id: string;
+  allowed_models: string[];
+}
+
+export interface AgentsCatalogResponse {
+  experts: ExpertAgentView[];
+}
+
+export interface ProviderModelConfigView {
+  id: string;
+  label: string;
+  context_window?: number | null;
+  reasoning_effort?: string | null;
+}
+
+export interface ProviderConfigView {
+  name: string;
+  protocol: string;
+  base_url: string;
+  has_credential: boolean;
+  default_model: string;
+  models: ProviderModelConfigView[];
+}
+
+export interface ConfigEntryView {
+  path: string[];
+  section: string;
+  label: string;
+  display: string;
+  kind: string;
+  sensitive: boolean;
+}
+
+export interface ConfigSnapshotResponse {
+  config_path: string;
+  active_provider: string;
+  subagents_mode: string;
+  providers: ProviderConfigView[];
+  entries: ConfigEntryView[];
+}
+
+export interface UpdateConfigRequest {
+  active_provider?: string;
+  subagents_mode?: string;
+  set_entry?: {
+    path: string[];
+    kind: string;
+    value: string;
+  };
+  upsert_provider?: {
+    name: string;
+    protocol: string;
+    base_url: string;
+    api_key?: string;
+    default_model: string;
+  };
+  delete_provider?: string;
+  upsert_model?: {
+    provider: string;
+    model_id: string;
+    display_name?: string;
+    context_window?: number;
+    reasoning_effort?: string;
+  };
+  delete_model?: {
+    provider: string;
+    model_id: string;
+  };
+}

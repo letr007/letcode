@@ -1,4 +1,4 @@
-import { For, Index, Show, createMemo } from "solid-js";
+import { For, Index, Show, createEffect, createMemo } from "solid-js";
 import { t } from "../i18n";
 import { renderMarkdownBlock, splitMarkdownBlocks } from "../markdown";
 
@@ -29,6 +29,60 @@ function handleCodeCopyClick(e: MouseEvent) {
   });
 }
 
+function applyTailFade(root: HTMLElement, addedChars: number): void {
+  if (addedChars <= 0) return;
+  const textNodes: Text[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (!parent || !node.nodeValue) return NodeFilter.FILTER_REJECT;
+      if (parent.closest(".katex, button")) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  let current = walker.nextNode();
+  while (current) {
+    textNodes.push(current as Text);
+    current = walker.nextNode();
+  }
+
+  let remaining = addedChars;
+  for (let i = textNodes.length - 1; i >= 0 && remaining > 0; i -= 1) {
+    const node = textNodes[i];
+    const value = node.nodeValue ?? "";
+    if (!value) continue;
+
+    const take = Math.min(value.length, remaining);
+    const keepLen = value.length - take;
+    const prefix = value.slice(0, keepLen);
+    const suffix = value.slice(keepLen);
+    remaining -= take;
+
+    const frag = document.createDocumentFragment();
+    if (prefix) {
+      frag.appendChild(document.createTextNode(prefix));
+    }
+
+    // Split larger bursts into micro-slices so text glides in like TUI's assistant fade.
+    const sliceSize = suffix.length > 12 ? Math.ceil(suffix.length / 4) : suffix.length;
+    const pieces: string[] = [];
+    for (let pos = 0; pos < suffix.length; pos += sliceSize) {
+      pieces.push(suffix.slice(pos, pos + sliceSize));
+    }
+    for (let p = 0; p < pieces.length; p += 1) {
+      const span = document.createElement("span");
+      span.className = "stream-token-fade";
+      const delayMs = Math.min(110, p * 24);
+      if (delayMs > 0) {
+        span.style.animationDelay = `${delayMs}ms`;
+      }
+      span.textContent = pieces[p];
+      frag.appendChild(span);
+    }
+    node.parentNode?.replaceChild(frag, node);
+  }
+}
+
 function RenderedSegment(props: { block: string }) {
   const html = createMemo(() => renderMarkdownBlock(props.block, t("messages.copy")));
   return (
@@ -36,6 +90,34 @@ function RenderedSegment(props: { block: string }) {
       class="markdown-body"
       onClick={handleCodeCopyClick}
       innerHTML={html()}
+    />
+  );
+}
+
+function StreamingSegment(props: { block: string }) {
+  let containerRef: HTMLDivElement | undefined;
+  let prevLen = 0;
+
+  const html = createMemo(() => renderMarkdownBlock(props.block, t("messages.copy")));
+
+  createEffect(() => {
+    const rendered = html();
+    const el = containerRef;
+    if (!el) return;
+    el.innerHTML = rendered;
+    const nextLen = el.textContent?.length ?? 0;
+    const added = nextLen > prevLen ? Math.min(nextLen - prevLen, 96) : 0;
+    prevLen = nextLen;
+    if (added > 0) {
+      applyTailFade(el, added);
+    }
+  });
+
+  return (
+    <div
+      ref={containerRef}
+      class="markdown-body"
+      onClick={handleCodeCopyClick}
     />
   );
 }
@@ -71,7 +153,7 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
           {(block) => <RenderedSegment block={block()} />}
         </Index>
         <Show when={trailingBlock()}>
-          {(block) => <RenderedSegment block={block()} />}
+          {(block) => <StreamingSegment block={block()} />}
         </Show>
       </Show>
     </div>

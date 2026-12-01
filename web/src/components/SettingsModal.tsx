@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import * as api from "../api";
 import { type I18nKey, type Locale, locale, setLocale, t } from "../i18n";
 import {
   type ThoughtsDisplayMode,
@@ -12,20 +13,23 @@ import {
   logout,
   patchSettings,
   setFakeClient,
+  showNotice,
   store,
   toggleMcpServer,
   togglePushSubscription,
   toggleRedact,
 } from "../store";
 import { type ThemeMode, setTheme, theme } from "../theme";
-import type { ModelOptionView } from "../types";
+import type { ConfigSnapshotResponse, ModelOptionView } from "../types";
+import { AdvancedConfigSection, ProvidersConfigSection } from "./ProvidersConfigSection";
 
-export type SettingsTab = "model" | "safety" | "mcp" | "general";
+export type SettingsTab = "model" | "providers" | "agents" | "safety" | "mcp" | "general";
 
 interface SettingsModalProps {
   open: boolean;
   initialTab?: SettingsTab;
   onTabChange?: (tab: SettingsTab) => void;
+  onOpenAgents?: () => void;
   onClose: () => void;
 }
 
@@ -70,12 +74,31 @@ const LOCALES: { value: Locale; label: string }[] = [
   { value: "en", label: "English" },
 ];
 
+const SUBAGENT_MODE_OPTIONS: {
+  value: "expert" | "swarm";
+  labelKey: I18nKey;
+  descKey: I18nKey;
+}[] = [
+  {
+    value: "expert",
+    labelKey: "settings.agents.mode.expert",
+    descKey: "settings.agents.mode.expertDesc",
+  },
+  {
+    value: "swarm",
+    labelKey: "settings.agents.mode.swarm",
+    descKey: "settings.agents.mode.swarmDesc",
+  },
+];
+
 const TABS: {
   id: SettingsTab;
   labelKey: I18nKey;
   descKey: I18nKey;
 }[] = [
   { id: "model", labelKey: "settings.tab.model", descKey: "settings.section.modelDesc" },
+  { id: "providers", labelKey: "settings.tab.providers", descKey: "settings.section.providersDesc" },
+  { id: "agents", labelKey: "settings.tab.agents", descKey: "settings.section.agentsDesc" },
   { id: "safety", labelKey: "settings.tab.safety", descKey: "settings.section.safetyDesc" },
   { id: "mcp", labelKey: "settings.tab.mcp", descKey: "settings.section.mcpDesc" },
   { id: "general", labelKey: "settings.tab.general", descKey: "settings.section.generalDesc" },
@@ -94,6 +117,22 @@ function TabIcon(props: { id: SettingsTab }) {
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0">
           <rect x="4" y="4" width="8" height="8" rx="1.6" />
           <path stroke-linecap="round" d="M6.2 1.8v2.2M9.8 1.8v2.2M6.2 12v2.2M9.8 12v2.2M1.8 6.2H4M1.8 9.8H4M12 6.2h2.2M12 9.8h2.2" />
+        </svg>
+      );
+    case "providers":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0">
+          <rect x="2.2" y="2.8" width="11.6" height="4.2" rx="1.2" />
+          <rect x="2.2" y="9" width="11.6" height="4.2" rx="1.2" />
+          <path stroke-linecap="round" d="M4.8 4.9h2M4.8 11.1h2" />
+        </svg>
+      );
+    case "agents":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0">
+          <rect x="2.2" y="2.5" width="4.8" height="4.5" rx="1" />
+          <rect x="9" y="9" width="4.8" height="4.5" rx="1" />
+          <path stroke-linecap="round" d="M7 4.8h2.5a1.5 1.5 0 0 1 1.5 1.5V9M4.6 7v2.5A1.5 1.5 0 0 0 6.1 11H9" />
         </svg>
       );
     case "safety":
@@ -155,12 +194,41 @@ export function SettingsModal(props: SettingsModalProps) {
   const [expandedMcp, setExpandedMcp] = createSignal<Record<string, boolean>>({});
   const [redactBusy, setRedactBusy] = createSignal(false);
   const [copiedField, setCopiedField] = createSignal<string | null>(null);
+  const [configData, setConfigData] = createSignal<ConfigSnapshotResponse | null>(null);
+  const [configLoading, setConfigLoading] = createSignal(false);
+  const [subagentModeBusy, setSubagentModeBusy] = createSignal(false);
+
+  async function loadConfigSnapshot() {
+    setConfigLoading(true);
+    try {
+      const snap = await api.fetchConfig();
+      setConfigData(snap);
+    } catch {
+      // Non-fatal if config file cannot be read
+    } finally {
+      setConfigLoading(false);
+    }
+  }
+
+  async function updateSubagentsMode(mode: "expert" | "swarm") {
+    if (subagentModeBusy()) return;
+    setSubagentModeBusy(true);
+    try {
+      const next = await api.updateConfig({ subagents_mode: mode });
+      setConfigData(next);
+      showNotice(t("settings.providers.saved"));
+    } finally {
+      setSubagentModeBusy(false);
+    }
+  }
 
   createEffect(() => {
     if (props.open && props.initialTab) {
       setActiveTab(props.initialTab);
     }
-    if (!props.open) {
+    if (props.open) {
+      void loadConfigSnapshot();
+    } else {
       setModelQuery("");
     }
   });
@@ -296,8 +364,10 @@ export function SettingsModal(props: SettingsModalProps) {
                         <span class="truncate">{t(tab.labelKey)}</span>
                       </span>
 
-                      <Show when={tab.id === "safety" && (settings()?.redact_enabled || settings()?.fake_client)}>
-                        <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ok)]" />
+                      <Show when={tab.id === "providers" && (configData()?.providers.length ?? 0) > 0}>
+                        <span class="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                          {configData()!.providers.length}
+                        </span>
                       </Show>
                       <Show when={tab.id === "mcp" && mcpServers().length > 0}>
                         <span class="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
@@ -519,6 +589,76 @@ export function SettingsModal(props: SettingsModalProps) {
                     </section>
                   </div>
                 )}
+              </Show>
+
+              <Show when={activeTab() === "providers"}>
+                <ProvidersConfigSection
+                  config={configData()}
+                  loading={configLoading()}
+                  onUpdated={(next) => setConfigData(next)}
+                />
+              </Show>
+
+              <Show when={activeTab() === "agents"}>
+                <div class="space-y-6">
+                  <section>
+                    <label class="mb-2 block text-[12px] font-semibold text-[var(--text-primary)]">
+                      {t("settings.agents.modeTitle")}
+                    </label>
+                    <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <For each={SUBAGENT_MODE_OPTIONS}>
+                        {(opt) => {
+                          const active = () =>
+                            (configData()?.subagents_mode ?? "expert") === opt.value;
+                          return (
+                            <button
+                              type="button"
+                              disabled={subagentModeBusy()}
+                              onClick={() => void updateSubagentsMode(opt.value)}
+                              class={`press-scale rounded-xl border p-3 text-left transition ${
+                                active()
+                                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                              }`}
+                            >
+                              <div
+                                class={`text-[12.5px] font-semibold ${
+                                  active() ? "text-[var(--accent)]" : "text-[var(--text-primary)]"
+                                }`}
+                              >
+                                {t(opt.labelKey)}
+                              </div>
+                              <div class="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                                {t(opt.descKey)}
+                              </div>
+                            </button>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </section>
+
+                  <section class="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
+                    <div class="min-w-0">
+                      <div class="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        {t("agents.title")}
+                      </div>
+                      <div class="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                        {t("agents.subtitle")}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        props.onClose();
+                        props.onOpenAgents?.();
+                      }}
+                      class="press-scale shrink-0 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                    >
+                      {t("settings.agents.openPanel")}
+                    </button>
+                  </section>
+                </div>
               </Show>
 
               <Show when={activeTab() === "safety" && settings()}>
@@ -975,6 +1115,15 @@ export function SettingsModal(props: SettingsModalProps) {
                           </div>
                         </div>
                       </section>
+                    )}
+                  </Show>
+
+                  <Show when={configData()}>
+                    {(cfg) => (
+                      <AdvancedConfigSection
+                        entries={cfg().entries}
+                        onUpdated={(next) => setConfigData(next)}
+                      />
                     )}
                   </Show>
 

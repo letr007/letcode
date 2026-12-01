@@ -1,12 +1,15 @@
 import type {
+  AgentsCatalogResponse,
   AttachmentUploadResponse,
   ChildSessionMessagesResponse,
   ChildSessionsResponse,
+  ConfigSnapshotResponse,
   PermissionDecisionKind,
   ServerSnapshot,
   SessionListResponse,
   SessionHistoryResponse,
   SessionMessagesResponse,
+  UpdateConfigRequest,
   UpdateSettingsRequest,
   VapidPublicKeyResponse,
 } from "./types";
@@ -255,6 +258,33 @@ export async function compactSession(): Promise<void> {
 
 export async function updateSettings(patch: UpdateSettingsRequest): Promise<void> {
   await request<void>("/v1/settings", {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function fetchAgents(): Promise<AgentsCatalogResponse> {
+  return request<AgentsCatalogResponse>("/v1/agents");
+}
+
+export async function updateAgentModels(
+  agentName: string,
+  modelIds: string[],
+): Promise<void> {
+  await request<void>(`/v1/agents/${encodeURIComponent(agentName)}/models`, {
+    method: "PATCH",
+    body: JSON.stringify({ model_ids: modelIds }),
+  });
+}
+
+export async function fetchConfig(): Promise<ConfigSnapshotResponse> {
+  return request<ConfigSnapshotResponse>("/v1/config");
+}
+
+export async function updateConfig(
+  patch: UpdateConfigRequest,
+): Promise<ConfigSnapshotResponse> {
+  return request<ConfigSnapshotResponse>("/v1/config", {
     method: "PATCH",
     body: JSON.stringify(patch),
   });

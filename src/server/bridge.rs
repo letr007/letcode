@@ -670,6 +670,23 @@ impl ServerBridge {
         self.submit_command(SessionCommand::Compact)
     }
 
+    pub(crate) fn set_expert_allowed_models(
+        &self,
+        agent_name: String,
+        model_ids: Vec<String>,
+    ) -> Result<(), ApiError> {
+        let agent_name = agent_name.trim().to_string();
+        if !crate::delegation::supported_agent_names().any(|name| name == agent_name) {
+            return Err(ApiError::bad_request(format!(
+                "unknown expert agent: {agent_name}"
+            )));
+        }
+        self.submit_command(SessionCommand::SetExpertAllowedModels {
+            agent_name,
+            model_ids,
+        })
+    }
+
     pub(crate) fn update_settings(&self, request: UpdateSettingsRequest) -> Result<(), ApiError> {
         let mut commands = Vec::new();
         if let Some(model_id) = request.model_id {
@@ -778,6 +795,9 @@ impl ServerBridge {
                     };
                     match event {
                         SessionTransportEvent::AssistantDelta(ev) => {
+                            if ev.delta.is_empty() {
+                                continue;
+                            }
                             if !coalescer.can_merge_assistant(&ev.message_id) {
                                 self.flush_coalesced(&mut coalescer);
                             }
@@ -789,6 +809,9 @@ impl ServerBridge {
                             }
                         }
                         SessionTransportEvent::ReasoningDelta(ev) => {
+                            if ev.delta.is_empty() {
+                                continue;
+                            }
                             if !coalescer.can_merge_reasoning(&ev.item_id) {
                                 self.flush_coalesced(&mut coalescer);
                             }
@@ -2242,6 +2265,9 @@ impl DeltaCoalescer {
 }
 
 fn push_reasoning_delta(active: &mut ActiveTurnView, item_id: Option<&str>, delta: &str) {
+    if delta.is_empty() {
+        return;
+    }
     let reuse = active.steps.last().is_some_and(|step| {
         !step.reasoning_done
             && step.tools.is_empty()
@@ -2293,6 +2319,9 @@ fn finish_reasoning(active: &mut ActiveTurnView, item_id: Option<&str>, text: &s
 }
 
 fn push_assistant_delta(active: &mut ActiveTurnView, message_id: Option<&str>, delta: &str) {
+    if delta.is_empty() {
+        return;
+    }
     let reuse = active.steps.last().is_some_and(|step| {
         step.tools.is_empty()
             && (message_id.is_none()

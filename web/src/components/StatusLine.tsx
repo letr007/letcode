@@ -22,7 +22,7 @@ function formatCompact(n: number): string {
 function TuiScannerBar(props: { mode: "running" | "compacting" }) {
   return (
     <span
-      class="tui-scanner inline-flex items-center gap-[2px]"
+      class="tui-scanner inline-flex items-center gap-[3px]"
       aria-label={props.mode === "compacting" ? t("app.status.compacting") : t("app.status.running")}
     >
       <span class="tui-scanner-cell" style={{ "--i": "0" }} />
@@ -31,6 +31,7 @@ function TuiScannerBar(props: { mode: "running" | "compacting" }) {
       <span class="tui-scanner-cell" style={{ "--i": "3" }} />
       <span class="tui-scanner-cell" style={{ "--i": "4" }} />
       <span class="tui-scanner-cell" style={{ "--i": "5" }} />
+      <span class="tui-scanner-cell" style={{ "--i": "6" }} />
     </span>
   );
 }
@@ -170,9 +171,19 @@ export function StatusLine(props: StatusLineProps) {
             <button
               type="button"
               onClick={() => props.onOpenSettings?.("safety")}
+              title={t("status.fake", { client: fake() })}
               class="hidden shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:inline-flex"
             >
-              <span>{t("status.fake", { client: fake() })}</span>
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" class="h-3 w-3 shrink-0 text-[var(--text-muted)]">
+                <path
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  d="M2.2 6.2C3.8 5 6 5.2 8 6.4 10 5.2 12.2 5 13.8 6.2c.3 2.5-.7 4.4-2.8 4.6-1.3.1-2.2-.5-3-1.4-.8.9-1.7 1.5-3 1.4-2.1-.2-3.1-2.1-2.8-4.6Z"
+                />
+                <circle cx="5.4" cy="7.9" r="0.8" fill="currentColor" stroke="none" />
+                <circle cx="10.6" cy="7.9" r="0.8" fill="currentColor" stroke="none" />
+              </svg>
+              <span>{fake()}</span>
             </button>
           )}
         </Show>
