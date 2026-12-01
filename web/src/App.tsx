@@ -352,9 +352,6 @@ export function App() {
               <div class="accordion-inner">
                 <div class="mx-auto flex max-w-[780px] flex-col items-center px-4 pb-7 pt-4 text-center">
                   <LetcodeLogo class="h-11 w-auto select-none sm:h-16" />
-                  <div class="mt-3.5 font-mono text-[11.5px] text-[var(--text-muted)]">
-                    {store.snapshot?.workspace_name ?? "letcode"}
-                  </div>
                 </div>
               </div>
             </div>
