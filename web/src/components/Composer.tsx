@@ -26,6 +26,8 @@ import type { AttachmentUploadResponse, ModelOptionView } from "../types";
 import type { SettingsTab } from "./SettingsModal";
 
 interface ComposerProps {
+  introLayout?: boolean;
+  onFirstSubmit?: (input: HTMLTextAreaElement, keyboard: boolean) => void;
   onOpenSettings?: (tab?: SettingsTab) => void;
   onOpenSkills?: () => void;
   onOpenAgents?: () => void;
@@ -124,8 +126,9 @@ export function Composer(props: ComposerProps) {
   const [dragging, setDragging] = createSignal(false);
   const [uploadError, setUploadError] = createSignal<string | null>(null);
   const [openPopover, setOpenPopover] = createSignal<PopoverKind>(null);
-  const [popoverLeft, setPopoverLeft] = createSignal(0);
   const [modelFilter, setModelFilter] = createSignal("");
+  const [mountedPopover, setMountedPopover] = createSignal<PopoverKind>(null);
+  const [pickerLeft, setPickerLeft] = createSignal(0);
   const [slashIndex, setSlashIndex] = createSignal(0);
   const [promptHistory, setPromptHistory] = createSignal<string[]>([]);
   const [historyCursor, setHistoryCursor] = createSignal<number | null>(null);
@@ -134,6 +137,113 @@ export function Composer(props: ComposerProps) {
   let fileInputRef: HTMLInputElement | undefined;
   let textareaRef: HTMLTextAreaElement | undefined;
   let rootRef: HTMLDivElement | undefined;
+  let modelSearch: HTMLInputElement | undefined;
+  let modelList: HTMLDivElement | undefined;
+  let modelHighlight: HTMLDivElement | undefined;
+  let popoverChange = 0;
+  let resetModelFilter = false;
+
+  function finishPopoverClose() {
+    setMountedPopover(null);
+    if (resetModelFilter) setModelFilter("");
+    resetModelFilter = false;
+  }
+
+  function applyPickerGeometry(
+    kind: PopoverKind,
+    trigger: HTMLElement,
+    open: boolean,
+    keyboard: boolean,
+    touch: boolean,
+    change: number,
+  ) {
+    const panel = rootRef?.querySelector<HTMLElement>(`[data-picker="${kind}"]`);
+    const surface = panel?.querySelector<HTMLElement>(".model-picker-surface");
+    if (!panel || !surface) {
+      if (!open && change === popoverChange) finishPopoverClose();
+      return;
+    }
+    const from = trigger.getBoundingClientRect();
+    const to = panel.getBoundingClientRect();
+    if (!from.width || !from.height || !to.width || !to.height) {
+      panel.dataset.expanded = String(open);
+      if (!open) finishPopoverClose();
+      return;
+    }
+    const duration = keyboard ? 180 : touch ? 390 : 260;
+    panel.style.setProperty("--picker-time", `${duration}ms`);
+    panel.style.setProperty("--picker-from", `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`);
+    const radius = parseFloat(getComputedStyle(trigger).borderTopLeftRadius);
+    panel.style.setProperty("--picker-radius", `${radius * to.width / from.width}px / ${radius * to.height / from.height}px`);
+    if (open && kind === "model" && modelList) {
+      const bounds = modelList.getBoundingClientRect();
+      let index = 0;
+      for (const row of modelList.querySelectorAll<HTMLElement>("[data-model-option]")) {
+        const rect = row.getBoundingClientRect();
+        if (rect.top >= bounds.bottom) break;
+        if (rect.bottom > bounds.top) {
+          row.style.setProperty("--picker-stagger", `${index++ * 25}ms`);
+        }
+      }
+    }
+    // Commit the measured starting style before asking CSS to transition to its other endpoint.
+    void getComputedStyle(surface).transform;
+    delete panel.dataset.instant;
+    panel.dataset.expanded = String(open);
+    if (!open) {
+      const transitions = [...surface.getAnimations(), ...panel.getAnimations()];
+      void Promise.allSettled(transitions.map((motion) => motion.finished)).then(() => {
+        if (change === popoverChange) finishPopoverClose();
+      });
+    }
+  }
+
+  function setPickerOpen(
+    kind: PopoverKind,
+    open: boolean,
+    event?: MouseEvent | KeyboardEvent,
+    returnFocus = false,
+  ) {
+    const trigger = rootRef?.querySelector<HTMLElement>(`[data-picker-trigger="${kind}"]`);
+    if (!trigger) return;
+    const change = ++popoverChange;
+    const keyboard =
+      event instanceof KeyboardEvent || (event instanceof MouseEvent && event.detail === 0);
+    const touch =
+      event && "pointerType" in event
+        ? (event as PointerEvent).pointerType === "touch"
+        : matchMedia("(pointer: coarse)").matches;
+    if (open) {
+      if (kind === "model" && resetModelFilter) setModelFilter("");
+      resetModelFilter = false;
+      setPickerLeft(trigger.offsetLeft);
+      setMountedPopover(kind);
+    }
+    setOpenPopover(open ? kind : null);
+    if (returnFocus) trigger.focus({ preventScroll: true });
+    if (open && kind === "model" && (keyboard || !touch)) {
+      modelSearch?.focus({ preventScroll: true });
+    }
+    applyPickerGeometry(kind, trigger, open, keyboard, touch, change);
+    if (open && !rootRef?.querySelector(`[data-picker="${kind}"]`)) {
+      requestAnimationFrame(() => {
+        if (change === popoverChange && openPopover() === kind) {
+          applyPickerGeometry(kind, trigger, open, keyboard, touch, change);
+        }
+      });
+    }
+  }
+
+  function highlightModel(row: HTMLButtonElement) {
+    if (!modelList || !modelHighlight) return;
+    const list = modelList.getBoundingClientRect();
+    const rect = row.getBoundingClientRect();
+    const marker = modelHighlight;
+    marker.style.width = `${rect.width}px`;
+    marker.style.height = `${rect.height}px`;
+    marker.style.transform = `translate(${rect.left - list.left}px, ${rect.top - list.top + modelList.scrollTop}px)`;
+    marker.hidden = false;
+  }
 
   const isRunning = () => store.snapshot?.session.status === "running";
   const isIdle = () => store.snapshot?.session.status === "idle";
@@ -289,18 +399,32 @@ export function Composer(props: ComposerProps) {
 
   onMount(() => {
     const onDocPointerDown = (e: PointerEvent) => {
-      if (openPopover() && rootRef && !rootRef.contains(e.target as Node)) {
-        setOpenPopover(null);
+      const current = openPopover();
+      if (current && rootRef && !rootRef.contains(e.target as Node)) {
+        setPickerOpen(current, false, e);
       }
     };
     const onDocKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && openPopover()) {
-        setOpenPopover(null);
+      const current = openPopover();
+      if (e.key === "Escape" && current) {
+        setPickerOpen(current, false, e, true);
       }
     };
+    const settleModel = () => {
+      const kind = mountedPopover();
+      const panel = kind
+        ? rootRef?.querySelector<HTMLElement>(`[data-picker="${kind}"]`)
+        : null;
+      if (!panel) return;
+      panel.dataset.instant = "";
+      if (openPopover() !== kind) finishPopoverClose();
+    };
+    window.addEventListener("resize", settleModel);
     document.addEventListener("pointerdown", onDocPointerDown);
     document.addEventListener("keydown", onDocKeyDown);
     onCleanup(() => {
+      ++popoverChange;
+      window.removeEventListener("resize", settleModel);
       document.removeEventListener("pointerdown", onDocPointerDown);
       document.removeEventListener("keydown", onDocKeyDown);
       for (const item of attachments()) {
@@ -398,7 +522,7 @@ export function Composer(props: ComposerProps) {
     });
   }
 
-  async function handleSubmit() {
+  async function handleSubmit(keyboard: boolean) {
     const trimmed = text().trim();
     if (attachments().length === 0) {
       const lower = trimmed.toLowerCase();
@@ -486,6 +610,9 @@ export function Composer(props: ComposerProps) {
     }
     const sessionId = store.snapshot?.session.id;
     const skills = [...store.attachedSkills];
+    if (props.introLayout && store.snapshot && textareaRef) {
+      props.onFirstSubmit?.(textareaRef, keyboard);
+    }
     setSending(true);
     setText("");
     setAttachments([]);
@@ -619,7 +746,7 @@ export function Composer(props: ComposerProps) {
 
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      void handleSubmit();
+      void handleSubmit(true);
     }
   }
 
@@ -678,27 +805,38 @@ export function Composer(props: ComposerProps) {
           </div>
         </Show>
 
-        <Show when={openPopover() === "model" && settings()}>
+        <Show when={mountedPopover() === "model" && settings()}>
           {(s) => (
             <div
-              class="anim-popover absolute bottom-[52px] z-30 w-[320px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)]"
-              style={{ left: `clamp(0px, ${popoverLeft()}px, calc(100% - 320px))` }}
+              role="dialog"
+              aria-label={t("composer.modelSearch")}
+              inert={openPopover() !== "model"}
+              data-picker="model"
+              data-expanded="false"
+              data-instant=""
+              class="model-picker absolute bottom-[52px] z-30 w-[320px] max-w-[calc(100vw-2rem)] rounded-2xl border border-transparent"
+              style={{ left: `clamp(0px, ${pickerLeft()}px, calc(100% - 320px))` }}
             >
-              <div class="border-b border-[var(--border-subtle)] p-2">
+              <div class="model-picker-surface" aria-hidden="true" />
+              <div class="model-picker-detail relative border-b border-[var(--border-subtle)] p-2">
                 <input
                   type="text"
-                  autofocus
+                  ref={modelSearch}
                   value={modelFilter()}
-                  onInput={(e) => setModelFilter(e.currentTarget.value)}
+                  onInput={(e) => {
+                    if (modelHighlight) modelHighlight.hidden = true;
+                    setModelFilter(e.currentTarget.value);
+                  }}
                   placeholder={t("composer.modelSearch")}
                   class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
                 />
               </div>
-              <div class="max-h-72 overflow-y-auto p-1.5">
+              <div ref={modelList} class="relative max-h-72 overflow-y-auto rounded-b-[inherit] p-1.5" onPointerLeave={() => { if (modelHighlight) modelHighlight.hidden = true; }}>
+                <div ref={modelHighlight} hidden aria-hidden="true" class="model-picker-highlight pointer-events-none absolute left-0 top-0 rounded-xl bg-[var(--bg-surface-hover)]" />
                 <Show
                   when={groupedModels().length > 0}
                   fallback={
-                    <div class="px-3 py-4 text-center text-xs text-[var(--text-muted)]">
+                    <div class="model-picker-detail px-3 py-4 text-center text-xs text-[var(--text-muted)]">
                       {t("composer.noModels")}
                     </div>
                   }
@@ -706,7 +844,7 @@ export function Composer(props: ComposerProps) {
                   <For each={groupedModels()}>
                     {(group) => (
                       <div class="mb-1.5 last:mb-0">
-                        <div class="px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                        <div class="model-picker-detail px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
                           {group.provider}
                         </div>
                         <For each={group.items}>
@@ -715,15 +853,19 @@ export function Composer(props: ComposerProps) {
                             return (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setOpenPopover(null);
-                                  setModelFilter("");
+                                data-model-option
+                                onPointerMove={(e) => highlightModel(e.currentTarget)}
+                                onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) highlightModel(e.currentTarget); }}
+                                onBlur={() => { if (modelHighlight) modelHighlight.hidden = true; }}
+                                onClick={(e) => {
+                                  resetModelFilter = true;
                                   void patchSettings({ model_id: model.id });
+                                  setPickerOpen("model", false, e, true);
                                 }}
-                                class={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
+                                class={`model-picker-detail relative flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs ${
                                   active()
                                     ? "text-[var(--text-primary)]"
-                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                 }`}
                               >
                                 <div class="min-w-0">
@@ -759,12 +901,19 @@ export function Composer(props: ComposerProps) {
           )}
         </Show>
 
-        <Show when={openPopover() === "reasoning" && reasoningChoices().length > 0}>
+        <Show when={mountedPopover() === "reasoning" && reasoningChoices().length > 0}>
           <div
-            class="anim-popover absolute bottom-[52px] z-30 w-48 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 shadow-[var(--shadow-popover)]"
-            style={{ left: `clamp(0px, ${popoverLeft()}px, calc(100% - 192px))` }}
+            role="dialog"
+            aria-label={t("settings.reasoning")}
+            inert={openPopover() !== "reasoning"}
+            data-picker="reasoning"
+            data-expanded="false"
+            data-instant=""
+            class="model-picker absolute bottom-[52px] z-30 w-48 overflow-hidden rounded-2xl border border-transparent"
+            style={{ left: `clamp(0px, ${pickerLeft()}px, calc(100% - 192px))` }}
           >
-            <div class="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+            <div class="model-picker-surface" aria-hidden="true" />
+            <div class="model-picker-detail px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
               {t("settings.reasoning")}
             </div>
             <For each={reasoningChoices()}>
@@ -773,8 +922,8 @@ export function Composer(props: ComposerProps) {
                 return (
                   <button
                     type="button"
-                    onClick={() => {
-                      setOpenPopover(null);
+                    onClick={(e) => {
+                      setPickerOpen("reasoning", false, e, true);
                       void patchSettings({ reasoning_effort: level });
                     }}
                     class={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 font-mono text-xs transition ${
@@ -796,9 +945,18 @@ export function Composer(props: ComposerProps) {
           </div>
         </Show>
 
-        <Show when={openPopover() === "permission"}>
-          <div class="anim-popover absolute bottom-[52px] right-0 z-30 w-[17rem] max-w-[calc(100%-0.5rem)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 shadow-[var(--shadow-popover)]">
-            <div class="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+        <Show when={mountedPopover() === "permission"}>
+          <div
+            role="dialog"
+            aria-label={t("settings.permissionMode")}
+            inert={openPopover() !== "permission"}
+            data-picker="permission"
+            data-expanded="false"
+            data-instant=""
+            class="model-picker absolute bottom-[52px] right-0 z-30 w-[17rem] max-w-[calc(100%-0.5rem)] overflow-hidden rounded-2xl border border-transparent"
+          >
+            <div class="model-picker-surface" aria-hidden="true" />
+            <div class="model-picker-detail px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
               {t("settings.permissionMode")}
             </div>
             <For each={PERMISSION_OPTIONS}>
@@ -807,8 +965,8 @@ export function Composer(props: ComposerProps) {
                 return (
                   <button
                     type="button"
-                    onClick={() => {
-                      setOpenPopover(null);
+                    onClick={(e) => {
+                      setPickerOpen("permission", false, e, true);
                       void patchSettings({ permission_mode: opt.value });
                     }}
                     class={`flex w-full items-start justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition ${
@@ -1037,11 +1195,13 @@ export function Composer(props: ComposerProps) {
                   <>
                     <button
                       type="button"
+                      data-model-trigger
+                      data-picker-trigger="model"
+                      data-picker-active={mountedPopover() === "model" ? "" : undefined}
                       aria-busy={settingPending("model_id")}
-                      onClick={(e) => {
-                        setPopoverLeft(e.currentTarget.offsetLeft);
-                        setOpenPopover((v) => (v === "model" ? null : "model"));
-                      }}
+                      aria-haspopup="dialog"
+                      aria-expanded={openPopover() === "model"}
+                      onClick={(e) => setPickerOpen("model", openPopover() !== "model", e, openPopover() === "model")}
                       class={`press-scale inline-flex h-7 max-w-[118px] shrink-0 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition sm:max-w-[190px] ${
                         openPopover() === "model"
                           ? "text-[var(--text-primary)]"
@@ -1062,11 +1222,15 @@ export function Composer(props: ComposerProps) {
                       <button
                         type="button"
                         aria-busy={settingPending("reasoning_effort")}
+                        data-picker-trigger="reasoning"
                         onClick={(e) => {
-                          setPopoverLeft(e.currentTarget.offsetLeft);
-                          setOpenPopover((v) =>
-                            v === "reasoning" ? null : "reasoning",
-                          );
+                          const current = openPopover();
+                          if (current === "reasoning") {
+                            setPickerOpen("reasoning", false, e, true);
+                          } else {
+                            if (current) setPickerOpen(current, false, e);
+                            setPickerOpen("reasoning", true, e);
+                          }
                         }}
                         class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition ${
                           openPopover() === "reasoning" ||
@@ -1092,11 +1256,15 @@ export function Composer(props: ComposerProps) {
                     <button
                       type="button"
                       aria-busy={settingPending("permission_mode")}
+                      data-picker-trigger="permission"
                       onClick={(e) => {
-                        setPopoverLeft(e.currentTarget.offsetLeft);
-                        setOpenPopover((v) =>
-                          v === "permission" ? null : "permission",
-                        );
+                        const current = openPopover();
+                        if (current === "permission") {
+                          setPickerOpen("permission", false, e, true);
+                        } else {
+                          if (current) setPickerOpen(current, false, e);
+                          setPickerOpen("permission", true, e);
+                        }
                       }}
                       class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition ${
                         openPopover() === "permission"
@@ -1123,7 +1291,7 @@ export function Composer(props: ComposerProps) {
                   <button
                     type="button"
                     disabled={!canSend()}
-                    onClick={() => void handleSubmit()}
+                    onClick={(e) => void handleSubmit(e.detail === 0)}
                     title={t("composer.send")}
                     aria-label={t("composer.send")}
                     class="press-scale flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-25"

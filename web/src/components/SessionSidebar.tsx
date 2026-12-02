@@ -11,6 +11,7 @@ import {
   undo,
 } from "../store";
 import type { SessionSummaryView } from "../types";
+import { captureSessionTitleTransition } from "./SessionHeading";
 
 interface SessionSidebarProps {
   onCloseMobile?: () => void;
@@ -57,6 +58,8 @@ export function SessionSidebar(props: SessionSidebarProps) {
     y: number;
     sessionId: string;
   } | null>(null);
+  const [contextMenuClosing, setContextMenuClosing] = createSignal(false);
+  let menuTimer: number | undefined;
   let menuRef: HTMLDivElement | undefined;
   let longPressTimer: number | null = null;
   let suppressClickUntil = 0;
@@ -114,10 +117,18 @@ export function SessionSidebar(props: SessionSidebarProps) {
   };
 
   function closeContextMenu() {
-    setContextMenu(null);
+    if (!contextMenu() || contextMenuClosing()) return;
+    setContextMenuClosing(true);
+    window.clearTimeout(menuTimer);
+    menuTimer = window.setTimeout(() => {
+      setContextMenu(null);
+      setContextMenuClosing(false);
+    }, 160);
   }
 
   function openContextMenu(x: number, y: number, item: SessionSummaryView) {
+    window.clearTimeout(menuTimer);
+    setContextMenuClosing(false);
     const width = 176;
     const height = 96;
     setContextMenu({
@@ -164,8 +175,27 @@ export function SessionSidebar(props: SessionSidebarProps) {
       document.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("scroll", onScroll, true);
       clearLongPress();
+      window.clearTimeout(menuTimer);
     });
   });
+
+  function captureTitleMotion(
+    sessionId: string,
+    el: HTMLElement | undefined,
+    keyboard: boolean,
+  ) {
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const style = window.getComputedStyle(el);
+    captureSessionTitleTransition({
+      sessionId,
+      title: el.textContent ?? "",
+      rect,
+      fontSize: Number.parseFloat(style.fontSize),
+      keyboard,
+    });
+  }
 
   async function beginRename(item: SessionSummaryView) {
     if (item.id !== currentId()) {
@@ -330,6 +360,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                     <div class="space-y-0.5">
                       <For each={group.items}>
                         {(item) => {
+                          let titleEl: HTMLSpanElement | undefined;
                           const isActive = () => item.id === currentId();
                           const isTargetPending = () =>
                             store.sessionTransition?.kind === "switch" &&
@@ -371,11 +402,12 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                   <div class="flex items-center justify-between gap-1.5">
                                     <button
                                       type="button"
-                                      onClick={() => {
+                                      onClick={(event) => {
                                         if (performance.now() < suppressClickUntil) {
                                           return;
                                         }
                                         if (!isActive()) {
+                                          captureTitleMotion(item.id, titleEl, event.detail === 0);
                                           void switchSession(item.id);
                                         }
                                         props.onCloseMobile?.();
@@ -387,7 +419,12 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                         <Show when={isTargetPending() || isItemBusy()}>
                                           <span class="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
                                         </Show>
-                                        <span class="truncate text-[12.5px] font-medium leading-snug">
+                                        <span
+                                          ref={(el) => {
+                                            titleEl = el;
+                                          }}
+                                          class="truncate text-[12.5px] font-medium leading-snug"
+                                        >
                                           {item.title || t("sidebar.untitled")}
                                         </span>
                                         <Show when={!isActive() && pendingCount() > 0}>
@@ -536,7 +573,8 @@ export function SessionSidebar(props: SessionSidebarProps) {
             <div
               ref={menuRef}
               role="menu"
-              class="anim-popover fixed z-[70] min-w-[176px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 shadow-[var(--shadow-popover)]"
+              data-sessions-overlay
+              class={`fixed z-[70] min-w-[176px] origin-top-left overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 shadow-[var(--shadow-popover)] ${contextMenuClosing() ? "anim-popover-out" : "anim-popover"}`}
               style={{ left: `${menu().x}px`, top: `${menu().y}px` }}
             >
               <Show when={menuSession()}>

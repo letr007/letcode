@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { useModalExit } from "./useModalExit";
 import { t } from "../i18n";
 import {
   attachSkill,
@@ -13,6 +14,7 @@ interface SkillsModalProps {
 }
 
 export function SkillsModal(props: SkillsModalProps) {
+  const { mounted, closing } = useModalExit(() => props.open);
   const [query, setQuery] = createSignal("");
   let searchInputRef: HTMLInputElement | undefined;
 
@@ -49,9 +51,9 @@ export function SkillsModal(props: SkillsModalProps) {
   const attachedCount = () => store.attachedSkills.length;
 
   return (
-    <Show when={props.open}>
+    <Show when={mounted()}>
       <div
-        class="anim-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-[3px] sm:items-center sm:p-4"
+        class={`${closing() ? "anim-backdrop-out" : "anim-backdrop"} fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-[3px] sm:items-center sm:p-4`}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             props.onClose();
@@ -62,7 +64,7 @@ export function SkillsModal(props: SkillsModalProps) {
           role="dialog"
           aria-modal="true"
           aria-label={t("skills.title")}
-          class="anim-modal flex max-h-[84dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-elevated)] sm:rounded-2xl"
+          class={`${closing() ? "anim-modal-out" : "anim-modal"} flex max-h-[84dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-elevated)] sm:rounded-2xl`}
         >
           <div class="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
             <div class="min-w-0">

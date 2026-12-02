@@ -7,6 +7,8 @@ import { InteractionCards } from "./components/InteractionCards";
 import { LetcodeLogo } from "./components/LetcodeLogo";
 import { LoginScreen } from "./components/LoginScreen";
 import { MessageList } from "./components/MessageList";
+import { MobileSessions } from "./components/MobileSessions";
+import { SessionHeading } from "./components/SessionHeading";
 import { SessionSidebar } from "./components/SessionSidebar";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { SkillsModal } from "./components/SkillsModal";
@@ -22,6 +24,20 @@ import { initTheme, setTheme, theme } from "./theme";
 
 const SIDEBAR_STORAGE_KEY = "letcode.sidebarCollapsed";
 
+interface FirstSendFrame {
+  sessionId: string;
+  input: HTMLTextAreaElement;
+  keyboard: boolean;
+  inputRect: DOMRect;
+  logoRect: DOMRect;
+  statusRect: DOMRect;
+}
+
+interface LogoExit {
+  rect: DOMRect;
+  duration: number;
+}
+
 function readSidebarCollapsed(): boolean {
   try {
     return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
@@ -33,6 +49,8 @@ function readSidebarCollapsed(): boolean {
 export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = createSignal(readSidebarCollapsed());
   const [drawerOpen, setDrawerOpen] = createSignal(false);
+  const [drawerKeyboard, setDrawerKeyboard] = createSignal(false);
+  let drawerTrigger: HTMLButtonElement | undefined;
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [skillsOpen, setSkillsOpen] = createSignal(false);
   const [agentsOpen, setAgentsOpen] = createSignal(false);
@@ -58,6 +76,17 @@ export function App() {
   const [todoOpen, setTodoOpen] = createSignal(false);
   const [todoForceEmpty, setTodoForceEmpty] = createSignal(false);
   const [viewportHeight, setViewportHeight] = createSignal<string>("100dvh");
+  const [stageMotion, setStageMotion] = createSignal(false);
+  const [logoExit, setLogoExit] = createSignal<LogoExit | null>(null);
+
+  let composerDockRef: HTMLDivElement | undefined;
+  let messagesStageRef: HTMLDivElement | undefined;
+  let introLogoRef: HTMLDivElement | undefined;
+  let statusSlotRef: HTMLDivElement | undefined;
+  let pendingFirstSend: FirstSendFrame | null = null;
+  let motion: { sessionId: string; token: number } | null = null;
+  let motionToken = 0;
+  let motionTimer = 0;
 
   function openSettings(tab?: SettingsTab) {
     if (tab) {
@@ -97,14 +126,20 @@ export function App() {
   onMount(() => {
     void initApp();
 
+    const cancelOnResize = () => clearFirstSendMotion();
+    window.addEventListener("resize", cancelOnResize);
+    onCleanup(() => window.removeEventListener("resize", cancelOnResize));
+
     const vv = window.visualViewport;
     if (vv) {
       const syncHeight = () => {
+        clearFirstSendMotion();
         setViewportHeight(`${Math.round(vv.height)}px`);
       };
       vv.addEventListener("resize", syncHeight);
       onCleanup(() => vv.removeEventListener("resize", syncHeight));
     }
+    onCleanup(() => clearFirstSendMotion());
   });
 
   const isDarkResolved = () => {
@@ -141,6 +176,94 @@ export function App() {
     (store.snapshot?.todos.length ?? 0) === 0 &&
     (store.snapshot?.tasks.length ?? 0) === 0 &&
     store.compactionPreview === null;
+
+  function firstSendDuration(keyboard: boolean): number {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return 150;
+    }
+    if (keyboard) return 180;
+    return window.matchMedia("(pointer: coarse)").matches ? 360 : 240;
+  }
+
+  function clearFirstSendMotion() {
+    motionToken += 1;
+    window.clearTimeout(motionTimer);
+    pendingFirstSend = null;
+    motion = null;
+    for (const el of [composerDockRef, statusSlotRef, messagesStageRef]) {
+      if (!el) continue;
+      el.classList.remove("stage-flip", "stage-messages-in");
+      el.style.removeProperty("--stage-flip-x");
+      el.style.removeProperty("--stage-flip-y");
+      el.style.removeProperty("animation-duration");
+    }
+    setLogoExit(null);
+    setStageMotion(false);
+  }
+
+  function captureFirstSend(input: HTMLTextAreaElement, keyboard: boolean) {
+    clearFirstSendMotion();
+    const composer = composerDockRef;
+    const logo = introLogoRef;
+    const status = statusSlotRef;
+    if (!composer || !logo || !status) return;
+    pendingFirstSend = {
+      sessionId: store.snapshot?.session.id ?? "",
+      input,
+      keyboard,
+      inputRect: input.getBoundingClientRect(),
+      logoRect: logo.getBoundingClientRect(),
+      statusRect: status.getBoundingClientRect(),
+    };
+    setStageMotion(true);
+  }
+
+  function startFirstSendMotion(frame: FirstSendFrame) {
+    pendingFirstSend = null;
+    const composer = composerDockRef;
+    const status = statusSlotRef;
+    const messages = messagesStageRef;
+    if (!composer || !status || !messages) {
+      setStageMotion(false);
+      return;
+    }
+    const token = ++motionToken;
+    motion = { sessionId: frame.sessionId, token };
+    const duration = firstSendDuration(frame.keyboard);
+    setLogoExit({ rect: frame.logoRect, duration });
+
+    const flip = (el: HTMLElement, from: DOMRect, to: DOMRect) => {
+      el.style.setProperty("--stage-flip-x", `${Math.round(from.left - to.left)}px`);
+      el.style.setProperty("--stage-flip-y", `${Math.round(from.top - to.top)}px`);
+      el.style.animationDuration = `${duration}ms`;
+      el.classList.add("stage-flip");
+    };
+    flip(composer, frame.inputRect, frame.input.getBoundingClientRect());
+    flip(status, frame.statusRect, status.getBoundingClientRect());
+    messages.style.animationDuration = `${duration}ms`;
+    messages.classList.add("stage-messages-in");
+
+    motionTimer = window.setTimeout(() => {
+      if (token === motionToken) clearFirstSendMotion();
+    }, duration + 40);
+  }
+
+  createEffect(() => {
+    const empty = isEmptySession();
+    const sessionId = store.snapshot?.session.id ?? null;
+    const switching = store.sessionTransition !== null;
+    if (pendingFirstSend) {
+      if (switching || pendingFirstSend.sessionId !== sessionId) {
+        pendingFirstSend = null;
+        setStageMotion(false);
+      } else if (!empty) {
+        startFirstSendMotion(pendingFirstSend);
+      }
+    }
+    if (motion && (empty || switching || motion.sessionId !== sessionId)) {
+      clearFirstSendMotion();
+    }
+  });
 
   const connectionLabel = () => {
     switch (store.connectionStatus) {
@@ -188,27 +311,25 @@ export function App() {
           </div>
         </aside>
 
-        <Show when={drawerOpen()}>
-          <div
-            class="anim-backdrop fixed inset-0 z-40 flex bg-black/55 backdrop-blur-[2px] lg:hidden"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) {
-                setDrawerOpen(false);
-              }
-            }}
-          >
-            <div class="anim-drawer h-full w-[280px] max-w-[85vw] border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] shadow-[var(--shadow-elevated)]">
-              <SessionSidebar onCloseMobile={() => setDrawerOpen(false)} onOpenHistory={openHistory} />
-            </div>
-          </div>
-        </Show>
+        <MobileSessions
+          open={drawerOpen()}
+          keyboard={drawerKeyboard()}
+          trigger={() => drawerTrigger}
+          onOpenChange={setDrawerOpen}
+        >
+          {(close) => <SessionSidebar onCloseMobile={close} onOpenHistory={openHistory} />}
+        </MobileSessions>
 
         <div class="flex min-w-0 flex-1 flex-col">
           <header class="flex h-[50px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 px-3.5 sm:px-5">
             <div class="flex min-w-0 items-center gap-2">
               <button
+                ref={drawerTrigger}
                 type="button"
-                onClick={() => setDrawerOpen(true)}
+                onClick={(event) => {
+                  setDrawerKeyboard(event.detail === 0);
+                  setDrawerOpen(true);
+                }}
                 class="press-scale flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] lg:hidden"
                 aria-label={t("app.openSessions")}
               >
@@ -234,11 +355,7 @@ export function App() {
               </Show>
 
               <div class="flex min-w-0 items-center gap-2.5">
-                <h1 class="truncate text-[13.5px] font-semibold tracking-[-0.012em] text-[var(--text-primary)]">
-                  {store.snapshot?.session.title ||
-                    store.snapshot?.workspace_name ||
-                    "letcode"}
-                </h1>
+                <SessionHeading />
 
                 <Show when={connectionLabel()}>
                   {(label) => (
@@ -342,7 +459,10 @@ export function App() {
 
           <ToastOverlay />
 
-          <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div
+            class="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+            data-stage-motion={stageMotion() ? "true" : undefined}
+          >
             <Show when={showSessionProgress()}>
               <div class="session-progress-track" aria-hidden="true">
                 <div class="session-progress-bar" />
@@ -350,6 +470,7 @@ export function App() {
             </Show>
 
             <div
+              ref={messagesStageRef}
               class="stage-messages flex min-h-0 flex-col overflow-hidden"
               style={{
                 "flex-grow": isEmptySession() ? "0" : "1",
@@ -371,14 +492,20 @@ export function App() {
             >
               <div class="accordion-inner">
                 <div class="mx-auto flex max-w-[780px] flex-col items-center px-4 pb-7 pt-4 text-center">
-                  <LetcodeLogo class="h-11 w-auto select-none sm:h-16" />
+                  <div ref={introLogoRef} class={logoExit() ? "stage-logo-out pointer-events-none fixed z-30" : undefined}
+                    style={logoExit() ? {
+                      left: `${logoExit()!.rect.left}px`, top: `${logoExit()!.rect.top}px`,
+                      "animation-duration": `${matchMedia("(prefers-reduced-motion: reduce)").matches ? 150 : logoExit()!.duration * .3}ms`,
+                    } : undefined}>
+                    <LetcodeLogo class="h-11 w-auto select-none sm:h-16" />
+                  </div>
                 </div>
               </div>
             </div>
 
             <InteractionCards />
 
-            <div class="shrink-0 bg-[var(--bg-canvas)] px-3.5 pb-1 pt-2 sm:px-6">
+            <div ref={composerDockRef} class="shrink-0 bg-[var(--bg-canvas)] px-3.5 pb-1 pt-2 sm:px-6">
               <div class="mx-auto w-full max-w-[780px]">
                 <Show when={hasDockedTray()}>
                   <div class="overflow-hidden rounded-t-xl border border-b-0 border-[var(--border-strong)] bg-[var(--bg-sidebar)] divide-y divide-[var(--border-subtle)]">
@@ -394,6 +521,8 @@ export function App() {
                 </Show>
 
                 <Composer
+                  introLayout={isEmptySession()}
+                  onFirstSubmit={captureFirstSend}
                   dockedTop={hasDockedTray()}
                   onOpenHistory={openHistory}
                   onOpenSettings={openSettings}
@@ -406,16 +535,19 @@ export function App() {
               </div>
             </div>
 
-            <StatusLine
-              onOpenSettings={openSettings}
-              onToggleTodos={handleToggleTodos}
-              onOpenHelp={() => setHelpOpen(true)}
-            />
+            <div ref={statusSlotRef} class="shrink-0">
+              <StatusLine
+                onOpenSettings={openSettings}
+                onToggleTodos={handleToggleTodos}
+                onOpenHelp={() => setHelpOpen(true)}
+              />
+            </div>
 
             <div
               class="stage-spacer"
               style={{ "flex-grow": isEmptySession() ? "1.35" : "0" }}
             />
+
           </div>
         </div>
 

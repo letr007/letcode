@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { useModalExit } from "./useModalExit";
 import * as api from "../api";
 import { t } from "../i18n";
 import { showNotice, store } from "../store";
@@ -10,6 +11,7 @@ interface AgentsModalProps {
 }
 
 export function AgentsModal(props: AgentsModalProps) {
+  const { mounted, closing } = useModalExit(() => props.open);
   const [experts, setExperts] = createSignal<ExpertAgentView[]>([]);
   const [selectedName, setSelectedName] = createSignal<string | null>(null);
   const [draftModels, setDraftModels] = createSignal<string[]>([]);
@@ -117,9 +119,9 @@ export function AgentsModal(props: AgentsModalProps) {
   }
 
   return (
-    <Show when={props.open}>
+    <Show when={mounted()}>
       <div
-        class="anim-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-[2px] sm:items-center sm:p-4"
+        class={`${closing() ? "anim-backdrop-out" : "anim-backdrop"} fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-[2px] sm:items-center sm:p-4`}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             props.onClose();
@@ -130,7 +132,7 @@ export function AgentsModal(props: AgentsModalProps) {
           role="dialog"
           aria-modal="true"
           aria-label={t("agents.title")}
-          class="anim-modal flex h-[84dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-elevated)] sm:h-[76dvh] sm:rounded-xl"
+          class={`${closing() ? "anim-modal-out" : "anim-modal"} flex h-[84dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-elevated)] sm:h-[76dvh] sm:rounded-xl`}
         >
           <div class="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
             <div class="min-w-0">

@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 import { t } from "../i18n";
 import { thoughtsMode } from "../preferences";
@@ -191,7 +191,10 @@ function MessageRow(props: { message: HistoryMessageView }) {
     <Show
       when={props.message.role !== "summary"}
       fallback={
-        <div class="anim-fade-up rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-secondary)]">
+        <div
+          data-tool-flip
+          class="anim-fade-up rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-secondary)]"
+        >
           <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
             {t("messages.contextSummary")}
           </div>
@@ -202,7 +205,7 @@ function MessageRow(props: { message: HistoryMessageView }) {
       <Show
         when={props.message.role === "user"}
         fallback={
-          <div class="anim-fade-up group space-y-3">
+          <div data-tool-flip class="anim-fade-up group space-y-3">
             <Show when={props.message.reasoning}>
               {(reasoning) => <ReasoningBlock text={reasoning()} />}
             </Show>
@@ -220,7 +223,7 @@ function MessageRow(props: { message: HistoryMessageView }) {
           </div>
         }
       >
-        <div class="anim-fade-up group flex flex-col items-end gap-1">
+        <div data-tool-flip class="anim-fade-up group flex flex-col items-end gap-1">
           <div class="max-w-[86%] rounded-2xl rounded-br-sm border border-[var(--border-user-bubble)] bg-[var(--bg-user-bubble)] px-4 py-2.5 text-[14.5px] leading-relaxed text-[var(--text-primary)] sm:max-w-[78%]">
             <Show when={attachments().length > 0}>
               <div class="mb-2 flex flex-wrap gap-1.5">
@@ -356,6 +359,21 @@ export function MessageList() {
     containerRef.scrollTo({ top: containerRef.scrollHeight, behavior: "smooth" });
   }
 
+  function handleToolLayout() {
+    if (pinnedToBottom() && containerRef) {
+      containerRef.scrollTop = containerRef.scrollHeight;
+    }
+  }
+
+  onMount(() => {
+    const node = containerRef;
+    if (!node) {
+      return;
+    }
+    node.addEventListener("toolcard:layout", handleToolLayout);
+    onCleanup(() => node.removeEventListener("toolcard:layout", handleToolLayout));
+  });
+
   createEffect(() => {
     const count = store.messages.length;
     const steps = store.snapshot?.active_turn?.steps ?? [];
@@ -404,7 +422,7 @@ export function MessageList() {
         onScroll={handleScroll}
         class="h-full overflow-y-auto overscroll-y-contain px-4 py-6 sm:px-6"
       >
-        <div class="mx-auto max-w-[780px] space-y-6">
+        <div class="mx-auto max-w-[780px] space-y-6" data-tool-flip-scope>
           <Show when={showSkeleton()}>
             <div class="space-y-5" aria-hidden="true">
               <div class="ml-auto h-9 w-[42%] rounded-2xl rounded-br-sm bg-[var(--bg-surface)]" />
@@ -441,7 +459,7 @@ export function MessageList() {
                 {(step, index) => {
                   const isLastStep = () => index() === activeSteps().length - 1;
                   return (
-                    <div class="anim-fade-up space-y-3">
+                    <div data-tool-flip class="anim-fade-up space-y-3">
                       <Show when={(step.reasoning ?? "").length > 0}>
                         <ReasoningBlock
                           text={step.reasoning}

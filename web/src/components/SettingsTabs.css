@@ -1,0 +1,43 @@
+.settings-tab-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  border-radius: 0.5rem;
+  background: var(--bg-surface-hover);
+  pointer-events: none;
+  transform-origin: 0 0;
+  will-change: transform, opacity;
+}
+
+.settings-tab-indicator[data-variant="vertical"] {
+  z-index: 0;
+}
+
+.settings-tab-indicator[data-variant="horizontal"] {
+  border: 1px solid var(--text-secondary);
+}
+
+.settings-tab-indicator[data-variant="segment"] {
+  z-index: 0;
+  border-radius: 0.375rem;
+  background: var(--bg-surface-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-tab-indicator[data-variant="segment"] {
+    transition: none;
+  }
+}
+
+[data-settings-tabs] .press-scale[data-settings-tab]:active:not(:disabled) {
+  transform: none;
+}
+[data-settings-tabs] .press-scale[data-settings-tab]:active > span {
+  transform: scale(.97);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-settings-tabs] .press-scale[data-settings-tab]:active > span {
+    transform: none;
+  }
+}

@@ -276,7 +276,18 @@ function TuiScannerBar(props: { mode: "running" | "compacting" }) {
 export function StatusLine(props: StatusLineProps) {
   const [copiedId, setCopiedId] = createSignal(false);
   const [ctxOpen, setCtxOpen] = createSignal(false);
+  const [ctxClosing, setCtxClosing] = createSignal(false);
   const [ctxPosition, setCtxPosition] = createSignal({ left: 0, bottom: 0 });
+  let ctxTimer: number | undefined;
+
+  function closeCtx() {
+    if (!ctxOpen() || ctxClosing()) return;
+    setCtxClosing(true);
+    ctxTimer = window.setTimeout(() => {
+      setCtxOpen(false);
+      setCtxClosing(false);
+    }, 160);
+  }
   let ctxAnchor: HTMLDivElement | undefined;
   let ctxPopup: HTMLDivElement | undefined;
 
@@ -311,10 +322,10 @@ export function StatusLine(props: StatusLineProps) {
       ) {
         return;
       }
-      setCtxOpen(false);
+      closeCtx();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setCtxOpen(false);
+      if (event.key === "Escape") closeCtx();
     };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -591,8 +602,14 @@ export function StatusLine(props: StatusLineProps) {
                   <button
                     type="button"
                     onClick={() => {
-                      if (!ctxOpen()) updateCtxPosition();
-                      setCtxOpen((open) => !open);
+                      window.clearTimeout(ctxTimer);
+                      if (ctxOpen()) {
+                        closeCtx();
+                        return;
+                      }
+                      setCtxClosing(false);
+                      updateCtxPosition();
+                      setCtxOpen(true);
                     }}
                     aria-expanded={ctxOpen()}
                     aria-haspopup="dialog"
@@ -656,7 +673,7 @@ export function StatusLine(props: StatusLineProps) {
                     <Portal>
                       <div
                         ref={ctxPopup}
-                        class="fixed z-50 max-h-[calc(100vh-5rem)] w-[min(17rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-left shadow-[var(--shadow-elevated)]"
+                        class={`fixed z-50 max-h-[calc(100vh-5rem)] w-[min(17rem,calc(100vw-1.5rem))] origin-bottom-left overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-left shadow-[var(--shadow-elevated)] ${ctxClosing() ? "anim-popover-out" : "anim-popover"}`}
                         style={{
                           left: `${ctxPosition().left}px`,
                           bottom: `${ctxPosition().bottom}px`,

@@ -409,13 +409,220 @@ function statusMeta(status: string): { label: string; color: string } {
   }
 }
 
+const TOUCH_DURATION_MS = 300;
+const MOUSE_DURATION_MS = 200;
+const KEY_DURATION_MS = 140;
+const REDUCED_DURATION_MS = 150;
+const EXIT_FADE_RATIO = 0.3;
+const FLIP_EASING = "cubic-bezier(0.2, 0, 0, 1)";
+const flipAnimations = new WeakMap<HTMLElement, Animation>();
+
+function motionReduced(): boolean {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function actionDuration(event: MouseEvent): number {
+  if (motionReduced()) return REDUCED_DURATION_MS;
+  if (event.detail === 0) return KEY_DURATION_MS;
+  const pointerType = (event as PointerEvent).pointerType;
+  if (pointerType === "touch" || pointerType === "pen") return TOUCH_DURATION_MS;
+  return MOUSE_DURATION_MS;
+}
+
+function flipScope(node: HTMLElement): HTMLElement {
+  return node.closest<HTMLElement>("[data-tool-flip-scope]") ?? node.parentElement ?? node;
+}
+
+function viewportBounds(node: HTMLElement): { top: number; bottom: number } {
+  let parent = node.parentElement;
+  while (parent) {
+    const overflowY = window.getComputedStyle(parent).overflowY;
+    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
+      const rect = parent.getBoundingClientRect();
+      return { top: rect.top, bottom: rect.bottom };
+    }
+    parent = parent.parentElement;
+  }
+  return { top: 0, bottom: window.innerHeight };
+}
+
+interface FlipSnapshot {
+  scope: HTMLElement;
+  bounds: { top: number; bottom: number };
+  rects: [HTMLElement, { top: number; bottom: number }][];
+}
+
+function captureFlip(scope: HTMLElement): FlipSnapshot {
+  const bounds = viewportBounds(scope);
+  const nodes = Array.from(scope.querySelectorAll<HTMLElement>("[data-tool-flip]"));
+  const rects: FlipSnapshot["rects"] = [];
+  for (const node of nodes) {
+    const rect = node.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
+    rects.push([node, { top: rect.top, bottom: rect.bottom }]);
+  }
+  for (const node of nodes) {
+    flipAnimations.get(node)?.cancel();
+    flipAnimations.delete(node);
+  }
+  return { scope, bounds, rects };
+}
+
+function settleFlip(snapshot: FlipSnapshot, duration: number): void {
+  if (motionReduced()) return;
+  const moves: [HTMLElement, number, { top: number; bottom: number }, { top: number; bottom: number }][] =
+    [];
+  for (const [node, before] of snapshot.rects) {
+    const after = node.getBoundingClientRect();
+    if (after.width === 0 && after.height === 0) continue;
+    const delta = before.top - after.top;
+    if (Math.abs(delta) >= 0.5) {
+      moves.push([node, delta, before, { top: after.top, bottom: after.bottom }]);
+    }
+  }
+  const moving = new Set(moves.map(([node]) => node));
+  for (const [node, delta, before, after] of moves) {
+    let parent = node.parentElement;
+    while (parent && parent !== snapshot.scope && !moving.has(parent)) {
+      parent = parent.parentElement;
+    }
+    if (parent && parent !== snapshot.scope) continue;
+    const wasVisible =
+      before.bottom > snapshot.bounds.top && before.top < snapshot.bounds.bottom;
+    const isVisible =
+      after.bottom > snapshot.bounds.top && after.top < snapshot.bounds.bottom;
+    if (!wasVisible && !isVisible) continue;
+    const animation = node.animate(
+      [{ transform: `translateY(${delta}px)` }, { transform: "translateY(0)" }],
+      { duration, easing: FLIP_EASING, fill: "none" },
+    );
+    flipAnimations.set(node, animation);
+    animation.onfinish = () => {
+      if (flipAnimations.get(node) === animation) flipAnimations.delete(node);
+    };
+  }
+}
+
+interface DetailMotion {
+  animation?: Animation;
+}
+
+function detailOpacity(node: HTMLElement): number {
+  const value = Number.parseFloat(window.getComputedStyle(node).opacity);
+  return Number.isFinite(value) ? value : 1;
+}
+
+function fadeDetailIn(
+  detail: HTMLElement,
+  duration: number,
+  from: number,
+  resuming: boolean,
+): Animation {
+  if (motionReduced()) {
+    return detail.animate([{ opacity: from }, { opacity: 1 }], {
+      duration: REDUCED_DURATION_MS,
+      easing: "ease-out",
+    });
+  }
+  if (resuming) {
+    return detail.animate([{ opacity: from }, { opacity: 1 }], {
+      duration: Math.max(duration * 0.5, 80),
+      easing: "ease-out",
+    });
+  }
+  return detail.animate(
+    [
+      { opacity: 0, transform: "translateY(-4px)", offset: 0 },
+      { opacity: 0, transform: "translateY(-4px)", offset: 0.5 },
+      { opacity: 1, transform: "translateY(0)", offset: 1 },
+    ],
+    { duration, easing: "ease-out" },
+  );
+}
+
+function fadeDetailOut(detail: HTMLElement, duration: number, from: number): Animation {
+  const exitMs = motionReduced() ? REDUCED_DURATION_MS : duration * EXIT_FADE_RATIO;
+  return detail.animate([{ opacity: from }, { opacity: 0 }], {
+    duration: exitMs,
+    easing: "ease-out",
+    fill: "forwards",
+  });
+}
+
+function toggleDetail(
+  root: HTMLElement | undefined,
+  detail: HTMLElement | undefined,
+  header: HTMLButtonElement | undefined,
+  motion: DetailMotion,
+  hidden: boolean,
+  open: boolean,
+  duration: number,
+  setOpen: (open: boolean) => void,
+  setHidden: (hidden: boolean) => void,
+): void {
+  const next = !open;
+  setOpen(next);
+
+  if (!detail) {
+    setHidden(!next);
+    return;
+  }
+
+  if (next) {
+    const resuming = !hidden;
+    const from = resuming ? detailOpacity(detail) : 0;
+    motion.animation?.cancel();
+    motion.animation = undefined;
+    if (!resuming) {
+      const snapshot = root ? captureFlip(flipScope(root)) : null;
+      setHidden(false);
+      if (root && snapshot) {
+        root.dispatchEvent(new CustomEvent("toolcard:layout", { bubbles: true }));
+        settleFlip(snapshot, duration);
+      }
+    }
+    motion.animation = fadeDetailIn(detail, duration, from, resuming);
+    return;
+  }
+
+  const from = detailOpacity(detail);
+  motion.animation?.cancel();
+  const animation = fadeDetailOut(detail, duration, from);
+  motion.animation = animation;
+  if (header && detail.contains(document.activeElement)) {
+    header.focus();
+  }
+  animation.onfinish = () => {
+    if (motion.animation !== animation) return;
+    motion.animation = undefined;
+    animation.cancel();
+    if (!root) {
+      setHidden(true);
+      return;
+    }
+    const snapshot = captureFlip(flipScope(root));
+    setHidden(true);
+    root.dispatchEvent(new CustomEvent("toolcard:layout", { bubbles: true }));
+    settleFlip(snapshot, duration);
+  };
+}
+
 export function ToolCard(props: { tool: ToolCardItem }) {
   const [expanded, setExpanded] = createSignal(toolsMode() === "detailed");
+  const [detailHidden, setDetailHidden] = createSignal(toolsMode() !== "detailed");
   const [showFullOutput, setShowFullOutput] = createSignal(false);
   const [copiedOutput, setCopiedOutput] = createSignal(false);
+  const motion: DetailMotion = {};
+  let rootRef: HTMLDivElement | undefined;
+  let detailRef: HTMLDivElement | undefined;
+  let headerRef: HTMLButtonElement | undefined;
 
   createEffect(() => {
-    setExpanded(toolsMode() === "detailed");
+    const open = toolsMode() === "detailed";
+    motion.animation?.cancel();
+    motion.animation = undefined;
+    setExpanded(open);
+    setDetailHidden(!open);
   });
 
   const category = createMemo(() => classifyTool(props.tool.name));
@@ -461,11 +668,31 @@ export function ToolCard(props: { tool: ToolCardItem }) {
     });
   }
 
+  function toggle(event: MouseEvent) {
+    toggleDetail(
+      rootRef,
+      detailRef,
+      headerRef,
+      motion,
+      detailHidden(),
+      expanded(),
+      actionDuration(event),
+      setExpanded,
+      setDetailHidden,
+    );
+  }
+
   return (
-    <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 transition-colors hover:border-[var(--border-strong)]">
+    <div
+      ref={rootRef}
+      data-tool-flip
+      class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 transition-colors hover:border-[var(--border-strong)]"
+    >
       <button
+        ref={headerRef}
         type="button"
-        onClick={() => setExpanded((v) => !v)}
+        onClick={toggle}
+        aria-expanded={expanded()}
         class="flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition hover:bg-[var(--bg-surface-hover)]/70"
       >
         <div class="flex min-w-0 items-center gap-2">
@@ -534,9 +761,8 @@ export function ToolCard(props: { tool: ToolCardItem }) {
         </div>
       </button>
 
-      <div class="accordion-grid" data-open={expanded() ? "true" : "false"}>
-        <div class="accordion-inner">
-          <div class="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 px-3.5 py-3 text-xs">
+      <div ref={detailRef} hidden={detailHidden()}>
+        <div class="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 px-3.5 py-3 text-xs">
             <Show
               when={isFileEdit()}
               fallback={
@@ -633,7 +859,6 @@ export function ToolCard(props: { tool: ToolCardItem }) {
                 <div class="text-[var(--text-muted)]">{t("tool.empty")}</div>
               </Show>
             </Show>
-          </div>
         </div>
       </div>
     </div>
@@ -642,6 +867,11 @@ export function ToolCard(props: { tool: ToolCardItem }) {
 
 export function ToolGroup(props: { tools: ToolCardItem[] }) {
   const [open, setOpen] = createSignal(false);
+  const [detailHidden, setDetailHidden] = createSignal(true);
+  const motion: DetailMotion = {};
+  let rootRef: HTMLDivElement | undefined;
+  let detailRef: HTMLDivElement | undefined;
+  let headerRef: HTMLButtonElement | undefined;
   const latest = () => props.tools[props.tools.length - 1];
   const active = () =>
     props.tools.some((tool) => tool.status === "running" || tool.status === "pending");
@@ -655,11 +885,30 @@ export function ToolGroup(props: { tools: ToolCardItem[] }) {
     return extractHeadline(tool, classifyTool(tool.name), parseArgsObject(tool.arguments)) ?? "";
   };
 
+  function toggle(event: MouseEvent) {
+    toggleDetail(
+      rootRef,
+      detailRef,
+      headerRef,
+      motion,
+      detailHidden(),
+      open(),
+      actionDuration(event),
+      setOpen,
+      setDetailHidden,
+    );
+  }
+
   return (
-    <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 transition-colors hover:border-[var(--border-strong)]">
+    <div
+      ref={rootRef}
+      data-tool-flip
+      class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 transition-colors hover:border-[var(--border-strong)]"
+    >
       <button
+        ref={headerRef}
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={toggle}
         aria-expanded={open()}
         class="flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition hover:bg-[var(--bg-surface-hover)]/70"
       >
@@ -700,11 +949,9 @@ export function ToolGroup(props: { tools: ToolCardItem[] }) {
         </div>
       </button>
 
-      <div class="accordion-grid" data-open={open() ? "true" : "false"}>
-        <div class="accordion-inner">
-          <div class="space-y-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 p-2">
-            <For each={props.tools}>{(tool) => <ToolCard tool={tool} />}</For>
-          </div>
+      <div ref={detailRef} hidden={detailHidden()}>
+        <div class="space-y-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 p-2">
+          <For each={props.tools}>{(tool) => <ToolCard tool={tool} />}</For>
         </div>
       </div>
     </div>

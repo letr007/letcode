@@ -160,6 +160,63 @@
   }
 }
 
+@keyframes background-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes modal-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes backdrop-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes modal-out {
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+}
+
+.anim-backdrop-out {
+  animation: backdrop-out 160ms ease-out forwards;
+  pointer-events: none;
+}
+
+.anim-modal-out {
+  animation: modal-out 180ms cubic-bezier(.4, 0, 1, 1) forwards;
+  pointer-events: none;
+}
+
+@keyframes popover-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes popover-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+}
+
+.anim-popover-out {
+  animation: popover-out 150ms cubic-bezier(.32, .72, 0, 1) forwards;
+  pointer-events: none;
+}
+
 @keyframes modal-in {
   from {
     opacity: 0;
@@ -224,6 +281,82 @@
 
 .press-scale:active:not(:disabled) {
   transform: scale(0.97);
+}
+
+.press-scale[data-picker-active] {
+  position: relative;
+  z-index: 31;
+}
+
+.model-picker {
+  --picker-time: 260ms;
+  --picker-curve: cubic-bezier(.32, .72, 0, 1);
+  pointer-events: none;
+}
+
+.model-picker-surface {
+  position: absolute;
+  inset: -1px;
+  transform-origin: top left;
+  transform: var(--picker-from);
+  border: 1px solid transparent;
+  border-radius: var(--picker-radius, inherit);
+  background: var(--bg-surface);
+  transition: transform var(--picker-time) var(--picker-curve),
+    border-radius var(--picker-time) var(--picker-curve),
+    border-color var(--picker-time) var(--picker-curve),
+    background-color var(--picker-time) var(--picker-curve),
+    box-shadow var(--picker-time) var(--picker-curve);
+}
+
+.model-picker[data-expanded="true"] .model-picker-surface {
+  transform: none;
+  border-radius: inherit;
+  border-color: var(--border-subtle);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+}
+
+.model-picker[data-expanded="true"] > :not(.model-picker-surface) {
+  pointer-events: auto;
+}
+
+.model-picker-detail {
+  opacity: 0;
+  transition: opacity calc(var(--picker-time) * .3) ease-out;
+}
+
+.model-picker[data-expanded="true"] .model-picker-detail {
+  opacity: 1;
+  transition-delay: calc(var(--picker-time) * .5 + var(--picker-stagger, 0ms));
+}
+
+.model-picker-highlight {
+  transition: transform 120ms ease-in-out;
+}
+
+.model-picker[data-instant],
+.model-picker[data-instant] * {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-picker {
+    opacity: 0;
+    transition: opacity 150ms ease-out;
+  }
+  .model-picker[data-expanded="true"] { opacity: 1; }
+  .model-picker .model-picker-surface {
+    transform: none;
+    border-radius: inherit;
+    border-color: var(--border-subtle);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-popover);
+    transition: none;
+  }
+  .model-picker .model-picker-detail { opacity: 1; transition: none; }
+  .model-picker .model-picker-highlight { transition: none; }
+  .press-scale[aria-haspopup="dialog"][data-model-trigger]:active { transform: none; }
 }
 
 .sidebar-shell {
@@ -332,6 +465,49 @@
   transition: flex-grow 380ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease;
 }
 
+[data-stage-motion="true"] .stage-spacer,
+[data-stage-motion="true"] .stage-messages,
+[data-stage-motion="true"] .accordion-grid {
+  transition: none;
+}
+
+@keyframes stage-flip {
+  from {
+    transform: translate(var(--stage-flip-x, 0px), var(--stage-flip-y, 0px));
+  }
+  to {
+    transform: translate(0, 0);
+  }
+}
+
+.stage-flip {
+  animation: stage-flip 240ms cubic-bezier(.32,.72,0,1);
+}
+
+@keyframes stage-messages-in {
+  0%,
+  50% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.stage-messages-in {
+  animation: stage-messages-in 240ms ease-out;
+}
+
+@keyframes stage-logo-out {
+  to {
+    opacity: 0;
+  }
+}
+
+.stage-logo-out {
+  animation: stage-logo-out 240ms ease-out forwards;
+}
+
 .reasoning-peek {
   mask-image: linear-gradient(to bottom, transparent 0%, black 22%, black 100%);
   -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 22%, black 100%);
@@ -438,6 +614,17 @@
     width: 100%;
     opacity: 0.5;
   }
+  .anim-popover-out {
+    animation: popover-fade-out 150ms ease-out forwards;
+  }
+  .anim-backdrop-out {
+    animation: background-fade-out 150ms ease-out forwards;
+  }
+  .anim-modal-out {
+    animation: modal-fade-out 150ms ease-out forwards;
+  }
+  .stage-flip { animation: none; }
+  .stage-messages-in { animation-name: backdrop-in; }
   .accordion-grid,
   .sidebar-shell,
   .stage-spacer,
