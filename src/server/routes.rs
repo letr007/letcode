@@ -14,6 +14,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::stream::Stream;
 use serde::Deserialize;
 use serde_json::json;
@@ -162,6 +163,10 @@ pub(crate) fn build_router(state: AppState) -> Router {
             patch(rename_session).delete(delete_session),
         )
         .route("/v1/sessions/{id}/messages", get(get_session_messages))
+        .route(
+            "/v1/sessions/{id}/attachments/{attachment_id}",
+            get(get_session_attachment),
+        )
         .route("/v1/sessions/{id}/children", get(get_session_children))
         .route(
             "/v1/sessions/{id}/children/{child_id}/messages",
@@ -1507,6 +1512,56 @@ fn map_session_load_error(error: anyhow::Error) -> ApiError {
         return ApiError::not_found(error.to_string());
     }
     ApiError::internal(error.to_string())
+}
+
+async fn get_session_attachment(
+    State(state): State<AppState>,
+    AxumPath((session_id, attachment_id)): AxumPath<(String, String)>,
+) -> Result<Response, ApiError> {
+    let resolved_id = state.sessions.resolve_session_id(Some(&session_id));
+    let sessions_dir = state.sessions_dir.clone();
+    let attachment = tokio::task::spawn_blocking(move || {
+        let records = load_session_records(&sessions_dir, &resolved_id)?;
+        for record in records {
+            if let TranscriptEvent::UserMessage { content } = record.event
+                && let Some(attachment) = content
+                    .attachments
+                    .into_iter()
+                    .find(|attachment| attachment.id == attachment_id)
+            {
+                return Ok::<_, anyhow::Error>(attachment);
+            }
+        }
+        anyhow::bail!("attachment not found")
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("attachment read join failed: {error}")))?
+    .map_err(|error| {
+        let message = error.to_string();
+        if message.contains("not found") {
+            ApiError::not_found(message)
+        } else {
+            ApiError::internal(message)
+        }
+    })?;
+
+    let prefix = format!("data:{};base64,", attachment.mime);
+    let encoded = attachment
+        .data_url
+        .strip_prefix(&prefix)
+        .ok_or_else(|| ApiError::internal("attachment data URL is invalid"))?;
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let content_type = HeaderValue::from_str(&attachment.mime)
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, content_type);
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
+    Ok((headers, bytes).into_response())
 }
 
 fn load_session_records(

@@ -1,8 +1,9 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { Portal } from "solid-js/web";
 import { t } from "../i18n";
 import { thoughtsMode } from "../preferences";
 import { loadEarlierMessages, store } from "../store";
-import type { HistoryMessageView } from "../types";
+import type { HistoryAttachmentView, HistoryMessageView } from "../types";
 import { QuestionPanels } from "./InteractionCards";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { ToolList } from "./ToolCard";
@@ -178,6 +179,13 @@ function CopyButton(props: { text: string }) {
 function MessageRow(props: { message: HistoryMessageView }) {
   const tools = () => props.message.tools ?? [];
   const attachments = () => props.message.attachments ?? [];
+  const [preview, setPreview] = createSignal<string | null>(null);
+
+  function attachmentUrl(att: HistoryAttachmentView): string {
+    const sessionId = store.snapshot?.session.id;
+    if (!sessionId) return "";
+    return `/v1/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(att.id)}`;
+  }
 
   return (
     <Show
@@ -218,10 +226,10 @@ function MessageRow(props: { message: HistoryMessageView }) {
               <div class="mb-2 flex flex-wrap gap-1.5">
                 <For each={attachments()}>
                   {(att) => (
-                    <span class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
-                      <Show
-                        when={att.mime.startsWith("image/")}
-                        fallback={
+                    <Show
+                      when={att.mime.startsWith("image/") && attachmentUrl(att).length > 0}
+                      fallback={
+                        <span class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
                           <Show
                             when={att.mime.startsWith("audio/")}
                             fallback={
@@ -245,14 +253,25 @@ function MessageRow(props: { message: HistoryMessageView }) {
                               <path stroke-linecap="round" d="M3 7v2M5.5 4.8v6.4M8 3.2v9.6M10.5 5.2v5.6M13 7v2" />
                             </svg>
                           </Show>
-                        }
+                          <span>{att.label}</span>
+                        </span>
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setPreview(attachmentUrl(att))}
+                        title={att.label}
+                        aria-label={att.label}
+                        class="press-scale h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)]"
                       >
-                        <svg viewBox="0 0 16 16" fill="currentColor" class="h-3 w-3 text-[var(--accent)]">
-                          <path d="M2.5 3A1.5 1.5 0 0 0 1 4.5v7A1.5 1.5 0 0 0 2.5 13h11a1.5 1.5 0 0 0 1.5-1.5v-7A1.5 1.5 0 0 0 13.5 3h-11Zm1.75 7.5 2.15-2.15a.5.5 0 0 1 .7 0l1.4 1.4 1.9-1.9a.5.5 0 0 1 .7 0l2.15 2.15v.5a.5.5 0 0 1-.5.5h-8a.5.5 0 0 1-.5-.5v-.5Z" />
-                        </svg>
-                      </Show>
-                      <span>{att.label}</span>
-                    </span>
+                        <img
+                          src={attachmentUrl(att)}
+                          alt={att.label}
+                          loading="lazy"
+                          class="h-full w-full object-cover"
+                        />
+                      </button>
+                    </Show>
                   )}
                 </For>
               </div>
@@ -263,6 +282,23 @@ function MessageRow(props: { message: HistoryMessageView }) {
             <div class="opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
               <CopyButton text={props.message.text ?? ""} />
             </div>
+          </Show>
+          <Show when={preview()}>
+            {(url) => (
+              <Portal>
+                <div
+                  class="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4"
+                  onClick={() => setPreview(null)}
+                >
+                  <img
+                    src={url()}
+                    alt=""
+                    class="max-h-full max-w-full rounded-lg object-contain shadow-2xl"
+                    onClick={(event) => event.stopPropagation()}
+                  />
+                </div>
+              </Portal>
+            )}
           </Show>
         </div>
       </Show>
