@@ -351,7 +351,7 @@ export function MessageList() {
       <div
         ref={containerRef}
         onScroll={handleScroll}
-        class="h-full overflow-y-auto px-4 py-6 sm:px-6"
+        class="h-full overflow-y-auto overscroll-y-contain px-4 py-6 sm:px-6"
       >
         <div class="mx-auto max-w-[780px] space-y-6">
           <Show when={showSkeleton()}>

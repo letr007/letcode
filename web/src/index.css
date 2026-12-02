@@ -89,12 +89,18 @@
   body,
   #root {
     height: 100%;
+    overflow: hidden;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
       "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+  }
+
+  html,
+  body {
+    overscroll-behavior: none;
   }
 
   ::selection {
