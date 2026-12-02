@@ -1,6 +1,7 @@
-import { Show, createSignal } from "solid-js";
+import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
 import { t } from "../i18n";
 import { store } from "../store";
+import type { TokenUsageView } from "../types";
 import type { SettingsTab } from "./SettingsModal";
 
 interface StatusLineProps {
@@ -17,6 +18,86 @@ function formatCompact(n: number): string {
     return `${(n / 1_000).toFixed(1)}k`;
   }
   return String(n);
+}
+
+const RING_SIZE = 16;
+const RING_STROKE = 2.5;
+
+function ContextUsageRing(props: { percent: number }) {
+  const radius = (RING_SIZE - RING_STROKE) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const clamped = () => Math.min(100, Math.max(0, props.percent));
+  const dash = () => (clamped() / 100) * circumference;
+  const color = () => {
+    const pct = clamped();
+    if (pct >= 95) return "var(--danger)";
+    if (pct >= 80) return "var(--warn)";
+    if (pct >= 60) return "var(--accent)";
+    return "var(--ok)";
+  };
+
+  return (
+    <svg
+      viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}
+      class="h-4 w-4 shrink-0"
+      aria-hidden="true"
+    >
+      <circle
+        cx={RING_SIZE / 2}
+        cy={RING_SIZE / 2}
+        r={radius}
+        fill="none"
+        stroke="var(--border-strong)"
+        stroke-width={RING_STROKE}
+      />
+      <Show when={clamped() > 0}>
+        <circle
+          cx={RING_SIZE / 2}
+          cy={RING_SIZE / 2}
+          r={radius}
+          fill="none"
+          stroke={color()}
+          stroke-width={RING_STROKE}
+          stroke-linecap="round"
+          stroke-dasharray={`${dash()} ${circumference - dash()}`}
+          transform={`rotate(-90 ${RING_SIZE / 2} ${RING_SIZE / 2})`}
+          class="transition-[stroke-dasharray] duration-300"
+        />
+      </Show>
+    </svg>
+  );
+}
+
+function ContextUsageBar(props: {
+  cachePct: number;
+  inputPct: number;
+  outputPct: number;
+  class?: string;
+}) {
+  return (
+    <span
+      class={`overflow-hidden rounded-full bg-[var(--border-subtle)] ${props.class ?? ""}`}
+    >
+      <Show when={props.cachePct > 0}>
+        <span
+          class="h-full bg-[var(--warn)] transition-all duration-300"
+          style={{ width: `${props.cachePct}%` }}
+        />
+      </Show>
+      <Show when={props.inputPct > 0}>
+        <span
+          class="h-full bg-[var(--accent)] transition-all duration-300"
+          style={{ width: `${props.inputPct}%` }}
+        />
+      </Show>
+      <Show when={props.outputPct > 0}>
+        <span
+          class="h-full bg-[var(--ok)] transition-all duration-300"
+          style={{ width: `${props.outputPct}%` }}
+        />
+      </Show>
+    </span>
+  );
 }
 
 function TuiScannerBar(props: { mode: "running" | "compacting" }) {
@@ -38,6 +119,26 @@ function TuiScannerBar(props: { mode: "running" | "compacting" }) {
 
 export function StatusLine(props: StatusLineProps) {
   const [copiedId, setCopiedId] = createSignal(false);
+  const [ctxOpen, setCtxOpen] = createSignal(false);
+  let ctxAnchor: HTMLDivElement | undefined;
+
+  onMount(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (!ctxOpen()) return;
+      const target = event.target as Node | null;
+      if (ctxAnchor && target && ctxAnchor.contains(target)) return;
+      setCtxOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setCtxOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    });
+  });
 
   const snapshot = () => store.snapshot;
   const usage = () => snapshot()?.token_usage ?? null;
@@ -65,6 +166,48 @@ export function StatusLine(props: StatusLineProps) {
         ? (cached / u.input_tokens) * 100
         : null;
     return { cachePct, inputPct, outputPct, usedPct, cacheHitPct };
+  };
+
+  const contextDetailRows = (
+    u: TokenUsageView,
+    seg: ReturnType<typeof tokenSegments>,
+  ) => {
+    const rows = [
+      {
+        label: t("status.contextInput"),
+        value: `↑${formatCompact(u.input_tokens)}`,
+        color: "var(--accent)",
+      },
+      {
+        label: t("status.contextOutput"),
+        value: `↓${formatCompact(u.output_tokens)}`,
+        color: "var(--ok)",
+      },
+    ];
+    if (u.cached_tokens > 0) {
+      rows.push({
+        label: t("status.contextCached"),
+        value: formatCompact(u.cached_tokens),
+        color: "var(--warn)",
+      });
+    }
+    if (seg.cacheHitPct !== null) {
+      rows.push({
+        label: t("status.contextCacheHit"),
+        value: `${seg.cacheHitPct.toFixed(1)}%`,
+        color: "var(--warn)",
+      });
+    }
+    if (u.context_window_tokens > 0) {
+      rows.push({
+        label: t("status.contextRemaining"),
+        value: formatCompact(
+          Math.max(0, u.context_window_tokens - u.used_tokens),
+        ),
+        color: "var(--text-secondary)",
+      });
+    }
+    return rows;
   };
 
   function copySessionId() {
@@ -224,62 +367,103 @@ export function StatusLine(props: StatusLineProps) {
             {(u) => {
               const seg = tokenSegments;
               return (
-                <div
-                  class="flex items-center gap-2"
-                  title={t("app.tokensTooltip", {
-                    used: formatCompact(u().used_tokens),
-                    window: formatCompact(u().context_window_tokens),
-                    pct: seg().usedPct,
-                  })}
-                >
-                  <Show when={u().context_window_tokens > 0}>
-                    <div class="hidden h-[5px] w-14 overflow-hidden rounded-full bg-[var(--border-subtle)] sm:flex">
-                      <Show when={seg().cachePct > 0}>
-                        <div
-                          class="h-full bg-[var(--warn)] transition-all duration-300"
-                          style={{ width: `${seg().cachePct}%` }}
+                <div class="relative" ref={ctxAnchor}>
+                  <button
+                    type="button"
+                    onClick={() => setCtxOpen((open) => !open)}
+                    aria-expanded={ctxOpen()}
+                    aria-haspopup="dialog"
+                    aria-label={t("status.contextShow")}
+                    title={t("app.tokensTooltip", {
+                      used: formatCompact(u().used_tokens),
+                      window: formatCompact(u().context_window_tokens),
+                      pct: seg().usedPct,
+                    })}
+                    class="flex items-center gap-2 rounded-md px-1 py-0.5 transition hover:bg-[var(--bg-surface-hover)]"
+                  >
+                    <Show when={u().context_window_tokens > 0}>
+                      <ContextUsageBar
+                        class="hidden h-[5px] w-14 sm:flex"
+                        cachePct={seg().cachePct}
+                        inputPct={seg().inputPct}
+                        outputPct={seg().outputPct}
+                      />
+                    </Show>
+
+                    <span class="hidden items-center gap-1.5 sm:inline-flex">
+                      <span class="text-[var(--accent)]">
+                        ↑{formatCompact(u().input_tokens)}
+                      </span>
+                      <span class="text-[var(--ok)]">
+                        ↓{formatCompact(u().output_tokens)}
+                      </span>
+                    </span>
+
+                    <Show when={seg().cacheHitPct !== null}>
+                      <span class="hidden text-[var(--warn)] md:inline">
+                        {seg().cacheHitPct!.toFixed(1)}%
+                      </span>
+                    </Show>
+
+                    <Show when={u().context_window_tokens > 0}>
+                      <ContextUsageRing percent={seg().usedPct} />
+                      <span
+                        class={
+                          seg().usedPct >= 85
+                            ? "text-[var(--danger)]"
+                            : "text-[var(--text-secondary)]"
+                        }
+                      >
+                        {seg().usedPct}%
+                      </span>
+                    </Show>
+                  </button>
+
+                  <Show when={ctxOpen()}>
+                    <div class="absolute bottom-full right-0 z-40 mb-2 w-[min(17rem,calc(100vw-1.5rem))] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-left shadow-[var(--shadow-elevated)]">
+                      <div class="flex items-baseline justify-between gap-3">
+                        <span class="font-sans text-[12px] font-semibold text-[var(--text-primary)]">
+                          {t("status.contextUsage")}
+                        </span>
+                        <span class="font-mono text-[11px] text-[var(--text-secondary)]">
+                          {formatCompact(u().used_tokens)}
+                          {u().context_window_tokens > 0
+                            ? ` / ${formatCompact(u().context_window_tokens)} · ${seg().usedPct}%`
+                            : ""}
+                        </span>
+                      </div>
+
+                      <Show when={u().context_window_tokens > 0}>
+                        <ContextUsageBar
+                          class="mt-2 flex h-1.5 w-full"
+                          cachePct={seg().cachePct}
+                          inputPct={seg().inputPct}
+                          outputPct={seg().outputPct}
                         />
                       </Show>
-                      <Show when={seg().inputPct > 0}>
-                        <div
-                          class="h-full bg-[var(--accent)] transition-all duration-300"
-                          style={{ width: `${seg().inputPct}%` }}
-                        />
-                      </Show>
-                      <Show when={seg().outputPct > 0}>
-                        <div
-                          class="h-full bg-[var(--ok)] transition-all duration-300"
-                          style={{ width: `${seg().outputPct}%` }}
-                        />
-                      </Show>
+
+                      <div class="mt-2.5 space-y-1 border-t border-[var(--border-subtle)] pt-2 font-sans text-[11px]">
+                        <For each={contextDetailRows(u(), seg())}>
+                          {(row) => (
+                            <div class="flex items-center justify-between gap-3">
+                              <span class="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
+                                <span
+                                  class="h-1.5 w-1.5 shrink-0 rounded-full"
+                                  style={{ background: row.color }}
+                                />
+                                {row.label}
+                              </span>
+                              <span
+                                class="font-mono tabular-nums"
+                                style={{ color: row.color }}
+                              >
+                                {row.value}
+                              </span>
+                            </div>
+                          )}
+                        </For>
+                      </div>
                     </div>
-                  </Show>
-
-                  <span class="hidden items-center gap-1.5 sm:inline-flex">
-                    <span class="text-[var(--accent)]">
-                      ↑{formatCompact(u().input_tokens)}
-                    </span>
-                    <span class="text-[var(--ok)]">
-                      ↓{formatCompact(u().output_tokens)}
-                    </span>
-                  </span>
-
-                  <Show when={seg().cacheHitPct !== null}>
-                    <span class="hidden text-[var(--warn)] md:inline">
-                      {seg().cacheHitPct!.toFixed(1)}%
-                    </span>
-                  </Show>
-
-                  <Show when={u().context_window_tokens > 0}>
-                    <span
-                      class={
-                        seg().usedPct >= 85
-                          ? "text-[var(--danger)]"
-                          : "text-[var(--text-secondary)]"
-                      }
-                    >
-                      {seg().usedPct}%
-                    </span>
                   </Show>
                 </div>
               );
