@@ -18,6 +18,8 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   const [addingModelFor, setAddingModelFor] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [confirmDeleteProvider, setConfirmDeleteProvider] = createSignal<string | null>(null);
+  const [confirmDeleteModel, setConfirmDeleteModel] = createSignal<string | null>(null);
 
   const [formName, setFormName] = createSignal("");
   const [formProtocol, setFormProtocol] = createSignal("responses");
@@ -109,6 +111,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       setError(err instanceof Error ? err.message : t("store.unexpectedError"));
     } finally {
       setBusy(false);
+      setConfirmDeleteProvider(null);
     }
   }
 
@@ -154,6 +157,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       setError(err instanceof Error ? err.message : t("store.unexpectedError"));
     } finally {
       setBusy(false);
+      setConfirmDeleteModel(null);
     }
   }
 
@@ -252,7 +256,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                 type="password"
                 value={formApiKey()}
                 onInput={(e) => setFormApiKey(e.currentTarget.value)}
-                placeholder="sk-..."
+                placeholder={
+                  editingProvider()
+                    ? t("settings.providers.apiKeyKeep")
+                    : "sk-..."
+                }
                 class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
               />
             </div>
@@ -336,14 +344,36 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                         {t("settings.providers.edit")}
                       </button>
                       <Show when={(props.config?.providers.length ?? 0) > 1 && !isActive()}>
-                        <button
-                          type="button"
-                          disabled={busy()}
-                          onClick={() => void deleteProvider(prov.name)}
-                          class="rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                        <Show
+                          when={confirmDeleteProvider() === prov.name}
+                          fallback={
+                            <button
+                              type="button"
+                              disabled={busy()}
+                              onClick={() => setConfirmDeleteProvider(prov.name)}
+                              class="rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                            >
+                              {t("settings.providers.delete")}
+                            </button>
+                          }
                         >
-                          {t("settings.providers.delete")}
-                        </button>
+                          <button
+                            type="button"
+                            disabled={busy()}
+                            onClick={() => void deleteProvider(prov.name)}
+                            class="rounded-md bg-[var(--danger-soft)] px-2 py-1 text-[11px] font-medium text-[var(--danger)]"
+                          >
+                            {t("sidebar.deleteConfirm")}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy()}
+                            onClick={() => setConfirmDeleteProvider(null)}
+                            class="rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          >
+                            {t("sidebar.cancel")}
+                          </button>
+                        </Show>
                       </Show>
                     </div>
                   </div>
@@ -360,6 +390,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                           setModelId("");
                           setModelDisplayName("");
                           setModelCtx("");
+                          setError(null);
                         }}
                         class="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       >
@@ -370,7 +401,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                     <Show when={isAddingModel()}>
                       <form
                         onSubmit={(e) => void submitAddModel(prov.name, e)}
-                        class="mb-2.5 grid grid-cols-1 gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 sm:grid-cols-4"
+                        class="mb-2.5 grid grid-cols-1 gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 sm:grid-cols-5"
                       >
                         <input
                           type="text"
@@ -401,6 +432,20 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                         >
                           {t("settings.providers.save")}
                         </button>
+                        <button
+                          type="button"
+                          disabled={busy()}
+                          onClick={() => {
+                            setAddingModelFor(null);
+                            setError(null);
+                            setModelId("");
+                            setModelDisplayName("");
+                            setModelCtx("");
+                          }}
+                          class="rounded border border-[var(--border-subtle)] px-2.5 py-1 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                        >
+                          {t("sidebar.cancel")}
+                        </button>
                       </form>
                     </Show>
 
@@ -424,14 +469,40 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                               </Show>
                             </div>
                             <Show when={prov.models.length > 1 && prov.default_model !== model.id}>
-                              <button
-                                type="button"
-                                disabled={busy()}
-                                onClick={() => void removeModel(prov.name, model.id)}
-                                class="text-[11px] text-[var(--text-muted)] hover:text-[var(--danger)]"
+                              <Show
+                                when={confirmDeleteModel() === `${prov.name}\0${model.id}`}
+                                fallback={
+                                  <button
+                                    type="button"
+                                    disabled={busy()}
+                                    onClick={() =>
+                                      setConfirmDeleteModel(`${prov.name}\0${model.id}`)
+                                    }
+                                    class="text-[11px] text-[var(--text-muted)] hover:text-[var(--danger)]"
+                                  >
+                                    ×
+                                  </button>
+                                }
                               >
-                                ×
-                              </button>
+                                <div class="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={busy()}
+                                    onClick={() => void removeModel(prov.name, model.id)}
+                                    class="rounded px-1 py-0.5 text-[10.5px] font-medium text-[var(--danger)]"
+                                  >
+                                    {t("sidebar.deleteConfirm")}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy()}
+                                    onClick={() => setConfirmDeleteModel(null)}
+                                    class="rounded px-1 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                  >
+                                    {t("sidebar.cancel")}
+                                  </button>
+                                </div>
+                              </Show>
                             </Show>
                           </div>
                         )}

@@ -521,8 +521,9 @@ export function SettingsModal(props: SettingsModalProps) {
                                       return (
                                         <button
                                           type="button"
+                                          disabled={settingPending("model_id")}
                                           onClick={() => void patchSettings({ model_id: model.id })}
-                                          class={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left transition ${
+                                          class={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
                                             active()
                                               ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
                                               : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
@@ -577,8 +578,9 @@ export function SettingsModal(props: SettingsModalProps) {
                             {(level) => (
                               <button
                                 type="button"
+                                disabled={settingPending("reasoning_effort")}
                                 onClick={() => void patchSettings({ reasoning_effort: level })}
-                                class={`press-scale rounded-lg border px-3 py-1.5 font-mono text-[12px] font-medium transition ${
+                                class={`press-scale rounded-lg border px-3 py-1.5 font-mono text-[12px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
                                   s().reasoning_effort === level
                                     ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
@@ -604,12 +606,13 @@ export function SettingsModal(props: SettingsModalProps) {
                               return (
                                 <button
                                   type="button"
+                                  disabled={settingPending("fast_mode")}
                                   onClick={() =>
                                     void patchSettings({
                                       fast_mode: opt.value === "off" ? null : opt.value,
                                     })
                                   }
-                                  class={`press-scale rounded-xl border p-3 text-left transition ${
+                                  class={`press-scale rounded-xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
                                     active()
                                       ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
                                       : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
