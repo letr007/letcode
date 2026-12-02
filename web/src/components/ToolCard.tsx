@@ -443,6 +443,12 @@ export function ToolCard(props: { tool: ToolCardItem }) {
     if (patch) return patch;
     return outputIsDiff() ? visibleOutput() : null;
   });
+  const fileEditError = createMemo(
+    () =>
+      props.tool.status === "failure" &&
+      rawOutput().length > 0 &&
+      !outputIsDiff(),
+  );
   const meta = createMemo(() => statusMeta(props.tool.status));
 
   function copyOutput() {
@@ -610,11 +616,21 @@ export function ToolCard(props: { tool: ToolCardItem }) {
                 </>
               }
             >
-              <Show
-                when={fileDiff()}
-                fallback={<div class="text-[var(--text-muted)]">{t("tool.empty")}</div>}
-              >
+              <Show when={fileDiff()}>
                 {(diff) => <DiffPreview text={diff()} />}
+              </Show>
+              <Show when={fileEditError()}>
+                <div>
+                  <div class="mb-1.5 text-[11px] font-medium text-[var(--danger)]">
+                    {t("tool.output")}
+                  </div>
+                  <pre class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                    {visibleOutput()}
+                  </pre>
+                </div>
+              </Show>
+              <Show when={!fileDiff() && !fileEditError()}>
+                <div class="text-[var(--text-muted)]">{t("tool.empty")}</div>
               </Show>
             </Show>
           </div>
