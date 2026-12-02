@@ -1,4 +1,5 @@
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { Portal } from "solid-js/web";
 import { t } from "../i18n";
 import { store } from "../store";
 import type { TokenUsageView } from "../types";
@@ -275,13 +276,41 @@ function TuiScannerBar(props: { mode: "running" | "compacting" }) {
 export function StatusLine(props: StatusLineProps) {
   const [copiedId, setCopiedId] = createSignal(false);
   const [ctxOpen, setCtxOpen] = createSignal(false);
+  const [ctxPosition, setCtxPosition] = createSignal({ left: 0, bottom: 0 });
   let ctxAnchor: HTMLDivElement | undefined;
+  let ctxPopup: HTMLDivElement | undefined;
+
+  function updateCtxPosition() {
+    const anchor = ctxAnchor;
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const width = Math.min(272, window.innerWidth - 24);
+    const left = Math.min(
+      Math.max(8, rect.left),
+      window.innerWidth - width - 8,
+    );
+    const bottom = Math.max(8, window.innerHeight - rect.top + 8);
+    setCtxPosition({ left, bottom });
+  }
+
+  createEffect(() => {
+    if (!ctxOpen()) return;
+    updateCtxPosition();
+    const onResize = () => updateCtxPosition();
+    window.addEventListener("resize", onResize);
+    onCleanup(() => window.removeEventListener("resize", onResize));
+  });
 
   onMount(() => {
     const onPointerDown = (event: PointerEvent) => {
       if (!ctxOpen()) return;
       const target = event.target as Node | null;
-      if (ctxAnchor && target && ctxAnchor.contains(target)) return;
+      if (
+        target &&
+        (ctxAnchor?.contains(target) || ctxPopup?.contains(target))
+      ) {
+        return;
+      }
       setCtxOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -561,7 +590,10 @@ export function StatusLine(props: StatusLineProps) {
                 <div class="relative" ref={ctxAnchor}>
                   <button
                     type="button"
-                    onClick={() => setCtxOpen((open) => !open)}
+                    onClick={() => {
+                      if (!ctxOpen()) updateCtxPosition();
+                      setCtxOpen((open) => !open);
+                    }}
                     aria-expanded={ctxOpen()}
                     aria-haspopup="dialog"
                     aria-label={t("status.contextShow")}
@@ -621,7 +653,15 @@ export function StatusLine(props: StatusLineProps) {
                   </button>
 
                   <Show when={ctxOpen()}>
-                    <div class="absolute bottom-full right-0 z-40 mb-2 w-[min(17rem,calc(100vw-1.5rem))] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-left shadow-[var(--shadow-elevated)]">
+                    <Portal>
+                      <div
+                        ref={ctxPopup}
+                        class="fixed z-50 max-h-[calc(100vh-5rem)] w-[min(17rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-left shadow-[var(--shadow-elevated)]"
+                        style={{
+                          left: `${ctxPosition().left}px`,
+                          bottom: `${ctxPosition().bottom}px`,
+                        }}
+                      >
                       <div class="flex items-baseline justify-between gap-3">
                         <span class="font-sans text-[12px] font-semibold text-[var(--text-primary)]">
                           {t("status.contextUsage")}
@@ -716,7 +756,8 @@ export function StatusLine(props: StatusLineProps) {
                           </Show>
                         </Show>
                       </div>
-                    </div>
+                      </div>
+                    </Portal>
                   </Show>
                 </div>
               );
