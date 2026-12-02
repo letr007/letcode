@@ -1,4 +1,5 @@
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { Portal } from "solid-js/web";
 import { type I18nKey, formatRelativeTime, t } from "../i18n";
 import {
   redo,
@@ -51,6 +52,14 @@ export function SessionSidebar(props: SessionSidebarProps) {
   const [renaming, setRenaming] = createSignal(false);
   const [confirmDeleteId, setConfirmDeleteId] = createSignal<string | null>(null);
   const [deletingId, setDeletingId] = createSignal<string | null>(null);
+  const [contextMenu, setContextMenu] = createSignal<{
+    x: number;
+    y: number;
+    sessionId: string;
+  } | null>(null);
+  let menuRef: HTMLDivElement | undefined;
+  let longPressTimer: number | null = null;
+  let suppressClickUntil = 0;
 
   const isIdle = () => store.snapshot?.session.status === "idle";
   const currentId = () => store.snapshot?.session.id ?? "";
@@ -87,6 +96,71 @@ export function SessionSidebar(props: SessionSidebarProps) {
         labelKey: entry.labelKey,
         items: buckets[entry.key],
       }));
+  });
+
+  function itemBusy(item: SessionSummaryView): boolean {
+    const status =
+      item.id === currentId()
+        ? (store.snapshot?.session.status ?? "idle")
+        : (item.status ?? "idle");
+    return status !== "idle";
+  }
+
+  function closeContextMenu() {
+    setContextMenu(null);
+  }
+
+  function openContextMenu(x: number, y: number, item: SessionSummaryView) {
+    if (item.id !== currentId() && itemBusy(item)) {
+      return;
+    }
+    const width = 176;
+    const height = 96;
+    setContextMenu({
+      x: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
+      y: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
+      sessionId: item.id,
+    });
+  }
+
+  function clearLongPress() {
+    if (longPressTimer !== null) {
+      window.clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+  }
+
+  function handleItemTouchStart(event: TouchEvent, item: SessionSummaryView) {
+    if (event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    clearLongPress();
+    longPressTimer = window.setTimeout(() => {
+      longPressTimer = null;
+      suppressClickUntil = performance.now() + 700;
+      openContextMenu(touch.clientX, touch.clientY, item);
+    }, 450);
+  }
+
+  onMount(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (!contextMenu()) return;
+      const target = event.target as Node | null;
+      if (menuRef && target && menuRef.contains(target)) return;
+      closeContextMenu();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeContextMenu();
+    };
+    const onScroll = () => closeContextMenu();
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onScroll, true);
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onScroll, true);
+      clearLongPress();
+    });
   });
 
   function beginRename() {
@@ -262,7 +336,15 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                 (item.pending_questions_count ?? 0);
                           return (
                             <div
-                              class={`group relative rounded-xl px-2.5 py-2 transition ${
+                              onContextMenu={(event) => {
+                                event.preventDefault();
+                                openContextMenu(event.clientX, event.clientY, item);
+                              }}
+                              onTouchStart={(event) => handleItemTouchStart(event, item)}
+                              onTouchMove={clearLongPress}
+                              onTouchEnd={clearLongPress}
+                              onTouchCancel={clearLongPress}
+                              class={`relative rounded-xl px-2.5 py-2 transition ${
                                 isActive() || isTargetPending()
                                   ? "bg-[var(--bg-surface)] text-[var(--text-primary)]"
                                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]/75 hover:text-[var(--text-primary)]"
@@ -279,6 +361,9 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                     <button
                                       type="button"
                                       onClick={() => {
+                                        if (performance.now() < suppressClickUntil) {
+                                          return;
+                                        }
                                         if (!isActive()) {
                                           void switchSession(item.id);
                                         }
@@ -313,72 +398,41 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                     </button>
 
                                     <Show
-                                      when={isActive()}
-                                      fallback={
-                                        <Show when={!isItemBusy()}>
-                                          <Show
-                                            when={confirmDeleteId() === item.id}
-                                            fallback={
-                                              <button
-                                                type="button"
-                                                onClick={(e) => {
-                                                  e.stopPropagation();
-                                                  setConfirmDeleteId(item.id);
-                                                }}
-                                                title={t("sidebar.delete")}
-                                                aria-label={t("sidebar.delete")}
-                                                class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] opacity-100 transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] lg:opacity-0 lg:group-hover:opacity-100 lg:focus:opacity-100"
-                                              >
-                                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" class="h-3.5 w-3.5">
-                                                  <path stroke-linecap="round" stroke-linejoin="round" d="M3 4.5h10M6 4.5V3.3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.2m-5.5 0 .6 8a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8" />
-                                                </svg>
-                                              </button>
-                                            }
-                                          >
-                                            <div class="flex shrink-0 items-center gap-1">
-                                              <button
-                                                type="button"
-                                                disabled={deletingId() === item.id}
-                                                onClick={async (e) => {
-                                                  e.stopPropagation();
-                                                  setDeletingId(item.id);
-                                                  try {
-                                                    await removeSession(item.id);
-                                                  } finally {
-                                                    setDeletingId(null);
-                                                    setConfirmDeleteId(null);
-                                                  }
-                                                }}
-                                                class="rounded-md bg-[var(--danger-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--danger)] hover:opacity-90 disabled:opacity-50"
-                                              >
-                                                {t("sidebar.deleteConfirm")}
-                                              </button>
-                                              <button
-                                                type="button"
-                                                onClick={(e) => {
-                                                  e.stopPropagation();
-                                                  setConfirmDeleteId(null);
-                                                }}
-                                                class="rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
-                                              >
-                                                {t("sidebar.cancel")}
-                                              </button>
-                                            </div>
-                                          </Show>
-                                        </Show>
+                                      when={
+                                        !isActive() &&
+                                        !isItemBusy() &&
+                                        confirmDeleteId() === item.id
                                       }
                                     >
-                                      <button
-                                        type="button"
-                                        onClick={beginRename}
-                                        title={t("sidebar.rename")}
-                                        aria-label={t("sidebar.rename")}
-                                        class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] opacity-100 transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] lg:opacity-0 lg:group-hover:opacity-100 lg:focus:opacity-100"
-                                      >
-                                        <svg viewBox="0 0 16 16" fill="currentColor" class="h-3 w-3">
-                                          <path d="M11.013 1.427a1.75 1.75 0 0 1 2.474 0l1.086 1.086a1.75 1.75 0 0 1 0 2.474l-8.61 8.61c-.21.21-.47.364-.756.445l-3.251.93a.75.75 0 0 1-.927-.928l.929-3.25c.081-.286.235-.547.445-.758l8.61-8.61Zm1.414 1.06a.25.25 0 0 0-.354 0L3.463 11.1a.25.25 0 0 0-.064.108l-.631 2.208 2.208-.63a.25.25 0 0 0 .108-.064l8.609-8.61a.25.25 0 0 0 0-.353l-1.086-1.086Z" />
-                                        </svg>
-                                      </button>
+                                      <div class="flex shrink-0 items-center gap-1">
+                                        <button
+                                          type="button"
+                                          disabled={deletingId() === item.id}
+                                          onClick={async (e) => {
+                                            e.stopPropagation();
+                                            setDeletingId(item.id);
+                                            try {
+                                              await removeSession(item.id);
+                                            } finally {
+                                              setDeletingId(null);
+                                              setConfirmDeleteId(null);
+                                            }
+                                          }}
+                                          class="rounded-md bg-[var(--danger-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--danger)] hover:opacity-90 disabled:opacity-50"
+                                        >
+                                          {t("sidebar.deleteConfirm")}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setConfirmDeleteId(null);
+                                          }}
+                                          class="rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                                        >
+                                          {t("sidebar.cancel")}
+                                        </button>
+                                      </div>
                                     </Show>
                                   </div>
                                 }
@@ -465,6 +519,52 @@ export function SessionSidebar(props: SessionSidebarProps) {
           <span>{t("history.title")}</span>
         </button>
       </div>
+
+      <Show when={contextMenu()}>
+        {(menu) => (
+          <Portal>
+            <div
+              ref={menuRef}
+              role="menu"
+              class="anim-popover fixed z-[70] min-w-[176px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 shadow-[var(--shadow-popover)]"
+              style={{ left: `${menu().x}px`, top: `${menu().y}px` }}
+            >
+              <Show when={menu().sessionId === currentId()}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    beginRename();
+                    closeContextMenu();
+                  }}
+                  class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                >
+                  <svg viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5 text-[var(--text-muted)]">
+                    <path d="M11.013 1.427a1.75 1.75 0 0 1 2.474 0l1.086 1.086a1.75 1.75 0 0 1 0 2.474l-8.61 8.61c-.21.21-.47.364-.756.445l-3.251.93a.75.75 0 0 1-.927-.928l.929-3.25c.081-.286.235-.547.445-.758l8.61-8.61Zm1.414 1.06a.25.25 0 0 0-.354 0L3.463 11.1a.25.25 0 0 0-.064.108l-.631 2.208 2.208-.63a.25.25 0 0 0 .108-.064l8.609-8.61a.25.25 0 0 0 0-.353l-1.086-1.086Z" />
+                  </svg>
+                  <span>{t("sidebar.rename")}</span>
+                </button>
+              </Show>
+              <Show when={menu().sessionId !== currentId()}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setConfirmDeleteId(menu().sessionId);
+                    closeContextMenu();
+                  }}
+                  class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" class="h-3.5 w-3.5">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M3 4.5h10M6 4.5V3.3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.2m-5.5 0 .6 8a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8" />
+                  </svg>
+                  <span>{t("sidebar.delete")}</span>
+                </button>
+              </Show>
+            </div>
+          </Portal>
+        )}
+      </Show>
     </div>
   );
 }
