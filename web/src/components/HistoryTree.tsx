@@ -201,7 +201,7 @@ export function HistoryTree(props: HistoryTreeProps) {
           type="button"
           disabled={!selectedId() || busy()}
           onClick={() => void navigate()}
-          class="press-scale rounded-lg bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+          class="press-scale rounded-lg bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-40"
         >
           {t("history.continue")}
         </button>

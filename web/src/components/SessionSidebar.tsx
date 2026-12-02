@@ -347,7 +347,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
             void startNewSession();
             props.onCloseMobile?.();
           }}
-          class="press-scale mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-[12.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+          class="press-scale mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-[12px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
         >
           <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4 text-[var(--accent)]">
             <path d="M10.75 4.75a.75.75 0 0 0-1.5 0v4.5h-4.5a.75.75 0 0 0 0 1.5h4.5v4.5a.75.75 0 0 0 1.5 0v-4.5h4.5a.75.75 0 0 0 0-1.5h-4.5v-4.5Z" />
@@ -414,14 +414,16 @@ export function SessionSidebar(props: SessionSidebarProps) {
               <For each={filteredGroups()}>
                 {(group) => (
                   <div>
-                    <div class="px-2.5 pb-1 text-[10.5px] font-medium tracking-[0.02em] text-[var(--text-muted)]">
-                      {t(group.labelKey)}
+                    <div class="flex items-center gap-2 px-2 pb-1.5 font-mono text-[10px] font-medium uppercase tracking-[0.04em] text-[var(--text-muted)]">
+                      <span>{t(group.labelKey)}</span>
+                      <span class="h-px flex-1 bg-[var(--border-subtle)]" aria-hidden="true" />
                     </div>
                     <div class="space-y-0.5">
                       <For each={group.items}>
                         {(item) => {
                           let titleEl: HTMLSpanElement | undefined;
                           const isActive = () => item.id === currentId();
+                          const isEditing = () => editingSessionId() === item.id;
                           const isTargetPending = () =>
                             store.sessionTransition?.kind === "switch" &&
                             store.sessionTransition.sessionId === item.id;
@@ -452,18 +454,16 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                 suppressClickUntil = performance.now() + 700;
                               }}
                               onTouchCancel={clearLongPress}
-                              class={`relative rounded-xl px-2.5 py-2 transition ${
-                                isActive() || isTargetPending()
-                                  ? "bg-[var(--bg-surface)] text-[var(--text-primary)]"
-                                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]/75 hover:text-[var(--text-primary)]"
+                              class={`relative rounded-lg px-2.5 py-2 transition ${
+                                isEditing()
+                                  ? "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                                  : isActive() || isTargetPending()
+                                    ? "bg-[var(--session-active-bg)] text-[var(--session-active-fg)]"
+                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                               }`}
                             >
-                              <Show when={isActive()}>
-                                <span class="absolute bottom-2.5 left-0 top-2.5 w-[2px] rounded-full bg-[var(--text-primary)]" />
-                              </Show>
-
                               <Show
-                                when={editingSessionId() === item.id}
+                                when={isEditing()}
                                 fallback={
                                   <div class="flex items-center justify-between gap-1.5">
                                     <button
@@ -490,8 +490,13 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                       aria-busy={isTargetPending()}
                                     >
                                       <div class="flex items-center gap-1.5">
+                                        <Show when={isActive() || isTargetPending()}>
+                                          <span class="shrink-0 font-mono text-[11px] font-bold" aria-hidden="true">
+                                            &gt;
+                                          </span>
+                                        </Show>
                                         <Show when={isTargetPending() || isItemBusy()}>
-                                          <span class="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
+                                          <span class="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-[1.5px] border-current/25 border-t-current" />
                                         </Show>
                                         <span
                                           ref={(el) => {
@@ -507,7 +512,13 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                           </span>
                                         </Show>
                                       </div>
-                                      <div class="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
+                                      <div
+                                        class={`mt-0.5 flex items-center gap-1.5 font-mono text-[10.5px] ${
+                                          isActive() || isTargetPending()
+                                            ? "text-[var(--session-active-muted)]"
+                                            : "text-[var(--text-muted)]"
+                                        }`}
+                                      >
                                         <Show when={item.updated_at_ms}>
                                           <span class="truncate">
                                             {formatRelativeTime(item.updated_at_ms)}

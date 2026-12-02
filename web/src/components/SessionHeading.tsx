@@ -60,5 +60,5 @@ export function SessionHeading() {
     window.visualViewport?.addEventListener("resize", reset);
     onCleanup(() => { window.removeEventListener("resize", reset); window.visualViewport?.removeEventListener("resize", reset); reset(); });
   });
-  return <h1 ref={heading} tabindex="-1" class="relative origin-left truncate text-[13.5px] font-semibold tracking-[-0.012em] text-[var(--text-primary)]">{displayed()}</h1>;
+  return <h1 ref={heading} tabindex="-1" class="relative origin-left truncate font-mono text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">{displayed()}</h1>;
 }

@@ -686,14 +686,14 @@ export function ToolCard(props: { tool: ToolCardItem }) {
     <div
       ref={rootRef}
       data-tool-flip
-      class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 transition-colors hover:border-[var(--border-strong)]"
+      class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors hover:border-[var(--border-strong)]"
     >
       <button
         ref={headerRef}
         type="button"
         onClick={toggle}
         aria-expanded={expanded()}
-        class="flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition hover:bg-[var(--bg-surface-hover)]/70"
+        class="flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition hover:bg-[var(--bg-surface-hover)]"
       >
         <div class="flex min-w-0 items-center gap-2">
           <StatusIcon status={props.tool.status} />
@@ -703,7 +703,7 @@ export function ToolCard(props: { tool: ToolCardItem }) {
             fallback={
               <>
                 <span
-                  class="shrink-0 text-[12px] font-medium text-[var(--text-primary)]"
+                  class="shrink-0 font-mono text-[11.5px] font-semibold text-[var(--text-primary)]"
                   title={props.tool.name}
                 >
                   {toolDisplayName(props.tool.name)}
@@ -762,7 +762,7 @@ export function ToolCard(props: { tool: ToolCardItem }) {
       </button>
 
       <div ref={detailRef} hidden={detailHidden()}>
-        <div class="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 px-3.5 py-3 text-xs">
+        <div class="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-3 text-xs">
             <Show
               when={isFileEdit()}
               fallback={
@@ -903,18 +903,18 @@ export function ToolGroup(props: { tools: ToolCardItem[] }) {
     <div
       ref={rootRef}
       data-tool-flip
-      class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 transition-colors hover:border-[var(--border-strong)]"
+      class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors hover:border-[var(--border-strong)]"
     >
       <button
         ref={headerRef}
         type="button"
         onClick={toggle}
         aria-expanded={open()}
-        class="flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition hover:bg-[var(--bg-surface-hover)]/70"
+        class="flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition hover:bg-[var(--bg-surface-hover)]"
       >
         <div class="flex min-w-0 items-center gap-2">
           <StatusIcon status={status()} />
-          <span class="shrink-0 font-medium text-[var(--text-primary)]">
+          <span class="shrink-0 font-mono text-[11.5px] font-semibold text-[var(--text-primary)]">
             {t("tool.group", { count: props.tools.length })}
           </span>
           <Show when={latest()}>
@@ -950,7 +950,7 @@ export function ToolGroup(props: { tools: ToolCardItem[] }) {
       </button>
 
       <div ref={detailRef} hidden={detailHidden()}>
-        <div class="space-y-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 p-2">
+        <div class="space-y-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
           <For each={props.tools}>{(tool) => <ToolCard tool={tool} />}</For>
         </div>
       </div>

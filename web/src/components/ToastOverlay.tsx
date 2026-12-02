@@ -38,7 +38,7 @@ function ToastItem(props: {
       onClick={props.dismissOnClick ? props.onDismiss : undefined}
       onMouseEnter={props.onMouseEnter}
       onMouseLeave={props.onMouseLeave}
-      class={`${props.leaving ? "list-item-leaving" : "anim-popover"} pointer-events-auto flex w-fit max-w-full items-start gap-2 rounded-[12px] border px-3 py-2 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)] ${TONE_CLASS[props.tone]} ${props.dismissOnClick ? "cursor-pointer" : ""}`}
+      class={`${props.leaving ? "list-item-leaving" : "anim-popover"} pointer-events-auto flex w-fit max-w-full items-start gap-2 rounded-xl border px-3 py-2 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)] ${TONE_CLASS[props.tone]} ${props.dismissOnClick ? "cursor-pointer" : ""}`}
     >
       <span
         class={`mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[props.tone]}`}

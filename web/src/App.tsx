@@ -321,7 +321,7 @@ export function App() {
         </MobileSessions>
 
         <div class="flex min-w-0 flex-1 flex-col">
-          <header class="flex h-[50px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 px-3.5 sm:px-5">
+          <header class="flex h-[50px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 sm:px-5">
             <div class="flex min-w-0 items-center gap-2">
               <button
                 ref={drawerTrigger}

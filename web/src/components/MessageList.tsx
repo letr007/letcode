@@ -225,66 +225,71 @@ function MessageRow(props: { message: HistoryMessageView }) {
           </div>
         }
       >
-        <div data-tool-flip class="anim-fade-up group flex flex-col items-end gap-1">
-          <div class="max-w-[86%] rounded-2xl rounded-br-sm border border-[var(--border-user-bubble)] bg-[var(--bg-user-bubble)] px-4 py-2.5 text-[14.5px] leading-relaxed text-[var(--text-primary)] sm:max-w-[78%]">
-            <Show when={attachments().length > 0}>
-              <div class="mb-2 flex flex-wrap gap-1.5">
-                <For each={attachments()}>
-                  {(att) => (
-                    <Show
-                      when={att.mime.startsWith("image/") && attachmentUrl(att).length > 0}
-                      fallback={
-                        <span class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
-                          <Show
-                            when={att.mime.startsWith("audio/")}
-                            fallback={
-                              <Show
-                                when={att.mime.startsWith("video/")}
-                                fallback={
+        <div data-tool-flip class="anim-fade-up group flex flex-col items-stretch gap-1">
+          <div class="grid w-full grid-cols-[auto_minmax(0,1fr)] items-baseline gap-2.5 rounded-xl border border-[var(--border-user-bubble)] bg-[var(--bg-user-bubble)] px-3.5 py-2.5 text-[14.5px] leading-relaxed text-[var(--text-primary)]">
+            <span class="select-none font-mono text-[12px] font-bold text-[var(--accent)]" aria-hidden="true">
+              $
+            </span>
+            <div class="min-w-0">
+              <Show when={attachments().length > 0}>
+                <div class="mb-2 flex flex-wrap gap-1.5">
+                  <For each={attachments()}>
+                    {(att) => (
+                      <Show
+                        when={att.mime.startsWith("image/") && attachmentUrl(att).length > 0}
+                        fallback={
+                          <span class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                            <Show
+                              when={att.mime.startsWith("audio/")}
+                              fallback={
+                                <Show
+                                  when={att.mime.startsWith("video/")}
+                                  fallback={
+                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3 w-3 text-[var(--accent)]">
+                                      <path stroke-linecap="round" stroke-linejoin="round" d="M4 2.5h5.2L12.5 5.8V13.5H4V2.5Z" />
+                                      <path stroke-linecap="round" stroke-linejoin="round" d="M9 2.5V6h3.5" />
+                                    </svg>
+                                  }
+                                >
                                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3 w-3 text-[var(--accent)]">
-                                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 2.5h5.2L12.5 5.8V13.5H4V2.5Z" />
-                                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 2.5V6h3.5" />
+                                    <rect x="2" y="3.5" width="8.5" height="9" rx="1.5" />
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="m10.5 6.5 3.5-2v7l-3.5-2" />
                                   </svg>
-                                }
-                              >
-                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3 w-3 text-[var(--accent)]">
-                                  <rect x="2" y="3.5" width="8.5" height="9" rx="1.5" />
-                                  <path stroke-linecap="round" stroke-linejoin="round" d="m10.5 6.5 3.5-2v7l-3.5-2" />
-                                </svg>
-                              </Show>
-                            }
-                          >
-                            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3 w-3 text-[var(--accent)]">
-                              <path stroke-linecap="round" d="M3 7v2M5.5 4.8v6.4M8 3.2v9.6M10.5 5.2v5.6M13 7v2" />
-                            </svg>
-                          </Show>
-                          <span>{att.label}</span>
-                        </span>
-                      }
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setPreview(attachmentUrl(att))}
-                        title={att.label}
-                        aria-label={att.label}
-                        class="press-scale h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)]"
+                                </Show>
+                              }
+                            >
+                              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3 w-3 text-[var(--accent)]">
+                                <path stroke-linecap="round" d="M3 7v2M5.5 4.8v6.4M8 3.2v9.6M10.5 5.2v5.6M13 7v2" />
+                              </svg>
+                            </Show>
+                            <span>{att.label}</span>
+                          </span>
+                        }
                       >
-                        <img
-                          src={attachmentUrl(att)}
-                          alt={att.label}
-                          loading="lazy"
-                          class="h-full w-full object-cover"
-                        />
-                      </button>
-                    </Show>
-                  )}
-                </For>
-              </div>
-            </Show>
-            <div class="whitespace-pre-wrap break-words">{props.message.text ?? ""}</div>
+                        <button
+                          type="button"
+                          onClick={() => setPreview(attachmentUrl(att))}
+                          title={att.label}
+                          aria-label={att.label}
+                          class="press-scale h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)]"
+                        >
+                          <img
+                            src={attachmentUrl(att)}
+                            alt={att.label}
+                            loading="lazy"
+                            class="h-full w-full object-cover"
+                          />
+                        </button>
+                      </Show>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <div class="whitespace-pre-wrap break-words">{props.message.text ?? ""}</div>
+            </div>
           </div>
           <Show when={(props.message.text ?? "").trim().length > 0}>
-            <div class="opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+            <div class="self-end opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
               <CopyButton text={props.message.text ?? ""} />
             </div>
           </Show>
@@ -429,7 +434,7 @@ export function MessageList() {
         <div class="mx-auto max-w-[780px] space-y-6" data-tool-flip-scope>
           <Show when={showSkeleton()}>
             <div class="space-y-5" aria-hidden="true">
-              <div class="ml-auto h-9 w-[42%] rounded-2xl rounded-br-sm bg-[var(--bg-surface)]" />
+              <div class="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]" />
               <div class="space-y-2.5">
                 <div class="h-3 w-11/12 rounded bg-[var(--bg-surface)]" />
                 <div class="h-3 w-4/5 rounded bg-[var(--bg-surface)]" />

@@ -1144,7 +1144,7 @@ export function Composer(props: ComposerProps) {
           } ${
             dragging()
               ? "border-dashed border-[var(--accent)] bg-[var(--accent-soft)]"
-              : "border-[var(--border-strong)] focus-within:border-[var(--text-muted)]"
+              : "border-[var(--border-strong)] focus-within:border-[var(--accent)]"
           }`}
         >
           <Show when={dragging()}>
@@ -1302,7 +1302,7 @@ export function Composer(props: ComposerProps) {
                 onClick={() => fileInputRef?.click()}
                 title={t("composer.attach")}
                 aria-label={t("composer.attach")}
-                class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4">
                   <path stroke-linecap="round" d="M10 4.5v11M4.5 10h11" />
@@ -1314,7 +1314,7 @@ export function Composer(props: ComposerProps) {
                 onClick={() => props.onOpenSkills?.()}
                 title={t("skills.title")}
                 aria-label={t("skills.title")}
-                class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition ${
+                class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 font-mono text-[11px] font-medium transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] ${
                   store.attachedSkills.length > 0
                     ? "text-[var(--text-primary)]"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -1341,9 +1341,9 @@ export function Composer(props: ComposerProps) {
                       aria-haspopup="dialog"
                       aria-expanded={openPopover() === "model"}
                       onClick={(e) => setPickerOpen("model", openPopover() !== "model", e, openPopover() === "model")}
-                      class={`press-scale inline-flex h-7 max-w-[118px] shrink-0 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition sm:max-w-[190px] ${
+                      class={`press-scale inline-flex h-7 max-w-[118px] shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 font-mono text-[11px] font-medium transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] sm:max-w-[190px] ${
                         openPopover() === "model"
-                          ? "text-[var(--text-primary)]"
+                          ? "border-[var(--border-strong)] text-[var(--text-primary)]"
                           : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       }`}
                     >
@@ -1374,7 +1374,7 @@ export function Composer(props: ComposerProps) {
                             setPickerOpen("reasoning", true, e);
                           }
                         }}
-                        class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition ${
+                        class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 font-mono text-[11px] font-medium transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] ${
                           openPopover() === "reasoning" ||
                           (s().reasoning_effort &&
                             s().reasoning_effort !== "none" &&
@@ -1410,11 +1410,11 @@ export function Composer(props: ComposerProps) {
                           setPickerOpen("permission", true, e);
                         }
                       }}
-                      class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition ${
+                      class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 font-mono text-[11px] font-medium transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] ${
                         openPopover() === "permission"
-                          ? "text-[var(--text-primary)]"
+                          ? "border-[var(--border-strong)] text-[var(--text-primary)]"
                           : s().permission_mode === "yolo"
-                            ? "text-[var(--warn)]"
+                            ? "border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]"
                             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       }`}
                     >

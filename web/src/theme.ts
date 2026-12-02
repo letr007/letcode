@@ -39,7 +39,7 @@ function applyResolvedTheme(mode: ThemeMode): void {
   root.classList.toggle("dark", resolved === "dark");
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    meta.setAttribute("content", resolved === "dark" ? "#0b0c0f" : "#f7f8fa");
+    meta.setAttribute("content", resolved === "dark" ? "#0b0b0b" : "#f5f5f5");
   }
 }
 

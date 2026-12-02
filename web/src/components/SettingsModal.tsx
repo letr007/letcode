@@ -431,8 +431,10 @@ function ToggleSwitch(props: {
       }`}
     >
       <span
-        class={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-[180ms] ease-[cubic-bezier(.32,.72,0,1)] ${
-          props.checked ? "translate-x-[17px]" : "translate-x-[2px]"
+        class={`inline-block h-3.5 w-3.5 rounded-full shadow-sm transition-transform duration-[180ms] ease-[cubic-bezier(.32,.72,0,1)] ${
+          props.checked
+            ? "translate-x-[17px] bg-[var(--accent-ink)]"
+            : "translate-x-[2px] bg-[var(--text-muted)]"
         }`}
       />
     </button>
@@ -1401,16 +1403,16 @@ export function SettingsModal(props: SettingsModalProps) {
                             >
                               <div class="flex h-7 w-full overflow-hidden rounded-md border border-[var(--border-subtle)]">
                                 <Show when={mode === "dark"}>
-                                  <div class="w-1/3 bg-[#15181e]" />
-                                  <div class="w-2/3 bg-[#0f1115]" />
+                                  <div class="w-1/3 bg-[#111111]" />
+                                  <div class="w-2/3 bg-[#0b0b0b]" />
                                 </Show>
                                 <Show when={mode === "light"}>
-                                  <div class="w-1/3 bg-[#f4f5f7]" />
-                                  <div class="w-2/3 bg-[#ffffff]" />
+                                  <div class="w-1/3 bg-[#ededed]" />
+                                  <div class="w-2/3 bg-[#f5f5f5]" />
                                 </Show>
                                 <Show when={mode === "system"}>
-                                  <div class="w-1/2 bg-[#0f1115]" />
-                                  <div class="w-1/2 bg-[#ffffff]" />
+                                  <div class="w-1/2 bg-[#0b0b0b]" />
+                                  <div class="w-1/2 bg-[#f5f5f5]" />
                                 </Show>
                               </div>
                               <span
