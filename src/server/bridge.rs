@@ -1320,13 +1320,26 @@ impl ServerBridge {
             }
             SessionTransportEvent::TokenUsage(ev)
             | SessionTransportEvent::SessionTokenUsage(ev) => {
+                let previous_composition = {
+                    let state = self.state.read().expect("bridge state lock poisoned");
+                    state
+                        .token_usage
+                        .as_ref()
+                        .map(|usage| usage.prompt_composition.clone())
+                        .unwrap_or_default()
+                };
+                let prompt_composition = if ev.prompt_composition.is_empty() {
+                    previous_composition
+                } else {
+                    prompt_composition_views(&ev.prompt_composition)
+                };
                 let view = TokenUsageView {
                     used_tokens: ev.used_tokens,
                     context_window_tokens: ev.context_window_tokens,
                     input_tokens: ev.input_tokens,
                     output_tokens: ev.output_tokens,
                     cached_tokens: ev.cached_tokens,
-                    prompt_composition: prompt_composition_views(&ev.prompt_composition),
+                    prompt_composition,
                 };
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
