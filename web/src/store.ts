@@ -50,6 +50,7 @@ interface AppStoreState {
   errorBanner: BannerState | null;
   noticeBanner: BannerState | null;
   retryBanner: RetryState | null;
+  outputTokenRate: number | null;
   compactionPreview: string | null;
   attachedSkills: string[];
 }
@@ -74,6 +75,7 @@ const [store, setStore] = createStore<AppStoreState>({
   errorBanner: null,
   noticeBanner: null,
   retryBanner: null,
+  outputTokenRate: null,
   compactionPreview: null,
   attachedSkills: [],
 });
@@ -359,6 +361,40 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string): void 
   });
 }
 
+let outputRateSamples: { at: number; chars: number }[] = [];
+let outputRateDisplayed = 0;
+let outputRateLastUpdate = 0;
+
+function recordOutputDelta(delta: string): void {
+  const now = performance.now();
+  outputRateSamples.push({ at: now, chars: delta.length });
+  const cutoff = now - 1000;
+  outputRateSamples = outputRateSamples.filter((sample) => sample.at >= cutoff);
+  if (now - outputRateLastUpdate < 250) {
+    return;
+  }
+  outputRateLastUpdate = now;
+  const chars = outputRateSamples.reduce((sum, sample) => sum + sample.chars, 0);
+  const first = outputRateSamples[0];
+  const span = first ? now - first.at : 0;
+  if (chars === 0 || span < 200) {
+    return;
+  }
+  const instant = chars / 3 / (span / 1000);
+  outputRateDisplayed =
+    outputRateDisplayed > 0
+      ? outputRateDisplayed * 0.75 + instant * 0.25
+      : instant;
+  setStore("outputTokenRate", Math.max(1, Math.round(outputRateDisplayed)));
+}
+
+function resetOutputRate(): void {
+  outputRateSamples = [];
+  outputRateDisplayed = 0;
+  outputRateLastUpdate = 0;
+  setStore("outputTokenRate", null);
+}
+
 function applyEnvelope(envelope: ServerEventEnvelope): void {
   if (envelope.seq <= store.latestSeq) {
     return;
@@ -367,6 +403,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
 
   switch (envelope.type) {
     case "turn_started": {
+      resetOutputRate();
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
@@ -423,6 +460,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       if (!p.delta) {
         break;
       }
+      recordOutputDelta(p.delta);
       const itemId = p.item_id ?? null;
       setStore(
         produce((s) => {
@@ -496,6 +534,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       if (!p.delta) {
         break;
       }
+      recordOutputDelta(p.delta);
       const messageId = p.message_id ?? null;
       setStore(
         produce((s) => {
@@ -853,6 +892,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
     }
 
     case "session_switched": {
+      resetOutputRate();
       const p = envelope.payload as { session_id: string; kind: string };
       const transition = store.sessionTransition;
       const localSwitch =
@@ -952,6 +992,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
     }
 
     case "turn_finished": {
+      resetOutputRate();
       const p = envelope.payload as { outcome: string };
       setStore(
         produce((s) => {

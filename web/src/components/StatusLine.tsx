@@ -590,13 +590,23 @@ export function StatusLine(props: StatusLineProps) {
                       </span>
                     </span>
 
-                    <Show when={seg().cacheHitPct !== null}>
-                      <span class="hidden text-[var(--warn)] md:inline">
-                        {seg().cacheHitPct!.toFixed(1)}%
-                      </span>
+                    <Show when={store.outputTokenRate}>
+                      {(rate) => (
+                        <span class="hidden font-mono text-[10.5px] text-[var(--ok)] sm:inline">
+                          {rate()} tok/s
+                        </span>
+                      )}
                     </Show>
 
                     <Show when={u().context_window_tokens > 0}>
+                      <Show when={seg().cacheHitPct !== null}>
+                        <span
+                          class="font-mono text-[10.5px] text-[var(--warn)]"
+                          title={t("status.contextCacheHit")}
+                        >
+                          {seg().cacheHitPct!.toFixed(1)}%
+                        </span>
+                      </Show>
                       <ContextUsageRing percent={seg().usedPct} />
                       <span
                         class={
