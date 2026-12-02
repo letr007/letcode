@@ -1056,7 +1056,9 @@ function openEventStream(sessionIdOverride?: string): void {
     return;
   }
   closeEventSource();
-  setStore("connectionStatus", reconnectAttempt > 0 ? "reconnecting" : "connecting");
+  if (store.connectionStatus !== "connected") {
+    setStore("connectionStatus", reconnectAttempt > 0 ? "reconnecting" : "connecting");
+  }
 
   const sid = sessionIdOverride ?? currentSessionId();
   const params = new URLSearchParams();
@@ -1728,7 +1730,18 @@ export async function switchSession(sessionId: string): Promise<void> {
   const generation = ++sessionSwitchGeneration;
   setStore("sessionTransition", { kind: "switch", sessionId });
   closeEventSource();
-  restoreCachedSession(sessionId);
+  if (!restoreCachedSession(sessionId)) {
+    setStore(
+      produce((s) => {
+        s.messages = [];
+        s.nextBefore = null;
+        s.childSessions = [];
+        if (s.snapshot) {
+          s.snapshot.active_turn = null;
+        }
+      }),
+    );
+  }
   try {
     const [activated, history, childrenResp] = await Promise.all([
       api.resumeSession(sessionId),

@@ -272,8 +272,23 @@ function MessageRow(props: { message: HistoryMessageView }) {
 
 export function MessageList() {
   let containerRef: HTMLDivElement | undefined;
+  let lastSessionId: string | undefined;
   const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
   const [showSkeleton, setShowSkeleton] = createSignal(false);
+
+  createEffect(() => {
+    const sessionId = store.snapshot?.session.id;
+    if (!sessionId || sessionId === lastSessionId) {
+      return;
+    }
+    lastSessionId = sessionId;
+    setPinnedToBottom(true);
+    requestAnimationFrame(() => {
+      if (containerRef) {
+        containerRef.scrollTop = containerRef.scrollHeight;
+      }
+    });
+  });
 
   createEffect(() => {
     const loading =
