@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import { type I18nKey, t } from "../i18n";
 import { type DiffDisplayMode, diffMode, toolsMode } from "../preferences";
 
@@ -361,35 +361,33 @@ function CategoryBadgeIcon(props: { category: ToolCategory }) {
 }
 
 function StatusIcon(props: { status: string }) {
-  switch (props.status) {
-    case "running":
-      return (
+  return (
+    <Switch
+      fallback={
+        <span class="h-2.5 w-2.5 shrink-0 rounded-[2px] border border-[var(--border-strong)]" />
+      }
+    >
+      <Match when={props.status === "running"}>
         <span class="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
-      );
-    case "success":
-      return (
+      </Match>
+      <Match when={props.status === "success"}>
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]">
           <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
         </svg>
-      );
-    case "failure":
-      return (
+      </Match>
+      <Match when={props.status === "failure"}>
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5 shrink-0 text-[var(--danger)]">
           <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 4.5 7 7m0-7-7 7" />
         </svg>
-      );
-    case "cancelled":
-      return (
+      </Match>
+      <Match when={props.status === "cancelled"}>
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="h-3.5 w-3.5 shrink-0 text-[var(--warn)]">
           <circle cx="8" cy="8" r="5.5" />
           <path stroke-linecap="round" d="m5.5 10.5 5-5" />
         </svg>
-      );
-    default:
-      return (
-        <span class="h-2.5 w-2.5 shrink-0 rounded-[2px] border border-[var(--border-strong)]" />
-      );
-  }
+      </Match>
+    </Switch>
+  );
 }
 
 function statusMeta(status: string): { label: string; color: string } {

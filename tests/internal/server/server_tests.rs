@@ -134,6 +134,86 @@ impl Drop for TestHarness {
 }
 
 #[tokio::test]
+async fn prompt_composition_reaches_stream_and_snapshot_with_usage_updates() {
+    use crate::session::event::TokenUsageEvent;
+
+    let tmp = TempDir::new().unwrap();
+    let (engine, ingress, egress) = SessionEngine::new();
+    let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
+    let bridge = ServerBridge::start(
+        ingress,
+        egress.into_receiver(),
+        ServerInitialState {
+            workspace_dir: tmp.path().to_path_buf(),
+            session_id: "ctx-session".into(),
+            session_title: None,
+            model_id: "openai/gpt-5".into(),
+            model_label: "GPT-5".into(),
+            reasoning_effort: None,
+            permission_mode: "default".into(),
+            fast_mode_tier: None,
+            fake_client: None,
+            redact_enabled: false,
+            skills: Vec::new(),
+            models: Vec::new(),
+        },
+        push,
+    );
+    let (_, _, mut events) = bridge.replay_and_subscribe(None);
+    let prepared = TokenUsageEvent::with_breakdown(1000, 128000, 1000, 0, 0)
+        .with_prompt_composition(vec![
+            crate::agent::PromptCompositionEntry {
+                category: "system".into(),
+                estimated_tokens: 400,
+                segments: 1,
+            },
+            crate::agent::PromptCompositionEntry {
+                category: "tools".into(),
+                estimated_tokens: 600,
+                segments: 2,
+            },
+        ]);
+    let event_tx = engine.event_sender();
+    for (event, expected_used) in [
+        (
+            SessionTransportEvent::PreparedTokenUsage(prepared.clone()),
+            1000,
+        ),
+        (
+            SessionTransportEvent::TokenUsage(TokenUsageEvent::with_breakdown(
+                1500, 128000, 1200, 300, 200,
+            )),
+            1500,
+        ),
+        (SessionTransportEvent::PreparedTokenUsage(prepared), 1500),
+        (
+            SessionTransportEvent::SessionTokenUsage(TokenUsageEvent::with_breakdown(
+                1100, 128000, 1100, 0, 0,
+            )),
+            1100,
+        ),
+    ] {
+        event_tx.send(event).unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.event_type, "token_usage");
+        assert_eq!(event.payload["used_tokens"], expected_used);
+        assert_eq!(event.payload["prompt_composition"][0]["category"], "system");
+        assert_eq!(
+            event.payload["prompt_composition"][1]["estimated_tokens"],
+            600
+        );
+        let usage = bridge.snapshot().token_usage.unwrap();
+        assert_eq!(usage.used_tokens, expected_used);
+        assert_eq!(usage.prompt_composition.len(), 2);
+    }
+    bridge.shutdown();
+    bridge.join().await;
+}
+
+#[tokio::test]
 async fn auth_pairing_cookie_rate_limit_and_origin_guards() {
     let harness = TestHarness::start(Vec::new(), false, 5).await;
     let client = harness.client();
@@ -1818,6 +1898,268 @@ credential = "sk-initial"
 }
 
 #[tokio::test]
+async fn config_model_and_credential_updates_preserve_unspecified_fields() {
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let config_path = h._tmp.path().join("letcode.toml");
+    std::fs::write(
+        &config_path,
+        r#"active_provider = "edgeapp"
+
+[agents.explorer]
+allowed_models = ["edgeapp/gpt-5"]
+
+[providers.edgeapp]
+protocol = "responses"
+default_model = "gpt-5"
+
+[providers.edgeapp.endpoints]
+base_url = "https://api.openai.com/v1"
+
+[providers.edgeapp.auth]
+type = "bearer"
+credential = "sk-stored"
+
+[providers.edgeapp.models.gpt-5]
+display = "GPT-5"
+generation.max_output_tokens = 4096
+
+[providers.edgeapp.models.budget-model]
+protocol = "anthropic"
+capabilities.reasoning = true
+protocol_settings.anthropic_thinking = { mode = "budget", budget_tokens = 1024 }
+"#,
+    )
+    .unwrap();
+
+    let initial_text = client
+        .get(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!initial_text.contains("sk-stored"));
+    let initial: Value = serde_json::from_str(&initial_text).unwrap();
+    let provider = &initial["providers"][0];
+    assert_eq!(provider["credential_env"], Value::Null);
+    assert_eq!(provider["has_stored_credential"], true);
+    assert_eq!(provider["credential_source"], "inline");
+    assert_eq!(provider["default_credential_env"], "EDGEAPP_API_KEY");
+    assert!(
+        provider["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|model| model["id"] == "budget-model" && model["supports_reasoning"] == true)
+    );
+
+    let upserted: Value = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "upsert_model": {
+                "provider": "edgeapp",
+                "model_id": "gpt-5-mini",
+                "display_name": "GPT-5 mini",
+                "protocol": "completions",
+                "context_window": 64000,
+                "max_output_tokens": 1024,
+                "reasoning_effort": "high",
+                "reasoning_efforts": ["low", "high"],
+                "supports_tools": false,
+                "supports_reasoning": true,
+                "supports_input_images": true,
+                "parallel_tool_calls": true,
+                "set_default": true
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let provider = &upserted["providers"][0];
+    assert_eq!(provider["default_model"], "gpt-5-mini");
+    assert_eq!(provider["protocol"], "responses");
+    assert_eq!(provider["base_url"], "https://api.openai.com/v1");
+    assert_eq!(provider["has_stored_credential"], true);
+    let model = provider["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == "gpt-5-mini")
+        .unwrap();
+    assert_eq!(model["label"], "GPT-5 mini");
+    assert_eq!(model["display_name"], "GPT-5 mini");
+    assert_eq!(model["protocol"], "completions");
+    assert_eq!(model["context_window"], 64000);
+    assert_eq!(model["max_output_tokens"], 1024);
+    assert_eq!(model["reasoning_effort"], "high");
+    assert_eq!(model["reasoning_efforts"], json!(["low", "high"]));
+    assert_eq!(model["supports_tools"], false);
+    assert_eq!(model["supports_reasoning"], true);
+    assert_eq!(model["supports_input_images"], true);
+    assert_eq!(model["parallel_tool_calls"], true);
+
+    let saved = std::fs::read_to_string(&config_path).unwrap();
+    assert!(saved.contains("display = \"GPT-5 mini\""));
+    assert!(!saved.contains("display_name"));
+    assert!(saved.contains("reasoning_effort = \"high\""));
+    assert!(saved.contains("max_output_tokens = 1024"));
+
+    let edited: Value = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "upsert_model": {
+                "provider": "edgeapp",
+                "model_id": "gpt-5-mini",
+                "context_window": 32000
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let model = edited["providers"][0]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == "gpt-5-mini")
+        .unwrap();
+    assert_eq!(model["context_window"], 32000);
+    assert_eq!(model["display_name"], "GPT-5 mini");
+    assert_eq!(model["protocol"], "completions");
+    assert_eq!(model["max_output_tokens"], 1024);
+    assert_eq!(model["reasoning_efforts"], json!(["low", "high"]));
+    assert_eq!(model["parallel_tool_calls"], true);
+    assert_eq!(edited["providers"][0]["default_model"], "gpt-5-mini");
+
+    let cleared: Value = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "upsert_model": {
+                "provider": "edgeapp",
+                "model_id": "gpt-5-mini",
+                "display_name": null,
+                "protocol": null,
+                "context_window": null,
+                "max_output_tokens": null,
+                "reasoning_efforts": [],
+                "supports_tools": null,
+                "parallel_tool_calls": false
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let model = cleared["providers"][0]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == "gpt-5-mini")
+        .unwrap();
+    assert_eq!(model["display_name"], Value::Null);
+    assert_eq!(model["protocol"], Value::Null);
+    assert_eq!(model["max_output_tokens"], Value::Null);
+    assert_eq!(model["reasoning_efforts"], json!([]));
+    assert_eq!(model["supports_tools"], true);
+    assert_eq!(model["parallel_tool_calls"], false);
+    assert_eq!(model["context_window"], Value::Null);
+    assert_eq!(model["reasoning_effort"], "high");
+    assert_eq!(model["supports_reasoning"], true);
+    assert_eq!(model["supports_input_images"], true);
+
+    let credential_from_env: Value = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "upsert_provider": {
+                "name": "edgeapp",
+                "protocol": "responses",
+                "base_url": "https://example.invalid/v1",
+                "default_model": "gpt-5-mini",
+                "api_key": "",
+                "credential_env": "PATH"
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let provider = &credential_from_env["providers"][0];
+    assert_eq!(provider["credential_env"], "PATH");
+    assert_eq!(provider["credential_source"], "environment");
+    assert_eq!(provider["has_stored_credential"], true);
+    assert_eq!(provider["has_credential"], true);
+    assert!(!credential_from_env.to_string().contains("sk-stored"));
+
+    let inline_cleared = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "upsert_provider": {
+                "name": "edgeapp",
+                "protocol": "responses",
+                "base_url": "https://example.invalid/v1",
+                "default_model": "gpt-5-mini",
+                "api_key": null,
+                "credential_env": null
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(inline_cleared.status(), StatusCode::BAD_REQUEST);
+    let error: Value = inline_cleared.json().await.unwrap();
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("auth.credential")
+    );
+
+    let delete_model = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "delete_model": { "provider": "edgeapp", "model_id": "gpt-5" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delete_model.status(), StatusCode::BAD_REQUEST);
+    let error: Value = delete_model.json().await.unwrap();
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("agents.explorer.allowed_models")
+    );
+
+    let delete_provider = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({ "delete_provider": "edgeapp" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delete_provider.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn multi_session_concurrency_and_cross_session_routing() {
     let tmp = TempDir::new().expect("temp dir");
     let sessions_dir = tmp.path().join("sessions");
@@ -1903,6 +2245,13 @@ async fn multi_session_concurrency_and_cross_session_routing() {
             context_branch: None,
             todos: Vec::new(),
             token_usage: None,
+            models: vec![ModelOptionView {
+                id: "openai/gpt-5-mini".to_string(),
+                label: "GPT-5 mini".to_string(),
+                context_window_tokens: Some(64_000),
+                default_reasoning_effort: None,
+                reasoning_efforts: Vec::new(),
+            }],
         })
     });
 
@@ -1921,7 +2270,13 @@ async fn multi_session_concurrency_and_cross_session_routing() {
         fake_client: None,
         redact_enabled: false,
         skills: Vec::new(),
-        models: Vec::new(),
+        models: vec![ModelOptionView {
+            id: "openai/gpt-5".to_string(),
+            label: "GPT-5".to_string(),
+            context_window_tokens: Some(128_000),
+            default_reasoning_effort: None,
+            reasoning_efforts: Vec::new(),
+        }],
     };
 
     let sessions = SessionManager::new(engine1, initial, push.clone(), Some(factory));
@@ -1973,6 +2328,10 @@ async fn multi_session_concurrency_and_cross_session_routing() {
     let created: Value = create_resp.json().await.unwrap();
     assert_eq!(created["session_id"], "sess-2");
     assert_eq!(created["snapshot"]["session"]["status"], "idle");
+    assert_eq!(
+        created["snapshot"]["settings"]["models"][0]["id"],
+        "openai/gpt-5-mini"
+    );
 
     let (mut ctrl2, event_tx2) = spawned_handles.lock().unwrap().remove("sess-2").unwrap();
 
@@ -2203,6 +2562,7 @@ async fn session_list_scopes_empty_drafts_to_viewer() {
             context_branch: None,
             todos: Vec::new(),
             token_usage: None,
+            models: Vec::new(),
         })
     });
 

@@ -326,15 +326,27 @@ export interface AgentsCatalogResponse {
 export interface ProviderModelConfigView {
   id: string;
   label: string;
+  display_name?: string | null;
+  protocol?: string | null;
   context_window?: number | null;
+  max_output_tokens?: number | null;
   reasoning_effort?: string | null;
+  reasoning_efforts: string[];
+  supports_tools: boolean;
+  supports_reasoning: boolean;
+  supports_input_images: boolean;
+  parallel_tool_calls: boolean;
 }
 
 export interface ProviderConfigView {
   name: string;
-  protocol: string;
+  protocol: string | null;
   base_url: string;
   has_credential: boolean;
+  credential_env?: string | null;
+  has_stored_credential: boolean;
+  credential_source: "environment" | "inline" | "none";
+  default_credential_env: string;
   default_model: string;
   models: ProviderModelConfigView[];
 }
@@ -368,18 +380,27 @@ export interface UpdateConfigRequest {
   };
   upsert_provider?: {
     name: string;
-    protocol: string;
+    protocol?: string | null;
     base_url: string;
-    api_key?: string;
+    api_key?: string | null;
+    credential_env?: string | null;
     default_model: string;
   };
   delete_provider?: string;
   upsert_model?: {
     provider: string;
     model_id: string;
-    display_name?: string;
-    context_window?: number;
-    reasoning_effort?: string;
+    display_name?: string | null;
+    protocol?: string | null;
+    context_window?: number | null;
+    max_output_tokens?: number | null;
+    reasoning_effort?: string | null;
+    reasoning_efforts?: string[];
+    supports_tools?: boolean;
+    supports_reasoning?: boolean;
+    supports_input_images?: boolean;
+    parallel_tool_calls?: boolean;
+    set_default?: boolean;
   };
   delete_model?: {
     provider: string;

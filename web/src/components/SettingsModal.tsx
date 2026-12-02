@@ -68,8 +68,13 @@ const ULTRAFAST_MODELS = new Set([
   "gpt-6.1-sol",
 ]);
 
+function routeModelId(route: string): string {
+  const separator = route.indexOf("/");
+  return (separator < 0 ? route : route.slice(separator + 1)).trim().toLowerCase();
+}
+
 function isFastCapableModel(modelId: string): boolean {
-  const id = modelId.trim().toLowerCase();
+  const id = routeModelId(modelId);
   return id.startsWith("gpt-") && !id.startsWith("gpt-image");
 }
 
@@ -77,7 +82,7 @@ function fastOptionsForModel(modelId: string) {
   return FAST_OPTIONS.filter(
     (option) =>
       option.value !== "ultrafast" ||
-      ULTRAFAST_MODELS.has(modelId.trim().toLowerCase()),
+      ULTRAFAST_MODELS.has(routeModelId(modelId)),
   );
 }
 
@@ -451,6 +456,11 @@ export function SettingsModal(props: SettingsModalProps) {
   const [copiedField, setCopiedField] = createSignal<string | null>(null);
   const [configData, setConfigData] = createSignal<ConfigSnapshotResponse | null>(null);
   const [configLoading, setConfigLoading] = createSignal(false);
+  const [configError, setConfigError] = createSignal<string | null>(null);
+  const [editModelTarget, setEditModelTarget] = createSignal<{
+    provider: string;
+    model: string;
+  } | null>(null);
   const [subagentModeBusy, setSubagentModeBusy] = createSignal(false);
   const [submitWhileRunningBusy, setSubmitWhileRunningBusy] = createSignal(false);
 
@@ -529,11 +539,12 @@ export function SettingsModal(props: SettingsModalProps) {
 
   async function loadConfigSnapshot() {
     setConfigLoading(true);
+    setConfigError(null);
     try {
       const snap = await api.fetchConfig();
       setConfigData(snap);
-    } catch {
-      // Non-fatal if config file cannot be read
+    } catch (err) {
+      setConfigError(err instanceof Error ? err.message : t("store.unexpectedError"));
     } finally {
       setConfigLoading(false);
     }
@@ -546,6 +557,8 @@ export function SettingsModal(props: SettingsModalProps) {
       const next = await api.updateConfig({ subagents_mode: mode });
       setConfigData(next);
       showNotice(t("settings.providers.saved"));
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : t("store.unexpectedError"));
     } finally {
       setSubagentModeBusy(false);
     }
@@ -558,6 +571,8 @@ export function SettingsModal(props: SettingsModalProps) {
       const next = await api.updateConfig({ submit_while_running: mode });
       setConfigData(next);
       showNotice(t("settings.providers.saved"));
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : t("store.unexpectedError"));
     } finally {
       setSubmitWhileRunningBusy(false);
     }
@@ -571,6 +586,7 @@ export function SettingsModal(props: SettingsModalProps) {
       void loadConfigSnapshot();
     } else {
       setModelQuery("");
+      setEditModelTarget(null);
     }
   });
 
@@ -882,6 +898,16 @@ export function SettingsModal(props: SettingsModalProps) {
               }}
               class="flex-1 overflow-y-auto px-5 py-4 sm:px-6 sm:py-5"
             >
+              <Show when={configError()}>
+                {(error) => (
+                  <div role="alert" class="mb-4 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3 text-xs text-[var(--danger)]">
+                    <p>{t("settings.configLoadFailed")} · {error()}</p>
+                    <button type="button" disabled={configLoading()} onClick={() => void loadConfigSnapshot()} class="mt-2 underline disabled:opacity-50">
+                      {t("settings.retry")}
+                    </button>
+                  </div>
+                )}
+              </Show>
               <Show when={activeTab() === "model" && settings()}>
                 {(s) => (
                   <div class="space-y-6">
@@ -891,8 +917,28 @@ export function SettingsModal(props: SettingsModalProps) {
                           {t("settings.model")}
                         </label>
                         <span class="truncate font-mono text-[11px] text-[var(--text-muted)]">
-                          {s().model_id}
+                          {s().model_label} · {s().model_id}
                         </span>
+                      </div>
+                      <div class="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+                        <p>{t("settings.sessionModelHint")}</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const route = s().model_id;
+                            const separator = route.indexOf("/");
+                            if (separator > 0) {
+                              setEditModelTarget({
+                                provider: route.slice(0, separator),
+                                model: route.slice(separator + 1),
+                              });
+                            }
+                            selectTab("providers", false);
+                          }}
+                          class="text-[var(--text-primary)] underline"
+                        >
+                          {t("settings.editModelConfig")}
+                        </button>
                       </div>
 
                       <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
@@ -915,7 +961,10 @@ export function SettingsModal(props: SettingsModalProps) {
                             when={groupedModels().length > 0}
                             fallback={
                               <div class="px-3 py-5 text-center text-xs text-[var(--text-muted)]">
-                                {t("composer.noModels")}
+                                <p>{t(modelQuery().trim() ? "settings.modelNoMatches" : "composer.noModels")}</p>
+                                <button type="button" onClick={() => modelQuery().trim() ? setModelQuery("") : selectTab("providers", false)} class="mt-2 text-[var(--text-primary)] underline">
+                                  {t(modelQuery().trim() ? "settings.clearSearch" : "settings.manageModels")}
+                                </button>
                               </div>
                             }
                           >
@@ -1054,6 +1103,8 @@ export function SettingsModal(props: SettingsModalProps) {
                 <ProvidersConfigSection
                   config={configData()}
                   loading={configLoading()}
+                  editTarget={editModelTarget()}
+                  onEditTargetConsumed={() => setEditModelTarget(null)}
                   onUpdated={(next) => setConfigData(next)}
                 />
               </Show>

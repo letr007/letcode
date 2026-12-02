@@ -26,6 +26,8 @@ provider/model 时会拒绝启动。下面这些是合法配置面。
 
 `[subagents]` 配置在创建新根会话时记录快照。热重载只影响后续新根会话；恢复会话沿用原快照。
 
+Web 设置的“模型”页切换当前会话路由。“提供商”页编辑持久化配置，支持模型能力、生成参数和凭据来源。可选字段恢复默认后会删除对应配置项，未修改字段保持原值。保存提示只表示配置已写入，运行中的会话随后热重载。修改默认提供商或默认模型只影响新会话，不切换已有会话。
+
 坏配置不会弄崩正在跑的会话（重载会保留内存里的旧配置），但磁盘上的坏文件会挡住下一次冷启动。
 
 每次改完 `letcode.toml` 后，调用 `config__validate`（`path` 为 `null` = 默认
@@ -101,7 +103,7 @@ run_timeout_secs = 600           # swarm run 默认超时秒数
 # [agents.explorer]
 # provider = "openai"
 # model = "gpt-5.5"
-# allowed_models = ["openai/gpt-5.5"] # 单次委派可选路由；不改变默认模型
+# allowed_models = ["openai/gpt-5.5"] # 首项为专家默认路由
 # 同样适用于：fixer, oracle, designer, librarian, general, reviewer, historian
 #
 # [agents.reviewer]
@@ -138,7 +140,7 @@ default_model = "gpt-5.5" # 当前必需，且必须引用已配置的 model
 [providers.openai.auth]
 type = "bearer" # bearer | header | query | none
 credential_env = "OPENAI_API_KEY"
-# credential = "YOUR_API_KEY" # 与 credential_env 二选一
+# credential = "YOUR_API_KEY" # 未指定 credential_env 时使用
 # header/query auth 还必须设置 name，例如 name = "x-api-key"
 
 [providers.openai.endpoints]
@@ -180,7 +182,7 @@ display = "GPT-5.5"
 [providers.openai.models."gpt-5.5".transport]
 websocket = false
 
-# 所有 capability 省略时默认 false；只打开真实支持的能力。
+# tools 默认 true，其他 capability 默认 false；按模型实际能力配置。
 [providers.openai.models."gpt-5.5".capabilities]
 tools = true
 parallel_tool_calls = true
@@ -270,10 +272,10 @@ namespace = "my-cache"
 - `max_concurrent` 为整树共享的并发子代理上限，包含启动预约与消息恢复预约；主脑不占名额，run 结束后释放。`max_descendants` 是其兼容别名，两者不可同时填写。
 - `max_pending_messages` 限制每个会话（含根会话与成员）的待处理消息队列容量。单条消息正文字节数由 `max_message_bytes` 约束。
 - `run_timeout_secs` 是 swarm run 在请求与模板均未指定超时时的默认秒数，取值须在运行时截止期限范围内。
-- Provider 认证配置在 `[providers.<name>.auth]`。`credential_env` 可显式指定环境变量；未指定时默认读取按 provider 名生成的 `<PROVIDER>_API_KEY`，再回退到 `credential`。endpoint 不再通过 `<PROVIDER>_BASE_URL` 覆盖，必须配置在 `[providers.<name>.endpoints]`。
+- Provider 认证配置在 `[providers.<name>.auth]`。设置 `credential_env` 后只读取指定环境变量；未指定时先读取按 provider 名生成的 `<PROVIDER>_API_KEY`，非空值优先于 `credential`。endpoint 不再通过 `<PROVIDER>_BASE_URL` 覆盖，必须配置在 `[providers.<name>.endpoints]`。
 - `type = "bearer"` 使用 `Authorization: Bearer ...`；`header` / `query` 必须配置合法的 `name`；`none` 不能携带 credential。
 - Provider 和 model 都可配置 `protocol` / `flavor`。`protocol` 支持 `responses`、`completions`、`anthropic`、`google`（Gemini `generateContent`，端点子表为 `[providers.<name>.endpoints.google]`，默认路径 `/v1beta/models`，不接受 `protocol_settings` 键）；`flavor = "deepseek"` 是显式 DeepSeek profile，不根据 provider/model 名猜测，且不与 `anthropic`/`google` 组合。
-- capability 省略时均为 false。`.generation` 中出现某个参数时，由协议和模型能力校验；reasoning 参数要求 `.capabilities.reasoning = true`，并行工具调用要求 `.capabilities.parallel_tool_calls = true`。
+- capability 中 `tools` 默认 true，其他开关默认 false。`.generation` 中出现某个参数时，由协议和模型能力校验；reasoning 参数要求 `.capabilities.reasoning = true`，并行工具调用要求 `.capabilities.parallel_tool_calls = true`。
 - `.cache.enabled = true` 是缓存的唯一开关：它同时声明该路由支持 provider-native prompt cache hint 并发送它。`.cache.retention` 仅适用于 Responses，并要求 `enabled = true`。
 - `anthropic_betas` 和 `anthropic_thinking` 位于模型的 `.protocol_settings` table，仅适用于 `protocol = "anthropic"`。beta 会按配置顺序合并为 `anthropic-beta` header；thinking 支持 `disabled`、`adaptive`、`budget`，budget 模式至少 1024 token；配置 `reasoning_effort` 或 `reasoning_efforts` 时必须为 `adaptive`。
 - `[tools.parallelism]` 只能**收窄**已声明 `Parallel` 的工具（例如强制
@@ -283,8 +285,7 @@ namespace = "my-cache"
   `librarian`、`general`、`reviewer`、`historian`。其中六个可委派 expert 是 explorer/fixer/oracle/designer/librarian/general，reviewer 仅用于权限自动审查，historian 仅用于历史整理；没有自由形式的 agent map。
 - `[agents.historian]` 发布结构化 JSON 契约：优先给它声明
   `capabilities.structured_output = "json_schema"` 的路由，由上游在解码层约束 JSON 语法。声明 `json_object` 的路由只表达“输出 JSON”的意图，模型仍可能返回语法损坏的响应，宿主只能整次拒绝。
-- `agents.<expert>.allowed_models` 仅接受 `provider/model`，用于 `agent__*`
-  单次委派选择；省略 `model` 时仍使用 expert 默认路由，单次选择不会写回配置。
+- `agents.<expert>.allowed_models` 仅接受 `provider/model`。首项为专家默认路由，其余项供单次委派选择；空列表沿用专家配置的路由，未配置则跟随主路由。Web 专家设置支持调整默认项。单次委派的模型选择不会写回配置。
 - `permissions.mode = "auto"` 的 Ask 矩阵与 `default` 相同，但由粘性的
   `reviewer` expert 来回答审批。`agents.reviewer.backend` 选择审查传输：`chat`
   走普通模型，`jev` 调用该 provider 的 Jev 接口。provider 上的

@@ -249,6 +249,12 @@ function setError(message: string, code?: string): void {
   setStore("errorBanner", { message, code });
 }
 
+function clearRetryAfterRecovery(state: { retryBanner: RetryState | null }): void {
+  if (state.retryBanner?.phase === "started") {
+    state.retryBanner = null;
+  }
+}
+
 export function clearErrorBanner(): void {
   setStore("errorBanner", null);
 }
@@ -472,6 +478,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
+          clearRetryAfterRecovery(s);
           const active = ensureActiveTurn(s);
           const last = active.steps[active.steps.length - 1];
           const reuse =
@@ -546,6 +553,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
+          clearRetryAfterRecovery(s);
           const active = ensureActiveTurn(s);
           const last = active.steps[active.steps.length - 1];
           const reuse =
@@ -572,6 +580,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       const p = envelope.payload as { message_id?: string | null };
       setStore(
         produce((s) => {
+          clearRetryAfterRecovery(s);
           const steps = s.snapshot?.active_turn?.steps;
           if (!steps || steps.length === 0) return;
           if (p.message_id) {
@@ -587,6 +596,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
+          clearRetryAfterRecovery(s);
           const active = ensureActiveTurn(s);
           if (!findActiveTool(active, p.call_id)) {
             const step = currentStepForTool(active);
@@ -614,6 +624,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
+          clearRetryAfterRecovery(s);
           const active = ensureActiveTurn(s);
           const existing = findActiveTool(active, p.call_id);
           if (existing) {
@@ -983,6 +994,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
     case "error": {
       const p = envelope.payload as { message: string; code?: string };
       setStore("errorBanner", { message: p.message, code: p.code });
+      setStore("retryBanner", null);
       break;
     }
 
@@ -1395,6 +1407,7 @@ function handleUnauthorized(): void {
       s.nextBefore = null;
       s.sessions = [];
       s.latestSeq = 0;
+      s.retryBanner = null;
     }),
   );
 }

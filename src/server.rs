@@ -23,7 +23,9 @@ use crate::session::{SessionEngine, SessionEngineProjection};
 
 pub(crate) use bridge::ServerInitialState;
 pub use manager::{ServerSessionFactory, SpawnedServerSession};
-pub(crate) use protocol::{ModelOptionView, SkillCardView, TodoItemView, TokenUsageView};
+pub(crate) use protocol::{
+    ModelOptionView, PromptCompositionView, SkillCardView, TodoItemView, TokenUsageView,
+};
 
 use auth::{AuthManager, render_qr_terminal};
 use manager::SessionManager;

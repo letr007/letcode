@@ -1327,6 +1327,23 @@ impl ServerBridge {
                 };
                 let _ = self.broadcast_tx.send(envelope);
             }
+            SessionTransportEvent::PreparedTokenUsage(ev) => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    let mut view = state.token_usage.clone().unwrap_or(TokenUsageView {
+                        used_tokens: ev.used_tokens,
+                        context_window_tokens: ev.context_window_tokens,
+                        input_tokens: ev.input_tokens,
+                        output_tokens: ev.output_tokens,
+                        cached_tokens: ev.cached_tokens,
+                        prompt_composition: Vec::new(),
+                    });
+                    view.prompt_composition = prompt_composition_views(&ev.prompt_composition);
+                    state.token_usage = Some(view.clone());
+                    state.push_event("token_usage", serde_json::to_value(&view).unwrap())
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
             SessionTransportEvent::TokenUsage(ev)
             | SessionTransportEvent::SessionTokenUsage(ev) => {
                 let previous_composition = {

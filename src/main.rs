@@ -292,23 +292,7 @@ async fn main() -> Result<()> {
         },
         EntryMode::Server(server_cli) => {
             let settings = server::ResolvedServerSettings::resolve(&server_cli, &config.server)?;
-            let models = available_models
-                .iter()
-                .map(|model| server::ModelOptionView {
-                    id: model.id.clone(),
-                    label: model.label.clone(),
-                    context_window_tokens: model.context_window_tokens,
-                    default_reasoning_effort: model
-                        .reasoning_effort
-                        .as_ref()
-                        .map(|effort| effort.as_str().to_string()),
-                    reasoning_efforts: model
-                        .reasoning_efforts
-                        .iter()
-                        .map(|effort| effort.as_str().to_string())
-                        .collect(),
-                })
-                .collect();
+            let models = server_model_options(&config);
             let skills = skill_registry
                 .cards()
                 .into_iter()
@@ -419,6 +403,32 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+fn server_model_options(config: &AppConfig) -> Vec<server::ModelOptionView> {
+    config
+        .providers
+        .iter()
+        .flat_map(|(provider_name, provider)| {
+            provider.models.iter().map(move |(model_id, model)| {
+                let metadata = model.request_metadata();
+                server::ModelOptionView {
+                    id: config::ModelRoute::new(provider_name, model_id).display_name(),
+                    label: provider.model_label(model_id),
+                    context_window_tokens: model.context_window,
+                    default_reasoning_effort: metadata
+                        .reasoning_effort
+                        .as_ref()
+                        .map(|effort| effort.as_str().to_string()),
+                    reasoning_efforts: metadata
+                        .selectable_reasoning_efforts()
+                        .iter()
+                        .map(|effort| effort.as_str().to_string())
+                        .collect(),
+                }
+            })
+        })
+        .collect()
 }
 
 fn spawn_server_session(
@@ -546,6 +556,7 @@ fn spawn_server_session(
             Ok(server::SpawnedServerSession {
                 engine,
                 projection,
+                models: server_model_options(&config),
                 reasoning_effort,
                 context_branch: None,
                 todos: Vec::new(),
@@ -623,25 +634,35 @@ fn spawn_server_session(
                 let recorder = recorder.lock().expect("transcript recorder poisoned");
                 sync_agent_context_scope_from_recorder(&mut agent, &recorder)?;
             }
+            let restored_usage = session::restore::restored_session_token_usage(
+                &agent,
+                agent.model(),
+                &prepared.snapshot.snapshot,
+            );
             agent.restore_runtime_snapshot(prepared.snapshot.snapshot)?;
-            let token_usage =
-                agent
-                    .session_token_usage()
-                    .ok()
-                    .map(|usage| server::TokenUsageView {
-                        used_tokens: usage.used_tokens,
-                        context_window_tokens: usage.context_window_tokens,
-                        input_tokens: usage.input_tokens,
-                        output_tokens: 0,
-                        cached_tokens: 0,
-                        prompt_composition: Vec::new(),
-                    });
+            let token_usage = restored_usage.ok().map(|usage| server::TokenUsageView {
+                used_tokens: usage.used_tokens,
+                context_window_tokens: usage.context_window_tokens,
+                input_tokens: usage.input_tokens,
+                output_tokens: 0,
+                cached_tokens: 0,
+                prompt_composition: usage
+                    .prompt_composition
+                    .into_iter()
+                    .map(|entry| server::PromptCompositionView {
+                        category: entry.category,
+                        estimated_tokens: entry.estimated_tokens,
+                        segments: entry.segments,
+                    })
+                    .collect(),
+            });
             let reasoning_effort = agent.reasoning_effort();
             let (engine, projection) =
                 session::SessionEngine::start(agent, recorder, model_label, engine_config)?;
             Ok(server::SpawnedServerSession {
                 engine,
                 projection,
+                models: server_model_options(&config),
                 reasoning_effort,
                 context_branch,
                 todos,

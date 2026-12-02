@@ -80,6 +80,10 @@ export function AgentsModal(props: AgentsModalProps) {
     );
   }
 
+  function setDefaultModel(modelId: string) {
+    setDraftModels((prev) => [modelId, ...prev.filter((id) => id !== modelId)]);
+  }
+
   const allModels = () => store.snapshot?.settings.models ?? [];
   const filteredModels = createMemo(() => {
     const q = modelFilter().trim().toLowerCase();
@@ -93,9 +97,11 @@ export function AgentsModal(props: AgentsModalProps) {
   const isDirty = createMemo(() => {
     const expert = selectedExpert();
     if (!expert) return false;
-    const a = [...expert.allowed_models].sort().join("\n");
-    const b = [...draftModels()].sort().join("\n");
-    return a !== b;
+    const draft = draftModels();
+    return (
+      expert.allowed_models.length !== draft.length ||
+      expert.allowed_models.some((id, index) => id !== draft[index])
+    );
   });
 
   async function saveAllowedModels(nextModels: string[]) {
@@ -184,6 +190,7 @@ export function AgentsModal(props: AgentsModalProps) {
                     return (
                       <button
                         type="button"
+                        disabled={saving()}
                         onClick={() => selectExpert(expert)}
                         class={`shrink-0 rounded-lg border px-2.5 py-2 text-left transition sm:w-full ${
                           active()
@@ -203,9 +210,9 @@ export function AgentsModal(props: AgentsModalProps) {
                               : t("agents.allAllowed")}
                           </span>
                         </div>
-                        <Show when={expert.route_id}>
+                        <Show when={expert.allowed_models[0] ?? expert.route_id}>
                           <div class="mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-muted)]">
-                            {expert.route_id}
+                            {expert.allowed_models[0] ?? expert.route_id}
                           </div>
                         </Show>
                       </button>
@@ -222,9 +229,9 @@ export function AgentsModal(props: AgentsModalProps) {
                         <span class="font-mono font-semibold text-[var(--text-primary)]">
                           {expert().agent_name}
                         </span>
-                        <Show when={expert().route_id}>
+                        <Show when={expert().allowed_models[0] ?? expert().route_id}>
                           <span class="ml-2 font-mono text-[11px] text-[var(--text-muted)]">
-                            {t("agents.defaultRoute")} · {expert().route_id}
+                            {t("agents.defaultRoute")} · {expert().allowed_models[0] ?? expert().route_id}
                           </span>
                         </Show>
                       </div>
@@ -251,6 +258,7 @@ export function AgentsModal(props: AgentsModalProps) {
                     </div>
 
                     <div class="border-b border-[var(--border-subtle)] px-4 py-2">
+                      <p class="mb-2 text-[11px] text-[var(--text-muted)]">{t("agents.modelOrderHint")}</p>
                       <input
                         type="text"
                         value={modelFilter()}
@@ -266,10 +274,13 @@ export function AgentsModal(props: AgentsModalProps) {
                           {(model) => {
                             const checked = () => draftModels().includes(model.id);
                             return (
+                              <div class="flex items-center gap-2">
                               <button
                                 type="button"
+                                disabled={saving()}
+                                aria-pressed={checked()}
                                 onClick={() => toggleModel(model.id)}
-                                class={`flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left transition ${
+                                class={`flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left transition disabled:opacity-50 ${
                                   checked()
                                     ? "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
                                     : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
@@ -297,6 +308,12 @@ export function AgentsModal(props: AgentsModalProps) {
                                   </Show>
                                 </span>
                               </button>
+                              <Show when={checked()}>
+                                <button type="button" disabled={saving() || draftModels()[0] === model.id} onClick={() => setDefaultModel(model.id)} class="shrink-0 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] disabled:opacity-50">
+                                  {t(draftModels()[0] === model.id ? "agents.defaultModel" : "agents.setDefault")}
+                                </button>
+                              </Show>
+                              </div>
                             );
                           }}
                         </For>

@@ -375,7 +375,7 @@
       }
     },
     "agentRoute": {
-      "description": "Route for this expert. allowed_models lists the routes it may use; provider and model pin one default.",
+      "description": "Route for this expert. The first allowed_models entry is its default; provider and model apply when allowed_models is empty.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -407,7 +407,7 @@
         "protocol": { "$ref": "#/definitions/protocol" },
         "default_model": {
           "type": "string",
-          "description": "Model used when a route does not name one. Must be a key under this provider's [models]."
+          "description": "Default model for new sessions using this provider. Must be a key under this provider's [models]. Changing it does not switch an existing session."
         },
         "retry": { "$ref": "#/definitions/retry" },
         "flavor": { "$ref": "#/definitions/flavor" },
@@ -462,11 +462,11 @@
         },
         "credential": {
           "type": "string",
-          "description": "Literal credential. The environment variable named by credential_env takes precedence."
+          "description": "Literal credential. Without credential_env, a non-empty <PROVIDER>_API_KEY environment variable takes precedence."
         },
         "credential_env": {
           "type": "string",
-          "description": "Environment variable holding the credential. Defaults to <PROVIDER>_API_KEY."
+          "description": "Explicit credential environment variable. When set, only this variable is used. When omitted, <PROVIDER>_API_KEY is checked before the literal credential."
         }
       }
     },
@@ -558,10 +558,10 @@
     },
     "capabilities": {
       "type": "object",
-      "description": "Declared model capabilities. Every flag defaults to false.",
+      "description": "Declared model capabilities. tools defaults to true; other flags default to false.",
       "additionalProperties": false,
       "properties": {
-        "tools": { "description": "Allow tool definitions and tool calls.", "type": "boolean", "default": false },
+        "tools": { "description": "Allow tool definitions and tool calls.", "type": "boolean", "default": true },
         "parallel_tool_calls": { "description": "Allow multiple tool calls in one assistant turn.", "type": "boolean", "default": false },
         "reasoning": { "description": "Allow reasoning output; required for reasoning_effort settings.", "type": "boolean", "default": false },
         "input_images": { "description": "Accept image inputs.", "type": "boolean", "default": false },

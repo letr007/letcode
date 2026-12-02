@@ -143,11 +143,12 @@ pub(crate) enum QuestionAnswerRequest {
     Cancel { reason: Option<String> },
 }
 
-fn deserialize_some_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+fn deserialize_some_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
 {
-    Option::<String>::deserialize(deserializer).map(Some)
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Deserialize)]
@@ -553,18 +554,28 @@ pub(crate) struct UpdateExpertModelsRequest {
 pub(crate) struct ProviderModelConfigView {
     pub id: String,
     pub label: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    pub protocol: Option<String>,
     pub context_window: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
     pub reasoning_effort: Option<String>,
+    pub reasoning_efforts: Vec<String>,
+    pub supports_tools: bool,
+    pub supports_reasoning: bool,
+    pub supports_input_images: bool,
+    pub parallel_tool_calls: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ProviderConfigView {
     pub name: String,
-    pub protocol: String,
+    pub protocol: Option<String>,
     pub base_url: String,
     pub has_credential: bool,
+    pub credential_env: Option<String>,
+    pub has_stored_credential: bool,
+    pub credential_source: String,
+    pub default_credential_env: String,
     pub default_model: String,
     pub models: Vec<ProviderModelConfigView>,
 }
@@ -599,10 +610,13 @@ pub(crate) struct ConfigEntryUpdate {
 #[derive(Debug, Deserialize)]
 pub(crate) struct UpsertProviderRequest {
     pub name: String,
-    pub protocol: String,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub protocol: Option<Option<String>>,
     pub base_url: String,
-    #[serde(default)]
-    pub api_key: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub api_key: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub credential_env: Option<Option<String>>,
     pub default_model: String,
 }
 
@@ -610,12 +624,28 @@ pub(crate) struct UpsertProviderRequest {
 pub(crate) struct UpsertModelRequest {
     pub provider: String,
     pub model_id: String,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub display_name: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub protocol: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub context_window: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub max_output_tokens: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub reasoning_effort: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub reasoning_efforts: Option<Option<Vec<String>>>,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub supports_tools: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub supports_reasoning: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub supports_input_images: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub parallel_tool_calls: Option<Option<bool>>,
     #[serde(default)]
-    pub display_name: Option<String>,
-    #[serde(default)]
-    pub context_window: Option<u64>,
-    #[serde(default)]
-    pub reasoning_effort: Option<String>,
+    pub set_default: bool,
 }
 
 #[derive(Debug, Deserialize)]

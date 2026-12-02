@@ -22,6 +22,7 @@ const GLOBAL_BROADCAST_CAPACITY: usize = 256;
 pub struct SpawnedServerSession {
     pub engine: SessionEngine,
     pub projection: SessionEngineProjection,
+    pub models: Vec<ModelOptionView>,
     pub reasoning_effort: Option<ModelReasoningEffort>,
     pub context_branch: Option<String>,
     pub todos: Vec<TodoItemView>,
@@ -45,7 +46,6 @@ struct ManagedSession {
 struct SessionTemplate {
     workspace_dir: PathBuf,
     skills: Vec<SkillCardView>,
-    models: Vec<ModelOptionView>,
     push: Arc<PushManager>,
 }
 
@@ -97,7 +97,6 @@ impl SessionManager {
         let template = SessionTemplate {
             workspace_dir: initial.workspace_dir.clone(),
             skills: initial.skills.clone(),
-            models: initial.models.clone(),
             push: push.clone(),
         };
         let session_id = initial.session_id.clone();
@@ -305,7 +304,7 @@ impl SessionManager {
             fake_client: spawned.projection.fake_client,
             redact_enabled: crate::redact::active().is_some(),
             skills: template.skills.clone(),
-            models: template.models.clone(),
+            models: spawned.models,
         };
         let ingress = spawned.engine.take_ingress();
         let event_rx = spawned.engine.take_event_egress().into_receiver();
