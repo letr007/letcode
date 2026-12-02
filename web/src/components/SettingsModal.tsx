@@ -58,6 +58,26 @@ const FAST_OPTIONS: {
   { value: "ultrafast", labelKey: "settings.fast.ultrafast", descKey: "settings.fast.ultrafastDesc" },
 ];
 
+const ULTRAFAST_MODELS = new Set([
+  "gpt-6.2-astra",
+  "gpt-6.2-sol",
+  "gpt-6-astra",
+  "gpt-6.1-sol",
+]);
+
+function isFastCapableModel(modelId: string): boolean {
+  const id = modelId.trim().toLowerCase();
+  return id.startsWith("gpt-") && !id.startsWith("gpt-image");
+}
+
+function fastOptionsForModel(modelId: string) {
+  return FAST_OPTIONS.filter(
+    (option) =>
+      option.value !== "ultrafast" ||
+      ULTRAFAST_MODELS.has(modelId.trim().toLowerCase()),
+  );
+}
+
 const SUBMIT_WHILE_RUNNING_OPTIONS: {
   value: "insert" | "queue";
   labelKey: I18nKey;
@@ -572,44 +592,46 @@ export function SettingsModal(props: SettingsModalProps) {
                       </Show>
                     </section>
 
-                    <section>
-                      <label class="mb-2 block text-[12px] font-semibold text-[var(--text-primary)]">
-                        {t("settings.fastMode")}
-                      </label>
-                      <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                        <For each={FAST_OPTIONS}>
-                          {(opt) => {
-                            const active = () => (s().fast_mode ?? "off") === opt.value;
-                            return (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void patchSettings({
-                                    fast_mode: opt.value === "off" ? null : opt.value,
-                                  })
-                                }
-                                class={`press-scale rounded-xl border p-3 text-left transition ${
-                                  active()
-                                    ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
-                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
-                                }`}
-                              >
-                                <div
-                                  class={`text-[12.5px] font-semibold ${
-                                    active() ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
+                    <Show when={isFastCapableModel(s().model_id)}>
+                      <section>
+                        <label class="mb-2 block text-[12px] font-semibold text-[var(--text-primary)]">
+                          {t("settings.fastMode")}
+                        </label>
+                        <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          <For each={fastOptionsForModel(s().model_id)}>
+                            {(opt) => {
+                              const active = () => (s().fast_mode ?? "off") === opt.value;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void patchSettings({
+                                      fast_mode: opt.value === "off" ? null : opt.value,
+                                    })
+                                  }
+                                  class={`press-scale rounded-xl border p-3 text-left transition ${
+                                    active()
+                                      ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
+                                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
                                   }`}
                                 >
-                                  {t(opt.labelKey)}
-                                </div>
-                                <div class="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
-                                  {t(opt.descKey)}
-                                </div>
-                              </button>
-                            );
-                          }}
-                        </For>
-                      </div>
-                    </section>
+                                  <div
+                                    class={`text-[12.5px] font-semibold ${
+                                      active() ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
+                                    }`}
+                                  >
+                                    {t(opt.labelKey)}
+                                  </div>
+                                  <div class="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                                    {t(opt.descKey)}
+                                  </div>
+                                </button>
+                              );
+                            }}
+                          </For>
+                        </div>
+                      </section>
+                    </Show>
                   </div>
                 )}
               </Show>
