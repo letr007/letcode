@@ -62,7 +62,12 @@ function classifyTool(name: string): ToolCategory {
   if (lower.includes("shell") || lower.includes("bash") || lower.includes("exec")) {
     return "shell";
   }
-  if (lower.includes("patch") || lower.includes("edit") || lower.includes("write")) {
+  if (
+    lower.includes("patch") ||
+    lower.includes("edit") ||
+    lower.includes("write") ||
+    lower.includes("append")
+  ) {
     return "edit";
   }
   if (lower.includes("grep") || lower.includes("glob") || lower.includes("search")) {
@@ -430,6 +435,14 @@ export function ToolCard(props: { tool: ToolCardItem }) {
     isTruncated() ? rawOutput().slice(0, OUTPUT_PREVIEW_LIMIT) : rawOutput(),
   );
   const outputIsDiff = createMemo(() => looksLikeDiff(visibleOutput()));
+  const isFileEdit = createMemo(
+    () => category() === "edit" || props.tool.name.startsWith("code__ast_replace"),
+  );
+  const fileDiff = createMemo(() => {
+    const patch = patchText();
+    if (patch) return patch;
+    return outputIsDiff() ? visibleOutput() : null;
+  });
   const meta = createMemo(() => statusMeta(props.tool.status));
 
   function copyOutput() {
@@ -518,77 +531,91 @@ export function ToolCard(props: { tool: ToolCardItem }) {
       <div class="accordion-grid" data-open={expanded() ? "true" : "false"}>
         <div class="accordion-inner">
           <div class="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 px-3.5 py-3 text-xs">
-            <Show when={patchText()}>
-              {(patch) => (
-                <div>
-                  <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
-                    {t("tool.arguments")}
-                  </div>
-                  <DiffPreview text={patch()} />
-                </div>
-              )}
-            </Show>
+            <Show
+              when={isFileEdit()}
+              fallback={
+                <>
+                  <Show when={patchText()}>
+                    {(patch) => (
+                      <div>
+                        <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                          {t("tool.arguments")}
+                        </div>
+                        <DiffPreview text={patch()} />
+                      </div>
+                    )}
+                  </Show>
 
-            <Show when={!patchText() && formattedArgs()}>
-              <div>
-                <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
-                  {t("tool.arguments")}
-                </div>
-                <pre class="max-h-56 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                  {formattedArgs()}
-                </pre>
-              </div>
-            </Show>
+                  <Show when={!patchText() && formattedArgs()}>
+                    <div>
+                      <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                        {t("tool.arguments")}
+                      </div>
+                      <pre class="max-h-56 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                        {formattedArgs()}
+                      </pre>
+                    </div>
+                  </Show>
 
-            <Show when={rawOutput()}>
-              <div>
-                <div class="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-muted)]">
-                  <div class="flex items-center gap-2">
-                    <span>{t("tool.output")}</span>
-                    <Show when={rawOutput().length > OUTPUT_PREVIEW_LIMIT}>
-                      <span class="font-mono text-[10.5px]">
-                        {Math.round(rawOutput().length / 1024)} KB
-                      </span>
-                    </Show>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={copyOutput}
-                    class={`press-scale rounded px-1.5 py-0.5 text-[11px] transition ${
-                      copiedOutput()
-                        ? "text-[var(--ok)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {copiedOutput() ? t("messages.copied") : t("messages.copy")}
-                  </button>
-                </div>
+                  <Show when={rawOutput()}>
+                    <div>
+                      <div class="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-muted)]">
+                        <div class="flex items-center gap-2">
+                          <span>{t("tool.output")}</span>
+                          <Show when={rawOutput().length > OUTPUT_PREVIEW_LIMIT}>
+                            <span class="font-mono text-[10.5px]">
+                              {Math.round(rawOutput().length / 1024)} KB
+                            </span>
+                          </Show>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={copyOutput}
+                          class={`press-scale rounded px-1.5 py-0.5 text-[11px] transition ${
+                            copiedOutput()
+                              ? "text-[var(--ok)]"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {copiedOutput() ? t("messages.copied") : t("messages.copy")}
+                        </button>
+                      </div>
 
-                <Show
-                  when={outputIsDiff()}
-                  fallback={
-                    <pre class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                      {visibleOutput()}
-                    </pre>
-                  }
-                >
-                  <DiffPreview text={visibleOutput()} />
-                </Show>
+                      <Show
+                        when={outputIsDiff()}
+                        fallback={
+                          <pre class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                            {visibleOutput()}
+                          </pre>
+                        }
+                      >
+                        <DiffPreview text={visibleOutput()} />
+                      </Show>
 
-                <Show when={isTruncated()}>
-                  <button
-                    type="button"
-                    onClick={() => setShowFullOutput(true)}
-                    class="press-scale mt-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent)] hover:border-[var(--accent-border)]"
-                  >
-                    {t("tool.showFull", { kb: Math.round(rawOutput().length / 1024) })}
-                  </button>
-                </Show>
-              </div>
-            </Show>
+                      <Show when={isTruncated()}>
+                        <button
+                          type="button"
+                          onClick={() => setShowFullOutput(true)}
+                          class="press-scale mt-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent)] hover:border-[var(--accent-border)]"
+                        >
+                          {t("tool.showFull", { kb: Math.round(rawOutput().length / 1024) })}
+                        </button>
+                      </Show>
+                    </div>
+                  </Show>
 
-            <Show when={!formattedArgs() && !rawOutput()}>
-              <div class="text-[var(--text-muted)]">{t("tool.empty")}</div>
+                  <Show when={!formattedArgs() && !rawOutput()}>
+                    <div class="text-[var(--text-muted)]">{t("tool.empty")}</div>
+                  </Show>
+                </>
+              }
+            >
+              <Show
+                when={fileDiff()}
+                fallback={<div class="text-[var(--text-muted)]">{t("tool.empty")}</div>}
+              >
+                {(diff) => <DiffPreview text={diff()} />}
+              </Show>
             </Show>
           </div>
         </div>
