@@ -92,6 +92,13 @@ let wakeLockSentinel: WakeLockSentinel | null = null;
 let listenersBound = false;
 let activeSessionId: string | null = loadSavedSessionId();
 let sessionSwitchGeneration = 0;
+let lastDraftSessionId: string | undefined;
+
+function currentDraftId(): string | undefined {
+  const id = currentSessionId();
+  if (store.messages.length || store.snapshot?.session.status !== "idle") return;
+  return store.sessions.find((session) => session.id === id && session.is_empty_draft)?.id;
+}
 
 function loadSavedSessionId(): string | null {
   try {
@@ -1268,7 +1275,7 @@ async function activateSessionSnapshot(
   try {
     const [history, sessionsResp, childrenResp] = await Promise.all([
       prefetch?.history ?? api.fetchSessionMessages(sid),
-      prefetch?.sessions ?? api.fetchSessions(),
+      prefetch?.sessions ?? api.fetchSessions(sid),
       prefetch?.children ??
         api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
@@ -1296,16 +1303,18 @@ async function resyncFromServer(): Promise<void> {
     return;
   }
   resyncInFlight = true;
+  const generation = sessionSwitchGeneration;
   closeEventSource();
   try {
     const snapshot = await fetchStateWithFallback(currentSessionId());
     const sid = snapshot.session.id;
-    setActiveSessionId(sid);
     const [history, sessionsResp, childrenResp] = await Promise.all([
       api.fetchSessionMessages(sid),
-      api.fetchSessions(),
+      api.fetchSessions(sid),
       api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
+    if (generation !== sessionSwitchGeneration) return;
+    setActiveSessionId(sid);
     setStore(
       produce((s) => {
         s.snapshot = snapshot;
@@ -1331,7 +1340,7 @@ async function reloadCurrentSessionData(): Promise<void> {
     const sid = snapshot.session.id;
     const [history, sessionsResp, childrenResp] = await Promise.all([
       api.fetchSessionMessages(sid),
-      api.fetchSessions(),
+      api.fetchSessions(sid),
       api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
     if (generation !== sessionSwitchGeneration || sessionId !== currentSessionId()) {
@@ -1375,6 +1384,7 @@ function handleUnauthorized(): void {
   sessionSwitchGeneration += 1;
   clearPendingSettings();
   sessionCache.clear();
+  lastDraftSessionId = undefined;
   setStore(
     produce((s) => {
       s.authStatus = "unauthenticated";
@@ -1424,7 +1434,7 @@ async function loadAuthenticatedWorkspace(): Promise<void> {
   setActiveSessionId(sid);
   const [history, sessionsResp, childrenResp] = await Promise.all([
     api.fetchSessionMessages(sid),
-    api.fetchSessions(),
+    api.fetchSessions(sid),
     api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
   ]);
   setStore(
@@ -1583,8 +1593,11 @@ export async function logout(): Promise<void> {
 }
 
 export async function refreshSessions(): Promise<void> {
+  const generation = sessionSwitchGeneration;
+  const sid = currentSessionId();
   try {
-    const resp = await api.fetchSessions();
+    const resp = await api.fetchSessions(sid);
+    if (generation !== sessionSwitchGeneration || sid !== currentSessionId()) return;
     setStore("sessions", resp.sessions);
   } catch (err) {
     handleActionError(err);
@@ -1743,10 +1756,25 @@ export async function dismissQuestion(
 }
 
 export async function startNewSession(): Promise<void> {
+  if (store.sessionTransition) return;
   const generation = ++sessionSwitchGeneration;
   setStore("sessionTransition", { kind: "create" });
   try {
+    const draftId = currentDraftId() ?? lastDraftSessionId;
+    if (draftId) {
+      const list = await api.fetchSessions(draftId);
+      if (generation !== sessionSwitchGeneration) return;
+      if (list.sessions.some((item) => item.id === draftId && item.is_empty_draft)) {
+        if (draftId === currentSessionId()) return;
+        const resumed = await api.resumeSession(draftId);
+        if (generation === sessionSwitchGeneration && resumed?.snapshot) {
+          await activateSessionSnapshot(resumed.snapshot, generation, { sessions: list });
+        }
+        return;
+      }
+    }
     const activated = await api.createSession();
+    if (activated && store.authStatus === "authenticated") lastDraftSessionId = activated.session_id;
     if (generation !== sessionSwitchGeneration) {
       return;
     }
@@ -1768,6 +1796,7 @@ export async function switchSession(sessionId: string): Promise<void> {
   if (sessionId === currentSessionId()) {
     return;
   }
+  lastDraftSessionId = currentDraftId() ?? lastDraftSessionId;
   const generation = ++sessionSwitchGeneration;
   setStore("sessionTransition", { kind: "switch", sessionId });
   closeEventSource();

@@ -468,6 +468,14 @@ impl SessionManager {
             .values()
             .map(|entry| {
                 let snapshot = entry.bridge.snapshot();
+                let has_accepted_prompt = entry.bridge.has_unconfirmed_submission();
+                let is_empty_draft = snapshot.session.title.is_none()
+                    && snapshot.session.status == SessionRunStatus::Idle
+                    && snapshot.active_turn.is_none()
+                    && snapshot.queued_prompts.is_empty()
+                    && snapshot.pending_permissions.is_empty()
+                    && snapshot.pending_questions.is_empty()
+                    && !has_accepted_prompt;
                 SessionSummaryView {
                     id: snapshot.session.id,
                     title: snapshot.session.title,
@@ -479,6 +487,7 @@ impl SessionManager {
                     pending_permissions_count: snapshot.pending_permissions.len(),
                     pending_questions_count: snapshot.pending_questions.len(),
                     active: true,
+                    is_empty_draft,
                 }
             })
             .collect()

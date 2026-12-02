@@ -407,6 +407,15 @@ impl ServerBridge {
             .clone()
     }
 
+    pub(crate) fn has_unconfirmed_submission(&self) -> bool {
+        !self
+            .state
+            .read()
+            .expect("bridge state lock poisoned")
+            .projected_user_submissions
+            .is_empty()
+    }
+
     pub(crate) fn child_active_turn(&self, child_session_id: &str) -> Option<ActiveTurnView> {
         self.state
             .read()

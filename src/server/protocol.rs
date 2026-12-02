@@ -408,6 +408,7 @@ pub(crate) struct ServerEventEnvelope {
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct SessionSummaryView {
     pub id: String,
+    pub is_empty_draft: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

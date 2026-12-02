@@ -677,7 +677,11 @@ async fn respond_question(
 
 async fn list_sessions(
     State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
 ) -> Result<Json<SessionListResponse>, ApiError> {
+    let viewer_session_id = state
+        .sessions
+        .resolve_session_id(query.session_id.as_deref());
     let sessions_dir = state.sessions_dir.clone();
     let workspace_root = crate::transcript::workspace_root(&state.workspace_dir);
     let summaries = tokio::task::spawn_blocking(move || merged_session_summaries(&sessions_dir))
@@ -718,6 +722,7 @@ async fn list_sessions(
                 pending_permissions_count: live.map(|s| s.pending_permissions_count).unwrap_or(0),
                 pending_questions_count: live.map(|s| s.pending_questions_count).unwrap_or(0),
                 active: live.is_some(),
+                is_empty_draft: false,
             }
         })
         .collect();
@@ -725,6 +730,7 @@ async fn list_sessions(
     let mut extra_live: Vec<SessionSummaryView> = live_summaries
         .into_iter()
         .filter(|item| !seen_ids.contains(&item.id))
+        .filter(|item| !item.is_empty_draft || item.id == viewer_session_id)
         .collect();
     extra_live.sort_by_key(|item| std::cmp::Reverse(item.updated_at_ms));
     extra_live.extend(sessions);

@@ -2118,3 +2118,237 @@ async fn multi_session_concurrency_and_cross_session_routing() {
     sessions.join().await;
     server_task.abort();
 }
+
+#[tokio::test]
+async fn session_list_scopes_empty_drafts_to_viewer() {
+    let tmp = TempDir::new().expect("temp dir");
+    let sessions_dir = tmp.path().join("sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    let workspace_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+
+    let disk_records = [
+        TranscriptRecord {
+            session_id: "sess-disk".into(),
+            sequence: 1,
+            timestamp_ms: 100,
+            context_branch_id: None,
+            event: TranscriptEvent::SessionStarted {
+                model: "openai/gpt-5".into(),
+            },
+        },
+        TranscriptRecord {
+            session_id: "sess-disk".into(),
+            sequence: 2,
+            timestamp_ms: 101,
+            context_branch_id: None,
+            event: TranscriptEvent::UserMessage {
+                content: UserMessageContent::from("hello"),
+            },
+        },
+        TranscriptRecord {
+            session_id: "sess-disk".into(),
+            sequence: 3,
+            timestamp_ms: 102,
+            context_branch_id: None,
+            event: TranscriptEvent::SessionTitle {
+                title: "On Disk".into(),
+            },
+        },
+    ];
+    let body = disk_records
+        .iter()
+        .map(|record| serde_json::to_string(record).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(sessions_dir.join("sess-disk.jsonl"), format!("{body}\n")).unwrap();
+
+    let (engine, _ctrl_rx, _event_tx) = SessionEngine::new_managed();
+    let spawned_handles: Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<
+                String,
+                (
+                    mpsc::UnboundedReceiver<SessionEngineControl>,
+                    mpsc::UnboundedSender<SessionTransportEvent>,
+                ),
+            >,
+        >,
+    > = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let next_id = Arc::new(AtomicUsize::new(2));
+    let handles_for_factory = spawned_handles.clone();
+    let factory: ServerSessionFactory = Arc::new(move |resume_id| {
+        let session_id = match resume_id {
+            Some(id) => id,
+            None => format!("sess-{}", next_id.fetch_add(1, Ordering::Relaxed)),
+        };
+        let (engine, ctrl_rx, event_tx) = SessionEngine::new_managed();
+        handles_for_factory
+            .lock()
+            .unwrap()
+            .insert(session_id.clone(), (ctrl_rx, event_tx));
+        Ok(SpawnedServerSession {
+            engine,
+            projection: crate::session::SessionEngineProjection {
+                session_id,
+                session_title: None,
+                model_id: "openai/gpt-5".to_string(),
+                model_label: "GPT-5".to_string(),
+                permission_mode_label: "default".to_string(),
+                fast_mode_tier: None,
+                api_key_configured: true,
+                fake_client: None,
+            },
+            reasoning_effort: None,
+            context_branch: None,
+            todos: Vec::new(),
+            token_usage: None,
+        })
+    });
+
+    let token = concat!("web-test", "-token").to_string();
+    let auth = Arc::new(AuthManager::new(Some(token.clone()), Vec::new()).unwrap());
+    let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
+    let initial = ServerInitialState {
+        workspace_dir: workspace_dir.clone(),
+        session_id: "viewer".to_string(),
+        session_title: None,
+        model_id: "openai/gpt-5".to_string(),
+        model_label: "GPT-5".to_string(),
+        reasoning_effort: None,
+        permission_mode: "default".to_string(),
+        fast_mode_tier: None,
+        fake_client: None,
+        redact_enabled: false,
+        skills: Vec::new(),
+        models: Vec::new(),
+    };
+    let sessions = SessionManager::new(engine, initial, push.clone(), Some(factory));
+    let router = build_router(AppState {
+        auth,
+        sessions: sessions.clone(),
+        push,
+        attachments: Arc::new(AttachmentStore::default()),
+        config_path: tmp.path().join("letcode.toml"),
+        sessions_dir,
+        workspace_dir,
+        web_enabled: false,
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+    let base_url = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    let create_session = |id: &'static str| {
+        let client = client.clone();
+        let base_url = base_url.clone();
+        let token = token.clone();
+        async move {
+            let created: Value = client
+                .post(format!("{base_url}/v1/sessions"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(created["session_id"], id);
+        }
+    };
+    create_session("sess-2").await;
+    create_session("sess-3").await;
+    create_session("sess-4").await;
+
+    spawned_handles
+        .lock()
+        .unwrap()
+        .get("sess-3")
+        .unwrap()
+        .1
+        .send(SessionTransportEvent::SessionTitleUpdated {
+            session_id: "sess-3".into(),
+            title: "Named".into(),
+        })
+        .unwrap();
+    let prompt = client
+        .post(format!("{base_url}/v1/prompts"))
+        .bearer_auth(&token)
+        .json(&json!({ "submission_id": "sub-4", "session_id": "sess-4", "text": "hello" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(prompt.status(), StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let list_for = |viewer: Option<&'static str>| {
+        let client = client.clone();
+        let base_url = base_url.clone();
+        let token = token.clone();
+        async move {
+            let url = match viewer {
+                Some(id) => format!("{base_url}/v1/sessions?session_id={id}"),
+                None => format!("{base_url}/v1/sessions"),
+            };
+            let list: Value = client
+                .get(url)
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            list["sessions"].as_array().unwrap().clone()
+        }
+    };
+    let ids = |items: &[Value]| -> Vec<String> {
+        items
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let find = |items: &[Value], id: &str| -> Value {
+        items.iter().find(|item| item["id"] == id).unwrap().clone()
+    };
+
+    let viewer_items = list_for(Some("viewer")).await;
+    let viewer_ids = ids(&viewer_items);
+    assert!(viewer_ids.contains(&"sess-disk".to_string()));
+    assert!(viewer_ids.contains(&"viewer".to_string()));
+    assert!(viewer_ids.contains(&"sess-3".to_string()));
+    assert!(viewer_ids.contains(&"sess-4".to_string()));
+    assert!(!viewer_ids.contains(&"sess-2".to_string()));
+    assert_eq!(find(&viewer_items, "viewer")["is_empty_draft"], true);
+    assert_eq!(find(&viewer_items, "sess-disk")["is_empty_draft"], false);
+    assert_eq!(find(&viewer_items, "sess-3")["is_empty_draft"], false);
+    assert_eq!(find(&viewer_items, "sess-4")["is_empty_draft"], false);
+
+    let draft_items = list_for(Some("sess-2")).await;
+    let draft_ids = ids(&draft_items);
+    assert!(draft_ids.contains(&"sess-2".to_string()));
+    assert!(!draft_ids.contains(&"viewer".to_string()));
+    assert_eq!(find(&draft_items, "sess-2")["is_empty_draft"], true);
+
+    let resume = client
+        .post(format!("{base_url}/v1/sessions/viewer/resume"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resume.status(), StatusCode::OK);
+    let default_ids = ids(&list_for(None).await);
+    assert!(default_ids.contains(&"viewer".to_string()));
+    assert!(!default_ids.contains(&"sess-2".to_string()));
+
+    sessions.shutdown();
+    sessions.join().await;
+    server_task.abort();
+}

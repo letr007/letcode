@@ -117,8 +117,8 @@ export async function fetchState(sessionId?: string): Promise<ServerSnapshot> {
   return request<ServerSnapshot>(withSessionQuery("/v1/state", sessionId));
 }
 
-export async function fetchSessions(): Promise<SessionListResponse> {
-  return request<SessionListResponse>("/v1/sessions");
+export async function fetchSessions(sessionId?: string): Promise<SessionListResponse> {
+  return request<SessionListResponse>(withSessionQuery("/v1/sessions", sessionId));
 }
 
 export async function fetchSessionMessages(

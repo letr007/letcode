@@ -207,6 +207,7 @@ export interface ServerEventEnvelope<T = unknown> {
 
 export interface SessionSummaryView {
   id: string;
+  is_empty_draft: boolean;
   title?: string | null;
   model?: string | null;
   workspace_root?: string | null;
