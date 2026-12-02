@@ -103,7 +103,7 @@ function ContextUsageBar(props: {
 function TuiScannerBar(props: { mode: "running" | "compacting" }) {
   return (
     <span
-      class="tui-scanner inline-flex items-center gap-[3px]"
+      class="tui-scanner inline-flex items-center gap-0"
       aria-label={props.mode === "compacting" ? t("app.status.compacting") : t("app.status.running")}
     >
       <span class="tui-scanner-cell" style={{ "--i": "0" }} />

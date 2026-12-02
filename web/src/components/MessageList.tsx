@@ -430,7 +430,7 @@ export function MessageList() {
 
               <Show when={showWaitingIndicator()}>
                 <div class="inline-flex items-center gap-2.5 py-1 text-xs">
-                  <span class="tui-scanner inline-flex items-center gap-[2px]" aria-hidden="true">
+                  <span class="tui-scanner inline-flex items-center gap-0" aria-hidden="true">
                     <span class="tui-scanner-cell" style={{ "--i": "0" }} />
                     <span class="tui-scanner-cell" style={{ "--i": "1" }} />
                     <span class="tui-scanner-cell" style={{ "--i": "2" }} />
@@ -449,7 +449,7 @@ export function MessageList() {
           <Show when={store.compactionPreview !== null}>
             <div class="anim-fade-up rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
               <div class="mb-1.5 flex items-center gap-2 font-mono text-[11.5px] text-[var(--text-secondary)]">
-                <span class="tui-scanner inline-flex items-center gap-[2px]" aria-hidden="true">
+                <span class="tui-scanner inline-flex items-center gap-0" aria-hidden="true">
                   <span class="tui-scanner-cell" style={{ "--i": "0" }} />
                   <span class="tui-scanner-cell" style={{ "--i": "1" }} />
                   <span class="tui-scanner-cell" style={{ "--i": "2" }} />

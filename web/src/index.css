@@ -285,7 +285,7 @@
   display: inline-block;
   width: 6px;
   height: 6px;
-  border-radius: 1px;
+  border-radius: 0;
   background-color: var(--text-primary);
   animation: tui-scan 1.15s ease-in-out infinite;
   animation-delay: calc(var(--i, 0) * 95ms);
