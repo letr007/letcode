@@ -194,7 +194,7 @@ const SCANNER_INDICES = Array.from(
   (_, index) => index,
 );
 const SCANNER_OPACITY = [1, 0.8, 0.6, 0.45, 0.3, 0.18];
-const SCANNER_REST_OPACITY = 0.12;
+const SCANNER_REST_OPACITY = 0;
 
 function scannerCellOpacity(index: number, frame: number): number {
   const position = frame % SCANNER_CYCLE;
@@ -477,7 +477,7 @@ export function StatusLine(props: StatusLineProps) {
         <Show when={snapshot()?.git_branch}>
           {(branch) => (
             <span
-              class="inline-flex min-w-0 items-center gap-1 font-mono text-[var(--text-secondary)]"
+              class="hidden min-w-0 items-center gap-1 font-mono text-[var(--text-secondary)] sm:inline-flex"
               title={`git: ${branch()}`}
             >
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3 w-3 shrink-0 text-[var(--text-muted)]">
@@ -517,7 +517,7 @@ export function StatusLine(props: StatusLineProps) {
           <button
             type="button"
             onClick={() => props.onOpenSettings?.("safety")}
-            class="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            class="hidden shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:inline-flex"
           >
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]">
               <path stroke-linecap="round" stroke-linejoin="round" d="M8 2 3 4v3.8c0 3.1 2.1 5.6 5 6.4 2.9-.8 5-3.3 5-6.4V4L8 2Z" />
