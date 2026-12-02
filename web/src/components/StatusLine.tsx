@@ -100,19 +100,90 @@ function ContextUsageBar(props: {
   );
 }
 
+const SCANNER_WIDTH = 8;
+const SCANNER_TRAIL = 6;
+const SCANNER_CYCLE = SCANNER_WIDTH + 9 + (SCANNER_WIDTH - 1) + 30;
+const SCANNER_STEP_MS = 33;
+const SCANNER_INDICES = Array.from(
+  { length: SCANNER_WIDTH },
+  (_, index) => index,
+);
+const SCANNER_OPACITY = [1, 0.8, 0.6, 0.45, 0.3, 0.18];
+const SCANNER_REST_OPACITY = 0.12;
+
+function scannerCellOpacity(index: number, frame: number): number {
+  const position = frame % SCANNER_CYCLE;
+  const forwardEnd = SCANNER_WIDTH;
+  const holdEnd = forwardEnd + 9;
+  const reverseEnd = holdEnd + SCANNER_WIDTH - 1;
+  let head: number;
+  let forward: boolean;
+  let holdProgress: number;
+  if (position < forwardEnd) {
+    head = position;
+    forward = true;
+    holdProgress = 0;
+  } else if (position < holdEnd) {
+    head = SCANNER_WIDTH - 1;
+    forward = true;
+    holdProgress = position - forwardEnd;
+  } else if (position < reverseEnd) {
+    head = SCANNER_WIDTH - 2 - (position - holdEnd);
+    forward = false;
+    holdProgress = 0;
+  } else {
+    head = 0;
+    forward = false;
+    holdProgress = position - reverseEnd;
+  }
+  const distance = forward
+    ? index <= head
+      ? head - index
+      : SCANNER_TRAIL
+    : index >= head
+      ? index - head
+      : SCANNER_TRAIL;
+  const total = distance + holdProgress;
+  return total < SCANNER_TRAIL
+    ? SCANNER_OPACITY[Math.min(total, SCANNER_OPACITY.length - 1)]
+    : SCANNER_REST_OPACITY;
+}
+
 function TuiScannerBar(props: { mode: "running" | "compacting" }) {
+  const [frame, setFrame] = createSignal(0);
+
+  onMount(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return;
+    }
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const elapsed = now - last;
+      if (elapsed >= SCANNER_STEP_MS) {
+        const steps = Math.floor(elapsed / SCANNER_STEP_MS);
+        last += steps * SCANNER_STEP_MS;
+        setFrame((value) => value + steps);
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    onCleanup(() => cancelAnimationFrame(raf));
+  });
+
   return (
     <span
-      class="tui-scanner inline-flex items-center gap-0"
+      class="footer-scanner inline-flex items-center gap-0"
       aria-label={props.mode === "compacting" ? t("app.status.compacting") : t("app.status.running")}
     >
-      <span class="tui-scanner-cell" style={{ "--i": "0" }} />
-      <span class="tui-scanner-cell" style={{ "--i": "1" }} />
-      <span class="tui-scanner-cell" style={{ "--i": "2" }} />
-      <span class="tui-scanner-cell" style={{ "--i": "3" }} />
-      <span class="tui-scanner-cell" style={{ "--i": "4" }} />
-      <span class="tui-scanner-cell" style={{ "--i": "5" }} />
-      <span class="tui-scanner-cell" style={{ "--i": "6" }} />
+      <For each={SCANNER_INDICES}>
+        {(index) => (
+          <span
+            class="footer-scanner-cell"
+            style={{ opacity: scannerCellOpacity(index, frame()) }}
+          />
+        )}
+      </For>
     </span>
   );
 }
