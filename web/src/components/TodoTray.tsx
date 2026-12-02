@@ -1,6 +1,7 @@
 import { For, Show, createMemo } from "solid-js";
 import { t } from "../i18n";
 import { store } from "../store";
+import { useLeavingList } from "./useLeavingList";
 import type { TodoItemView } from "../types";
 
 interface TodoTrayProps {
@@ -67,6 +68,7 @@ function todoStatusLabel(status: string): string {
 
 export function TodoTray(props: TodoTrayProps) {
   const todos = () => store.snapshot?.todos ?? [];
+  const rendered = useLeavingList(todos, (item) => item.id);
 
   const stats = createMemo(() => {
     const list = todos();
@@ -89,12 +91,12 @@ export function TodoTray(props: TodoTrayProps) {
     return { total, completed, inProgress, blocked, pct, allDone, activeItem };
   });
 
-  const visible = () => todos().length > 0 || props.forceShowEmpty;
+  const visible = () => rendered().length > 0 || props.forceShowEmpty;
 
   return (
     <Show when={visible()}>
       <Show
-        when={todos().length > 0}
+        when={rendered().length > 0}
         fallback={
           <div class="flex items-center justify-between gap-3 px-3.5 py-2 text-xs text-[var(--text-muted)]">
             <div class="flex items-center gap-2">
@@ -159,8 +161,8 @@ export function TodoTray(props: TodoTrayProps) {
             <div class="flex shrink-0 items-center gap-2.5">
               <div class="h-1 w-14 overflow-hidden rounded-full bg-[var(--border-subtle)]">
                 <div
-                  class="h-full rounded-full bg-[var(--text-secondary)] transition-all duration-300"
-                  style={{ width: `${stats().pct}%` }}
+                  class="h-full rounded-full bg-[var(--text-secondary)] origin-left transition-transform duration-300 motion-reduce:transition-none"
+                  style={{ transform: `scaleX(${stats().pct / 100})` }}
                 />
               </div>
               <span class="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
@@ -185,14 +187,14 @@ export function TodoTray(props: TodoTrayProps) {
           <div class="accordion-grid" data-open={props.open ? "true" : "false"}>
             <div class="accordion-inner">
               <div class="max-h-[216px] space-y-0.5 overflow-y-auto border-t border-[var(--border-subtle)] px-2.5 py-2">
-                <For each={todos()}>
+                <For each={rendered()}>
                   {(item) => {
                     const active = () => item.status === "in_progress";
                     const muted = () =>
                       item.status === "completed" || item.status === "cancelled";
                     return (
                       <div
-                        class={`flex items-start gap-2.5 rounded-md px-2 py-1 text-[12.5px] leading-snug transition ${
+                        class={`${rendered.isLeaving(item) ? "list-item-leaving" : ""} flex items-start gap-2.5 rounded-md px-2 py-1 text-[12.5px] leading-snug transition ${
                           active() ? "bg-[var(--bg-surface-hover)]/70" : ""
                         }`}
                       >

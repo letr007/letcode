@@ -12,7 +12,16 @@ export function HistoryTree(props: HistoryTreeProps) {
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [closing, setClosing] = createSignal(false);
   let dialog!: HTMLDialogElement;
+
+  function requestClose() {
+    if (closing()) return;
+    setClosing(true);
+    void Promise.allSettled(dialog.getAnimations().map(animation => animation.finished)).then(() => {
+      if (dialog.isConnected) props.onClose();
+    });
+  }
 
   onMount(() => dialog.showModal());
 
@@ -37,7 +46,7 @@ export function HistoryTree(props: HistoryTreeProps) {
     setError(null);
     try {
       await navigateHistory(props.sessionId, target);
-      props.onClose();
+      requestClose();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -49,13 +58,16 @@ export function HistoryTree(props: HistoryTreeProps) {
     <dialog
       ref={dialog}
       aria-labelledby="history-title"
-      onClose={() => props.onClose()}
+      onCancel={(e) => {
+        e.preventDefault();
+        requestClose();
+      }}
       onClick={(e) => {
         if (e.target === dialog) {
-          props.onClose();
+          requestClose();
         }
       }}
-      class="anim-modal m-auto flex max-h-[85dvh] w-[calc(100%-2rem)] max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0 text-[var(--text-primary)] shadow-[var(--shadow-elevated)] backdrop:bg-black/55 backdrop:backdrop-blur-[2px]"
+      class={`${closing() ? "anim-modal-out" : "anim-modal"} m-auto flex max-h-[85dvh] w-[calc(100%-2rem)] max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0 text-[var(--text-primary)] shadow-[var(--shadow-elevated)] backdrop:bg-black/55 backdrop:backdrop-blur-[2px]`}
     >
       <header class="border-b border-[var(--border-subtle)] px-5 py-4">
         <div class="flex items-start justify-between gap-4">
@@ -69,7 +81,7 @@ export function HistoryTree(props: HistoryTreeProps) {
           </div>
           <button
             type="button"
-            onClick={() => props.onClose()}
+            onClick={() => requestClose()}
             aria-label={t("history.close")}
             class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
           >

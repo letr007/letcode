@@ -1,6 +1,7 @@
 import { For, Show, createSignal } from "solid-js";
 import { t } from "../i18n";
 import { store } from "../store";
+import { useLeavingList } from "./useLeavingList";
 
 interface TaskTrayProps {
   onInspectSubagent?: (childSessionId?: string | null) => void;
@@ -10,13 +11,14 @@ export function TaskTray(props: TaskTrayProps) {
   const [open, setOpen] = createSignal(true);
   const [expandedIds, setExpandedIds] = createSignal<Record<string, boolean>>({});
   const tasks = () => store.snapshot?.tasks ?? [];
+  const rendered = useLeavingList(tasks, (task) => task.id);
 
   function toggleTask(id: string) {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   }
 
   return (
-    <Show when={tasks().length > 0}>
+    <Show when={rendered().length > 0}>
       <div class="text-xs">
         <button
           type="button"
@@ -57,11 +59,11 @@ export function TaskTray(props: TaskTrayProps) {
         <div class="accordion-grid" data-open={open() ? "true" : "false"}>
           <div class="accordion-inner">
             <div class="max-h-44 divide-y divide-[var(--border-subtle)] overflow-y-auto border-t border-[var(--border-subtle)]">
-              <For each={tasks()}>
+              <For each={rendered()}>
                 {(task) => {
                   const isExpanded = () => Boolean(expandedIds()[task.id]);
                   return (
-                    <div>
+                    <div class={rendered.isLeaving(task) ? "list-item-leaving" : undefined}>
                       <div class="flex items-center justify-between gap-2 px-3.5 py-1.5 transition hover:bg-[var(--bg-surface-hover)]/50">
                         <button
                           type="button"

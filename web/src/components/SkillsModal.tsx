@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useModalExit } from "./useModalExit";
+import { useCommandGrow } from "./useCommandGrow";
 import { t } from "../i18n";
 import {
   attachSkill,
@@ -15,6 +16,8 @@ interface SkillsModalProps {
 
 export function SkillsModal(props: SkillsModalProps) {
   const { mounted, closing } = useModalExit(() => props.open);
+  let modalRef: HTMLDivElement | undefined;
+  useCommandGrow(() => props.open, () => modalRef);
   const [query, setQuery] = createSignal("");
   let searchInputRef: HTMLInputElement | undefined;
 
@@ -64,6 +67,7 @@ export function SkillsModal(props: SkillsModalProps) {
           role="dialog"
           aria-modal="true"
           aria-label={t("skills.title")}
+          ref={modalRef}
           class={`${closing() ? "anim-modal-out" : "anim-modal"} flex max-h-[84dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-elevated)] sm:rounded-2xl`}
         >
           <div class="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4">

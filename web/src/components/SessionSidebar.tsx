@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 import { type I18nKey, formatRelativeTime, t } from "../i18n";
 import {
@@ -48,10 +48,26 @@ function classifyGroup(ms?: number | null): GroupKey {
 
 export function SessionSidebar(props: SessionSidebarProps) {
   const [query, setQuery] = createSignal("");
+  let listRef: HTMLDivElement | undefined;
+  let newSessionButton: HTMLButtonElement | undefined;
+
+  createEffect(
+    on(
+      query,
+      () => {
+        if (!listRef || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        listRef.animate([{ opacity: 0.45 }, { opacity: 1 }], {
+          duration: 100,
+          easing: "ease-out",
+        });
+      },
+      { defer: true },
+    ),
+  );
   const [editingSessionId, setEditingSessionId] = createSignal<string | null>(null);
   const [titleDraft, setTitleDraft] = createSignal("");
   const [renaming, setRenaming] = createSignal(false);
-  const [confirmDeleteId, setConfirmDeleteId] = createSignal<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = createSignal(false);
   const [deletingId, setDeletingId] = createSignal<string | null>(null);
   const [contextMenu, setContextMenu] = createSignal<{
     x: number;
@@ -62,6 +78,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
   let menuTimer: number | undefined;
   let menuRef: HTMLDivElement | undefined;
   let longPressTimer: number | null = null;
+  let longPressOpened = false;
   let suppressClickUntil = 0;
 
   const isIdle = () => store.snapshot?.session.status === "idle";
@@ -109,26 +126,63 @@ export function SessionSidebar(props: SessionSidebarProps) {
     return status !== "idle";
   }
 
-  const menuSession = () => {
-    const state = contextMenu();
-    return state
-      ? store.sessions.find((item) => item.id === state.sessionId)
-      : undefined;
+  const menuSession = createMemo(() => {
+    const menu = contextMenu();
+    return menu && store.sessions.find((item) => item.id === menu.sessionId);
+  });
+  const canDelete = () => {
+    const item = menuSession();
+    return !!item && !itemBusy(item) && !deletingId();
   };
 
-  function closeContextMenu() {
-    if (!contextMenu() || contextMenuClosing()) return;
+  function focusMenuAction(action: "rename" | "cancel" | "delete") {
+    queueMicrotask(() => {
+      if (!contextMenu() || contextMenuClosing()) return;
+      menuRef?.querySelector<HTMLButtonElement>(`[data-session-action="${action}"]:not(:disabled)`)?.focus({ preventScroll: true });
+    });
+  }
+
+  function showDeleteConfirmation(show: boolean) {
+    setConfirmingDelete(show);
+    focusMenuAction(show ? "cancel" : "delete");
+  }
+
+  function closeContextMenu(restoreFocus = false) {
+    const menu = contextMenu();
+    if (!menu || contextMenuClosing()) return;
     setContextMenuClosing(true);
+    if (restoreFocus) {
+      const id = CSS.escape(menu.sessionId);
+      const target = listRef?.querySelector<HTMLButtonElement>(`[data-session-trigger="${id}"]`)
+        ?? listRef?.querySelector<HTMLButtonElement>("[data-session-trigger]") ?? newSessionButton;
+      target?.focus({ preventScroll: true });
+    }
     window.clearTimeout(menuTimer);
     menuTimer = window.setTimeout(() => {
       setContextMenu(null);
       setContextMenuClosing(false);
-    }, 160);
+    }, 150);
+  }
+
+  async function confirmDelete() {
+    const menu = contextMenu();
+    if (!menu || !confirmingDelete() || contextMenuClosing() || !canDelete()) return;
+    setDeletingId(menu.sessionId);
+    try {
+      const removed = await removeSession(menu.sessionId);
+      if (contextMenu() === menu && !contextMenuClosing()) {
+        if (removed) closeContextMenu(true);
+        else focusMenuAction("cancel");
+      }
+    } finally {
+      setDeletingId(null);
+    }
   }
 
   function openContextMenu(x: number, y: number, item: SessionSummaryView) {
     window.clearTimeout(menuTimer);
     setContextMenuClosing(false);
+    setConfirmingDelete(false);
     const width = 176;
     const height = 96;
     setContextMenu({
@@ -136,6 +190,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
       y: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
       sessionId: item.id,
     });
+    focusMenuAction("rename");
   }
 
   function clearLongPress() {
@@ -146,12 +201,13 @@ export function SessionSidebar(props: SessionSidebarProps) {
   }
 
   function handleItemTouchStart(event: TouchEvent, item: SessionSummaryView) {
+    clearLongPress();
+    longPressOpened = false;
     if (event.touches.length !== 1) return;
     const touch = event.touches[0];
-    clearLongPress();
     longPressTimer = window.setTimeout(() => {
       longPressTimer = null;
-      suppressClickUntil = performance.now() + 700;
+      longPressOpened = true;
       openContextMenu(touch.clientX, touch.clientY, item);
     }, 450);
   }
@@ -164,7 +220,10 @@ export function SessionSidebar(props: SessionSidebarProps) {
       closeContextMenu();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closeContextMenu();
+      if (event.key !== "Escape" || !contextMenu() || contextMenuClosing()) return;
+      event.preventDefault();
+      if (confirmingDelete() && !deletingId()) showDeleteConfirmation(false);
+      else closeContextMenu(true);
     };
     const onScroll = () => closeContextMenu();
     document.addEventListener("pointerdown", onPointerDown);
@@ -281,6 +340,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
 
         <button
           type="button"
+          ref={newSessionButton}
           disabled={store.sessionTransition !== null}
           onClick={() => {
             if (store.sessionTransition) return;
@@ -333,7 +393,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
         </Show>
       </div>
 
-      <div class="flex-1 overflow-y-auto px-2 pb-3 pt-1">
+      <div ref={listRef} class="flex-1 overflow-y-auto px-2 pb-3 pt-1">
         <Show
           when={store.sessions.length > 0}
           fallback={
@@ -384,7 +444,13 @@ export function SessionSidebar(props: SessionSidebarProps) {
                               }}
                               onTouchStart={(event) => handleItemTouchStart(event, item)}
                               onTouchMove={clearLongPress}
-                              onTouchEnd={clearLongPress}
+                              on:touchend={(event) => {
+                                clearLongPress();
+                                if (!longPressOpened) return;
+                                longPressOpened = false;
+                                if (event.cancelable) event.preventDefault();
+                                suppressClickUntil = performance.now() + 700;
+                              }}
                               onTouchCancel={clearLongPress}
                               class={`relative rounded-xl px-2.5 py-2 transition ${
                                 isActive() || isTargetPending()
@@ -402,6 +468,14 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                   <div class="flex items-center justify-between gap-1.5">
                                     <button
                                       type="button"
+                                      data-session-trigger={item.id}
+                                      aria-haspopup="menu"
+                                      onKeyDown={(event) => {
+                                        if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+                                        event.preventDefault();
+                                        const rect = event.currentTarget.getBoundingClientRect();
+                                        openContextMenu(rect.left, rect.bottom, item);
+                                      }}
                                       onClick={(event) => {
                                         if (performance.now() < suppressClickUntil) {
                                           return;
@@ -445,42 +519,6 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                       </div>
                                     </button>
 
-                                    <Show
-                                      when={
-                                        !isItemBusy() &&
-                                        confirmDeleteId() === item.id
-                                      }
-                                    >
-                                      <div class="flex shrink-0 items-center gap-1">
-                                        <button
-                                          type="button"
-                                          disabled={deletingId() === item.id}
-                                          onClick={async (e) => {
-                                            e.stopPropagation();
-                                            setDeletingId(item.id);
-                                            try {
-                                              await removeSession(item.id);
-                                            } finally {
-                                              setDeletingId(null);
-                                              setConfirmDeleteId(null);
-                                            }
-                                          }}
-                                          class="rounded-md bg-[var(--danger-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--danger)] hover:opacity-90 disabled:opacity-50"
-                                        >
-                                          {t("sidebar.deleteConfirm")}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setConfirmDeleteId(null);
-                                          }}
-                                          class="rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
-                                        >
-                                          {t("sidebar.cancel")}
-                                        </button>
-                                      </div>
-                                    </Show>
                                   </div>
                                 }
                               >
@@ -574,17 +612,31 @@ export function SessionSidebar(props: SessionSidebarProps) {
               ref={menuRef}
               role="menu"
               data-sessions-overlay
+              inert={contextMenuClosing()}
+              aria-label={menuSession()?.title || t("sidebar.untitled")}
+              onKeyDown={(event) => {
+                if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not(:disabled)")]
+                  .filter((button) => !button.closest("[inert]"));
+                const index = items.indexOf(document.activeElement as HTMLButtonElement);
+                event.preventDefault();
+                items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+              }}
+              onFocusOut={(event) => {
+                if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) closeContextMenu();
+              }}
               class={`fixed z-[70] min-w-[176px] origin-top-left overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 shadow-[var(--shadow-popover)] ${contextMenuClosing() ? "anim-popover-out" : "anim-popover"}`}
               style={{ left: `${menu().x}px`, top: `${menu().y}px` }}
             >
-              <Show when={menuSession()}>
-                {(item) => (
-                  <>
+              <div class="session-menu-pages">
+                <div class="session-menu-actions" inert={confirmingDelete()}>
                     <button
                       type="button"
                       role="menuitem"
+                      data-session-action="rename"
                       onClick={() => {
-                        void beginRename(item());
+                        const item = menuSession();
+                        if (item) void beginRename(item);
                         closeContextMenu();
                       }}
                       class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
@@ -597,11 +649,9 @@ export function SessionSidebar(props: SessionSidebarProps) {
                     <button
                       type="button"
                       role="menuitem"
-                      disabled={itemBusy(item())}
-                      onClick={() => {
-                        setConfirmDeleteId(item().id);
-                        closeContextMenu();
-                      }}
+                      data-session-action="delete"
+                      disabled={!canDelete()}
+                      onClick={() => showDeleteConfirmation(true)}
                       class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[var(--danger)] hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
                     >
                       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" class="h-3.5 w-3.5">
@@ -609,9 +659,30 @@ export function SessionSidebar(props: SessionSidebarProps) {
                       </svg>
                       <span>{t("sidebar.delete")}</span>
                     </button>
-                  </>
-                )}
-              </Show>
+                </div>
+                <div class="session-menu-confirm" inert={!confirmingDelete()}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-session-action="confirm"
+                    disabled={!canDelete()}
+                    onClick={() => void confirmDelete()}
+                    class="block w-full rounded-lg px-2.5 py-2 text-left text-[12px] font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)] disabled:opacity-40"
+                  >
+                    {t("sidebar.deleteConfirm")}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-session-action="cancel"
+                    onClick={() => showDeleteConfirmation(false)}
+                    disabled={deletingId() === menu().sessionId}
+                    class="block w-full rounded-lg px-2.5 py-2 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-40"
+                  >
+                    {t("sidebar.cancel")}
+                  </button>
+                </div>
+              </div>
             </div>
           </Portal>
         )}

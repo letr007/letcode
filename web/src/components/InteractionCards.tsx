@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createSignal } from "solid-js";
+import { useLeavingList } from "./useLeavingList";
 import { t } from "../i18n";
 import { dismissQuestion, resolvePermission, store, submitQuestion } from "../store";
 import type { PendingPermissionView, PendingQuestionView } from "../types";
@@ -102,7 +103,6 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
 
 function QuestionCard(props: {
   question: PendingQuestionView;
-  expanded: boolean;
 }) {
   const specs = () => props.question.questions ?? [];
   const [selected, setSelected] = createSignal<string[][]>(
@@ -113,7 +113,6 @@ function QuestionCard(props: {
   );
   const [currentIndex, setCurrentIndex] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
-  const current = () => specs()[currentIndex()] ?? specs()[0];
   const answered = (index: number) =>
     (selected()[index] ?? []).length > 0 || (customText()[index] ?? "").trim().length > 0;
   const allAnswered = () => specs().every((_, index) => answered(index));
@@ -179,7 +178,7 @@ function QuestionCard(props: {
   return (
     <form
       onSubmit={(e) => void handleSubmit(e)}
-      class={`anim-fade-up space-y-3 rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-surface)] p-3.5 text-xs shadow-[var(--shadow-composer)] ${props.expanded ? "" : "hidden"}`}
+      class="space-y-3 rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-surface)] p-3.5 text-xs shadow-[var(--shadow-composer)]"
     >
       <div class="flex flex-wrap items-center gap-2">
         <span class="rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
@@ -219,22 +218,23 @@ function QuestionCard(props: {
         </Show>
       </div>
 
-      <Show when={current()} keyed>
-        {(spec) => {
-          return (
-            <div class="space-y-2.5">
+      <div class="relative">
+        <For each={specs()}>
+          {(spec, index) => (
+            <div class="question-page space-y-2.5" role="tabpanel" aria-label={spec.header || spec.question}
+              data-side={Math.sign(index() - currentIndex())} inert={index() !== currentIndex()}>
               <div class="text-[13px] font-medium leading-snug text-[var(--text-primary)]">
                 {spec.question}
               </div>
               <div class="grid gap-1.5 sm:grid-cols-2">
                 <For each={spec.options ?? []}>
                   {(opt) => {
-                    const isPicked = () => (selected()[currentIndex()] ?? []).includes(opt.label);
+                    const isPicked = () => (selected()[index()] ?? []).includes(opt.label);
                     return (
                       <button
                         type="button"
                         disabled={busy()}
-                        onClick={() => toggleOption(currentIndex(), opt.label, spec.multiple)}
+                        onClick={() => toggleOption(index(), opt.label, spec.multiple)}
                         class={`press-scale flex items-start gap-2 rounded-xl border px-2.5 py-1.5 text-left transition disabled:opacity-50 ${
                           isPicked()
                             ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
@@ -273,16 +273,16 @@ function QuestionCard(props: {
               </div>
               <input
                 type="text"
-                value={customText()[currentIndex()] ?? ""}
+                value={customText()[index()] ?? ""}
                 disabled={busy()}
-                onInput={(e) => updateCustom(currentIndex(), e.currentTarget.value)}
+                onInput={(e) => updateCustom(index(), e.currentTarget.value)}
                 placeholder={t("interaction.customPlaceholder")}
                 class="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
               />
             </div>
-          );
-        }}
-      </Show>
+          )}
+        </For>
+      </div>
 
       <div class="flex items-center justify-between gap-2">
         <span class="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
@@ -312,17 +312,18 @@ function QuestionCard(props: {
 
 export function QuestionPanels() {
   const questions = () => store.snapshot?.pending_questions ?? [];
+  const rendered = useLeavingList(questions, (question) => question.request_id);
   const [activeId, setActiveId] = createSignal<string>();
 
   createEffect(() => {
     const items = questions();
-    if (!items.some((item) => item.request_id === activeId())) {
+    if (items.length && !items.some((item) => item.request_id === activeId())) {
       setActiveId(items[0]?.request_id);
     }
   });
 
   return (
-    <Show when={questions().length > 0}>
+    <Show when={rendered().length > 0}>
       <div class="space-y-2">
         <Show when={questions().length > 1}>
           <div class="flex flex-wrap items-center gap-1.5">
@@ -330,6 +331,7 @@ export function QuestionPanels() {
               {(question, index) => (
                 <button
                   type="button"
+                  aria-pressed={activeId() === question.request_id}
                   onClick={() => setActiveId(question.request_id)}
                   aria-label={`${t("interaction.question")} ${index() + 1}`}
                   class={`press-scale rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
@@ -344,14 +346,18 @@ export function QuestionPanels() {
             </For>
           </div>
         </Show>
-        <For each={questions()}>
-          {(question) => (
-            <QuestionCard
-              question={question}
-              expanded={activeId() === question.request_id}
-            />
-          )}
-        </For>
+        <div class="relative">
+          <For each={rendered()}>
+            {(question, index) => (
+              <div class="question-page" inert={activeId() !== question.request_id || rendered.isLeaving(question)}
+                data-side={activeId() === question.request_id ? 0 : index() < questions().findIndex(q => q.request_id === activeId()) ? -1 : 1}>
+                <div class={rendered.isLeaving(question) ? "list-item-leaving" : undefined}>
+                  <QuestionCard question={question} />
+                </div>
+              </div>
+            )}
+          </For>
+        </div>
       </div>
     </Show>
   );
@@ -359,14 +365,19 @@ export function QuestionPanels() {
 
 export function InteractionCards() {
   const permissions = () => store.snapshot?.pending_permissions ?? [];
-  const hasAny = () => permissions().length > 0;
+  const rendered = useLeavingList(permissions, (perm) => perm.request_id);
+  const hasAny = () => rendered().length > 0;
 
   return (
     <Show when={hasAny()}>
       <div class="px-3.5 pb-2 pt-1 sm:px-6">
         <div class="mx-auto max-w-[780px] space-y-2.5">
-          <For each={permissions()}>
-            {(perm) => <PermissionCard perm={perm} />}
+          <For each={rendered()}>
+            {(perm) => (
+              <div class={rendered.isLeaving(perm) ? "list-item-leaving" : undefined}>
+                <PermissionCard perm={perm} />
+              </div>
+            )}
           </For>
         </div>
       </div>

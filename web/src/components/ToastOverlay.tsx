@@ -1,6 +1,7 @@
-import { Show, createEffect, createSignal, onCleanup, type JSX } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup, type JSX } from "solid-js";
 import { t } from "../i18n";
 import { clearErrorBanner, clearNoticeBanner, store } from "../store";
+import { useLeavingList } from "./useLeavingList";
 
 const NOTICE_AUTO_DISMISS_MS = 4500;
 
@@ -22,6 +23,7 @@ function ToastItem(props: {
   tone: ToastTone;
   role: "alert" | "status";
   children: JSX.Element;
+  leaving?: boolean;
   onDismiss?: () => void;
   dismissOnClick?: boolean;
   onMouseEnter?: () => void;
@@ -30,17 +32,18 @@ function ToastItem(props: {
   return (
     <div
       role={props.role}
+      inert={props.leaving}
       aria-live={props.role === "alert" ? "assertive" : "polite"}
       aria-atomic="true"
       onClick={props.dismissOnClick ? props.onDismiss : undefined}
       onMouseEnter={props.onMouseEnter}
       onMouseLeave={props.onMouseLeave}
-      class={`anim-popover pointer-events-auto flex w-full items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)] ${TONE_CLASS[props.tone]} ${props.dismissOnClick ? "cursor-pointer" : ""}`}
+      class={`${props.leaving ? "list-item-leaving" : "anim-popover"} pointer-events-auto flex w-fit max-w-full items-start gap-2 rounded-[12px] border px-3 py-2 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)] ${TONE_CLASS[props.tone]} ${props.dismissOnClick ? "cursor-pointer" : ""}`}
     >
       <span
-        class={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[props.tone]}`}
+        class={`mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[props.tone]}`}
       />
-      <span class="min-w-0 flex-1 break-words leading-snug">{props.children}</span>
+      <span class="min-w-0 [overflow-wrap:anywhere] leading-5">{props.children}</span>
       <Show when={props.onDismiss}>
         <button
           type="button"
@@ -49,10 +52,10 @@ function ToastItem(props: {
             props.onDismiss?.();
           }}
           aria-label={t("app.dismiss")}
-          class="press-scale -mr-0.5 -mt-0.5 shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+          class="inline-flex h-6 w-6 -my-0.5 -mr-1 shrink-0 items-center justify-center rounded-md bg-transparent text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
         >
-          <svg viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5">
-            <path d="M5.28 4.22a.75.75 0 0 1 1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 0 1-1.06-1.06L8 9.06l2.72-2.72a.75.75 0 0 1 1.06 1.06L9.06 8l2.72-2.72a.75.75 0 0 1-1.06-1.06L8 6.94 5.28 4.22Z" />
+          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
+            <path stroke-linecap="round" d="m4 4 8 8M12 4l-8 8" />
           </svg>
         </button>
       </Show>
@@ -61,6 +64,18 @@ function ToastItem(props: {
 }
 
 export function ToastOverlay() {
+  const retryToasts = useLeavingList(
+    () => (store.retryBanner ? [store.retryBanner] : []),
+    () => "retry",
+  );
+  const errorToasts = useLeavingList(
+    () => (store.errorBanner ? [store.errorBanner] : []),
+    () => "error",
+  );
+  const noticeToasts = useLeavingList(
+    () => (store.noticeBanner ? [store.noticeBanner] : []),
+    () => "notice",
+  );
   const [now, setNow] = createSignal(Date.now());
   let noticeTimer: number | null = null;
   let noticeDeadline = 0;
@@ -119,45 +134,51 @@ export function ToastOverlay() {
       class="pointer-events-none fixed right-3.5 z-30 flex max-w-[min(360px,calc(100vw-1.75rem))] flex-col items-end gap-2 sm:right-5"
       style={{ top: "calc(58px + env(safe-area-inset-top))" }}
     >
-      <Show when={store.retryBanner}>
+      <For each={retryToasts()}>
         {(retry) => (
-          <ToastItem tone="warning" role="status">
-            {retry().phase === "started"
+          <ToastItem tone="warning" role="status" leaving={retryToasts.isLeaving(retry)}>
+            {retry.phase === "started"
               ? t("store.retryStarted", {
-                  attempt: retry().attempt,
-                  max: retry().maxAttempts,
+                  attempt: retry.attempt,
+                  max: retry.maxAttempts,
                 })
               : t("store.retryBanner", {
-                  attempt: retry().attempt,
-                  max: retry().maxAttempts,
-                  delay: Math.max(0, Math.ceil((retry().deadline - now()) / 1000)),
+                  attempt: retry.attempt,
+                  max: retry.maxAttempts,
+                  delay: Math.max(0, Math.ceil((retry.deadline - now()) / 1000)),
                 })}
           </ToastItem>
         )}
-      </Show>
+      </For>
 
-      <Show when={store.errorBanner}>
+      <For each={errorToasts()}>
         {(banner) => (
-          <ToastItem tone="danger" role="alert" onDismiss={clearErrorBanner}>
-            {banner().message}
+          <ToastItem
+            tone="danger"
+            role="alert"
+            leaving={errorToasts.isLeaving(banner)}
+            onDismiss={clearErrorBanner}
+          >
+            {banner.message}
           </ToastItem>
         )}
-      </Show>
+      </For>
 
-      <Show when={store.noticeBanner}>
+      <For each={noticeToasts()}>
         {(banner) => (
           <ToastItem
             tone="info"
             role="status"
+            leaving={noticeToasts.isLeaving(banner)}
             onDismiss={clearNoticeBanner}
             dismissOnClick
             onMouseEnter={pauseNotice}
             onMouseLeave={resumeNotice}
           >
-            {banner().message}
+            {banner.message}
           </ToastItem>
         )}
-      </Show>
+      </For>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useModalExit } from "./useModalExit";
+import { useCommandGrow } from "./useCommandGrow";
 import * as api from "../api";
 import { t } from "../i18n";
 import { showNotice, store } from "../store";
@@ -12,6 +13,8 @@ interface AgentsModalProps {
 
 export function AgentsModal(props: AgentsModalProps) {
   const { mounted, closing } = useModalExit(() => props.open);
+  let modalRef: HTMLDivElement | undefined;
+  useCommandGrow(() => props.open, () => modalRef);
   const [experts, setExperts] = createSignal<ExpertAgentView[]>([]);
   const [selectedName, setSelectedName] = createSignal<string | null>(null);
   const [draftModels, setDraftModels] = createSignal<string[]>([]);
@@ -132,6 +135,7 @@ export function AgentsModal(props: AgentsModalProps) {
           role="dialog"
           aria-modal="true"
           aria-label={t("agents.title")}
+          ref={modalRef}
           class={`${closing() ? "anim-modal-out" : "anim-modal"} flex h-[84dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-elevated)] sm:h-[76dvh] sm:rounded-xl`}
         >
           <div class="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">

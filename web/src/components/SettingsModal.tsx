@@ -1,5 +1,6 @@
 import { For, Show, type JSX, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { useModalExit } from "./useModalExit";
+import { useCommandGrow } from "./useCommandGrow";
 import * as api from "../api";
 import { type I18nKey, type Locale, locale, setLocale, t } from "../i18n";
 import {
@@ -440,6 +441,8 @@ function ToggleSwitch(props: {
 
 export function SettingsModal(props: SettingsModalProps) {
   const { mounted, closing } = useModalExit(() => props.open);
+  let modalRef: HTMLDivElement | undefined;
+  useCommandGrow(() => props.open, () => modalRef);
   const [activeTab, setActiveTab] = createSignal<SettingsTab>(props.initialTab ?? "model");
   const [modelQuery, setModelQuery] = createSignal("");
   const [expandedMcp, setExpandedMcp] = createSignal<Record<string, boolean>>({});
@@ -742,7 +745,7 @@ export function SettingsModal(props: SettingsModalProps) {
           }
         }}
       >
-        <div class={`${closing() ? "anim-modal-out" : "anim-modal"} flex h-[88dvh] w-full max-w-[740px] flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:h-[min(600px,84dvh)] sm:flex-row sm:rounded-2xl`}>
+        <div ref={modalRef} class={`${closing() ? "anim-modal-out" : "anim-modal"} flex h-[88dvh] w-full max-w-[740px] flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:h-[min(600px,84dvh)] sm:flex-row sm:rounded-2xl`}>
           <aside class="hidden w-[196px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3.5 sm:flex">
             <div class="mb-3 px-2 pt-0.5">
               <div class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">

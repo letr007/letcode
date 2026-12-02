@@ -1,10 +1,12 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 import { t } from "../i18n";
+import { useModalExit } from "./useModalExit";
 import { thoughtsMode } from "../preferences";
 import { loadEarlierMessages, store } from "../store";
 import type { HistoryAttachmentView, HistoryMessageView } from "../types";
 import { QuestionPanels } from "./InteractionCards";
+import { LIST_EXIT_MS } from "./useLeavingList";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { ToolList } from "./ToolCard";
 
@@ -356,7 +358,8 @@ export function MessageList() {
       return;
     }
     setPinnedToBottom(true);
-    containerRef.scrollTo({ top: containerRef.scrollHeight, behavior: "smooth" });
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    containerRef.scrollTo({ top: containerRef.scrollHeight, behavior: reduced ? "auto" : "smooth" });
   }
 
   function handleToolLayout() {
@@ -401,6 +404,7 @@ export function MessageList() {
   const activeTurn = () => store.snapshot?.active_turn ?? null;
   const activeSteps = () => activeTurn()?.steps ?? [];
   const hasMessages = () => store.messages.length > 0 || activeTurn() !== null;
+  const scrollButton = useModalExit(() => !pinnedToBottom() && hasMessages(), LIST_EXIT_MS);
   const showWaitingIndicator = () => {
     const turn = activeTurn();
     if (!turn || (store.snapshot?.pending_questions.length ?? 0) > 0) return false;
@@ -523,12 +527,12 @@ export function MessageList() {
         </div>
       </div>
 
-      <Show when={!pinnedToBottom() && hasMessages()}>
+      <Show when={scrollButton.mounted()}>
         <button
           type="button"
           onClick={scrollToBottom}
           aria-label={t("messages.scrollBottom")}
-          class="anim-popover press-scale absolute bottom-4 right-5 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] shadow-[var(--shadow-popover)] hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]"
+          class={`${scrollButton.closing() ? "list-item-leaving" : "anim-popover"} press-scale absolute bottom-4 right-5 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] shadow-[var(--shadow-popover)] hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]`}
         >
           <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
             <path

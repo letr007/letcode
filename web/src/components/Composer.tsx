@@ -1,6 +1,8 @@
-import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import * as api from "../api";
 import { type I18nKey, t } from "../i18n";
+import { useLeavingList } from "./useLeavingList";
+import { setCommandOrigin } from "./commandOrigin";
 import {
   setDiffMode,
   setThoughtsMode,
@@ -121,6 +123,8 @@ function formatCtx(tokens?: number | null): string {
 export function Composer(props: ComposerProps) {
   const [text, setText] = createSignal("");
   const [attachments, setAttachments] = createSignal<ComposerAttachment[]>([]);
+  const attachmentItems = useLeavingList(attachments, (att) => att.attachment_id);
+  const skillItems = useLeavingList(() => store.attachedSkills, (skill) => skill);
   const [uploading, setUploading] = createSignal(false);
   const [sending, setSending] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
@@ -128,8 +132,14 @@ export function Composer(props: ComposerProps) {
   const [openPopover, setOpenPopover] = createSignal<PopoverKind>(null);
   const [modelFilter, setModelFilter] = createSignal("");
   const [mountedPopover, setMountedPopover] = createSignal<PopoverKind>(null);
-  const [pickerLeft, setPickerLeft] = createSignal(0);
   const [slashIndex, setSlashIndex] = createSignal(0);
+  const [slashMounted, setSlashMounted] = createSignal(false);
+  const [slashRows, setSlashRows] = createSignal<SlashCommand[]>([]);
+  let slashPanel: HTMLDivElement | undefined;
+  let slashScroll: HTMLDivElement | undefined;
+  let slashHighlight: HTMLDivElement | undefined;
+  let slashTimer: number | undefined;
+  let slashChange = 0;
   const [promptHistory, setPromptHistory] = createSignal<string[]>([]);
   const [historyCursor, setHistoryCursor] = createSignal<number | null>(null);
   const [historyDraft, setHistoryDraft] = createSignal("");
@@ -149,6 +159,16 @@ export function Composer(props: ComposerProps) {
     resetModelFilter = false;
   }
 
+  function positionPicker(panel: HTMLElement, trigger: HTMLElement) {
+    const parent = panel.offsetParent;
+    if (!(parent instanceof HTMLElement)) return;
+    const bounds = parent.getBoundingClientRect();
+    const anchor = trigger.getBoundingClientRect();
+    const left = Math.max(0, Math.min(anchor.left - bounds.left - parent.clientLeft, parent.clientWidth - panel.offsetWidth));
+    panel.style.left = `${left}px`;
+    panel.style.bottom = `${bounds.bottom - anchor.top + 8}px`;
+  }
+
   function applyPickerGeometry(
     kind: PopoverKind,
     trigger: HTMLElement,
@@ -162,6 +182,10 @@ export function Composer(props: ComposerProps) {
     if (!panel || !surface) {
       if (!open && change === popoverChange) finishPopoverClose();
       return;
+    }
+    positionPicker(panel, trigger);
+    if (open && keyboard && kind !== "model") {
+      (panel.querySelector<HTMLElement>('button[aria-pressed="true"]') ?? panel.querySelector('button'))?.focus({ preventScroll: true });
     }
     const from = trigger.getBoundingClientRect();
     const to = panel.getBoundingClientRect();
@@ -216,7 +240,6 @@ export function Composer(props: ComposerProps) {
     if (open) {
       if (kind === "model" && resetModelFilter) setModelFilter("");
       resetModelFilter = false;
-      setPickerLeft(trigger.offsetLeft);
       setMountedPopover(kind);
     }
     setOpenPopover(open ? kind : null);
@@ -232,6 +255,19 @@ export function Composer(props: ComposerProps) {
         }
       });
     }
+  }
+
+  function highlightSlashRow(index: number) {
+    if (!slashScroll || !slashHighlight) return;
+    const row = slashScroll.querySelector<HTMLElement>(`[data-slash-index="${index}"]`);
+    if (!row) return;
+    const list = slashScroll.getBoundingClientRect();
+    const rect = row.getBoundingClientRect();
+    const marker = slashHighlight;
+    marker.style.width = `${rect.width}px`;
+    marker.style.height = `${rect.height}px`;
+    marker.style.transform = `translate(${rect.left - list.left}px, ${rect.top - list.top + slashScroll.scrollTop}px)`;
+    marker.hidden = false;
   }
 
   function highlightModel(row: HTMLButtonElement) {
@@ -386,6 +422,8 @@ export function Composer(props: ComposerProps) {
     },
   ];
 
+  const panelCommands = new Set(["/skills", "/agents", "/subagents", "/thoughts", "/tools", "/diff", "/help", "/settings"]);
+
   const matchingSlashCommands = createMemo(() => {
     const raw = text();
     if (!raw.startsWith("/") || raw.includes("\n") || raw.includes(" ")) {
@@ -396,6 +434,64 @@ export function Composer(props: ComposerProps) {
   });
 
   const showSlashMenu = () => matchingSlashCommands().length > 0;
+
+  createEffect(() => {
+    const items = matchingSlashCommands();
+    if (showSlashMenu()) setSlashRows(items);
+  });
+
+  createEffect(() => {
+    const index = slashIndex();
+    const rows = slashRows();
+    if (!slashMounted() || rows.length === 0) return;
+    requestAnimationFrame(() => highlightSlashRow(index % rows.length));
+  });
+
+  createEffect(
+    on(
+      showSlashMenu,
+      (open) => {
+        window.clearTimeout(slashTimer);
+        const change = ++slashChange;
+        if (open) {
+          setSlashRows(matchingSlashCommands());
+          setSlashMounted(true);
+          queueMicrotask(() => {
+            if (change !== slashChange || !slashPanel || !textareaRef || !showSlashMenu()) return;
+            const from = textareaRef.getBoundingClientRect();
+            const to = slashPanel.getBoundingClientRect();
+            if (!from.width || !from.height || !to.width || !to.height) {
+              slashPanel.dataset.expanded = "true";
+              return;
+            }
+            const duration = 220;
+            slashPanel.style.setProperty("--picker-time", `${duration}ms`);
+            slashPanel.style.setProperty(
+              "--picker-from",
+              `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`,
+            );
+            const radius = parseFloat(getComputedStyle(textareaRef).borderTopLeftRadius) || 12;
+            slashPanel.style.setProperty(
+              "--picker-radius",
+              `${(radius * to.width) / from.width}px / ${(radius * to.height) / from.height}px`,
+            );
+            const surface = slashPanel.querySelector<HTMLElement>(".model-picker-surface");
+            if (surface) void getComputedStyle(surface).transform;
+            delete slashPanel.dataset.instant;
+            slashPanel.dataset.expanded = "true";
+          });
+          return;
+        }
+        if (!slashMounted()) return;
+        if (slashPanel) slashPanel.dataset.expanded = "false";
+        slashTimer = window.setTimeout(() => {
+          if (change !== slashChange) return;
+          setSlashMounted(false);
+        }, 180);
+      },
+      { defer: true },
+    ),
+  );
 
   onMount(() => {
     const onDocPointerDown = (e: PointerEvent) => {
@@ -418,6 +514,10 @@ export function Composer(props: ComposerProps) {
       if (!panel) return;
       panel.dataset.instant = "";
       if (openPopover() !== kind) finishPopoverClose();
+      else {
+        const trigger = rootRef?.querySelector<HTMLElement>(`[data-picker-trigger="${kind}"]`);
+        if (trigger) positionPicker(panel, trigger);
+      }
     };
     window.addEventListener("resize", settleModel);
     document.addEventListener("pointerdown", onDocPointerDown);
@@ -446,6 +546,9 @@ export function Composer(props: ComposerProps) {
   function executeSlashCommand(cmd: SlashCommand) {
     if (cmd.requiresIdle && !isIdle()) {
       return;
+    }
+    if (panelCommands.has(cmd.name)) {
+      setCommandOrigin(textareaRef?.getBoundingClientRect() ?? null);
     }
     setText("");
     if (textareaRef) {
@@ -774,22 +877,47 @@ export function Composer(props: ComposerProps) {
           )}
         </Show>
 
-        <Show when={showSlashMenu()}>
-          <div class="anim-popover absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 shadow-[var(--shadow-popover)]">
-            <For each={matchingSlashCommands()}>
+        <Show when={slashMounted()}>
+          <div
+            ref={slashPanel}
+            data-picker="slash"
+            data-expanded="false"
+            data-instant=""
+            class="model-picker absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-2xl border border-transparent"
+          >
+            <div class="model-picker-surface" aria-hidden="true" />
+            <div
+              ref={slashScroll}
+              class="relative max-h-72 overflow-y-auto p-1.5"
+              onPointerLeave={() => {
+                if (slashHighlight) slashHighlight.hidden = true;
+              }}
+            >
+              <div
+                ref={slashHighlight}
+                hidden
+                aria-hidden="true"
+                class="model-picker-highlight pointer-events-none absolute left-0 top-0 rounded-xl bg-[var(--bg-surface-hover)]"
+              />
+            <For each={slashRows()}>
               {(cmd, idx) => {
                 const disabled = () => cmd.requiresIdle && !isIdle();
-                const selected = () => idx() === slashIndex() % matchingSlashCommands().length;
+                const selected = () => idx() === slashIndex() % Math.max(1, slashRows().length);
                 return (
                   <button
                     type="button"
                     disabled={disabled()}
-                    onMouseEnter={() => setSlashIndex(idx())}
+                    data-slash-index={idx()}
+                    style={`--picker-stagger:${idx() * 25}ms`}
+                    onPointerEnter={() => {
+                      setSlashIndex(idx());
+                      highlightSlashRow(idx());
+                    }}
                     onClick={() => executeSlashCommand(cmd)}
-                    class={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                    class={`model-picker-detail relative flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs transition disabled:cursor-not-allowed disabled:opacity-40 ${
                       selected()
-                        ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]"
+                        ? "text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)]"
                     }`}
                   >
                     <span class="font-mono font-semibold text-[var(--accent)]">
@@ -802,6 +930,7 @@ export function Composer(props: ComposerProps) {
                 );
               }}
             </For>
+            </div>
           </div>
         </Show>
 
@@ -815,7 +944,6 @@ export function Composer(props: ComposerProps) {
               data-expanded="false"
               data-instant=""
               class="model-picker absolute bottom-[52px] z-30 w-[320px] max-w-[calc(100vw-2rem)] rounded-2xl border border-transparent"
-              style={{ left: `clamp(0px, ${pickerLeft()}px, calc(100% - 320px))` }}
             >
               <div class="model-picker-surface" aria-hidden="true" />
               <div class="model-picker-detail relative border-b border-[var(--border-subtle)] p-2">
@@ -909,19 +1037,20 @@ export function Composer(props: ComposerProps) {
             data-picker="reasoning"
             data-expanded="false"
             data-instant=""
-            class="model-picker absolute bottom-[52px] z-30 w-48 overflow-hidden rounded-2xl border border-transparent"
-            style={{ left: `clamp(0px, ${pickerLeft()}px, calc(100% - 192px))` }}
+            class="model-picker absolute z-30 w-48 max-w-full rounded-2xl border border-transparent p-1"
           >
             <div class="model-picker-surface" aria-hidden="true" />
             <div class="model-picker-detail px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
               {t("settings.reasoning")}
             </div>
             <For each={reasoningChoices()}>
-              {(level) => {
+              {(level, index) => {
                 const active = () => settings()?.reasoning_effort === level;
                 return (
                   <button
                     type="button"
+                    aria-pressed={active()}
+                    style={`--picker-stagger:${index() * 25}ms`}
                     onClick={(e) => {
                       setPickerOpen("reasoning", false, e, true);
                       void patchSettings({ reasoning_effort: level });
@@ -953,18 +1082,20 @@ export function Composer(props: ComposerProps) {
             data-picker="permission"
             data-expanded="false"
             data-instant=""
-            class="model-picker absolute bottom-[52px] right-0 z-30 w-[17rem] max-w-[calc(100%-0.5rem)] overflow-hidden rounded-2xl border border-transparent"
+            class="model-picker absolute z-30 w-[17rem] max-w-full rounded-2xl border border-transparent p-1"
           >
             <div class="model-picker-surface" aria-hidden="true" />
             <div class="model-picker-detail px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
               {t("settings.permissionMode")}
             </div>
             <For each={PERMISSION_OPTIONS}>
-              {(opt) => {
+              {(opt, index) => {
                 const active = () => settings()?.permission_mode === opt.value;
                 return (
                   <button
                     type="button"
+                    aria-pressed={active()}
+                    style={`--picker-stagger:${index() * 25}ms`}
                     onClick={(e) => {
                       setPickerOpen("permission", false, e, true);
                       void patchSettings({ permission_mode: opt.value });
@@ -1022,11 +1153,13 @@ export function Composer(props: ComposerProps) {
             </div>
           </Show>
 
-          <Show when={attachments().length > 0 || store.attachedSkills.length > 0}>
+          <Show when={attachmentItems().length > 0 || skillItems().length > 0}>
             <div class="flex flex-wrap items-center gap-2 px-3.5 pt-3">
-              <For each={store.attachedSkills}>
+              <For each={skillItems()}>
                 {(skill) => (
-                  <div class="anim-fade-up inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-xs text-[var(--accent)]">
+                  <div
+                    class={`${skillItems.isLeaving(skill) ? "list-item-leaving" : "anim-fade-up"} inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-xs text-[var(--accent)]`}
+                  >
                     <span class="font-mono text-[11px] font-medium">
                       ${skill}
                     </span>
@@ -1043,12 +1176,12 @@ export function Composer(props: ComposerProps) {
                   </div>
                 )}
               </For>
-              <For each={attachments()}>
+              <For each={attachmentItems()}>
                 {(att) => (
                   <Show
                     when={att.previewUrl}
                     fallback={
-                      <div class="anim-fade-up relative inline-flex h-14 max-w-[208px] items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 pr-3">
+                      <div class={`${attachmentItems.isLeaving(att) ? "list-item-leaving" : "anim-fade-up"} relative inline-flex h-14 max-w-[208px] items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 pr-3`}>
                         <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
                           <Show
                             when={att.mime.startsWith("audio/")}
@@ -1098,7 +1231,7 @@ export function Composer(props: ComposerProps) {
                     }
                   >
                     {(url) => (
-                      <div class="anim-fade-up relative h-14 w-14 shrink-0">
+                      <div class={`${attachmentItems.isLeaving(att) ? "list-item-leaving" : "anim-fade-up"} relative h-14 w-14 shrink-0`}>
                         <img
                           src={url()}
                           alt={att.label}
@@ -1143,7 +1276,13 @@ export function Composer(props: ComposerProps) {
           />
 
           <div class="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
-            <div class="flex min-w-0 flex-nowrap items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div onScroll={() => {
+              const kind = openPopover();
+              if (!kind) return;
+              const panel = rootRef?.querySelector<HTMLElement>(`[data-picker="${kind}"]`);
+              const trigger = rootRef?.querySelector<HTMLElement>(`[data-picker-trigger="${kind}"]`);
+              if (panel && trigger) positionPicker(panel, trigger);
+            }} class="flex min-w-0 flex-nowrap items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -1223,6 +1362,9 @@ export function Composer(props: ComposerProps) {
                         type="button"
                         aria-busy={settingPending("reasoning_effort")}
                         data-picker-trigger="reasoning"
+                        aria-haspopup="dialog"
+                        aria-expanded={openPopover() === "reasoning"}
+                        aria-label={`${t("settings.reasoning")}: ${s().reasoning_effort ?? ""}`}
                         onClick={(e) => {
                           const current = openPopover();
                           if (current === "reasoning") {
@@ -1257,6 +1399,8 @@ export function Composer(props: ComposerProps) {
                       type="button"
                       aria-busy={settingPending("permission_mode")}
                       data-picker-trigger="permission"
+                      aria-haspopup="dialog"
+                      aria-expanded={openPopover() === "permission"}
                       onClick={(e) => {
                         const current = openPopover();
                         if (current === "permission") {

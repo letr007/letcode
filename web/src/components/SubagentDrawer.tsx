@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useModalExit } from "./useModalExit";
+import { useCommandGrow } from "./useCommandGrow";
 import * as api from "../api";
 import { t } from "../i18n";
 import { refreshChildSessions, store } from "../store";
@@ -148,6 +149,8 @@ function ChildMessageItem(props: { message: HistoryMessageView; agentName?: stri
 
 export function SubagentDrawer(props: SubagentDrawerProps) {
   const { mounted, closing } = useModalExit(() => props.open);
+  let modalRef: HTMLDivElement | undefined;
+  useCommandGrow(() => props.open, () => modalRef);
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
   const [messages, setMessages] = createSignal<HistoryMessageView[]>([]);
   const [activeTurn, setActiveTurn] = createSignal<ActiveTurnView | null>(null);
@@ -245,6 +248,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
           role="dialog"
           aria-modal="true"
           aria-label={t("subagents.title")}
+          ref={modalRef}
           class={`${closing() ? "anim-modal-out" : "anim-modal"} flex h-[86dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-elevated)] sm:h-[80dvh] sm:rounded-xl`}
         >
           <div class="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">

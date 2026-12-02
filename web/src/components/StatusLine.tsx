@@ -62,7 +62,7 @@ function ContextUsageRing(props: { percent: number }) {
           stroke-linecap="round"
           stroke-dasharray={`${dash()} ${circumference - dash()}`}
           transform={`rotate(-90 ${RING_SIZE / 2} ${RING_SIZE / 2})`}
-          class="transition-[stroke-dasharray] duration-300"
+          class="transition-[stroke-dasharray] duration-300 motion-reduce:transition-none"
         />
       </Show>
     </svg>
@@ -81,19 +81,19 @@ function ContextUsageBar(props: {
     >
       <Show when={props.cachePct > 0}>
         <span
-          class="h-full bg-[var(--warn)] transition-all duration-300"
+          class="h-full bg-[var(--warn)] transition-all duration-300 motion-reduce:transition-none"
           style={{ width: `${props.cachePct}%` }}
         />
       </Show>
       <Show when={props.inputPct > 0}>
         <span
-          class="h-full bg-[var(--accent)] transition-all duration-300"
+          class="h-full bg-[var(--accent)] transition-all duration-300 motion-reduce:transition-none"
           style={{ width: `${props.inputPct}%` }}
         />
       </Show>
       <Show when={props.outputPct > 0}>
         <span
-          class="h-full bg-[var(--ok)] transition-all duration-300"
+          class="h-full bg-[var(--ok)] transition-all duration-300 motion-reduce:transition-none"
           style={{ width: `${props.outputPct}%` }}
         />
       </Show>
@@ -176,7 +176,7 @@ function ContextCompositionBar(props: {
       <For each={props.segments}>
         {(segment) => (
           <span
-            class="h-full transition-all duration-300"
+            class="h-full transition-all duration-300 motion-reduce:transition-none"
             style={{ background: segment.color, width: widthOf(segment.tokens) }}
           />
         )}
@@ -290,6 +290,8 @@ export function StatusLine(props: StatusLineProps) {
   }
   let ctxAnchor: HTMLDivElement | undefined;
   let ctxPopup: HTMLDivElement | undefined;
+  let contextPctRef: HTMLSpanElement | undefined;
+  let tokenTotalRef: HTMLSpanElement | undefined;
 
   function updateCtxPosition() {
     const anchor = ctxAnchor;
@@ -363,63 +365,41 @@ export function StatusLine(props: StatusLineProps) {
     return { cachePct, inputPct, outputPct, usedPct, cacheHitPct };
   };
 
-  const contextDetailRows = (
-    u: TokenUsageView,
-    seg: ReturnType<typeof tokenSegments>,
-  ) => {
-    const rows = [
-      {
-        label: t("status.contextInput"),
-        value: `↑${formatCompact(u.input_tokens)}`,
-        color: "var(--accent)",
-      },
-      {
-        label: t("status.contextOutput"),
-        value: `↓${formatCompact(u.output_tokens)}`,
-        color: "var(--ok)",
-      },
-    ];
-    if (u.cached_tokens > 0) {
-      rows.push({
-        label: t("status.contextCached"),
-        value: formatCompact(u.cached_tokens),
-        color: "var(--warn)",
-      });
-    }
-    if (seg.cacheHitPct !== null) {
-      rows.push({
-        label: t("status.contextCacheHit"),
-        value: `${seg.cacheHitPct.toFixed(1)}%`,
-        color: "var(--warn)",
-      });
-    }
-    if (u.context_window_tokens > 0) {
-      rows.push({
-        label: t("status.contextRemaining"),
-        value: formatCompact(
-          Math.max(0, u.context_window_tokens - u.used_tokens),
-        ),
-        color: "var(--text-secondary)",
-      });
-    }
-    return rows;
-  };
+  createEffect(() => {
+    const pct = tokenSegments().usedPct;
+    void pct;
+    if (!contextPctRef || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    contextPctRef.animate([{ opacity: 0.45 }, { opacity: 1 }], {
+      duration: 150,
+      easing: "ease-out",
+    });
+  });
+
+  createEffect(() => {
+    const used = usage()?.used_tokens;
+    void used;
+    if (!tokenTotalRef || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    tokenTotalRef.animate([{ opacity: 0.45 }, { opacity: 1 }], {
+      duration: 150,
+      easing: "ease-out",
+    });
+  });
 
   const compositionSegments = (u: TokenUsageView): CompositionSegment[] => {
     const entries = u.prompt_composition ?? [];
+    if (entries.length === 0) return [];
     const estimatedTotal = entries.reduce(
       (total, entry) => total + entry.estimated_tokens,
       0,
     );
-    if (estimatedTotal <= 0) return [];
     const actualTotal = u.input_tokens > 0 ? u.input_tokens : u.used_tokens;
-    if (actualTotal <= 0) return [];
+    const scaled = estimatedTotal > 0 && actualTotal > 0;
     const merged = new Map<string, CompositionSegment>();
     for (const entry of entries) {
       const key = compositionCategory(entry.category);
-      const tokens = Math.round(
-        (entry.estimated_tokens * actualTotal) / estimatedTotal,
-      );
+      const tokens = scaled
+        ? Math.round((entry.estimated_tokens * actualTotal) / estimatedTotal)
+        : entry.estimated_tokens;
       const existing = merged.get(key);
       if (existing) {
         existing.tokens += tokens;
@@ -434,7 +414,7 @@ export function StatusLine(props: StatusLineProps) {
     }
     return COMPOSITION_ORDER.flatMap((key) => {
       const segment = merged.get(key);
-      return segment && segment.tokens > 0 ? [segment] : [];
+      return segment ? [segment] : [];
     });
   };
 
@@ -658,6 +638,7 @@ export function StatusLine(props: StatusLineProps) {
                       </Show>
                       <ContextUsageRing percent={seg().usedPct} />
                       <span
+                        ref={contextPctRef}
                         class={
                           seg().usedPct >= 85
                             ? "text-[var(--danger)]"
@@ -673,7 +654,7 @@ export function StatusLine(props: StatusLineProps) {
                     <Portal>
                       <div
                         ref={ctxPopup}
-                        class={`fixed z-50 max-h-[calc(100vh-5rem)] w-[min(17rem,calc(100vw-1.5rem))] origin-bottom-left overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-left shadow-[var(--shadow-elevated)] ${ctxClosing() ? "anim-popover-out" : "anim-popover"}`}
+                        class={`fixed z-50 max-h-[calc(100vh-5rem)] w-[min(17rem,calc(100vw-1.5rem))] origin-bottom-left overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-left shadow-[var(--shadow-elevated)] ${ctxClosing() ? "anim-popover-out" : "ctx-popover"}`}
                         style={{
                           left: `${ctxPosition().left}px`,
                           bottom: `${ctxPosition().bottom}px`,
@@ -683,7 +664,10 @@ export function StatusLine(props: StatusLineProps) {
                         <span class="font-sans text-[12px] font-semibold text-[var(--text-primary)]">
                           {t("status.contextUsage")}
                         </span>
-                        <span class="font-mono text-[11px] text-[var(--text-secondary)]">
+                        <span
+                          ref={tokenTotalRef}
+                          class="font-mono text-[11px] text-[var(--text-secondary)]"
+                        >
                           {formatCompact(u().used_tokens)}
                           {u().context_window_tokens > 0
                             ? ` / ${formatCompact(u().context_window_tokens)} · ${seg().usedPct}%`
@@ -712,65 +696,46 @@ export function StatusLine(props: StatusLineProps) {
                       </Show>
 
                       <div class="mt-2.5 space-y-1 border-t border-[var(--border-subtle)] pt-2 font-sans text-[11px]">
-                        <Show
-                          when={composition().length > 0}
-                          fallback={
-                            <For each={contextDetailRows(u(), seg())}>
-                              {(row) => (
-                                <div class="flex items-center justify-between gap-3">
-                                  <span class="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
-                                    <span
-                                      class="h-1.5 w-1.5 shrink-0 rounded-full"
-                                      style={{ background: row.color }}
-                                    />
-                                    {row.label}
-                                  </span>
-                                  <span
-                                    class="font-mono tabular-nums"
-                                    style={{ color: row.color }}
-                                  >
-                                    {row.value}
-                                  </span>
-                                </div>
-                              )}
-                            </For>
-                          }
-                        >
-                          <For each={composition()}>
-                            {(segment) => (
-                              <div class="flex items-center justify-between gap-3">
-                                <span class="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
-                                  <span
-                                    class="h-1.5 w-1.5 shrink-0 rounded-full"
-                                    style={{ background: segment.color }}
-                                  />
-                                  {segment.label}
-                                </span>
-                                <span
-                                  class="font-mono tabular-nums"
-                                  style={{ color: segment.color }}
-                                >
-                                  {formatCompact(segment.tokens)}
-                                </span>
-                              </div>
-                            )}
-                          </For>
-                          <Show when={u().context_window_tokens > 0}>
-                            <div class="flex items-center justify-between gap-3">
+                        <For each={composition()}>
+                          {(segment, index) => (
+                            <div
+                              class="ctx-detail-row flex items-center justify-between gap-3"
+                              style={{ "animation-delay": `${index() * 18}ms` }}
+                            >
                               <span class="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
-                                <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--border-strong)]" />
-                                {t("status.contextRemaining")}
+                                <span
+                                  class="h-1.5 w-1.5 shrink-0 rounded-full"
+                                  style={{ background: segment.color }}
+                                />
+                                {segment.label}
                               </span>
-                              <span class="font-mono tabular-nums text-[var(--text-secondary)]">
-                                {formatCompact(
-                                  Math.max(
-                                    0,
-                                    u().context_window_tokens - compositionTotal(),
-                                  ),
-                                )}
+                              <span
+                                class="font-mono tabular-nums"
+                                style={{ color: segment.color }}
+                              >
+                                {formatCompact(segment.tokens)}
                               </span>
                             </div>
-                          </Show>
+                          )}
+                        </For>
+                        <Show when={u().context_window_tokens > 0}>
+                          <div
+                            class="ctx-detail-row flex items-center justify-between gap-3"
+                            style={{ "animation-delay": `${composition().length * 18}ms` }}
+                          >
+                            <span class="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
+                              <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--border-strong)]" />
+                              {t("status.contextRemaining")}
+                            </span>
+                            <span class="font-mono tabular-nums text-[var(--text-secondary)]">
+                              {formatCompact(
+                                Math.max(
+                                  0,
+                                  u().context_window_tokens - compositionTotal(),
+                                ),
+                              )}
+                            </span>
+                          </div>
                         </Show>
                       </div>
                       </div>

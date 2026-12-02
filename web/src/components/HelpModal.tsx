@@ -1,5 +1,6 @@
 import { For, Show, createEffect, onCleanup } from "solid-js";
 import { useModalExit } from "./useModalExit";
+import { useCommandGrow } from "./useCommandGrow";
 import { type I18nKey, t } from "../i18n";
 
 interface HelpModalProps {
@@ -33,6 +34,8 @@ const SHORTCUTS: { keys: string[]; descKey: I18nKey }[] = [
 
 export function HelpModal(props: HelpModalProps) {
   const { mounted, closing } = useModalExit(() => props.open);
+  let modalRef: HTMLDivElement | undefined;
+  useCommandGrow(() => props.open, () => modalRef);
   createEffect(() => {
     if (!props.open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -55,7 +58,7 @@ export function HelpModal(props: HelpModalProps) {
           }
         }}
       >
-        <div class={`${closing() ? "anim-modal-out" : "anim-modal"} flex max-h-[85dvh] w-full max-w-[580px] flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:rounded-2xl`}>
+        <div ref={modalRef} class={`${closing() ? "anim-modal-out" : "anim-modal"} flex max-h-[85dvh] w-full max-w-[580px] flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:rounded-2xl`}>
           <header class="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-4">
             <div class="min-w-0">
               <h2 class="text-[15px] font-semibold tracking-[-0.015em]">

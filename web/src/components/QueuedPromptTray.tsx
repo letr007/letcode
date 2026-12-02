@@ -1,13 +1,15 @@
 import { For, Show, createSignal } from "solid-js";
 import { t } from "../i18n";
 import { cancelPrompt, store } from "../store";
+import { useLeavingList } from "./useLeavingList";
 
 export function QueuedPromptTray() {
   const [open, setOpen] = createSignal(true);
   const queued = () => store.snapshot?.queued_prompts ?? [];
+  const rendered = useLeavingList(queued, (item) => item.submission_id);
 
   return (
-    <Show when={queued().length > 0}>
+    <Show when={rendered().length > 0}>
       <div class="text-xs">
         <button
           type="button"
@@ -55,9 +57,11 @@ export function QueuedPromptTray() {
         <div class="accordion-grid" data-open={open() ? "true" : "false"}>
           <div class="accordion-inner">
             <div class="max-h-44 divide-y divide-[var(--border-subtle)] overflow-y-auto border-t border-[var(--border-subtle)]">
-              <For each={queued()}>
+              <For each={rendered()}>
                 {(item) => (
-                  <div class="flex items-center gap-2 px-3.5 py-1.5">
+                  <div
+                    class={`${rendered.isLeaving(item) ? "list-item-leaving" : ""} flex items-center gap-2 px-3.5 py-1.5`}
+                  >
                     <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--text-primary)]">
                       {item.text || t("queue.attachmentsOnly")}
                     </span>

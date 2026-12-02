@@ -13,6 +13,7 @@ const clamp = (p: number) => Math.max(0, Math.min(1, p));
 
 export function MobileSessions(props: Props) {
   const [present, setPresent] = createSignal(false);
+  const [contentReady, setContentReady] = createSignal(false);
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const desktop = matchMedia("(min-width: 64rem)");
   let panel!: HTMLDivElement, shade!: HTMLDivElement, content!: HTMLDivElement;
@@ -46,11 +47,26 @@ export function MobileSessions(props: Props) {
     if (!open && present()) focusTrigger();
     queueMicrotask(() => {
       if (id !== version || !present() || !panel.isConnected) return;
-      if (fresh) { paint(0, 0); void panel.offsetWidth; }
+      if (fresh) {
+        paint(0, 0);
+        void panel.offsetWidth;
+        requestAnimationFrame(() => {
+          if (id !== version || !props.open) return;
+          paint(1, ms);
+          requestAnimationFrame(() => {
+            if (id !== version || !props.open) return;
+            setContentReady(true);
+            requestAnimationFrame(() =>
+              content.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true }),
+            );
+          });
+        });
+        return;
+      }
       paint(open ? 1 : 0, ms);
       if (open) content.querySelector<HTMLButtonElement>("button")?.focus({preventScroll:true});
       else void Promise.allSettled(panel.getAnimations().map(a => a.finished)).then(() => {
-        if (id === version) setPresent(false);
+        if (id === version) { setPresent(false); setContentReady(false); }
       });
     });
   }));
@@ -90,7 +106,7 @@ export function MobileSessions(props: Props) {
   onMount(() => {
     const settle = () => {
       if (!present()) return;
-      if (desktop.matches || !props.open) { ++version; setPresent(false); close(); }
+      if (desktop.matches || !props.open) { ++version; setPresent(false); setContentReady(false); close(); }
       else { drag=undefined; paint(1,0); }
     };
     window.addEventListener("resize",settle);
@@ -104,7 +120,9 @@ export function MobileSessions(props: Props) {
       onKeyDown={e => { if (e.key === "Escape" && !document.querySelector('[data-sessions-overlay]')) { releaseMs=220; close(); } }}
       onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={e => pointerEnd(e,false)} onPointerCancel={e => pointerEnd(e,true)}
       on:click={{ capture: true, handleEvent(e: Event) { if(discardClick) { discardClick=false; e.preventDefault(); e.stopPropagation(); } } }}>
-      <div ref={content} class="h-full" style={{"padding-top":"env(safe-area-inset-top)","padding-bottom":"env(safe-area-inset-bottom)"}}>{props.children(close)}</div>
+      <div ref={content} class="h-full" style={{"padding-top":"env(safe-area-inset-top)","padding-bottom":"env(safe-area-inset-bottom)"}}>
+        <Show when={contentReady()}>{props.children(close)}</Show>
+      </div>
     </div>
   </div></Show>;
 }
