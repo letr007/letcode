@@ -456,8 +456,8 @@ export function StatusLine(props: StatusLineProps) {
 
   return (
     <div class="shrink-0 px-3.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] pt-1 sm:px-6">
-      <div class="mx-auto flex min-h-6 max-w-[780px] flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-[11px] text-[var(--text-muted)]">
-      <div class="flex min-w-0 items-center gap-2.5 overflow-hidden">
+      <div class="mx-auto flex min-h-6 max-w-[780px] flex-nowrap items-center justify-between gap-x-2 px-1 text-[11px] text-[var(--text-muted)]">
+      <div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
         <Show
           when={status() === "running" || status() === "compacting"}
           fallback={
