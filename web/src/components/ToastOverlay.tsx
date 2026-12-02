@@ -24,12 +24,17 @@ function ToastItem(props: {
   children: JSX.Element;
   onDismiss?: () => void;
   dismissOnClick?: boolean;
+  onMouseEnter?: () => void;
+  onMouseLeave?: () => void;
 }) {
   return (
     <div
       role={props.role}
       aria-live={props.role === "alert" ? "assertive" : "polite"}
+      aria-atomic="true"
       onClick={props.dismissOnClick ? props.onDismiss : undefined}
+      onMouseEnter={props.onMouseEnter}
+      onMouseLeave={props.onMouseLeave}
       class={`anim-popover pointer-events-auto flex w-full items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)] ${TONE_CLASS[props.tone]} ${props.dismissOnClick ? "cursor-pointer" : ""}`}
     >
       <span
@@ -57,16 +62,49 @@ function ToastItem(props: {
 
 export function ToastOverlay() {
   const [now, setNow] = createSignal(Date.now());
+  let noticeTimer: number | null = null;
+  let noticeDeadline = 0;
+  let noticeRemaining = NOTICE_AUTO_DISMISS_MS;
+
+  function clearNoticeTimer() {
+    if (noticeTimer !== null) {
+      window.clearTimeout(noticeTimer);
+      noticeTimer = null;
+    }
+  }
+
+  function scheduleNoticeDismiss() {
+    clearNoticeTimer();
+    noticeDeadline = Date.now() + noticeRemaining;
+    noticeTimer = window.setTimeout(() => {
+      noticeTimer = null;
+      if (store.noticeBanner) {
+        clearNoticeBanner();
+      }
+    }, noticeRemaining);
+  }
+
+  function pauseNotice() {
+    if (noticeTimer === null) return;
+    clearNoticeTimer();
+    noticeRemaining = Math.max(0, noticeDeadline - Date.now());
+  }
+
+  function resumeNotice() {
+    if (!store.noticeBanner || noticeTimer !== null || noticeRemaining <= 0) return;
+    scheduleNoticeDismiss();
+  }
 
   createEffect(() => {
     const notice = store.noticeBanner;
-    if (!notice) return;
-    const timer = window.setTimeout(() => {
-      if (store.noticeBanner === notice) {
-        clearNoticeBanner();
-      }
-    }, NOTICE_AUTO_DISMISS_MS);
-    onCleanup(() => window.clearTimeout(timer));
+    if (!notice) {
+      clearNoticeTimer();
+      noticeRemaining = NOTICE_AUTO_DISMISS_MS;
+      return;
+    }
+    noticeRemaining = NOTICE_AUTO_DISMISS_MS;
+    scheduleNoticeDismiss();
+    onCleanup(clearNoticeTimer);
   });
 
   createEffect(() => {
@@ -77,7 +115,10 @@ export function ToastOverlay() {
   });
 
   return (
-    <div class="pointer-events-none fixed right-3.5 top-[58px] z-40 flex max-w-[min(360px,calc(100vw-1.75rem))] flex-col items-end gap-2 sm:right-5">
+    <div
+      class="pointer-events-none fixed right-3.5 z-30 flex max-w-[min(360px,calc(100vw-1.75rem))] flex-col items-end gap-2 sm:right-5"
+      style={{ top: "calc(58px + env(safe-area-inset-top))" }}
+    >
       <Show when={store.retryBanner}>
         {(retry) => (
           <ToastItem tone="warning" role="status">
@@ -110,6 +151,8 @@ export function ToastOverlay() {
             role="status"
             onDismiss={clearNoticeBanner}
             dismissOnClick
+            onMouseEnter={pauseNotice}
+            onMouseLeave={resumeNotice}
           >
             {banner().message}
           </ToastItem>
