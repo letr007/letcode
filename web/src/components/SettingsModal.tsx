@@ -1,6 +1,7 @@
 import { For, Show, type JSX, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { useModalExit } from "./useModalExit";
 import { useCommandGrow } from "./useCommandGrow";
+import { setCommandOrigin } from "./commandOrigin";
 import * as api from "../api";
 import { type I18nKey, type Locale, locale, setLocale, t } from "../i18n";
 import {
@@ -900,9 +901,9 @@ export function SettingsModal(props: SettingsModalProps) {
             >
               <Show when={configError()}>
                 {(error) => (
-                  <div role="alert" class="mb-4 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3 text-xs text-[var(--danger)]">
+                  <div role="alert" class="anim-inline-in mb-4 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3 text-xs text-[var(--danger)]">
                     <p>{t("settings.configLoadFailed")} · {error()}</p>
-                    <button type="button" disabled={configLoading()} onClick={() => void loadConfigSnapshot()} class="mt-2 underline disabled:opacity-50">
+                    <button type="button" disabled={configLoading()} onClick={() => void loadConfigSnapshot()} class="press-scale mt-2 underline disabled:opacity-50">
                       {t("settings.retry")}
                     </button>
                   </div>
@@ -1159,7 +1160,8 @@ export function SettingsModal(props: SettingsModalProps) {
                     </div>
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={(e) => {
+                        setCommandOrigin(e.currentTarget.getBoundingClientRect());
                         props.onClose();
                         props.onOpenAgents?.();
                       }}

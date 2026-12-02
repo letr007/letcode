@@ -31,7 +31,7 @@ const inputClass =
 const labelClass = "mb-1 block text-[11px] text-[var(--text-muted)]";
 const checkboxClass = "h-3.5 w-3.5 accent-[var(--btn-primary-bg)]";
 const clearButtonClass =
-  "shrink-0 rounded px-1.5 py-1 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]";
+  "press-scale shrink-0 rounded px-1.5 py-1 text-[10.5px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]";
 
 type OptionalTextKey =
   | "displayName"
@@ -86,7 +86,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
   return (
     <form
       onSubmit={submit}
-      class="mb-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-xs"
+      class="anim-fade-up mb-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-xs"
     >
       <fieldset disabled={props.busy} class="m-0 min-w-0 space-y-2.5 border-0 p-0">
         <div class="flex items-center justify-between gap-2">
@@ -97,10 +97,18 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
           </span>
           <button
             type="button"
+            aria-expanded={advancedOpen()}
             onClick={() => setAdvancedOpen((value) => !value)}
-            class="rounded px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+            class="press-scale inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
           >
-            {t("settings.providers.advancedOptions")}
+            <span>{t("settings.providers.advancedOptions")}</span>
+            <svg
+              viewBox="0 0 16 16"
+              fill="currentColor"
+              class={`h-3 w-3 transition-transform duration-200 ${advancedOpen() ? "rotate-90" : ""}`}
+            >
+              <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
+            </svg>
           </button>
         </div>
 
@@ -245,89 +253,95 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
           </div>
         </fieldset>
 
-        <Show when={advancedOpen()}>
-          <div class="grid grid-cols-1 gap-2 rounded border border-[var(--border-subtle)] p-2 sm:grid-cols-2">
-            <div>
-              <label class={labelClass}>{t("settings.providers.protocolOverride")}</label>
-              <select
-                value={draft().protocol}
-                onChange={(event) => patch({ protocol: event.currentTarget.value })}
-                class={inputClass}
-              >
-                <option value="">{t("settings.providers.inherit")}</option>
-                <For each={PROTOCOL_OPTIONS}>
-                  {(proto) => <option value={proto}>{proto}</option>}
-                </For>
-              </select>
-            </div>
-
-            <div>
-              <label class={labelClass}>{t("settings.providers.reasoningEffort")}</label>
-              <div class="flex items-center gap-1">
-                <input
-                  type="text"
-                  disabled={!draft().supportsReasoning}
-                  value={draft().reasoningEffort}
-                  onInput={(event) => patch({ reasoningEffort: event.currentTarget.value })}
-                  placeholder="medium"
+        <div
+          class="accordion-grid"
+          data-open={advancedOpen() ? "true" : "false"}
+          inert={!advancedOpen() ? true : undefined}
+        >
+          <div class="accordion-inner">
+            <div class="grid grid-cols-1 gap-2 rounded border border-[var(--border-subtle)] p-2 sm:grid-cols-2">
+              <div>
+                <label class={labelClass}>{t("settings.providers.protocolOverride")}</label>
+                <select
+                  value={draft().protocol}
+                  onChange={(event) => patch({ protocol: event.currentTarget.value })}
                   class={inputClass}
-                />
-                <Show when={draft().supportsReasoning && draft().reasoningEffort !== ""}>
-                  <button
-                    type="button"
-                    onClick={() => clearField("reasoningEffort")}
-                    class={clearButtonClass}
-                  >
-                    {t("settings.providers.optionalClear")}
-                  </button>
-                </Show>
+                >
+                  <option value="">{t("settings.providers.inherit")}</option>
+                  <For each={PROTOCOL_OPTIONS}>
+                    {(proto) => <option value={proto}>{proto}</option>}
+                  </For>
+                </select>
               </div>
-            </div>
 
-            <div class="sm:col-span-2">
-              <label class={labelClass}>{t("settings.providers.reasoningEfforts")}</label>
-              <div class="flex items-center gap-1">
+              <div>
+                <label class={labelClass}>{t("settings.providers.reasoningEffort")}</label>
+                <div class="flex items-center gap-1">
+                  <input
+                    type="text"
+                    disabled={!draft().supportsReasoning}
+                    value={draft().reasoningEffort}
+                    onInput={(event) => patch({ reasoningEffort: event.currentTarget.value })}
+                    placeholder="medium"
+                    class={inputClass}
+                  />
+                  <Show when={draft().supportsReasoning && draft().reasoningEffort !== ""}>
+                    <button
+                      type="button"
+                      onClick={() => clearField("reasoningEffort")}
+                      class={clearButtonClass}
+                    >
+                      {t("settings.providers.optionalClear")}
+                    </button>
+                  </Show>
+                </div>
+              </div>
+
+              <div class="sm:col-span-2">
+                <label class={labelClass}>{t("settings.providers.reasoningEfforts")}</label>
+                <div class="flex items-center gap-1">
+                  <input
+                    type="text"
+                    disabled={!draft().supportsReasoning}
+                    value={draft().reasoningEfforts}
+                    onInput={(event) => patch({ reasoningEfforts: event.currentTarget.value })}
+                    placeholder="low, medium, high"
+                    class={inputClass}
+                  />
+                  <Show when={draft().supportsReasoning && draft().reasoningEfforts !== ""}>
+                    <button
+                      type="button"
+                      onClick={() => clearField("reasoningEfforts")}
+                      class={clearButtonClass}
+                    >
+                      {t("settings.providers.optionalClear")}
+                    </button>
+                  </Show>
+                </div>
+              </div>
+
+              <label class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)] sm:col-span-2">
                 <input
-                  type="text"
-                  disabled={!draft().supportsReasoning}
-                  value={draft().reasoningEfforts}
-                  onInput={(event) => patch({ reasoningEfforts: event.currentTarget.value })}
-                  placeholder="low, medium, high"
-                  class={inputClass}
+                  type="checkbox"
+                  class={checkboxClass}
+                  checked={draft().parallelToolCalls}
+                  onChange={(event) => patch({ parallelToolCalls: event.currentTarget.checked })}
                 />
-                <Show when={draft().supportsReasoning && draft().reasoningEfforts !== ""}>
-                  <button
-                    type="button"
-                    onClick={() => clearField("reasoningEfforts")}
-                    class={clearButtonClass}
-                  >
-                    {t("settings.providers.optionalClear")}
-                  </button>
-                </Show>
-              </div>
+                {t("settings.providers.parallelToolCalls")}
+              </label>
             </div>
-
-            <label class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)] sm:col-span-2">
-              <input
-                type="checkbox"
-                class={checkboxClass}
-                checked={draft().parallelToolCalls}
-                onChange={(event) => patch({ parallelToolCalls: event.currentTarget.checked })}
-              />
-              {t("settings.providers.parallelToolCalls")}
-            </label>
           </div>
-        </Show>
+        </div>
 
         <Show when={reasoningWillClear()}>
-          <p class="rounded bg-[var(--danger-soft)] px-2 py-1 text-[10.5px] text-[var(--danger)]">
+          <p class="anim-inline-in rounded bg-[var(--danger-soft)] px-2 py-1 text-[10.5px] text-[var(--danger)]">
             {t("settings.providers.reasoningDisabledNote")}
           </p>
         </Show>
 
         <Show when={props.error}>
           {(message) => (
-            <div class="rounded border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2 py-1 text-[11px] text-[var(--danger)]">
+            <div class="anim-inline-in rounded border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2 py-1 text-[11px] text-[var(--danger)]">
               {message()}
             </div>
           )}
@@ -338,18 +352,23 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
             type="button"
             disabled={props.busy}
             onClick={props.onCancel}
-            class="rounded px-2.5 py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            class="press-scale rounded px-2.5 py-1 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
             {t("sidebar.cancel")}
           </button>
           <button
             type="submit"
             disabled={props.busy}
-            class="rounded bg-[var(--btn-primary-bg)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-40"
+            class="press-scale inline-flex items-center gap-1.5 rounded bg-[var(--btn-primary-bg)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-40"
           >
-            {props.mode === "create"
-              ? t("settings.providers.create")
-              : t("settings.providers.save")}
+            <Show when={props.busy}>
+              <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+            </Show>
+            <span>
+              {props.mode === "create"
+                ? t("settings.providers.create")
+                : t("settings.providers.save")}
+            </span>
           </button>
         </div>
       </fieldset>

@@ -1,6 +1,7 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { useModalExit } from "./useModalExit";
 import { useCommandGrow } from "./useCommandGrow";
+import { animatePanelSwitch, prefersReducedMotion, useNavIndicator } from "./useNavIndicator";
 import * as api from "../api";
 import { t } from "../i18n";
 import { showNotice, store } from "../store";
@@ -14,6 +15,9 @@ interface AgentsModalProps {
 export function AgentsModal(props: AgentsModalProps) {
   const { mounted, closing } = useModalExit(() => props.open);
   let modalRef: HTMLDivElement | undefined;
+  let navRef: HTMLElement | undefined;
+  let contentRef: HTMLDivElement | undefined;
+  let panelAnimation: Animation | undefined;
   useCommandGrow(() => props.open, () => modalRef);
   const [experts, setExperts] = createSignal<ExpertAgentView[]>([]);
   const [selectedName, setSelectedName] = createSignal<string | null>(null);
@@ -66,6 +70,30 @@ export function AgentsModal(props: AgentsModalProps) {
     return experts().find((item) => item.agent_name === name) ?? experts()[0] ?? null;
   });
 
+  const navIndicator = useNavIndicator({
+    open: () => props.open,
+    activeKey: () => selectedExpert()?.agent_name ?? null,
+    container: () => navRef,
+    itemCount: () => experts().length,
+  });
+
+  createEffect(
+    on(
+      () => selectedExpert()?.agent_name ?? null,
+      (nextName, prevName) => {
+        if (!props.open || !nextName || !prevName || nextName === prevName) return;
+        const list = experts();
+        const prevIndex = list.findIndex((item) => item.agent_name === prevName);
+        const nextIndex = list.findIndex((item) => item.agent_name === nextName);
+        const direction = prevIndex >= 0 && nextIndex >= 0 && nextIndex < prevIndex ? -1 : 1;
+        panelAnimation = animatePanelSwitch(contentRef, direction, panelAnimation);
+      },
+      { defer: true },
+    ),
+  );
+
+  onCleanup(() => panelAnimation?.cancel());
+
   function selectExpert(expert: ExpertAgentView) {
     setSelectedName(expert.agent_name);
     setDraftModels([...expert.allowed_models]);
@@ -80,8 +108,14 @@ export function AgentsModal(props: AgentsModalProps) {
     );
   }
 
-  function setDefaultModel(modelId: string) {
+  function setDefaultModel(modelId: string, trigger?: HTMLElement) {
     setDraftModels((prev) => [modelId, ...prev.filter((id) => id !== modelId)]);
+    if (trigger && !prefersReducedMotion()) {
+      trigger.animate([{ opacity: 0.55 }, { opacity: 1 }], {
+        duration: 180,
+        easing: "ease-out",
+      });
+    }
   }
 
   const allModels = () => store.snapshot?.settings.models ?? [];
@@ -157,7 +191,7 @@ export function AgentsModal(props: AgentsModalProps) {
               type="button"
               onClick={() => props.onClose()}
               aria-label={t("settings.close")}
-              class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+              class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
             >
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4">
                 <path stroke-linecap="round" d="M5 5l10 10M15 5 5 15" />
@@ -167,7 +201,7 @@ export function AgentsModal(props: AgentsModalProps) {
 
           <Show when={error()}>
             {(err) => (
-              <div class="border-b border-[var(--danger-border)] bg-[var(--danger-soft)] px-5 py-2 text-xs text-[var(--danger)]">
+              <div class="anim-inline-in border-b border-[var(--danger-border)] bg-[var(--danger-soft)] px-5 py-2 text-xs text-[var(--danger)]">
                 {err()}
               </div>
             )}
@@ -182,7 +216,16 @@ export function AgentsModal(props: AgentsModalProps) {
             }
           >
             <div class="flex min-h-0 flex-1 flex-col sm:flex-row">
-              <nav class="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2 sm:w-[220px] sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r">
+              <nav
+                ref={navRef}
+                class="relative flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2 sm:w-[220px] sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r"
+              >
+                <span
+                  aria-hidden="true"
+                  class="nav-pill-indicator"
+                  data-instant={navIndicator.instant() ? "true" : undefined}
+                  style={navIndicator.style()}
+                />
                 <For each={experts()}>
                   {(expert) => {
                     const active = () =>
@@ -190,11 +233,12 @@ export function AgentsModal(props: AgentsModalProps) {
                     return (
                       <button
                         type="button"
+                        data-nav-key={expert.agent_name}
                         disabled={saving()}
                         onClick={() => selectExpert(expert)}
-                        class={`shrink-0 rounded-lg border px-2.5 py-2 text-left transition sm:w-full ${
+                        class={`press-scale relative z-10 shrink-0 rounded-lg border px-2.5 py-2 text-left transition sm:w-full ${
                           active()
-                            ? "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                            ? "border-transparent text-[var(--text-primary)]"
                             : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                         }`}
                       >
@@ -223,7 +267,7 @@ export function AgentsModal(props: AgentsModalProps) {
 
               <Show when={selectedExpert()}>
                 {(expert) => (
-                  <div class="flex min-h-0 flex-1 flex-col">
+                  <div ref={contentRef} class="flex min-h-0 flex-1 flex-col">
                     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2.5 text-xs">
                       <div class="min-w-0">
                         <span class="font-mono font-semibold text-[var(--text-primary)]">
@@ -241,7 +285,7 @@ export function AgentsModal(props: AgentsModalProps) {
                             type="button"
                             disabled={saving()}
                             onClick={() => void saveAllowedModels([])}
-                            class="rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                            class="press-scale rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                           >
                             {t("agents.resetDefault")}
                           </button>
@@ -250,9 +294,12 @@ export function AgentsModal(props: AgentsModalProps) {
                           type="button"
                           disabled={saving() || !isDirty()}
                           onClick={() => void saveAllowedModels(draftModels())}
-                          class="press-scale rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-[11.5px] font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
+                          class="press-scale inline-flex items-center gap-1.5 rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-[11.5px] font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
                         >
-                          {t("settings.providers.save")}
+                          <Show when={saving()}>
+                            <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+                          </Show>
+                          <span>{t("settings.providers.save")}</span>
                         </button>
                       </div>
                     </div>
@@ -273,6 +320,7 @@ export function AgentsModal(props: AgentsModalProps) {
                         <For each={filteredModels()}>
                           {(model) => {
                             const checked = () => draftModels().includes(model.id);
+                            const isDefault = () => draftModels()[0] === model.id;
                             return (
                               <div class="flex items-center gap-2">
                               <button
@@ -280,7 +328,7 @@ export function AgentsModal(props: AgentsModalProps) {
                                 disabled={saving()}
                                 aria-pressed={checked()}
                                 onClick={() => toggleModel(model.id)}
-                                class={`flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left transition disabled:opacity-50 ${
+                                class={`press-scale flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left transition disabled:opacity-50 ${
                                   checked()
                                     ? "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
                                     : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
@@ -295,22 +343,31 @@ export function AgentsModal(props: AgentsModalProps) {
                                   </div>
                                 </div>
                                 <span
-                                  class={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                                  class={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors duration-150 ${
                                     checked()
                                       ? "border-[var(--text-primary)] bg-[var(--text-primary)] text-[var(--bg-canvas)]"
                                       : "border-[var(--border-strong)]"
                                   }`}
                                 >
                                   <Show when={checked()}>
-                                    <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" class="h-2.5 w-2.5">
+                                    <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" class="anim-check-in h-2.5 w-2.5">
                                       <path stroke-linecap="round" stroke-linejoin="round" d="M2.2 6.3 4.7 8.8 9.8 3.5" />
                                     </svg>
                                   </Show>
                                 </span>
                               </button>
                               <Show when={checked()}>
-                                <button type="button" disabled={saving() || draftModels()[0] === model.id} onClick={() => setDefaultModel(model.id)} class="shrink-0 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] disabled:opacity-50">
-                                  {t(draftModels()[0] === model.id ? "agents.defaultModel" : "agents.setDefault")}
+                                <button
+                                  type="button"
+                                  disabled={saving() || isDefault()}
+                                  onClick={(e) => setDefaultModel(model.id, e.currentTarget)}
+                                  class={`anim-inline-in press-scale shrink-0 rounded-md border px-2 py-1 text-[11px] transition disabled:opacity-60 ${
+                                    isDefault()
+                                      ? "border-[var(--border-strong)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
+                                      : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                  }`}
+                                >
+                                  {t(isDefault() ? "agents.defaultModel" : "agents.setDefault")}
                                 </button>
                               </Show>
                               </div>

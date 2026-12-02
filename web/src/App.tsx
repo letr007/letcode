@@ -1,4 +1,5 @@
 import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { setCommandOrigin } from "./components/commandOrigin";
 import { AgentsModal } from "./components/AgentsModal";
 import { Composer } from "./components/Composer";
 import { HelpModal } from "./components/HelpModal";
@@ -382,7 +383,10 @@ export function App() {
               <Show when={store.childSessions.length > 0}>
                 <button
                   type="button"
-                  onClick={() => openSubagents(null)}
+                  onClick={(e) => {
+                    setCommandOrigin(e.currentTarget.getBoundingClientRect());
+                    openSubagents(null);
+                  }}
                   title={t("subagents.title")}
                   class="press-scale inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                 >

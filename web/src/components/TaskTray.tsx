@@ -1,4 +1,5 @@
 import { For, Show, createSignal } from "solid-js";
+import { setCommandOrigin } from "./commandOrigin";
 import { t } from "../i18n";
 import { store } from "../store";
 import { useLeavingList } from "./useLeavingList";
@@ -83,9 +84,10 @@ export function TaskTray(props: TaskTrayProps) {
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
+                                setCommandOrigin(e.currentTarget.getBoundingClientRect());
                                 props.onInspectSubagent?.(task.child_session_id ?? null);
                               }}
-                              class="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                              class="press-scale rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                             >
                               {t("tasks.inspect")}
                             </button>

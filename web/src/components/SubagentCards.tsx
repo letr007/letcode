@@ -137,7 +137,7 @@ export function HistorianReportCard(props: { report: HistorianReport }) {
     "";
 
   return (
-    <div class="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3">
+    <div class="anim-fade-up space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <span class="text-[12px] font-semibold text-[var(--text-primary)]">
           {t("subagents.historian.title")}
@@ -217,7 +217,7 @@ export function HistorianReportCard(props: { report: HistorianReport }) {
 
 export function ReviewRequestCard(props: { request: ReviewRequest }) {
   return (
-    <div class="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3">
+    <div class="anim-fade-up space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <span class="text-[12px] font-semibold text-[var(--text-primary)]">
           {t("subagents.reviewer.request")}
@@ -268,7 +268,7 @@ export function ReviewDecisionCard(props: { decision: ReviewDecision }) {
   };
 
   return (
-    <div class="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3">
+    <div class="anim-fade-up space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3">
       <div class="flex items-center justify-between gap-2">
         <span class="text-[12px] font-semibold text-[var(--text-primary)]">
           {t("subagents.reviewer.decision")}

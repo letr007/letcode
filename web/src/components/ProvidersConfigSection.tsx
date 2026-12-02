@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import * as api from "../api";
 import { ModelConfigEditor, validatePositiveInt } from "./ModelConfigEditor";
 import type { ModelConfigDraft } from "./ModelConfigEditor";
+import { useLeavingList } from "./useLeavingList";
 import { t } from "../i18n";
 import { showNotice } from "../store";
 import type {
@@ -76,6 +77,10 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
 
   const editingProv = createMemo(
     () => props.config?.providers.find((prov) => prov.name === editingProvider()) ?? null,
+  );
+  const renderedProviders = useLeavingList(
+    () => props.config?.providers ?? [],
+    (prov) => prov.name,
   );
   const credentialModes = createMemo<CredentialMode[]>(() =>
     creating() ? ["inline", "env"] : ["keep", "inline", "env"],
@@ -494,7 +499,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
 
       <Show when={error()}>
         {(err) => (
-          <div class="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
+          <div class="anim-inline-in rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
             {err()}
           </div>
         )}
@@ -503,7 +508,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       <Show when={creating() || editingProvider() !== null}>
         <form
           onSubmit={(e) => void submitProvider(e)}
-          class="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 text-xs"
+          class="anim-fade-up rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 text-xs"
         >
           <fieldset disabled={busy()} class="m-0 min-w-0 space-y-3 border-0 p-0">
             <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -587,7 +592,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                 </p>
               </div>
               <Show when={credMode() === "inline"}>
-                <div>
+                <div class="anim-inline-in">
                   <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
                     {t("settings.providers.apiKey")}
                   </label>
@@ -626,7 +631,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
               <div class="flex flex-wrap gap-3">
                 <For each={credentialModes()}>
                   {(mode) => (
-                    <label class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                    <label class="flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]">
                       <input
                         type="radio"
                         name="credential-mode"
@@ -640,7 +645,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
               </div>
 
               <Show when={credMode() === "env"}>
-                <div>
+                <div class="anim-inline-in">
                   <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
                     {t("settings.providers.credentialEnv")}
                   </label>
@@ -666,27 +671,29 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                     <button
                       type="button"
                       onClick={() => setClearStoredKey(true)}
-                      class="rounded border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--danger-border)] hover:text-[var(--danger)]"
+                      class="press-scale rounded border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--danger-border)] hover:text-[var(--danger)]"
                     >
                       {t("settings.providers.clearStoredKey")}
                     </button>
                   }
                 >
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span class="text-[10.5px] text-[var(--danger)]">
-                      {t("settings.providers.clearStoredKeyPending")}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setClearStoredKey(false)}
-                      class="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    >
-                      {t("sidebar.cancel")}
-                    </button>
+                  <div class="anim-inline-in space-y-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="text-[10.5px] text-[var(--danger)]">
+                        {t("settings.providers.clearStoredKeyPending")}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setClearStoredKey(false)}
+                        class="press-scale rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+                      >
+                        {t("sidebar.cancel")}
+                      </button>
+                    </div>
+                    <p class="text-[10.5px] text-[var(--text-muted)]">
+                      {t("settings.providers.clearStoredKeyHint")}
+                    </p>
                   </div>
-                  <p class="text-[10.5px] text-[var(--text-muted)]">
-                    {t("settings.providers.clearStoredKeyHint")}
-                  </p>
                 </Show>
               </Show>
 
@@ -699,16 +706,19 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
               <button
                 type="button"
                 onClick={() => closeForm()}
-                class="rounded-lg px-3 py-1.5 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                class="press-scale rounded-lg px-3 py-1.5 text-[11.5px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
               >
                 {t("sidebar.cancel")}
               </button>
               <button
                 type="submit"
                 disabled={busy()}
-                class="press-scale rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-40"
+                class="press-scale inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-40"
               >
-                {t("settings.providers.save")}
+                <Show when={busy()}>
+                  <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+                </Show>
+                <span>{t("settings.providers.save")}</span>
               </button>
             </div>
           </fieldset>
@@ -724,11 +734,15 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
         }
       >
         <div class="space-y-3">
-          <For each={props.config?.providers ?? []}>
+          <For each={renderedProviders()}>
             {(prov) => {
               const isActive = () => props.config?.active_provider === prov.name;
               return (
-                <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
+                <div
+                  class={`overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs ${
+                    renderedProviders.isLeaving(prov) ? "list-item-leaving" : ""
+                  }`}
+                >
                   <div class="flex flex-wrap items-start justify-between gap-3 px-4 py-3">
                     <div class="min-w-0">
                       <div class="flex flex-wrap items-center gap-2">
@@ -742,7 +756,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                           {credentialSourceLabel(prov)}
                         </span>
                         <Show when={isActive()}>
-                          <span class="rounded border border-[var(--border-strong)] bg-[var(--bg-surface-hover)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)]">
+                          <span class="anim-inline-in rounded border border-[var(--border-strong)] bg-[var(--bg-surface-hover)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)]">
                             {t("settings.providers.active")}
                           </span>
                         </Show>
@@ -758,7 +772,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                           type="button"
                           disabled={busy()}
                           onClick={() => void setActiveProvider(prov.name)}
-                          class="rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                          class="press-scale rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
                         >
                           {t("settings.providers.setActive")}
                         </button>
@@ -766,7 +780,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                       <button
                         type="button"
                         onClick={() => openEdit(prov)}
-                        class="rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                        class="press-scale rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                       >
                         {t("settings.providers.edit")}
                       </button>
@@ -778,28 +792,30 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                               type="button"
                               disabled={busy()}
                               onClick={() => setConfirmDeleteProvider(prov.name)}
-                              class="rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                              class="press-scale rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                             >
                               {t("settings.providers.delete")}
                             </button>
                           }
                         >
-                          <button
-                            type="button"
-                            disabled={busy()}
-                            onClick={() => void deleteProvider(prov.name)}
-                            class="rounded-md bg-[var(--danger-soft)] px-2 py-1 text-[11px] font-medium text-[var(--danger)]"
-                          >
-                            {t("sidebar.deleteConfirm")}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy()}
-                            onClick={() => setConfirmDeleteProvider(null)}
-                            class="rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                          >
-                            {t("sidebar.cancel")}
-                          </button>
+                          <div class="anim-inline-in flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busy()}
+                              onClick={() => void deleteProvider(prov.name)}
+                              class="press-scale rounded-md bg-[var(--danger-soft)] px-2 py-1 text-[11px] font-medium text-[var(--danger)]"
+                            >
+                              {t("sidebar.deleteConfirm")}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy()}
+                              onClick={() => setConfirmDeleteProvider(null)}
+                              class="press-scale rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+                            >
+                              {t("sidebar.cancel")}
+                            </button>
+                          </div>
                         </Show>
                       </Show>
                     </div>
@@ -817,7 +833,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                         type="button"
                         disabled={busy()}
                         onClick={() => openModelEditor(prov.name, null)}
-                        class="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                        class="press-scale rounded px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
                       >
                         + {t("settings.providers.addModel")}
                       </button>
@@ -852,7 +868,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                       >
                         <For each={visibleModels(prov)}>
                           {(model) => (
-                            <div class="flex flex-wrap items-center justify-between gap-2 rounded-md px-2 py-1 hover:bg-[var(--bg-surface-hover)]/60">
+                            <div class="flex flex-wrap items-center justify-between gap-2 rounded-md px-2 py-1 transition-colors hover:bg-[var(--bg-surface-hover)]/60">
                               <div class="flex min-w-0 flex-wrap items-center gap-2">
                                 <span class="truncate font-mono text-[11.5px] text-[var(--text-primary)]">
                                   {model.id}
@@ -877,7 +893,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                                   )}
                                 </For>
                                 <Show when={prov.default_model === model.id}>
-                                  <span class="font-mono text-[10px] text-[var(--text-muted)]">
+                                  <span class="anim-inline-in font-mono text-[10px] text-[var(--text-muted)]">
                                     {t("settings.providers.defaultBadge")}
                                   </span>
                                 </Show>
@@ -888,7 +904,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                                     type="button"
                                     disabled={busy()}
                                     onClick={() => void setModelDefault(prov.name, model.id)}
-                                    class="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                                    class="press-scale rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
                                   >
                                     {t("settings.providers.setDefaultModel")}
                                   </button>
@@ -897,7 +913,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                                   type="button"
                                   disabled={busy()}
                                   onClick={() => openModelEditor(prov.name, model)}
-                                  class="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                                  class="press-scale rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
                                 >
                                   {t("settings.providers.edit")}
                                 </button>
@@ -913,18 +929,18 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                                         onClick={() =>
                                           setConfirmDeleteModel(`${prov.name}\0${model.id}`)
                                         }
-                                        class="text-[11px] text-[var(--text-muted)] hover:text-[var(--danger)]"
+                                        class="press-scale rounded px-1 py-0.5 text-[11px] text-[var(--text-muted)] transition hover:text-[var(--danger)]"
                                       >
                                         ×
                                       </button>
                                     }
                                   >
-                                    <div class="flex items-center gap-1">
+                                    <div class="anim-inline-in flex items-center gap-1">
                                       <button
                                         type="button"
                                         disabled={busy()}
                                         onClick={() => void removeModel(prov.name, model.id)}
-                                        class="rounded px-1 py-0.5 text-[10.5px] font-medium text-[var(--danger)]"
+                                        class="press-scale rounded px-1 py-0.5 text-[10.5px] font-medium text-[var(--danger)]"
                                       >
                                         {t("sidebar.deleteConfirm")}
                                       </button>
@@ -932,7 +948,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                                         type="button"
                                         disabled={busy()}
                                         onClick={() => setConfirmDeleteModel(null)}
-                                        class="rounded px-1 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                        class="press-scale rounded px-1 py-0.5 text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
                                       >
                                         {t("sidebar.cancel")}
                                       </button>
@@ -992,94 +1008,108 @@ export function AdvancedConfigSection(props: {
     <section class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
       <button
         type="button"
+        aria-expanded={open()}
         onClick={() => setOpen((v) => !v)}
-        class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left hover:bg-[var(--bg-surface-hover)]/50"
+        class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition hover:bg-[var(--bg-surface-hover)]/50"
       >
         <span class="text-[11.5px] font-semibold text-[var(--text-primary)]">
           {t("settings.advanced.title")}
         </span>
-        <span class="font-mono text-[10.5px] text-[var(--text-muted)]">
-          {props.entries.length}
+        <span class="inline-flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+          <span>{props.entries.length}</span>
+          <svg
+            viewBox="0 0 16 16"
+            fill="currentColor"
+            class={`h-3 w-3 transition-transform duration-200 ${open() ? "rotate-90" : ""}`}
+          >
+            <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
+          </svg>
         </span>
       </button>
 
-      <Show when={open()}>
-        <div class="border-t border-[var(--border-subtle)]">
-          <Show when={error()}>
-            {(err) => (
-              <div class="border-b border-[var(--danger-border)] bg-[var(--danger-soft)] px-4 py-2 text-[11.5px] text-[var(--danger)]">
-                {err()}
+      <div
+        class="accordion-grid"
+        data-open={open() ? "true" : "false"}
+        inert={!open() ? true : undefined}
+      >
+        <div class="accordion-inner">
+          <div class="border-t border-[var(--border-subtle)]">
+            <Show when={error()}>
+              {(err) => (
+                <div class="anim-inline-in border-b border-[var(--danger-border)] bg-[var(--danger-soft)] px-4 py-2 text-[11.5px] text-[var(--danger)]">
+                  {err()}
+                </div>
+              )}
+            </Show>
+            <Show
+              when={props.entries.length > 0}
+              fallback={
+                <div class="px-4 py-4 text-center text-[11.5px] text-[var(--text-muted)]">
+                  {t("settings.advanced.empty")}
+                </div>
+              }
+            >
+              <div class="max-h-64 divide-y divide-[var(--border-subtle)]/70 overflow-y-auto">
+                <For each={props.entries}>
+                  {(entry) => {
+                    const fullKey = entry.path.join(".");
+                    const isEditing = () => editingKey() === fullKey;
+                    const editable = entry.kind !== "readonly";
+                    return (
+                      <div class="flex items-center justify-between gap-3 px-4 py-2">
+                        <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-secondary)]">
+                          {fullKey}
+                        </span>
+                        <Show
+                          when={isEditing()}
+                          fallback={
+                            <button
+                              type="button"
+                              disabled={!editable}
+                              onClick={() => {
+                                setEditingKey(fullKey);
+                                setDraftValue(entry.sensitive ? "" : entry.display);
+                                setError(null);
+                              }}
+                              class="press-scale max-w-[50%] truncate rounded px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:cursor-default disabled:opacity-60"
+                            >
+                              {entry.display}
+                            </button>
+                          }
+                        >
+                          <div class="anim-inline-in flex items-center gap-1.5">
+                            <input
+                              type={entry.sensitive ? "password" : "text"}
+                              value={draftValue()}
+                              onInput={(e) => setDraftValue(e.currentTarget.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  void saveEntry(entry);
+                                } else if (e.key === "Escape") {
+                                  setEditingKey(null);
+                                }
+                              }}
+                              class="w-36 rounded border border-[var(--border-strong)] bg-[var(--bg-input)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-primary)] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={saving()}
+                              onClick={() => void saveEntry(entry)}
+                              class="press-scale rounded bg-[var(--btn-primary-bg)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--btn-primary-fg)]"
+                            >
+                              {t("settings.providers.save")}
+                            </button>
+                          </div>
+                        </Show>
+                      </div>
+                    );
+                  }}
+                </For>
               </div>
-            )}
-          </Show>
-          <Show
-            when={props.entries.length > 0}
-            fallback={
-              <div class="px-4 py-4 text-center text-[11.5px] text-[var(--text-muted)]">
-                {t("settings.advanced.empty")}
-              </div>
-            }
-          >
-            <div class="max-h-64 divide-y divide-[var(--border-subtle)]/70 overflow-y-auto">
-              <For each={props.entries}>
-                {(entry) => {
-                  const fullKey = entry.path.join(".");
-                  const isEditing = () => editingKey() === fullKey;
-                  const editable = entry.kind !== "readonly";
-                  return (
-                    <div class="flex items-center justify-between gap-3 px-4 py-2">
-                      <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-secondary)]">
-                        {fullKey}
-                      </span>
-                      <Show
-                        when={isEditing()}
-                        fallback={
-                          <button
-                            type="button"
-                            disabled={!editable}
-                            onClick={() => {
-                              setEditingKey(fullKey);
-                              setDraftValue(entry.sensitive ? "" : entry.display);
-                              setError(null);
-                            }}
-                            class="max-w-[50%] truncate rounded px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] disabled:cursor-default disabled:opacity-60"
-                          >
-                            {entry.display}
-                          </button>
-                        }
-                      >
-                        <div class="flex items-center gap-1.5">
-                          <input
-                            type={entry.sensitive ? "password" : "text"}
-                            value={draftValue()}
-                            onInput={(e) => setDraftValue(e.currentTarget.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                void saveEntry(entry);
-                              } else if (e.key === "Escape") {
-                                setEditingKey(null);
-                              }
-                            }}
-                            class="w-36 rounded border border-[var(--border-strong)] bg-[var(--bg-input)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-primary)] focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            disabled={saving()}
-                            onClick={() => void saveEntry(entry)}
-                            class="rounded bg-[var(--btn-primary-bg)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--btn-primary-fg)]"
-                          >
-                            {t("settings.providers.save")}
-                          </button>
-                        </div>
-                      </Show>
-                    </div>
-                  );
-                }}
-              </For>
-            </div>
-          </Show>
+            </Show>
+          </div>
         </div>
-      </Show>
+      </div>
     </section>
   );
 }
