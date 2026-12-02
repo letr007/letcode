@@ -1768,9 +1768,23 @@ export async function switchSession(sessionId: string): Promise<void> {
   }
 }
 
-export async function renameCurrentSession(title: string): Promise<boolean> {
+export async function renameSession(
+  sessionId: string,
+  title: string,
+): Promise<boolean> {
   try {
-    await api.renameSession(currentSessionId() ?? "current", title);
+    await api.renameSession(sessionId, title);
+    setStore(
+      produce((s) => {
+        const target = s.sessions.find((item) => item.id === sessionId);
+        if (target) {
+          target.title = title;
+        }
+        if (s.snapshot?.session.id === sessionId) {
+          s.snapshot.session.title = title;
+        }
+      }),
+    );
     return true;
   } catch (err) {
     handleActionError(err);

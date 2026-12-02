@@ -4,7 +4,7 @@ import { type I18nKey, formatRelativeTime, t } from "../i18n";
 import {
   redo,
   removeSession,
-  renameCurrentSession,
+  renameSession,
   startNewSession,
   store,
   switchSession,
@@ -47,7 +47,7 @@ function classifyGroup(ms?: number | null): GroupKey {
 
 export function SessionSidebar(props: SessionSidebarProps) {
   const [query, setQuery] = createSignal("");
-  const [editingTitle, setEditingTitle] = createSignal(false);
+  const [editingSessionId, setEditingSessionId] = createSignal<string | null>(null);
   const [titleDraft, setTitleDraft] = createSignal("");
   const [renaming, setRenaming] = createSignal(false);
   const [confirmDeleteId, setConfirmDeleteId] = createSignal<string | null>(null);
@@ -106,14 +106,18 @@ export function SessionSidebar(props: SessionSidebarProps) {
     return status !== "idle";
   }
 
+  const menuSession = () => {
+    const state = contextMenu();
+    return state
+      ? store.sessions.find((item) => item.id === state.sessionId)
+      : undefined;
+  };
+
   function closeContextMenu() {
     setContextMenu(null);
   }
 
   function openContextMenu(x: number, y: number, item: SessionSummaryView) {
-    if (item.id !== currentId() && itemBusy(item)) {
-      return;
-    }
     const width = 176;
     const height = 96;
     setContextMenu({
@@ -163,23 +167,30 @@ export function SessionSidebar(props: SessionSidebarProps) {
     });
   });
 
-  function beginRename() {
-    setTitleDraft(store.snapshot?.session.title ?? "");
-    setEditingTitle(true);
+  async function beginRename(item: SessionSummaryView) {
+    if (item.id !== currentId()) {
+      await switchSession(item.id);
+      if (currentId() !== item.id) {
+        return;
+      }
+    }
+    setTitleDraft(store.snapshot?.session.title ?? item.title ?? "");
+    setEditingSessionId(item.id);
   }
 
   async function submitRename(e: Event) {
     e.preventDefault();
+    const sessionId = editingSessionId();
     const next = titleDraft().trim();
-    if (!next || renaming()) {
-      setEditingTitle(false);
+    if (!sessionId || !next || renaming()) {
+      setEditingSessionId(null);
       return;
     }
     setRenaming(true);
     try {
-      const ok = await renameCurrentSession(next);
+      const ok = await renameSession(sessionId, next);
       if (ok) {
-        setEditingTitle(false);
+        setEditingSessionId(null);
       }
     } finally {
       setRenaming(false);
@@ -355,7 +366,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                               </Show>
 
                               <Show
-                                when={isActive() && editingTitle()}
+                                when={editingSessionId() === item.id}
                                 fallback={
                                   <div class="flex items-center justify-between gap-1.5">
                                     <button
@@ -399,7 +410,6 @@ export function SessionSidebar(props: SessionSidebarProps) {
 
                                     <Show
                                       when={
-                                        !isActive() &&
                                         !isItemBusy() &&
                                         confirmDeleteId() === item.id
                                       }
@@ -445,7 +455,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                     onInput={(e) => setTitleDraft(e.currentTarget.value)}
                                     onKeyDown={(e) => {
                                       if (e.key === "Escape") {
-                                        setEditingTitle(false);
+                                        setEditingSessionId(null);
                                       }
                                     }}
                                     class="min-w-0 flex-1 rounded-lg border border-[var(--accent-border)] bg-[var(--bg-input)] px-2 py-1 text-xs text-[var(--text-primary)] focus:outline-none"
@@ -529,37 +539,40 @@ export function SessionSidebar(props: SessionSidebarProps) {
               class="anim-popover fixed z-[70] min-w-[176px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 shadow-[var(--shadow-popover)]"
               style={{ left: `${menu().x}px`, top: `${menu().y}px` }}
             >
-              <Show when={menu().sessionId === currentId()}>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    beginRename();
-                    closeContextMenu();
-                  }}
-                  class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
-                >
-                  <svg viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5 text-[var(--text-muted)]">
-                    <path d="M11.013 1.427a1.75 1.75 0 0 1 2.474 0l1.086 1.086a1.75 1.75 0 0 1 0 2.474l-8.61 8.61c-.21.21-.47.364-.756.445l-3.251.93a.75.75 0 0 1-.927-.928l.929-3.25c.081-.286.235-.547.445-.758l8.61-8.61Zm1.414 1.06a.25.25 0 0 0-.354 0L3.463 11.1a.25.25 0 0 0-.064.108l-.631 2.208 2.208-.63a.25.25 0 0 0 .108-.064l8.609-8.61a.25.25 0 0 0 0-.353l-1.086-1.086Z" />
-                  </svg>
-                  <span>{t("sidebar.rename")}</span>
-                </button>
-              </Show>
-              <Show when={menu().sessionId !== currentId()}>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setConfirmDeleteId(menu().sessionId);
-                    closeContextMenu();
-                  }}
-                  class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[var(--danger)] hover:bg-[var(--danger-soft)]"
-                >
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" class="h-3.5 w-3.5">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M3 4.5h10M6 4.5V3.3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.2m-5.5 0 .6 8a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8" />
-                  </svg>
-                  <span>{t("sidebar.delete")}</span>
-                </button>
+              <Show when={menuSession()}>
+                {(item) => (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        void beginRename(item());
+                        closeContextMenu();
+                      }}
+                      class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                    >
+                      <svg viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5 text-[var(--text-muted)]">
+                        <path d="M11.013 1.427a1.75 1.75 0 0 1 2.474 0l1.086 1.086a1.75 1.75 0 0 1 0 2.474l-8.61 8.61c-.21.21-.47.364-.756.445l-3.251.93a.75.75 0 0 1-.927-.928l.929-3.25c.081-.286.235-.547.445-.758l8.61-8.61Zm1.414 1.06a.25.25 0 0 0-.354 0L3.463 11.1a.25.25 0 0 0-.064.108l-.631 2.208 2.208-.63a.25.25 0 0 0 .108-.064l8.609-8.61a.25.25 0 0 0 0-.353l-1.086-1.086Z" />
+                      </svg>
+                      <span>{t("sidebar.rename")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={itemBusy(item())}
+                      onClick={() => {
+                        setConfirmDeleteId(item().id);
+                        closeContextMenu();
+                      }}
+                      class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[var(--danger)] hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+                    >
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" class="h-3.5 w-3.5">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M3 4.5h10M6 4.5V3.3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.2m-5.5 0 .6 8a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8" />
+                      </svg>
+                      <span>{t("sidebar.delete")}</span>
+                    </button>
+                  </>
+                )}
               </Show>
             </div>
           </Portal>
