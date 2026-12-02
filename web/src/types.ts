@@ -131,12 +131,19 @@ export interface TodoItemView {
   status: string;
 }
 
+export interface PromptCompositionEntryView {
+  category: string;
+  estimated_tokens: number;
+  segments: number;
+}
+
 export interface TokenUsageView {
   used_tokens: number;
   context_window_tokens: number;
   input_tokens: number;
   output_tokens: number;
   cached_tokens: number;
+  prompt_composition?: PromptCompositionEntryView[];
 }
 
 export interface PendingPermissionView {

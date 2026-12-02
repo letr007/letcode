@@ -308,12 +308,20 @@ pub(crate) struct TodoItemView {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub(crate) struct PromptCompositionView {
+    pub category: String,
+    pub estimated_tokens: u64,
+    pub segments: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct TokenUsageView {
     pub used_tokens: u64,
     pub context_window_tokens: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cached_tokens: u64,
+    pub prompt_composition: Vec<PromptCompositionView>,
 }
 
 #[derive(Debug, Clone, Serialize)]

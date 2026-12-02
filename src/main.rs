@@ -634,6 +634,7 @@ fn spawn_server_session(
                         input_tokens: usage.input_tokens,
                         output_tokens: 0,
                         cached_tokens: 0,
+                        prompt_composition: Vec::new(),
                     });
             let reasoning_effort = agent.reasoning_effort();
             let (engine, projection) =

@@ -27,9 +27,9 @@ use crate::workflow_state::TodoStatus;
 use super::protocol::{
     ActiveToolView, ActiveTurnStepView, ActiveTurnView, ApiError, ChildSessionView, McpServerView,
     McpToolView, ModelOptionView, PROTOCOL_VERSION, PendingPermissionView, PendingQuestionView,
-    PermissionDecisionKind, QueuedPromptView, ServerEventEnvelope, ServerSnapshot, SessionMetaView,
-    SessionRunStatus, SessionStatusChange, SettingsSnapshotView, SkillCardView, TodoItemView,
-    TokenUsageView, UpdateSettingsRequest,
+    PermissionDecisionKind, PromptCompositionView, QueuedPromptView, ServerEventEnvelope,
+    ServerSnapshot, SessionMetaView, SessionRunStatus, SessionStatusChange, SettingsSnapshotView,
+    SkillCardView, TodoItemView, TokenUsageView, UpdateSettingsRequest,
 };
 use super::push::{PushManager, PushNotificationPayload};
 use super::running_tasks::RunningTasks;
@@ -38,6 +38,19 @@ const MAX_BUFFER_EVENTS: usize = 3_000;
 const MAX_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 const COALESCE_WINDOW: Duration = Duration::from_millis(40);
 const BROADCAST_CAPACITY: usize = 512;
+
+fn prompt_composition_views(
+    entries: &[crate::agent::PromptCompositionEntry],
+) -> Vec<PromptCompositionView> {
+    entries
+        .iter()
+        .map(|entry| PromptCompositionView {
+            category: entry.category.clone(),
+            estimated_tokens: entry.estimated_tokens,
+            segments: entry.segments,
+        })
+        .collect()
+}
 const MAX_SEEN_SUBMISSIONS: usize = 512;
 const MAX_TOOL_OUTPUT_SNAPSHOT_BYTES: usize = 64 * 1024;
 
@@ -1313,6 +1326,7 @@ impl ServerBridge {
                     input_tokens: ev.input_tokens,
                     output_tokens: ev.output_tokens,
                     cached_tokens: ev.cached_tokens,
+                    prompt_composition: prompt_composition_views(&ev.prompt_composition),
                 };
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
@@ -1685,6 +1699,7 @@ impl ServerBridge {
                         input_tokens: u.input_tokens,
                         output_tokens: u.output_tokens,
                         cached_tokens: u.cached_tokens,
+                        prompt_composition: prompt_composition_views(&u.prompt_composition),
                     });
                     state.active_turn = None;
                     state.child_turns.clear();
