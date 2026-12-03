@@ -1,8 +1,9 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import { type I18nKey, t } from "../i18n";
 import { type DiffDisplayMode, diffMode, toolsMode } from "../preferences";
+import { ToolOutput } from "./ToolOutput";
 
-const OUTPUT_PREVIEW_LIMIT = 20 * 1024;
+const FILE_EDIT_PREVIEW_LIMIT = 20 * 1024;
 
 export interface ToolCardItem {
   call_id: string;
@@ -11,6 +12,15 @@ export interface ToolCardItem {
   arguments?: string | null;
   status: string;
   output?: string | null;
+  live?: boolean;
+}
+
+const enteredTools = new WeakSet<ToolCardItem>();
+
+function toolEntrance(tool: ToolCardItem): boolean {
+  if (!tool.live || enteredTools.has(tool)) return false;
+  enteredTools.add(tool);
+  return true;
 }
 
 const TOOL_NAME_KEYS: Record<string, I18nKey> = {
@@ -608,8 +618,7 @@ function toggleDetail(
 export function ToolCard(props: { tool: ToolCardItem }) {
   const [expanded, setExpanded] = createSignal(toolsMode() === "detailed");
   const [detailHidden, setDetailHidden] = createSignal(toolsMode() !== "detailed");
-  const [showFullOutput, setShowFullOutput] = createSignal(false);
-  const [copiedOutput, setCopiedOutput] = createSignal(false);
+  const entering = toolEntrance(props.tool);
   const motion: DetailMotion = {};
   let rootRef: HTMLDivElement | undefined;
   let detailRef: HTMLDivElement | undefined;
@@ -633,20 +642,16 @@ export function ToolCard(props: { tool: ToolCardItem }) {
 
   const formattedArgs = createMemo(() => formatArgs(props.tool.arguments));
   const rawOutput = createMemo(() => props.tool.output ?? "");
-  const isTruncated = createMemo(
-    () => !showFullOutput() && rawOutput().length > OUTPUT_PREVIEW_LIMIT,
+  const outputIsDiff = createMemo(() =>
+    looksLikeDiff(rawOutput().slice(0, FILE_EDIT_PREVIEW_LIMIT)),
   );
-  const visibleOutput = createMemo(() =>
-    isTruncated() ? rawOutput().slice(0, OUTPUT_PREVIEW_LIMIT) : rawOutput(),
-  );
-  const outputIsDiff = createMemo(() => looksLikeDiff(visibleOutput()));
   const isFileEdit = createMemo(
     () => category() === "edit" || props.tool.name.startsWith("code__ast_replace"),
   );
   const fileDiff = createMemo(() => {
     const patch = patchText();
     if (patch) return patch;
-    return outputIsDiff() ? visibleOutput() : null;
+    return outputIsDiff() ? rawOutput().slice(0, FILE_EDIT_PREVIEW_LIMIT) : null;
   });
   const fileEditError = createMemo(
     () =>
@@ -655,16 +660,6 @@ export function ToolCard(props: { tool: ToolCardItem }) {
       !outputIsDiff(),
   );
   const meta = createMemo(() => statusMeta(props.tool.status));
-
-  function copyOutput() {
-    if (!rawOutput()) {
-      return;
-    }
-    void navigator.clipboard?.writeText(rawOutput()).then(() => {
-      setCopiedOutput(true);
-      window.setTimeout(() => setCopiedOutput(false), 1600);
-    });
-  }
 
   function toggle(event: MouseEvent) {
     toggleDetail(
@@ -684,7 +679,9 @@ export function ToolCard(props: { tool: ToolCardItem }) {
     <div
       ref={rootRef}
       data-tool-flip
-      class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors hover:border-[var(--border-strong)]"
+      class={`overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors hover:border-[var(--border-strong)] ${
+        entering ? "tool-enter" : ""
+      }`}
     >
       <button
         ref={headerRef}
@@ -788,50 +785,11 @@ export function ToolCard(props: { tool: ToolCardItem }) {
                   </Show>
 
                   <Show when={rawOutput()}>
-                    <div>
-                      <div class="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-muted)]">
-                        <div class="flex items-center gap-2">
-                          <span>{t("tool.output")}</span>
-                          <Show when={rawOutput().length > OUTPUT_PREVIEW_LIMIT}>
-                            <span class="font-mono text-[10.5px]">
-                              {Math.round(rawOutput().length / 1024)} KB
-                            </span>
-                          </Show>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={copyOutput}
-                          class={`press-scale rounded px-1.5 py-0.5 text-[11px] transition ${
-                            copiedOutput()
-                              ? "text-[var(--ok)]"
-                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
-                          }`}
-                        >
-                          {copiedOutput() ? t("messages.copied") : t("messages.copy")}
-                        </button>
-                      </div>
-
-                      <Show
-                        when={outputIsDiff()}
-                        fallback={
-                          <pre class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                            {visibleOutput()}
-                          </pre>
-                        }
-                      >
-                        <DiffPreview text={visibleOutput()} />
-                      </Show>
-
-                      <Show when={isTruncated()}>
-                        <button
-                          type="button"
-                          onClick={() => setShowFullOutput(true)}
-                          class="press-scale mt-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent)] hover:border-[var(--accent-border)]"
-                        >
-                          {t("tool.showFull", { kb: Math.round(rawOutput().length / 1024) })}
-                        </button>
-                      </Show>
-                    </div>
+                    <ToolOutput
+                      toolName={props.tool.name}
+                      output={rawOutput()}
+                      diff={outputIsDiff() ? (text) => <DiffPreview text={text} /> : undefined}
+                    />
                   </Show>
 
                   <Show when={!formattedArgs() && !rawOutput()}>
@@ -849,7 +807,7 @@ export function ToolCard(props: { tool: ToolCardItem }) {
                     {t("tool.output")}
                   </div>
                   <pre class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                    {visibleOutput()}
+                    {rawOutput().slice(0, FILE_EDIT_PREVIEW_LIMIT)}
                   </pre>
                 </div>
               </Show>
@@ -866,6 +824,11 @@ export function ToolCard(props: { tool: ToolCardItem }) {
 export function ToolGroup(props: { tools: ToolCardItem[] }) {
   const [open, setOpen] = createSignal(false);
   const [detailHidden, setDetailHidden] = createSignal(true);
+  let enteringGroup = false;
+  for (const tool of props.tools) {
+    if (toolEntrance(tool)) enteringGroup = true;
+  }
+  const entering = enteringGroup;
   const motion: DetailMotion = {};
   let rootRef: HTMLDivElement | undefined;
   let detailRef: HTMLDivElement | undefined;
@@ -901,7 +864,9 @@ export function ToolGroup(props: { tools: ToolCardItem[] }) {
     <div
       ref={rootRef}
       data-tool-flip
-      class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors hover:border-[var(--border-strong)]"
+      class={`overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors hover:border-[var(--border-strong)] ${
+        entering ? "tool-enter" : ""
+      }`}
     >
       <button
         ref={headerRef}
@@ -957,6 +922,7 @@ export function ToolGroup(props: { tools: ToolCardItem[] }) {
 }
 
 export function ToolRow(props: { tool: ToolCardItem }) {
+  const entering = toolEntrance(props.tool);
   const category = createMemo(() => classifyTool(props.tool.name));
   const headline = createMemo(() =>
     extractHeadline(props.tool, category(), parseArgsObject(props.tool.arguments)),
@@ -964,7 +930,11 @@ export function ToolRow(props: { tool: ToolCardItem }) {
   const meta = createMemo(() => statusMeta(props.tool.status));
 
   return (
-    <div class="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs transition hover:bg-[var(--bg-surface-hover)]/60">
+    <div
+      class={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs transition hover:bg-[var(--bg-surface-hover)]/60 ${
+        entering ? "tool-enter" : ""
+      }`}
+    >
       <StatusIcon status={props.tool.status} />
       <span
         class="shrink-0 font-medium text-[var(--text-primary)]"

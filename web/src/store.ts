@@ -3,6 +3,7 @@ import { createStore, produce } from "solid-js/store";
 import * as api from "./api";
 import { ApiClientError } from "./api";
 import { t } from "./i18n";
+import { ingestStreamText, resetStreamText } from "./components/streamText";
 import type {
   ActiveTurnStepView,
   ActiveTurnView,
@@ -162,6 +163,7 @@ function cacheCurrentSession(): void {
 function restoreCachedSession(sessionId: string): boolean {
   const entry = sessionCache.get(sessionId);
   if (!entry) return false;
+  resetStreamText();
   setActiveSessionId(sessionId);
   setStore(
     produce((s) => {
@@ -307,6 +309,7 @@ function ensureActiveTurn(s: AppStoreState): ActiveTurnView {
 function emptyTurnStep(): ActiveTurnStepView {
   return {
     message_id: null,
+    stream_key: null,
     reasoning_item_id: null,
     reasoning: "",
     reasoning_done: false,
@@ -339,6 +342,8 @@ function currentStepForTool(active: ActiveTurnView): ActiveTurnStepView {
   return step;
 }
 
+let streamKeySeq = 0;
+
 function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string): void {
   const active = s.snapshot?.active_turn;
   if (!active || !Array.isArray(active.steps)) {
@@ -360,6 +365,7 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string): void 
       id: msgId,
       role: "assistant",
       text: step.assistant_text,
+      stream_key: step.stream_key ?? null,
       reasoning: step.reasoning.length > 0 ? step.reasoning : null,
       attachments: [],
       tools: step.tools.map((tool) => ({
@@ -570,7 +576,12 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
           if (messageId) {
             step.message_id = messageId;
           }
+          if (!step.stream_key) {
+            step.stream_key = `stream-${++streamKeySeq}`;
+          }
+          const previousLength = step.assistant_text.length;
           step.assistant_text += p.delta ?? "";
+          ingestStreamText(step.stream_key, step.assistant_text, previousLength);
         }),
       );
       break;
@@ -607,6 +618,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
               arguments: null,
               status: "pending",
               output: "",
+              live: true,
             });
           }
         }),
@@ -641,6 +653,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
               arguments: p.arguments ?? null,
               status: "running",
               output: "",
+              live: true,
             });
           }
         }),
@@ -1271,6 +1284,7 @@ async function activateSessionSnapshot(
   prefetch?: SessionPrefetch,
 ): Promise<void> {
   const sid = snapshot.session.id;
+  resetStreamText();
   setActiveSessionId(sid);
   closeEventSource();
   clearPendingSettings();
@@ -1326,6 +1340,7 @@ async function resyncFromServer(): Promise<void> {
       api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
     if (generation !== sessionSwitchGeneration) return;
+    resetStreamText();
     setActiveSessionId(sid);
     setStore(
       produce((s) => {
@@ -1358,6 +1373,7 @@ async function reloadCurrentSessionData(): Promise<void> {
     if (generation !== sessionSwitchGeneration || sessionId !== currentSessionId()) {
       return;
     }
+    resetStreamText();
     setActiveSessionId(sid);
     setStore(
       produce((s) => {
@@ -1391,6 +1407,7 @@ export async function refreshChildSessions(): Promise<void> {
 }
 
 function handleUnauthorized(): void {
+  resetStreamText();
   closeEventSource();
   releaseWakeLock();
   sessionSwitchGeneration += 1;
@@ -1442,6 +1459,7 @@ async function syncPushStatus(): Promise<void> {
 }
 
 async function loadAuthenticatedWorkspace(): Promise<void> {
+  resetStreamText();
   const snapshot = await fetchStateWithFallback(activeSessionId);
   const sid = snapshot.session.id;
   setActiveSessionId(sid);

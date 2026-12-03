@@ -9,6 +9,8 @@ import { QuestionPanels } from "./InteractionCards";
 import { LIST_EXIT_MS } from "./useLeavingList";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { ToolList } from "./ToolCard";
+import { streamRevision } from "./streamText";
+import { useStreamText } from "./useStreamText";
 
 function cleanReasoningLine(raw: string): string {
   let text = raw.trim();
@@ -182,6 +184,10 @@ function MessageRow(props: { message: HistoryMessageView }) {
   const tools = () => props.message.tools ?? [];
   const attachments = () => props.message.attachments ?? [];
   const [preview, setPreview] = createSignal<string | null>(null);
+  const stream = useStreamText(
+    () => props.message.stream_key ?? null,
+    () => props.message.text ?? "",
+  );
 
   function attachmentUrl(att: HistoryAttachmentView): string {
     const sessionId = store.snapshot?.session.id;
@@ -211,9 +217,9 @@ function MessageRow(props: { message: HistoryMessageView }) {
             <Show when={props.message.reasoning}>
               {(reasoning) => <ReasoningBlock text={reasoning()} />}
             </Show>
-            <Show when={(props.message.text ?? "").trim().length > 0}>
+            <Show when={stream.text().trim().length > 0}>
               <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
-                <MarkdownBlock content={props.message.text ?? ""} />
+                <MarkdownBlock content={stream.text()} streaming={stream.pending()} />
               </div>
               <div class="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
                 <CopyButton text={props.message.text ?? ""} />
@@ -383,6 +389,12 @@ export function MessageList() {
   });
 
   createEffect(() => {
+    streamRevision();
+    if (!pinnedToBottom() || !containerRef) return;
+    containerRef.scrollTop = containerRef.scrollHeight;
+  });
+
+  createEffect(() => {
     const count = store.messages.length;
     const steps = store.snapshot?.active_turn?.steps ?? [];
     const pendingQuestions = store.snapshot?.pending_questions.length ?? 0;
@@ -467,6 +479,10 @@ export function MessageList() {
               <For each={activeSteps()}>
                 {(step, index) => {
                   const isLastStep = () => index() === activeSteps().length - 1;
+                  const stream = useStreamText(
+                    () => step.stream_key ?? null,
+                    () => step.assistant_text ?? "",
+                  );
                   return (
                     <div data-tool-flip class="anim-fade-up space-y-3">
                       <Show when={(step.reasoning ?? "").length > 0}>
@@ -475,9 +491,9 @@ export function MessageList() {
                           streaming={!step.reasoning_done}
                         />
                       </Show>
-                      <Show when={(step.assistant_text ?? "").length > 0}>
+                      <Show when={stream.text().length > 0}>
                         <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
-                          <MarkdownBlock content={step.assistant_text} streaming={isLastStep() && (step.tools ?? []).length === 0} />
+                          <MarkdownBlock content={stream.text()} streaming={stream.pending() || (isLastStep() && (step.tools ?? []).length === 0)} />
                           <Show when={isLastStep() && (step.tools ?? []).length === 0}>
                             <span class="stream-caret" aria-hidden="true" />
                           </Show>

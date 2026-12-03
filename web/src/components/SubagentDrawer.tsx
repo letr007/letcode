@@ -1,11 +1,12 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { useModalExit } from "./useModalExit";
 import { useCommandGrow } from "./useCommandGrow";
 import { animatePanelSwitch, prefersReducedMotion, useNavIndicator } from "./useNavIndicator";
 import * as api from "../api";
 import { t } from "../i18n";
 import { refreshChildSessions, store } from "../store";
-import type { ActiveTurnView, ChildSessionView, HistoryMessageView } from "../types";
+import type { ActiveTurnView, ChildSessionView, HistoryMessageView, HistoryToolView } from "../types";
 import { MarkdownBlock } from "./MarkdownBlock";
 import {
   HistorianReportCard,
@@ -40,6 +41,53 @@ function statusBadgeStyle(status: string): string {
 function isRunningStatus(status: string): boolean {
   const lower = status.toLowerCase();
   return lower === "running" || lower === "in_progress";
+}
+
+interface ChildTimelineItem {
+  id: string;
+  active: boolean;
+  message?: HistoryMessageView;
+  tool?: HistoryToolView;
+}
+
+function childTimeline(
+  messages: HistoryMessageView[],
+  active: ActiveTurnView | null,
+): ChildTimelineItem[] {
+  const items: ChildTimelineItem[] = [];
+  const seenTools = new Set<string>();
+  const addTools = (tools: HistoryToolView[], live: boolean) => {
+    for (const tool of tools) {
+      if (seenTools.has(tool.call_id)) continue;
+      seenTools.add(tool.call_id);
+      items.push({ id: `tool:${tool.call_id}`, active: live, tool });
+    }
+  };
+  for (const message of messages) {
+    if (message.role === "user" || message.text || message.reasoning) {
+      items.push({ id: `message:${message.id}`, active: false, message });
+    }
+    addTools(message.tools ?? [], false);
+  }
+  for (const [index, step] of (active?.steps ?? []).entries()) {
+    const id = step.message_id ?? `active-${index}`;
+    if (step.reasoning || step.assistant_text) {
+      items.push({
+        id: `active:${index}`,
+        active: true,
+        message: {
+          id,
+          role: "assistant",
+          text: step.assistant_text,
+          reasoning: step.reasoning,
+          attachments: [],
+          tools: [],
+        },
+      });
+    }
+    addTools(step.tools, true);
+  }
+  return items;
 }
 
 function ChildMessageItem(props: { message: HistoryMessageView; agentName?: string }) {
@@ -143,12 +191,6 @@ function ChildMessageItem(props: { message: HistoryMessageView; agentName?: stri
           >
             {(report) => <HistorianReportCard report={report()} />}
           </Show>
-
-          <Show when={(props.message.tools ?? []).length > 0}>
-            <div class="space-y-1.5">
-              <For each={props.message.tools}>{(tool) => <ToolCard tool={tool} />}</For>
-            </div>
-          </Show>
         </div>
       }
     >
@@ -199,8 +241,10 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
   let panelAnimation: Animation | undefined;
   useCommandGrow(() => props.open, () => modalRef);
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
-  const [messages, setMessages] = createSignal<HistoryMessageView[]>([]);
-  const [activeTurn, setActiveTurn] = createSignal<ActiveTurnView | null>(null);
+  const [content, setContent] = createStore<{ items: ChildTimelineItem[] }>({ items: [] });
+  let selectionVersion = 0;
+  let requestVersion = 0;
+  let appliedVersion = 0;
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
@@ -212,16 +256,20 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
     return children().find((c) => c.child_session_id === id) ?? children()[0] ?? null;
   });
 
+  const selectedChildId = createMemo(() => selectedChild()?.child_session_id);
+  const parentSessionId = createMemo(() => store.snapshot?.session.id);
+  const selectedRunning = createMemo(() => isRunningStatus(selectedChild()?.status ?? ""));
+
   const navIndicator = useNavIndicator({
     open: () => props.open,
-    activeKey: () => selectedChild()?.child_session_id ?? null,
+    activeKey: () => selectedChildId() ?? null,
     container: () => navRef,
     itemCount: () => children().length,
   });
 
   createEffect(
     on(
-      () => selectedChild()?.child_session_id ?? null,
+      selectedChildId,
       (nextId, prevId) => {
         if (!props.open || !nextId || !prevId || nextId === prevId) return;
         const list = children();
@@ -237,25 +285,26 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
   onCleanup(() => panelAnimation?.cancel());
 
   async function loadChild(childId: string, silent = false) {
-    if (!silent) {
-      setLoading(true);
-    }
-    setError(null);
+    const selection = selectionVersion;
+    const request = ++requestVersion;
+    const current = () => props.open && selection === selectionVersion && request >= appliedVersion;
+    if (!silent) setLoading(true);
     try {
       const sessionId = store.snapshot?.session.id ?? "current";
       const resp = await api.fetchChildSessionMessages(sessionId, childId);
-      if (selectedChild()?.child_session_id === childId || selectedId() === childId) {
-        setMessages(resp.messages ?? []);
-        setActiveTurn(resp.active_turn ?? null);
-      }
+      if (!current()) return;
+      appliedVersion = request;
+      setContent("items", reconcile(
+        childTimeline(resp.messages ?? [], resp.active_turn ?? null),
+        { key: "id" },
+      ));
+      setError(null);
     } catch (err) {
-      if (!silent) {
+      if (!silent && current()) {
         setError(err instanceof Error ? err.message : t("store.unexpectedError"));
       }
     } finally {
-      if (!silent) {
-        setLoading(false);
-      }
+      if (selection === selectionVersion && props.open) setLoading(false);
     }
   }
 
@@ -275,35 +324,31 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
     onCleanup(() => document.removeEventListener("keydown", onKeyDown));
   });
 
-  createEffect(() => {
-    if (!props.open) return;
-    const current = selectedChild();
-    if (!current) {
-      setMessages([]);
-      setActiveTurn(null);
-      return;
-    }
-    void loadChild(current.child_session_id, false);
-  });
+  createEffect(on(
+    [() => props.open, parentSessionId, selectedChildId],
+    ([open, , childId]) => {
+      selectionVersion += 1;
+      if (!open) return;
+      setContent("items", []);
+      setError(null);
+      setLoading(false);
+      if (childId) void loadChild(childId, false);
+    },
+  ));
 
-  createEffect(() => {
-    const version = store.childActivityVersion;
-    void version;
-    if (!props.open) return;
-    const current = selectedChild();
-    if (!current) return;
-    void loadChild(current.child_session_id, true);
-  });
+  createEffect(on(() => store.childActivityVersion, () => {
+    const childId = selectedChild()?.child_session_id;
+    if (props.open && childId) void loadChild(childId, true);
+  }, { defer: true }));
 
-  createEffect(() => {
-    if (!props.open) return;
-    const current = selectedChild();
-    if (!current || current.status.toLowerCase() !== "running") return;
-    const timer = window.setInterval(() => {
-      void loadChild(current.child_session_id, true);
-    }, 1500);
-    onCleanup(() => window.clearInterval(timer));
-  });
+  createEffect(on(
+    [() => props.open, selectedChildId, selectedRunning],
+    ([open, childId, running]) => {
+      if (!open || !childId || !running) return;
+      const timer = window.setInterval(() => void loadChild(childId, true), 1500);
+      onCleanup(() => window.clearInterval(timer));
+    },
+  ));
 
   return (
     <Show when={mounted()}>
@@ -437,7 +482,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                 </Show>
 
                 <Show
-                  when={!loading() || messages().length > 0 || activeTurn()}
+                  when={!loading() || content.items.length > 0}
                   fallback={
                     <div class="py-10 text-center text-xs text-[var(--text-muted)]">
                       {t("messages.loading")}
@@ -445,48 +490,40 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                   }
                 >
                   <div class="space-y-4">
-                    <For each={messages()}>
-                      {(msg) => (
+                    <For each={content.items}>
+                      {(item) => (
                         <div class="anim-fade-up">
-                          <ChildMessageItem
-                            message={msg}
-                            agentName={selectedChild()?.agent_name}
-                          />
+                          <Show when={item.tool}>
+                            {(tool) => <ToolCard tool={tool()} />}
+                          </Show>
+                          <Show when={item.message}>
+                            {(message) => (
+                              <Show
+                                when={item.active}
+                                fallback={
+                                  <ChildMessageItem message={message()} agentName={selectedChild()?.agent_name} />
+                                }
+                              >
+                                <div class="space-y-2">
+                                  <Show when={message().reasoning}>
+                                    <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3 py-2 font-mono text-[11.5px] whitespace-pre-wrap text-[var(--text-muted)]">
+                                      {message().reasoning}
+                                    </div>
+                                  </Show>
+                                  <Show when={message().text.trim().length > 0}>
+                                    <div class="text-[13.5px] leading-relaxed text-[var(--text-primary)]">
+                                      <MarkdownBlock content={message().text} streaming />
+                                    </div>
+                                  </Show>
+                                </div>
+                              </Show>
+                            )}
+                          </Show>
                         </div>
                       )}
                     </For>
 
-                    <Show when={activeTurn()}>
-                      {(turn) => (
-                        <div class="space-y-3 border-t border-[var(--border-subtle)] pt-3">
-                          <For each={turn().steps}>
-                            {(step) => (
-                              <div class="anim-fade-up space-y-2">
-                                <Show when={step.reasoning.trim().length > 0}>
-                                  <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3 py-2 font-mono text-[11.5px] whitespace-pre-wrap text-[var(--text-muted)]">
-                                    {step.reasoning}
-                                  </div>
-                                </Show>
-                                <Show when={step.assistant_text.trim().length > 0}>
-                                  <div class="text-[13.5px] leading-relaxed text-[var(--text-primary)]">
-                                    <MarkdownBlock content={step.assistant_text} streaming />
-                                  </div>
-                                </Show>
-                                <Show when={step.tools.length > 0}>
-                                  <div class="space-y-1.5">
-                                    <For each={step.tools}>
-                                      {(tool) => <ToolCard tool={tool} />}
-                                    </For>
-                                  </div>
-                                </Show>
-                              </div>
-                            )}
-                          </For>
-                        </div>
-                      )}
-                    </Show>
-
-                    <Show when={!loading() && messages().length === 0 && !activeTurn()}>
+                    <Show when={!loading() && content.items.length === 0}>
                       <div class="py-10 text-center text-xs text-[var(--text-muted)]">
                         {t("subagents.noActivity")}
                       </div>

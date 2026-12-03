@@ -74,10 +74,12 @@ export interface ActiveToolView {
   arguments?: string | null;
   status: string;
   output: string;
+  live?: boolean;
 }
 
 export interface ActiveTurnStepView {
   message_id?: string | null;
+  stream_key?: string | null;
   reasoning_item_id?: string | null;
   reasoning: string;
   reasoning_done: boolean;
@@ -271,6 +273,7 @@ export interface HistoryMessageView {
   id: string;
   role: string;
   text: string;
+  stream_key?: string | null;
   reasoning?: string | null;
   attachments: HistoryAttachmentView[];
   tools: HistoryToolView[];

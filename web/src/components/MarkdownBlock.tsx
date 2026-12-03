@@ -1,6 +1,7 @@
-import { For, Index, Show, createEffect, createMemo } from "solid-js";
+import { Index, createEffect, createMemo, on } from "solid-js";
 import { t } from "../i18n";
 import { renderMarkdownBlock, splitMarkdownBlocks } from "../markdown";
+import { splitGraphemes } from "./streamText";
 
 interface MarkdownBlockProps {
   content: string;
@@ -109,98 +110,161 @@ function handleCodeCopyClick(e: MouseEvent) {
   });
 }
 
-function applyTailFade(root: HTMLElement, addedChars: number): void {
-  if (addedChars <= 0) return;
-  const textNodes: Text[] = [];
+const FADE_WINDOW_MS = 240;
+const FADE_GROUP_SIZE = 4;
+const MAX_FADE_CHARS = 256;
+
+interface FadeChunk {
+  count: number;
+  at: number;
+}
+
+function textNodesOf(root: HTMLElement): Text[] {
+  const nodes: Text[] = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       const parent = node.parentElement;
       if (!parent || !node.nodeValue) return NodeFilter.FILTER_REJECT;
+      if (parent === root && !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
       if (parent.closest(".katex, button")) return NodeFilter.FILTER_REJECT;
       return NodeFilter.FILTER_ACCEPT;
     },
   });
   let current = walker.nextNode();
   while (current) {
-    textNodes.push(current as Text);
+    nodes.push(current as Text);
     current = walker.nextNode();
   }
+  return nodes;
+}
 
-  let remaining = addedChars;
-  for (let i = textNodes.length - 1; i >= 0 && remaining > 0; i -= 1) {
-    const node = textNodes[i];
+function fadeDelays(trail: FadeChunk[], now: number): number[] {
+  const delays: number[] = [];
+  for (const chunk of trail) {
+    const delay = -Math.max(0, now - chunk.at);
+    for (let index = 0; index < chunk.count; index += 1) {
+      delays.push(delay);
+    }
+  }
+  return delays;
+}
+
+function wrapTail(node: Text, take: number, delays: number[]): void {
+  const value = node.nodeValue ?? "";
+  if (take <= 0 || !value) return;
+
+  const keepLen = value.length - take;
+  let cut = 0;
+  for (const segment of splitGraphemes(value)) {
+    if (cut + segment.length > keepLen) break;
+    cut += segment.length;
+  }
+
+  const prefix = value.slice(0, cut);
+  const suffix = value.slice(cut);
+  const extra = suffix.length - take;
+  const frag = document.createDocumentFragment();
+  if (prefix) {
+    frag.appendChild(document.createTextNode(prefix));
+  }
+
+  let offset = 0;
+  let group: string[] = [];
+  let groupDelay = 0;
+  const flush = () => {
+    if (group.length === 0) return;
+    const span = document.createElement("span");
+    span.className = "stream-token-fade";
+    if (groupDelay !== 0) {
+      span.style.animationDelay = `${groupDelay}ms`;
+    }
+    span.textContent = group.join("");
+    frag.appendChild(span);
+    group = [];
+  };
+
+  for (const segment of splitGraphemes(suffix)) {
+    if (group.length === 0) {
+      groupDelay = offset < extra ? 0 : (delays[offset - extra] ?? 0);
+    }
+    group.push(segment);
+    offset += segment.length;
+    if (group.length >= FADE_GROUP_SIZE) {
+      flush();
+    }
+  }
+  flush();
+  node.parentNode?.replaceChild(frag, node);
+}
+
+function applyTailFade(root: HTMLElement, trail: FadeChunk[], now: number): void {
+  const delays = fadeDelays(trail, now);
+  if (delays.length === 0) return;
+  let remaining = Math.min(delays.length, MAX_FADE_CHARS);
+  const start = delays.length - remaining;
+  const nodes = textNodesOf(root);
+  let nodeIndex = nodes.length - 1;
+
+  while (remaining > 0 && nodeIndex >= 0) {
+    const node = nodes[nodeIndex];
     const value = node.nodeValue ?? "";
-    if (!value) continue;
-
+    if (!value) {
+      nodeIndex -= 1;
+      continue;
+    }
     const take = Math.min(value.length, remaining);
-    const keepLen = value.length - take;
-    const prefix = value.slice(0, keepLen);
-    const suffix = value.slice(keepLen);
+    const delayStart = start + remaining - take;
+    wrapTail(node, take, delays.slice(delayStart, delayStart + take));
     remaining -= take;
-
-    const frag = document.createDocumentFragment();
-    if (prefix) {
-      frag.appendChild(document.createTextNode(prefix));
-    }
-
-    // Split larger bursts into micro-slices so text glides in like TUI's assistant fade.
-    const sliceSize = suffix.length > 12 ? Math.ceil(suffix.length / 4) : suffix.length;
-    const pieces: string[] = [];
-    for (let pos = 0; pos < suffix.length; pos += sliceSize) {
-      pieces.push(suffix.slice(pos, pos + sliceSize));
-    }
-    for (let p = 0; p < pieces.length; p += 1) {
-      const span = document.createElement("span");
-      span.className = "stream-token-fade";
-      const delayMs = Math.min(110, p * 24);
-      if (delayMs > 0) {
-        span.style.animationDelay = `${delayMs}ms`;
-      }
-      span.textContent = pieces[p];
-      frag.appendChild(span);
-    }
-    node.parentNode?.replaceChild(frag, node);
+    nodeIndex -= 1;
   }
 }
 
-function RenderedSegment(props: { block: string }) {
+function MarkdownSegment(props: { block: string; streaming: boolean }) {
   let containerRef: HTMLDivElement | undefined;
-  const html = createMemo(() => renderMarkdownBlock(props.block, t("messages.copy")));
-
-  createEffect(() => {
-    const rendered = html();
-    const el = containerRef;
-    if (!el) return;
-    el.innerHTML = rendered;
-    void enhanceMermaid(el);
-  });
-
-  return (
-    <div
-      ref={containerRef}
-      class="markdown-body"
-      onClick={handleCodeCopyClick}
-    />
-  );
-}
-
-function StreamingSegment(props: { block: string }) {
-  let containerRef: HTMLDivElement | undefined;
-  let prevLen = 0;
+  let prevText: string | undefined;
+  let trail: FadeChunk[] = [];
 
   const html = createMemo(() => renderMarkdownBlock(props.block, t("messages.copy")));
 
-  createEffect(() => {
-    const rendered = html();
+  createEffect(on(html, (rendered) => {
     const el = containerRef;
     if (!el) return;
     el.innerHTML = rendered;
-    const nextLen = el.textContent?.length ?? 0;
-    const added = nextLen > prevLen ? Math.min(nextLen - prevLen, 96) : 0;
-    prevLen = nextLen;
-    if (added > 0) {
-      applyTailFade(el, added);
+    const nextText = textNodesOf(el).map((node) => node.nodeValue ?? "").join("");
+    if (prevText === undefined || !props.streaming) {
+      prevText = nextText;
+      trail = [];
+      return;
     }
+    const now = performance.now();
+    let added = 0;
+    if (nextText.startsWith(prevText)) {
+      added = nextText.length - prevText.length;
+    } else if (prevText.startsWith(nextText)) {
+      trail = [];
+    } else {
+      let common = 0;
+      const limit = Math.min(prevText.length, nextText.length);
+      while (common < limit && prevText[common] === nextText[common]) {
+        common += 1;
+      }
+      added = nextText.length - common;
+      trail = [];
+    }
+    prevText = nextText;
+    if (added > 0) {
+      trail.push({ count: added, at: now });
+    }
+    trail = trail.filter((chunk) => now - chunk.at <= FADE_WINDOW_MS);
+    if (trail.length > 0) {
+      applyTailFade(el, trail, now);
+    }
+  }));
+
+  createEffect(() => {
+    html();
+    if (!props.streaming && containerRef) void enhanceMermaid(containerRef);
   });
 
   return (
@@ -215,37 +279,16 @@ function StreamingSegment(props: { block: string }) {
 export function MarkdownBlock(props: MarkdownBlockProps) {
   const blocks = createMemo(() => splitMarkdownBlocks(props.content));
 
-  const completedBlocks = createMemo(() => {
-    const all = blocks();
-    if (!props.streaming || all.length === 0) {
-      return all;
-    }
-    return all.slice(0, -1);
-  });
-
-  const trailingBlock = createMemo(() => {
-    if (!props.streaming) {
-      return "";
-    }
-    const all = blocks();
-    return all.length > 0 ? all[all.length - 1] : "";
-  });
-
   return (
     <div class="space-y-2.5">
-      <Show
-        when={props.streaming}
-        fallback={
-          <For each={completedBlocks()}>{(block) => <RenderedSegment block={block} />}</For>
-        }
-      >
-        <Index each={completedBlocks()}>
-          {(block) => <RenderedSegment block={block()} />}
-        </Index>
-        <Show when={trailingBlock()}>
-          {(block) => <StreamingSegment block={block()} />}
-        </Show>
-      </Show>
+      <Index each={blocks()}>
+        {(block, index) => (
+          <MarkdownSegment
+            block={block()}
+            streaming={!!props.streaming && index === blocks().length - 1}
+          />
+        )}
+      </Index>
     </div>
   );
 }
