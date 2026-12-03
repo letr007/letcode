@@ -292,6 +292,57 @@ export function StatusLine(props: StatusLineProps) {
   let ctxPopup: HTMLDivElement | undefined;
   let contextPctRef: HTMLSpanElement | undefined;
   let tokenTotalRef: HTMLSpanElement | undefined;
+  let lineRef: HTMLDivElement | undefined;
+  let leftRef: HTMLDivElement | undefined;
+  let rightRef: HTMLDivElement | undefined;
+
+  onMount(() => {
+    const line = lineRef!;
+    const groups = [leftRef!, rightRef!];
+    let frame = 0;
+    let disposed = false;
+    const fit = () => {
+      frame = 0;
+      const style = getComputedStyle(line);
+      const available = line.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const gap = parseFloat(style.columnGap) || 0;
+      const optional = Array.from(line.querySelectorAll<HTMLElement>("[data-status-priority]"))
+        .sort((a, b) => Number(a.dataset.statusPriority) - Number(b.dataset.statusPriority));
+      for (const item of optional) item.style.display = "none";
+      for (const group of groups) {
+        group.style.flex = "none";
+        group.style.width = "max-content";
+      }
+      for (const item of optional) {
+        item.style.removeProperty("display");
+        if (groups.reduce((width, group) => width + group.getBoundingClientRect().width, gap) > available) {
+          item.style.display = "none";
+        }
+      }
+      for (const group of groups) {
+        group.style.removeProperty("flex");
+        group.style.removeProperty("width");
+      }
+      if (ctxOpen()) updateCtxPosition();
+    };
+    const schedule = () => {
+      if (!disposed && !frame) frame = requestAnimationFrame(fit);
+    };
+    const resize = new ResizeObserver(schedule);
+    resize.observe(line);
+    const content = new MutationObserver(schedule);
+    content.observe(line, { subtree: true, childList: true, characterData: true });
+    void document.fonts.ready.then(schedule);
+    document.fonts.addEventListener("loadingdone", schedule);
+    schedule();
+    onCleanup(() => {
+      disposed = true;
+      cancelAnimationFrame(frame);
+      resize.disconnect();
+      content.disconnect();
+      document.fonts.removeEventListener("loadingdone", schedule);
+    });
+  });
 
   function updateCtxPosition() {
     const anchor = ctxAnchor;
@@ -447,8 +498,8 @@ export function StatusLine(props: StatusLineProps) {
 
   return (
     <div class="shrink-0 px-3.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] pt-1 sm:px-6">
-      <div class="mx-auto flex min-h-6 max-w-[780px] flex-nowrap items-center justify-between gap-x-2 px-1 text-[11px] text-[var(--text-muted)]">
-      <div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+      <div ref={lineRef} class="mx-auto flex min-h-6 max-w-[780px] flex-nowrap items-center justify-between gap-x-2 whitespace-nowrap px-1 text-[11px] text-[var(--text-muted)]">
+      <div ref={leftRef} class="flex min-w-0 flex-1 items-center gap-2">
         <Show
           when={status() === "running" || status() === "compacting"}
           fallback={
@@ -468,7 +519,9 @@ export function StatusLine(props: StatusLineProps) {
         <Show when={snapshot()?.git_branch}>
           {(branch) => (
             <span
-              class="hidden min-w-0 items-center gap-1 font-mono text-[var(--text-secondary)] sm:inline-flex"
+              data-status-priority="6"
+              style={{ display: "none" }}
+              class="inline-flex shrink-0 items-center gap-1 font-mono text-[var(--text-secondary)]"
               title={`git: ${branch()}`}
             >
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3 w-3 shrink-0 text-[var(--text-muted)]">
@@ -484,7 +537,7 @@ export function StatusLine(props: StatusLineProps) {
 
         <Show when={snapshot()?.context_branch}>
           {(ctx) => (
-            <span class="hidden items-center gap-1 font-mono text-[var(--text-muted)] md:inline-flex">
+            <span data-status-priority="8" style={{ display: "none" }} class="inline-flex shrink-0 items-center gap-1 font-mono text-[var(--text-muted)]">
               <span class="opacity-45">·</span>
               <span class="max-w-[90px] truncate">{ctx()}</span>
             </span>
@@ -496,7 +549,9 @@ export function StatusLine(props: StatusLineProps) {
             <button
               type="button"
               onClick={() => props.onOpenSettings?.("model")}
-              class="hidden items-center gap-1 rounded bg-[var(--warn-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--warn)] transition hover:opacity-85 sm:inline-flex"
+              data-status-priority="3"
+              style={{ display: "none" }}
+              class="inline-flex shrink-0 items-center gap-1 rounded bg-[var(--warn-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--warn)] transition hover:opacity-85"
             >
               <span>⚡</span>
               <span>{fast()}</span>
@@ -508,7 +563,9 @@ export function StatusLine(props: StatusLineProps) {
           <button
             type="button"
             onClick={() => props.onOpenSettings?.("safety")}
-            class="hidden shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:inline-flex"
+            data-status-priority="4"
+            style={{ display: "none" }}
+            class="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           >
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]">
               <path stroke-linecap="round" stroke-linejoin="round" d="M8 2 3 4v3.8c0 3.1 2.1 5.6 5 6.4 2.9-.8 5-3.3 5-6.4V4L8 2Z" />
@@ -523,7 +580,9 @@ export function StatusLine(props: StatusLineProps) {
               type="button"
               onClick={() => props.onOpenSettings?.("safety")}
               title={t("status.fake", { client: fake() })}
-              class="hidden shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:inline-flex"
+              data-status-priority="5"
+              style={{ display: "none" }}
+              class="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
             >
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" class="h-3 w-3 shrink-0 text-[var(--text-muted)]">
                 <path
@@ -555,14 +614,16 @@ export function StatusLine(props: StatusLineProps) {
             type="button"
             onClick={copySessionId}
             title={snapshot()?.session.id}
-            class="hidden font-mono text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)] lg:inline-flex"
+            data-status-priority="9"
+            style={{ display: "none" }}
+            class="inline-flex shrink-0 font-mono text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
           >
             {copiedId() ? t("messages.copied") : `#${shortSessionId()}`}
           </button>
         </Show>
       </div>
 
-      <div class="flex shrink-0 items-center gap-2.5 font-mono text-[11px] tabular-nums">
+      <div ref={rightRef} class="flex shrink-0 items-center gap-2.5 font-mono text-[11px] tabular-nums">
         <Show
           when={status() !== "compacting"}
           fallback={
@@ -602,15 +663,17 @@ export function StatusLine(props: StatusLineProps) {
                     class="flex items-center gap-2 rounded-md px-1 py-0.5 transition hover:bg-[var(--bg-surface-hover)]"
                   >
                     <Show when={u().context_window_tokens > 0}>
-                      <ContextUsageBar
-                        class="hidden h-[5px] w-14 sm:flex"
-                        cachePct={seg().cachePct}
-                        inputPct={seg().inputPct}
-                        outputPct={seg().outputPct}
-                      />
+                      <span data-status-priority="7" style={{ display: "none" }} class="inline-flex">
+                        <ContextUsageBar
+                          class="flex h-[5px] w-14"
+                          cachePct={seg().cachePct}
+                          inputPct={seg().inputPct}
+                          outputPct={seg().outputPct}
+                        />
+                      </span>
                     </Show>
 
-                    <span class="hidden items-center gap-1.5 sm:inline-flex">
+                    <span data-status-priority="1" style={{ display: "none" }} class="inline-flex items-center gap-1.5">
                       <span class="text-[var(--accent)]">
                         ↑{formatCompact(u().input_tokens)}
                       </span>
@@ -621,7 +684,7 @@ export function StatusLine(props: StatusLineProps) {
 
                     <Show when={store.outputTokenRate}>
                       {(rate) => (
-                        <span class="hidden font-mono text-[10.5px] text-[var(--ok)] sm:inline">
+                        <span data-status-priority="2" style={{ display: "none" }} class="font-mono text-[10.5px] text-[var(--ok)]">
                           {rate()} tok/s
                         </span>
                       )}
@@ -747,14 +810,16 @@ export function StatusLine(props: StatusLineProps) {
           </Show>
         </Show>
 
-        <span class="hidden opacity-35 sm:inline">·</span>
-        <button
-          type="button"
-          onClick={() => props.onOpenHelp?.()}
-          class="hidden text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)] sm:inline"
-        >
-          / commands
-        </button>
+        <span data-status-priority="10" style={{ display: "none" }} class="inline-flex items-center gap-2.5">
+          <span class="opacity-35">·</span>
+          <button
+            type="button"
+            onClick={() => props.onOpenHelp?.()}
+            class="text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+          >
+            / commands
+          </button>
+        </span>
       </div>
       </div>
     </div>
