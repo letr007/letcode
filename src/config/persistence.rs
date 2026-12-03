@@ -549,16 +549,15 @@ fn config_source_identity_matches(source: &fs::File, path: &Path) -> bool {
 }
 
 fn config_metadata_matches(expected: &fs::Metadata, current: &fs::Metadata) -> bool {
-    if expected.len() != current.len() || expected.modified().ok() != current.modified().ok() {
-        return false;
-    }
+    let basic_matches =
+        expected.len() == current.len() && expected.modified().ok() == current.modified().ok();
     #[cfg(unix)]
     {
-        expected.dev() == current.dev() && expected.ino() == current.ino()
+        basic_matches && expected.dev() == current.dev() && expected.ino() == current.ino()
     }
     #[cfg(not(unix))]
     {
-        true
+        basic_matches
     }
 }
 

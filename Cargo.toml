@@ -6,7 +6,6 @@ description = "A terminal coding agent with a Ratatui TUI and REPL CLI"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/letr007/letcode"
-homepage = "https://github.com/letr007/letcode"
 documentation = "https://github.com/letr007/letcode#readme"
 keywords = ["agent", "tui", "cli", "llm"]
 categories = ["command-line-utilities", "development-tools"]
@@ -51,7 +50,6 @@ self_update = { version = "0.44", default-features = false, features = [
     "compression-zip-deflate",
 ] }
 httpdate = "1"
-secrecy = "0.10"
 sha2 = "0.10"
 tempfile = "3"
 arboard = "3.4"

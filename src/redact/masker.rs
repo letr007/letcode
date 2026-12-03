@@ -276,9 +276,7 @@ mod tests {
             format!("auth {name}, again {name} and {{|>SECRET:unknown<|}} {{|l|c|}} {{{{name}}}}");
         assert_eq!(
             restore_values(&values, &text),
-            format!(
-                "auth sk-test-123, again sk-test-123 and {{|>SECRET:unknown<|}} {{|l|c|}} {{{{name}}}}"
-            )
+            "auth sk-test-123, again sk-test-123 and {|>SECRET:unknown<|} {|l|c|} {{name}}"
         );
         let whole = format!("mail {name} sen");
         assert_eq!(split_placeholder(&whole), (whole.as_str(), ""));
