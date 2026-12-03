@@ -7,10 +7,21 @@
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-03
+
 ### Added
 
-- 新增 `google` 协议适配器，直接对接 Gemini `generateContent`：`/v1beta/models` 路径、`systemInstruction`、`functionDeclarations`、`thinkingLevel` 与 `thoughtSignature` 重放。
+- 新增 `letcode serve` 与 `letcode web` 命令及 `[server]` 配置表，提供 HTTP / SSE 远程服务与内嵌 SolidJS Web/PWA 前端（支持 `--bind`、`--token`、`--public-url`、`--open` 参数与环境变量覆盖）。
+- Web/PWA 界面适配桌面与移动端，支持多会话并发切换、流式 Markdown / KaTeX / Mermaid / Diff 渲染、多模态附件上传、历史树导航、撤销重做、子代理与后台任务视图，以及常用斜杠命令。
+- Web 端支持 60 秒一次性扫码配对、父子代理权限与提问审批托管、在线编辑提供商 / 模型 / 专家路由 / MCP 配置，以及 VAPID Web Push 离线通知。
+- 新增 `google` 协议适配器，直接对接 Gemini `generateContent` 接口，支持 `/v1beta/models` 路径、`systemInstruction`、`functionDeclarations`、`thinkingLevel` 与 `thoughtSignature` 重放。
 - 新增 `[fake.antigravity]` 传输剖面，在 `google` 路线上伪装 Antigravity 客户端的 `User-Agent` 与 `X-Goog-Api-Client`。
+- 交互式 REPL CLI 新增 `/lang`（`/language`）、`/rename`、`/undo`、`/redo`、`/fake`、`/tools`、`/agents`、`/mcp`、`/skill`、`/config`、`/redact` 与 `/child list` 命令，并支持中英文界面本地化（与 TUI 共用语言偏好）。
+
+### Changed
+
+- 交互式 REPL CLI 改为行内渲染回合状态、工具调用进度与 token 统计，支持回合中按 `Ctrl+C` 中断执行，并在非终端标准输出下自动关闭颜色与动画。
+- 预编译发布包内置构建好的 Web/PWA 静态资源，解压后可直接运行 `letcode web`。
 
 ## [0.30.0] - 2026-11-26
 
@@ -750,7 +761,8 @@
 - 运行时配置热重载；可选 Langfuse / OpenTelemetry 追踪
 - TUI 主题、工具输出展开、滚动条与 `/` 本地命令补全
 
-[Unreleased]: https://github.com/letr007/letcode/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/letr007/letcode/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/letr007/letcode/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/letr007/letcode/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/letr007/letcode/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/letr007/letcode/compare/v0.28.0...v0.29.0
