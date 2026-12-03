@@ -325,6 +325,7 @@ struct DropTerminalContext {
     parent_turn_id: String,
     child_session_id: String,
     agent_name: String,
+    background: bool,
 }
 
 impl std::fmt::Debug for DropTerminalContext {
@@ -452,6 +453,7 @@ fn finalize_cancelled_run(
         &summary,
         &context.parent_session_id,
         &context.parent_turn_id,
+        context.background,
     ) {
         set_hard_failure(
             &mut summary,
@@ -556,6 +558,7 @@ impl SubagentPool {
         parent_transcript: &Option<Arc<Mutex<TranscriptRecorder>>>,
         member: Option<super::SwarmMember>,
         timeout_secs: Option<u64>,
+        background: bool,
     ) -> Result<Option<Instant>> {
         let run_id = reservation.run_id.clone();
         let terminal = DropTerminalContext {
@@ -565,6 +568,7 @@ impl SubagentPool {
             parent_turn_id: child.parent_run_id.clone(),
             child_session_id: child.child_session_id.clone(),
             agent_name: child.agent_name.clone(),
+            background,
         };
         let activation = reservation.activate(
             cancel,
@@ -612,6 +616,7 @@ impl SubagentPool {
                 &summary,
                 &child.parent_session_id,
                 &child.parent_run_id,
+                background,
             ) {
                 let message = format!(
                     "{}; failed to record parent activation failure: {cleanup_error:#}",
@@ -1770,6 +1775,7 @@ impl SubagentPool {
                     template.name.clone(),
                     summary.status.as_str().to_string(),
                     summary.summary.clone(),
+                    governance.input.background,
                     Some(summary.structured_result.clone()),
                 );
             }
@@ -1830,6 +1836,7 @@ impl SubagentPool {
             &parent_transcript,
             member,
             swarm_parent.as_ref().and(effective_timeout_secs),
+            governance.input.background,
         )?;
 
         Ok(StartedRun {
@@ -1845,6 +1852,7 @@ impl SubagentPool {
                     parent_turn_id: parent_turn_id.clone(),
                     child_session_id: child_session_id.clone(),
                     agent_name: template.name.clone(),
+                    background: governance.input.background,
                 },
                 self.clone(),
             ),
@@ -2265,6 +2273,7 @@ where
         &summary,
         &parent_session_id,
         &parent_turn_id,
+        governance.input.background,
     );
     if let Err(error) = parent_record_result {
         let message = format!("failed to record parent subagent result: {error}");
@@ -2367,6 +2376,7 @@ fn record_parent_result(
     summary: &SubagentRunSummary,
     parent_session_id: &str,
     parent_turn_id: &str,
+    background: bool,
 ) -> Result<()> {
     let Some(transcript) = transcript else {
         return Ok(());
@@ -2382,6 +2392,7 @@ fn record_parent_result(
         summary.agent_name.clone(),
         summary.status.as_str().to_string(),
         summary.summary.clone(),
+        background,
         Some(summary.structured_result.clone()),
     )
 }

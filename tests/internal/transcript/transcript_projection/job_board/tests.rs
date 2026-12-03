@@ -59,6 +59,7 @@ mod integration_tests {
                 "explorer".to_string(),
                 "completed".to_string(),
                 "finished".to_string(),
+                false,
                 None,
             )
             .unwrap();

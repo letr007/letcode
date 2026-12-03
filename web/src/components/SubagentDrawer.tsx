@@ -7,6 +7,8 @@ import * as api from "../api";
 import { t } from "../i18n";
 import { refreshChildSessions, store } from "../store";
 import type { ActiveTurnView, ChildSessionView, HistoryMessageView, HistoryToolView } from "../types";
+import { AgentActivityCard } from "./AgentActivityCard";
+import { agentActivityKind } from "./agentActivity";
 import { MarkdownBlock } from "./MarkdownBlock";
 import {
   HistorianReportCard,
@@ -64,7 +66,12 @@ function childTimeline(
     }
   };
   for (const message of messages) {
-    if (message.role === "user" || message.text || message.reasoning) {
+    if (
+      message.role === "user" ||
+      message.text ||
+      message.reasoning ||
+      message.subagent_result
+    ) {
       items.push({ id: `message:${message.id}`, active: false, message });
     }
     addTools(message.tools ?? [], false);
@@ -90,7 +97,12 @@ function childTimeline(
   return items;
 }
 
-function ChildMessageItem(props: { message: HistoryMessageView; agentName?: string }) {
+function ChildMessageItem(props: {
+  message: HistoryMessageView;
+  agentName?: string;
+  currentSessionId?: string;
+  onInspectSubagent?: (id: string) => void;
+}) {
   const [promptExpanded, setPromptExpanded] = createSignal(false);
   const [reasoningOpen, setReasoningOpen] = createSignal(false);
   let promptBodyRef: HTMLDivElement | undefined;
@@ -136,8 +148,11 @@ function ChildMessageItem(props: { message: HistoryMessageView; agentName?: stri
 
   return (
     <Show
-      when={isUser()}
+      when={agentActivityKind(props.message)}
       fallback={
+        <Show
+          when={isUser()}
+          fallback={
         <div class="space-y-2.5">
           <Show when={props.message.reasoning}>
             {(reasoning) => (
@@ -229,6 +244,14 @@ function ChildMessageItem(props: { message: HistoryMessageView; agentName?: stri
         </div>
       </div>
       </Show>
+        </Show>
+      }
+    >
+      <AgentActivityCard
+        message={props.message}
+        currentSessionId={props.currentSessionId}
+        onInspectSubagent={props.onInspectSubagent}
+      />
     </Show>
   );
 }
@@ -249,6 +272,11 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
   const [error, setError] = createSignal<string | null>(null);
 
   const children = () => store.childSessions;
+
+  function inspectChild(id: string) {
+    if (!children().some((child) => child.child_session_id === id)) return;
+    setSelectedId(id);
+  }
 
   const selectedChild = createMemo<ChildSessionView | null>(() => {
     const id = selectedId();
@@ -501,7 +529,12 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                               <Show
                                 when={item.active}
                                 fallback={
-                                  <ChildMessageItem message={message()} agentName={selectedChild()?.agent_name} />
+                                  <ChildMessageItem
+                                    message={message()}
+                                    agentName={selectedChild()?.agent_name}
+                                    currentSessionId={selectedChild()?.child_session_id}
+                                    onInspectSubagent={inspectChild}
+                                  />
                                 }
                               >
                                 <div class="space-y-2">

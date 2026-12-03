@@ -5,6 +5,8 @@ import { useModalExit } from "./useModalExit";
 import { thoughtsMode } from "../preferences";
 import { loadEarlierMessages, store } from "../store";
 import type { HistoryAttachmentView, HistoryMessageView } from "../types";
+import { AgentActivityCard } from "./AgentActivityCard";
+import { agentActivityKind } from "./agentActivity";
 import { QuestionPanels } from "./InteractionCards";
 import { LIST_EXIT_MS } from "./useLeavingList";
 import { MarkdownBlock } from "./MarkdownBlock";
@@ -180,7 +182,10 @@ function CopyButton(props: { text: string }) {
   );
 }
 
-function MessageRow(props: { message: HistoryMessageView }) {
+function MessageRow(props: {
+  message: HistoryMessageView;
+  onInspectSubagent?: (id: string) => void;
+}) {
   const tools = () => props.message.tools ?? [];
   const attachments = () => props.message.attachments ?? [];
   const [preview, setPreview] = createSignal<string | null>(null);
@@ -197,8 +202,11 @@ function MessageRow(props: { message: HistoryMessageView }) {
 
   return (
     <Show
-      when={props.message.role !== "summary"}
+      when={agentActivityKind(props.message)}
       fallback={
+        <Show
+          when={props.message.role !== "summary"}
+          fallback={
         <div
           data-tool-flip
           class="anim-fade-up rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-secondary)]"
@@ -318,11 +326,18 @@ function MessageRow(props: { message: HistoryMessageView }) {
           </Show>
         </div>
       </Show>
+        </Show>
+      }
+    >
+      <AgentActivityCard
+        message={props.message}
+        onInspectSubagent={props.onInspectSubagent}
+      />
     </Show>
   );
 }
 
-export function MessageList() {
+export function MessageList(props: { onInspectSubagent?: (id: string) => void }) {
   let containerRef: HTMLDivElement | undefined;
   let lastSessionId: string | undefined;
   const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
@@ -471,7 +486,12 @@ export function MessageList() {
           </Show>
 
           <For each={store.messages}>
-            {(message) => <MessageRow message={message} />}
+            {(message) => (
+              <MessageRow
+                message={message}
+                onInspectSubagent={props.onInspectSubagent}
+              />
+            )}
           </For>
 
           <Show when={activeTurn()}>

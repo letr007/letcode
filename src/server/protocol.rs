@@ -4,6 +4,7 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::subagent::StructuredSubagentResult;
 use crate::tool::QuestionSpec;
 
 pub(crate) const PROTOCOL_VERSION: u32 = 1;
@@ -467,6 +468,17 @@ pub(crate) struct HistoryToolView {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub(crate) struct SubagentResultView {
+    pub run_id: String,
+    pub child_session_id: String,
+    pub agent_name: String,
+    pub status: String,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub structured_result: Option<StructuredSubagentResult>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct HistoryMessageView {
     pub id: String,
     pub role: String,
@@ -475,6 +487,8 @@ pub(crate) struct HistoryMessageView {
     pub reasoning: Option<String>,
     pub attachments: Vec<HistoryAttachmentView>,
     pub tools: Vec<HistoryToolView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_result: Option<SubagentResultView>,
 }
 
 #[derive(Debug, Clone, Serialize)]

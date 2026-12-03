@@ -189,6 +189,7 @@ pub fn prepare_resume_package(
                 run.agent_name,
                 "cancelled",
                 "Interrupted while resuming the parent session",
+                false,
                 None,
             )?;
         }

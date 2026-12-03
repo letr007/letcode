@@ -49,8 +49,8 @@ use super::protocol::{
     PermissionDecisionRequest, ProviderConfigView, ProviderModelConfigView,
     PushSubscriptionRequest, PushUnsubscribeRequest, QuestionAnswerRequest, RenameSessionRequest,
     SessionHistoryResponse, SessionListResponse, SessionMessagesResponse, SessionRunStatus,
-    SessionSummaryView, SubmitPromptRequest, UpdateConfigRequest, UpdateExpertModelsRequest,
-    UpdateSettingsRequest, VapidPublicKeyResponse,
+    SessionSummaryView, SubagentResultView, SubmitPromptRequest, UpdateConfigRequest,
+    UpdateExpertModelsRequest, UpdateSettingsRequest, VapidPublicKeyResponse,
 };
 use super::push::PushManager;
 
@@ -1962,11 +1962,19 @@ fn restore_transcript_records_for_session(records: &mut [TranscriptRecord], sess
     let Some(redactor) = crate::redact::installed() else {
         return;
     };
-    let Some(values) = crate::redact::session_restore_map(&redactor, Some(session_id)) else {
-        return;
-    };
+    let values = crate::redact::session_restore_map(&redactor, Some(session_id));
     for record in records {
-        restore_transcript_event(&values, &mut record.event);
+        if let TranscriptEvent::SubagentResult {
+            child_session_id, ..
+        } = &record.event
+            && let Some(child_values) =
+                crate::redact::session_restore_map(&redactor, Some(child_session_id))
+        {
+            restore_transcript_event(&child_values, &mut record.event);
+        }
+        if let Some(values) = &values {
+            restore_transcript_event(values, &mut record.event);
+        }
     }
 }
 
@@ -2036,6 +2044,31 @@ fn restore_transcript_event(values: &crate::redact::RestoreMap, event: &mut Tran
                 call.arguments_json = restore_text(values, &call.arguments_json);
             }
         }
+        TranscriptEvent::SubagentResult {
+            summary,
+            structured_result,
+            ..
+        } => {
+            *summary = restore_text(values, summary);
+            if let Some(structured) = structured_result {
+                structured.summary = restore_text(values, &structured.summary);
+                for item in structured
+                    .findings
+                    .iter_mut()
+                    .chain(structured.files_read.iter_mut())
+                    .chain(structured.files_changed.iter_mut())
+                    .chain(structured.commands_run.iter_mut())
+                    .chain(structured.validation.iter_mut())
+                    .chain(structured.blockers.iter_mut())
+                    .chain(structured.next_steps.iter_mut())
+                {
+                    *item = restore_text(values, item);
+                }
+                if let Some(raw) = structured.raw_excerpt.as_mut() {
+                    *raw = restore_text(values, raw);
+                }
+            }
+        }
         TranscriptEvent::SessionTitle { title } => {
             *title = restore_text(values, title);
         }
@@ -2073,6 +2106,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     reasoning: None,
                     attachments,
                     tools: Vec::new(),
+                    subagent_result: None,
                 });
             }
             TranscriptEvent::ReasoningMessage { content, .. } => match &mut pending_reasoning {
@@ -2110,6 +2144,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                         reasoning,
                         attachments: Vec::new(),
                         tools,
+                        subagent_result: None,
                     });
                 }
             }
@@ -2122,6 +2157,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     reasoning,
                     attachments: Vec::new(),
                     tools: Vec::new(),
+                    subagent_result: None,
                 });
             }
             TranscriptEvent::AssistantToolCallBatch {
@@ -2153,6 +2189,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     reasoning,
                     attachments: Vec::new(),
                     tools,
+                    subagent_result: None,
                 });
             }
             TranscriptEvent::ToolCallStarted {
@@ -2187,6 +2224,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                             status: "running".to_string(),
                             output: None,
                         }],
+                        subagent_result: None,
                     });
                 }
             }
@@ -2223,7 +2261,40 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     reasoning: None,
                     attachments: Vec::new(),
                     tools: Vec::new(),
+                    subagent_result: None,
                 });
+            }
+            TranscriptEvent::SubagentResult {
+                run_id,
+                child_session_id,
+                agent_name,
+                status,
+                summary,
+                structured_result,
+                background: true,
+                ..
+            } => {
+                let id = format!("subagent-result-{run_id}");
+                let view = HistoryMessageView {
+                    id: id.clone(),
+                    role: "activity".to_string(),
+                    text: summary.clone(),
+                    reasoning: None,
+                    attachments: Vec::new(),
+                    tools: Vec::new(),
+                    subagent_result: Some(SubagentResultView {
+                        run_id: run_id.clone(),
+                        child_session_id: child_session_id.clone(),
+                        agent_name: agent_name.clone(),
+                        status: status.clone(),
+                        summary: summary.clone(),
+                        structured_result: structured_result.clone(),
+                    }),
+                };
+                match messages.iter_mut().find(|message| message.id == id) {
+                    Some(existing) => *existing = view,
+                    None => messages.push(view),
+                }
             }
             _ => {}
         }

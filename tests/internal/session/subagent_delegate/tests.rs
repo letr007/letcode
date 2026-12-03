@@ -117,6 +117,7 @@ mod integration_tests {
                     &member.agent_name,
                     status,
                     "private summary",
+                    false,
                     None,
                 )
                 .unwrap();

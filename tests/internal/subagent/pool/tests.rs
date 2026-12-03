@@ -989,6 +989,7 @@ mod integration_tests {
                     &parent,
                     Some(member.clone()),
                     None,
+                    false,
                 )
                 .unwrap_err();
             let message = error.to_string();

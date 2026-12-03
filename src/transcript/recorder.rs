@@ -949,6 +949,7 @@ impl TranscriptRecorder {
             agent_name,
             status,
             summary,
+            false,
             None,
         )
     }
@@ -962,6 +963,7 @@ impl TranscriptRecorder {
         agent_name: impl Into<String>,
         status: impl Into<String>,
         summary: impl Into<String>,
+        background: bool,
         structured_result: Option<StructuredSubagentResult>,
     ) -> Result<()> {
         self.append(TranscriptEvent::SubagentResult {
@@ -972,6 +974,7 @@ impl TranscriptRecorder {
             agent_name: agent_name.into(),
             status: status.into(),
             summary: summary.into(),
+            background,
             structured_result,
         })
     }

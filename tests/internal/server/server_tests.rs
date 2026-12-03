@@ -1714,6 +1714,7 @@ async fn child_sessions_and_child_messages_endpoints_project_and_restore() {
                 agent_name: "explorer".into(),
                 status: "completed".into(),
                 summary: "found 3 routes".into(),
+                background: false,
                 structured_result: None,
             },
         },
@@ -1794,6 +1795,146 @@ async fn child_sessions_and_child_messages_endpoints_project_and_restore() {
         messages[1]["text"],
         "Found /v1/state, /v1/events, and /v1/prompts."
     );
+}
+
+#[tokio::test]
+async fn background_results_match_live_events_and_persist_without_duplicates() {
+    use crate::subagent::{StructuredSubagentResult, SubagentRunSummary, SubagentStatus};
+
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let mut stream = client
+        .get(format!("{}/v1/events", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .bytes_stream();
+    let mut records = Vec::new();
+    let mut payloads = Vec::new();
+    for (index, status) in [
+        SubagentStatus::Completed,
+        SubagentStatus::Failed,
+        SubagentStatus::TimedOut,
+        SubagentStatus::Cancelled,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let run_id = format!("run-{index}");
+        let structured = StructuredSubagentResult::from_model_output(
+            r#"{"status":"done","summary":"finished","findings":["finding"],"validation":["checked"]}"#,
+            &run_id,
+            "child-1",
+        );
+        let result = SubagentRunSummary {
+            run_id: run_id.clone(),
+            child_session_id: "child-1".into(),
+            agent_name: "explorer".into(),
+            status,
+            failure_kind: None,
+            summary: "finished".into(),
+            structured_result: structured.clone(),
+        };
+        records.push(TranscriptRecord {
+            session_id: "sess-test-1".into(),
+            sequence: index as u64 + 1,
+            timestamp_ms: index as u128 + 1,
+            context_branch_id: None,
+            event: TranscriptEvent::SubagentResult {
+                run_id,
+                parent_session_id: "sess-test-1".into(),
+                parent_run_id: "root".into(),
+                child_session_id: "child-1".into(),
+                agent_name: "explorer".into(),
+                status: status.as_str().into(),
+                summary: result.summary.clone(),
+                background: true,
+                structured_result: Some(structured),
+            },
+        });
+        h.event_tx
+            .send(SessionTransportEvent::BackgroundSubagentCompleted {
+                parent_tool_call_id: None,
+                result,
+            })
+            .unwrap();
+        let payload = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut buffer = String::new();
+            loop {
+                let chunk = stream.next().await.unwrap().unwrap();
+                buffer.push_str(std::str::from_utf8(&chunk).unwrap());
+                for frame in buffer.split("\n\n") {
+                    if frame.contains("event: child_session_summary")
+                        && let Some(data) =
+                            frame.lines().find_map(|line| line.strip_prefix("data: "))
+                        && let Ok(envelope) = serde_json::from_str::<Value>(data)
+                    {
+                        return envelope["payload"].clone();
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(payload["status"], status.as_str());
+        payloads.push(payload);
+    }
+    let mut foreground = records[0].clone();
+    foreground.sequence = 5;
+    if let TranscriptEvent::SubagentResult {
+        run_id, background, ..
+    } = &mut foreground.event
+    {
+        *run_id = "foreground".into();
+        *background = false;
+    }
+    let mut legacy = serde_json::to_value(&foreground).unwrap();
+    legacy.as_object_mut().unwrap().remove("background");
+    let legacy: TranscriptRecord = serde_json::from_value(legacy).unwrap();
+    assert!(project_history_messages(&[legacy]).is_empty());
+    records.push(foreground);
+    let mut duplicate = records[0].clone();
+    duplicate.sequence = 6;
+    records.push(duplicate);
+    let body = records
+        .iter()
+        .map(|r| serde_json::to_string(r).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(
+        h._tmp.path().join("sessions/sess-test-1.jsonl"),
+        format!("{body}\n"),
+    )
+    .unwrap();
+    let history: Value = client
+        .get(format!("{}/v1/sessions/current/messages", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let messages = history["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), payloads.len());
+    for (message, payload) in messages.iter().zip(payloads) {
+        assert_eq!(
+            message["id"],
+            format!("subagent-result-{}", payload["run_id"].as_str().unwrap())
+        );
+        assert_eq!(message["role"], "activity");
+        for field in [
+            "run_id",
+            "child_session_id",
+            "agent_name",
+            "status",
+            "summary",
+            "structured_result",
+        ] {
+            assert_eq!(message["subagent_result"][field], payload[field], "{field}");
+        }
+    }
 }
 
 #[tokio::test]

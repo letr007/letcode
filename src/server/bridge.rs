@@ -1829,6 +1829,9 @@ impl ServerBridge {
                             finish_reasoning(active, item_id, &restore(&ev.text));
                             notify = true;
                         }
+                        SessionEvent::UserMessage(_) => {
+                            notify = true;
+                        }
                         SessionEvent::AssistantDone { message_id } => {
                             if let Some(active) = entry.active_turn.as_mut()
                                 && let Some(id) = message_id
@@ -1964,26 +1967,47 @@ impl ServerBridge {
             } => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
-                    let status_str = format!("{:?}", result.status).to_ascii_lowercase();
+                    let status_str = result.status.as_str().to_string();
                     if let Some(entry) = state.child_turns.get_mut(&result.child_session_id) {
                         entry.status = status_str.clone();
                         entry.active_turn = None;
                     }
-                    let summary = crate::redact::restore_session_text(
-                        &state.session.id,
-                        &crate::redact::restore_session_text(
-                            &result.child_session_id,
-                            &result.summary,
-                        ),
-                    );
+                    let parent_session_id = state.session.id.clone();
+                    let child_session_id = result.child_session_id.clone();
+                    let restore = |text: &str| {
+                        crate::redact::restore_session_text(
+                            &parent_session_id,
+                            &crate::redact::restore_session_text(&child_session_id, text),
+                        )
+                    };
+                    let summary = restore(&result.summary);
+                    let mut structured_result = result.structured_result.clone();
+                    structured_result.summary = restore(&structured_result.summary);
+                    for item in structured_result
+                        .findings
+                        .iter_mut()
+                        .chain(structured_result.files_read.iter_mut())
+                        .chain(structured_result.files_changed.iter_mut())
+                        .chain(structured_result.commands_run.iter_mut())
+                        .chain(structured_result.validation.iter_mut())
+                        .chain(structured_result.blockers.iter_mut())
+                        .chain(structured_result.next_steps.iter_mut())
+                    {
+                        *item = restore(item);
+                    }
+                    if let Some(raw) = structured_result.raw_excerpt.as_mut() {
+                        *raw = restore(raw);
+                    }
                     state.push_event(
                         "child_session_summary",
                         json!({
+                            "run_id": result.run_id,
                             "child_session_id": result.child_session_id,
                             "agent_name": result.agent_name,
                             "parent_tool_call_id": parent_tool_call_id,
                             "status": status_str,
                             "summary": summary,
+                            "structured_result": structured_result,
                         }),
                     )
                 };

@@ -505,6 +505,8 @@ pub enum TranscriptEvent {
         agent_name: String,
         status: String,
         summary: String,
+        #[serde(default)]
+        background: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         structured_result: Option<StructuredSubagentResult>,
     },

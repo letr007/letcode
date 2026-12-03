@@ -482,7 +482,7 @@ export function App() {
                 opacity: isEmptySession() ? "0" : "1",
               }}
             >
-              <MessageList />
+              <MessageList onInspectSubagent={openSubagents} />
             </div>
 
             <div

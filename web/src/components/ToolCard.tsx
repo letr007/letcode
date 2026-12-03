@@ -102,6 +102,11 @@ function extractHeadline(
   category: ToolCategory,
   args: Record<string, unknown> | null,
 ): string | null {
+  if (isSendTool(tool.name)) {
+    const message = sendMessage(args);
+    const line = message.split("\n").find((entry) => entry.trim().length > 0)?.trim();
+    if (line) return line;
+  }
   if (category === "shell") {
     const cmd = args?.command ?? args?.cmd;
     if (typeof cmd === "string" && cmd.trim()) {
@@ -129,6 +134,53 @@ function extractHeadline(
     return tool.summary;
   }
   return null;
+}
+
+const SEND_TOOL_NAMES = new Set(["agent__send", "peer__send"]);
+
+function isSendTool(name: string): boolean {
+  return SEND_TOOL_NAMES.has(name);
+}
+
+function sendMessage(args: Record<string, unknown> | null): string {
+  const message = args?.message;
+  return typeof message === "string" ? message : "";
+}
+
+function sendTarget(args: Record<string, unknown> | null): string {
+  if (!args) return "";
+  if (typeof args.session_id === "string") return args.session_id;
+  const to = args.to;
+  if (to && typeof to === "object") {
+    const address = to as Record<string, unknown>;
+    if (typeof address.session_id === "string") return address.session_id;
+    if (typeof address.instance_id === "string") return address.instance_id;
+  }
+  return "";
+}
+
+interface SendOutcome {
+  ok: boolean;
+  error: string | null;
+}
+
+function parseSendOutcome(raw: string): SendOutcome | null {
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== "object") return null;
+    const record = value as Record<string, unknown>;
+    const error = record.error;
+    const message =
+      error && typeof error === "object"
+        ? (error as Record<string, unknown>).message
+        : null;
+    return {
+      ok: record.ok === true,
+      error: typeof message === "string" ? message : null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function formatArgs(raw?: string | null): string {
@@ -639,6 +691,17 @@ export function ToolCard(props: { tool: ToolCardItem }) {
     extractHeadline(props.tool, category(), argsObj()),
   );
   const patchText = createMemo(() => buildFileDiff(props.tool, argsObj()));
+  const sendTool = createMemo(() => isSendTool(props.tool.name));
+  const sendBody = createMemo(() => sendMessage(argsObj()));
+  const sendTo = createMemo(() => sendTarget(argsObj()));
+  const sendOutcome = createMemo(() => {
+    if (!sendTool()) return null;
+    const status = props.tool.status;
+    if (status !== "success" && status !== "failure" && status !== "cancelled") return null;
+    const parsed = parseSendOutcome(props.tool.output ?? "");
+    if (status !== "success" || !parsed?.ok) return parsed?.error ?? props.tool.output ?? "";
+    return props.tool.name === "peer__send" ? t("tool.sendWritten") : t("tool.sendQueued");
+  });
 
   const formattedArgs = createMemo(() => formatArgs(props.tool.arguments));
   const rawOutput = createMemo(() => props.tool.output ?? "");
@@ -762,6 +825,43 @@ export function ToolCard(props: { tool: ToolCardItem }) {
               when={isFileEdit()}
               fallback={
                 <>
+                  <Show when={sendTool()}>
+                    <Show when={sendTo()}>
+                      <div>
+                        <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                          {t("tool.sendTo")}
+                        </div>
+                        <div class="break-all font-mono text-[11.5px] text-[var(--text-secondary)]">
+                          {sendTo()}
+                        </div>
+                      </div>
+                    </Show>
+                    <div>
+                      <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                        {t("tool.sendMessage")}
+                      </div>
+                      <pre class="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                        {sendBody()}
+                      </pre>
+                    </div>
+                    <Show when={sendOutcome()}>
+                      <div>
+                        <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                          {t("tool.sendResult")}
+                        </div>
+                        <div
+                          class={`whitespace-pre-wrap break-words font-mono text-[11.5px] ${
+                            props.tool.status === "failure"
+                              ? "text-[var(--danger)]"
+                              : "text-[var(--text-secondary)]"
+                          }`}
+                        >
+                          {sendOutcome()}
+                        </div>
+                      </div>
+                    </Show>
+                  </Show>
+
                   <Show when={patchText()}>
                     {(patch) => (
                       <div>
@@ -773,7 +873,7 @@ export function ToolCard(props: { tool: ToolCardItem }) {
                     )}
                   </Show>
 
-                  <Show when={!patchText() && formattedArgs()}>
+                  <Show when={!sendTool() && !patchText() && formattedArgs()}>
                     <div>
                       <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
                         {t("tool.arguments")}
@@ -784,7 +884,13 @@ export function ToolCard(props: { tool: ToolCardItem }) {
                     </div>
                   </Show>
 
-                  <Show when={rawOutput()}>
+                  <Show when={sendTool() && rawOutput()}>
+                    <details>
+                      <summary class="cursor-pointer text-[11px] text-[var(--text-muted)]">{t("tool.output.raw")}</summary>
+                      <div class="mt-2"><ToolOutput toolName={props.tool.name} output={rawOutput()} /></div>
+                    </details>
+                  </Show>
+                  <Show when={!sendTool() && rawOutput()}>
                     <ToolOutput
                       toolName={props.tool.name}
                       output={rawOutput()}
@@ -792,7 +898,7 @@ export function ToolCard(props: { tool: ToolCardItem }) {
                     />
                   </Show>
 
-                  <Show when={!formattedArgs() && !rawOutput()}>
+                  <Show when={!sendTool() && !formattedArgs() && !rawOutput()}>
                     <div class="text-[var(--text-muted)]">{t("tool.empty")}</div>
                   </Show>
                 </>

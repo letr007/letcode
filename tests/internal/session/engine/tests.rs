@@ -2471,6 +2471,7 @@ max_output_tokens = 4096
                     "explorer",
                     "completed",
                     "the child finished",
+                    false,
                     None,
                 )
                 .unwrap();
@@ -2768,6 +2769,7 @@ max_output_tokens = 4096
                     "explorer",
                     "completed",
                     "the child finished",
+                    false,
                     Some(structured_result.clone()),
                 )
                 .unwrap();

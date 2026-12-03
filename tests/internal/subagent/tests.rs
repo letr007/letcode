@@ -2371,12 +2371,14 @@ parallel_tool_calls = true
             .session_id()
             .to_string();
 
+        let mut governance = test_governance();
+        governance.input.background = true;
         let run_summary = runtime
             .run_with_executor(
                 &agent,
                 AgentTemplate::explorer(),
                 "inspect src/subagent.rs".into(),
-                test_governance(),
+                governance,
                 sessions_dir,
                 parent_session_id.clone(),
                 "turn-1".into(),
@@ -2418,8 +2420,10 @@ parallel_tool_calls = true
                 status,
                 summary,
                 child_session_id,
+                background,
                 ..
             } => {
+                assert!(*background);
                 assert_eq!(status, "completed");
                 assert_eq!(summary, "completed summary");
                 assert_eq!(child_session_id, &run_summary.child_session_id);

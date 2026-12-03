@@ -288,6 +288,7 @@ function normalizeHistoryMessage(raw: HistoryMessageView): HistoryMessageView {
     role: raw.role,
     text: raw.text ?? "",
     reasoning: raw.reasoning ?? null,
+    subagent_result: raw.subagent_result ?? null,
     attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
     tools: Array.isArray(raw.tools) ? raw.tools : [],
   };
@@ -984,10 +985,42 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
 
     case "child_session_summary": {
       const p = envelope.payload as {
+        run_id?: string;
+        child_session_id?: string;
         agent_name?: string | null;
         status: string;
         summary: string;
+        structured_result?: Record<string, unknown> | null;
       };
+      if (p.run_id && p.child_session_id) {
+        const result = {
+          run_id: p.run_id,
+          child_session_id: p.child_session_id,
+          agent_name: p.agent_name ?? "",
+          status: p.status,
+          summary: p.summary,
+          structured_result: p.structured_result ?? null,
+        };
+        setStore(
+          produce((s) => {
+            const id = `subagent-result-${result.run_id}`;
+            const existing = s.messages.find((message) => message.id === id);
+            if (existing) {
+              existing.text = result.summary;
+              existing.subagent_result = result;
+            } else {
+              s.messages.push({
+                id,
+                role: "activity",
+                text: result.summary,
+                subagent_result: result,
+                attachments: [],
+                tools: [],
+              });
+            }
+          }),
+        );
+      }
       const label = p.agent_name ? `${p.agent_name}` : "subagent";
       setStore("noticeBanner", {
         message: `${label} (${p.status}): ${p.summary}`,

@@ -269,6 +269,15 @@ export interface HistoryToolView {
   output?: string | null;
 }
 
+export interface SubagentResultView {
+  run_id: string;
+  child_session_id: string;
+  agent_name: string;
+  status: string;
+  summary: string;
+  structured_result?: Record<string, unknown> | null;
+}
+
 export interface HistoryMessageView {
   id: string;
   role: string;
@@ -277,6 +286,7 @@ export interface HistoryMessageView {
   reasoning?: string | null;
   attachments: HistoryAttachmentView[];
   tools: HistoryToolView[];
+  subagent_result?: SubagentResultView | null;
 }
 
 export interface SessionMessagesResponse {
