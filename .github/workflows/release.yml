@@ -13,8 +13,12 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  web:
+    uses: ./.github/workflows/web.yml
+
   build:
     name: ${{ matrix.target }}
+    needs: web
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -35,6 +39,12 @@ jobs:
             target: aarch64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
+
+      - name: Download Web assets
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -59,7 +69,7 @@ jobs:
           fi
 
       - name: Build release
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: cargo build --release --locked --features embed-web --target ${{ matrix.target }}
 
       - name: Package artifact
         shell: bash

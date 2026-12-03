@@ -12,8 +12,12 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  web:
+    uses: ./.github/workflows/web.yml
+
   compile:
     name: ${{ matrix.target }}
+    needs: web
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -22,24 +26,30 @@ jobs:
         include:
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            command: cargo build --release --locked --target x86_64-unknown-linux-gnu
+            command: cargo build --release --locked --features embed-web --target x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            command: cargo check --release --locked --target aarch64-unknown-linux-gnu
+            command: cargo check --release --locked --features embed-web --target aarch64-unknown-linux-gnu
           - os: macos-15
             target: x86_64-apple-darwin
-            command: cargo check --release --locked --target x86_64-apple-darwin
+            command: cargo check --release --locked --features embed-web --target x86_64-apple-darwin
           - os: macos-15
             target: aarch64-apple-darwin
-            command: cargo check --release --locked --target aarch64-apple-darwin
+            command: cargo check --release --locked --features embed-web --target aarch64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            command: cargo check --release --locked --target x86_64-pc-windows-msvc
+            command: cargo check --release --locked --features embed-web --target x86_64-pc-windows-msvc
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
-            command: cargo check --release --locked --target aarch64-pc-windows-msvc
+            command: cargo check --release --locked --features embed-web --target aarch64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
+
+      - name: Download Web assets
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

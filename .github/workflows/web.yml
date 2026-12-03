@@ -1,0 +1,40 @@
+name: Web
+
+on:
+  workflow_call:
+
+jobs:
+  web:
+    name: Test and build Web
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.2
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.3
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install Web dependencies
+        run: pnpm --dir web install --frozen-lockfile
+
+      - name: Test Web
+        run: pnpm --dir web test
+
+      - name: Build Web
+        run: pnpm --dir web build
+
+      - name: Upload Web assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
