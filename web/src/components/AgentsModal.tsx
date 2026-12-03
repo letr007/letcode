@@ -223,7 +223,6 @@ export function AgentsModal(props: AgentsModalProps) {
                 <span
                   aria-hidden="true"
                   class="nav-pill-indicator"
-                  data-instant={navIndicator.instant() ? "true" : undefined}
                   style={navIndicator.style()}
                 />
                 <For each={experts()}>

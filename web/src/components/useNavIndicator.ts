@@ -1,11 +1,7 @@
-import { createEffect, createSignal, onCleanup, type JSX } from "solid-js";
+import { createEffect, on, onCleanup } from "solid-js";
+import { createTabIndicator, prefersReducedMotion } from "./createTabIndicator";
 
-export function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
-}
+export { prefersReducedMotion } from "./createTabIndicator";
 
 export function animatePanelSwitch(
   element: HTMLElement | undefined,
@@ -39,85 +35,30 @@ export function useNavIndicator(options: {
   container: () => HTMLElement | undefined;
   itemCount: () => number;
 }) {
-  const [style, setStyle] = createSignal<JSX.CSSProperties>({
-    width: "0px",
-    height: "0px",
-    opacity: 0,
-    transform: "translate3d(0px, 0px, 0px)",
+  const items = () => Array.from(
+    options.container()?.querySelectorAll<HTMLElement>("[data-nav-key]") ?? [],
+  );
+  const indicator = createTabIndicator({
+    variant: () => window.matchMedia("(min-width: 640px)").matches ? "vertical" : "horizontal",
+    activeIndex: () => items().findIndex((item) => item.dataset.navKey === options.activeKey()),
+    button: (index) => items()[index],
+    container: options.container,
   });
-  const [instant, setInstant] = createSignal(true);
-  let visible = false;
-
-  const measure = (snap: boolean) => {
-    const container = options.container();
-    const key = options.activeKey();
-    if (!container || !key) {
-      visible = false;
-      setStyle((prev) => ({ ...prev, opacity: 0 }));
-      return;
-    }
-    const items = container.querySelectorAll<HTMLElement>("[data-nav-key]");
-    let target: HTMLElement | undefined;
-    for (const item of items) {
-      if (item.dataset.navKey === key) {
-        target = item;
-        break;
-      }
-    }
-    if (!target || !target.offsetWidth || !target.offsetHeight) {
-      visible = false;
-      setStyle((prev) => ({ ...prev, opacity: 0 }));
-      return;
-    }
-    const shouldSnap = snap || !visible;
-    setInstant(shouldSnap);
-    setStyle({
-      width: `${target.offsetWidth}px`,
-      height: `${target.offsetHeight}px`,
-      opacity: 1,
-      transform: `translate3d(${target.offsetLeft}px, ${target.offsetTop}px, 0)`,
-    });
-    if (shouldSnap) {
-      requestAnimationFrame(() => setInstant(false));
-    }
-    visible = true;
-  };
 
   createEffect(() => {
-    const isOpen = options.open();
-    const key = options.activeKey();
+    const open = options.open();
     const count = options.itemCount();
-    void count;
-    if (!isOpen) {
-      visible = false;
-      setInstant(true);
-      setStyle({
-        width: "0px",
-        height: "0px",
-        opacity: 0,
-        transform: "translate3d(0px, 0px, 0px)",
-      });
+    if (!open || count === 0) {
+      indicator.reset();
       return;
     }
-    if (!key) {
-      visible = false;
-      setStyle((prev) => ({ ...prev, opacity: 0 }));
-      return;
-    }
-    let observer: ResizeObserver | undefined;
-    const frame = requestAnimationFrame(() => {
-      measure(false);
-      const container = options.container();
-      if (container && typeof ResizeObserver !== "undefined") {
-        observer = new ResizeObserver(() => measure(true));
-        observer.observe(container);
-      }
-    });
-    onCleanup(() => {
-      cancelAnimationFrame(frame);
-      observer?.disconnect();
-    });
+    const frame = requestAnimationFrame(() => indicator.attach());
+    onCleanup(() => cancelAnimationFrame(frame));
   });
 
-  return { style, instant };
+  createEffect(on(options.activeKey, () => {
+    if (options.open()) indicator.sync();
+  }, { defer: true }));
+
+  return { style: indicator.style };
 }

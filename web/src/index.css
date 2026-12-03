@@ -393,15 +393,8 @@
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
   pointer-events: none;
-  transition: transform 200ms cubic-bezier(.32, .72, 0, 1),
-    width 200ms cubic-bezier(.32, .72, 0, 1),
-    height 200ms cubic-bezier(.32, .72, 0, 1),
-    opacity 140ms ease;
-  will-change: transform, width, height, opacity;
-}
-
-.nav-pill-indicator[data-instant="true"] {
-  transition: none;
+  transform-origin: 0 0;
+  will-change: transform, opacity;
 }
 
 .anim-popover {

@@ -1362,6 +1362,7 @@ export function Composer(props: ComposerProps) {
                         type="button"
                         aria-busy={settingPending("reasoning_effort")}
                         data-picker-trigger="reasoning"
+                        data-picker-active={mountedPopover() === "reasoning" ? "" : undefined}
                         aria-haspopup="dialog"
                         aria-expanded={openPopover() === "reasoning"}
                         aria-label={`${t("settings.reasoning")}: ${s().reasoning_effort ?? ""}`}
@@ -1399,6 +1400,7 @@ export function Composer(props: ComposerProps) {
                       type="button"
                       aria-busy={settingPending("permission_mode")}
                       data-picker-trigger="permission"
+                      data-picker-active={mountedPopover() === "permission" ? "" : undefined}
                       aria-haspopup="dialog"
                       aria-expanded={openPopover() === "permission"}
                       onClick={(e) => {
