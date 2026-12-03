@@ -190,6 +190,52 @@ test("a remote session switch selects and reconnects the effective session", asy
   assert.equal(saved.get("letcode.activeSessionId"), "B");
 });
 
+for (const [target, messages, nextBefore] of [
+  ["a history entry", [{ id: "entry-7", role: "user", text: "Earlier message" }], 7],
+  ["the session start", [], null],
+]) {
+  test(`resuming the current session at ${target} replaces its timeline`, async () => {
+    const oldSource = latestSource();
+    oldSource.emit("user_message", {
+      seq: 101,
+      session_id: "A",
+      type: "user_message",
+      payload: { submission_id: "old", text: "Old branch message" },
+    });
+    assert.equal(app.store.messages[0].text, "Old branch message");
+
+    snapshots.set("A", makeSnapshot("A", 110));
+    override = (url) => url.pathname === "/v1/sessions/A/messages"
+      ? Response.json({ messages, next_before: nextBefore }) : undefined;
+    oldSource.emit("session_switched", {
+      seq: 102,
+      session_id: "A",
+      type: "session_switched",
+      payload: { session_id: "A", kind: "resumed" },
+    });
+
+    await until(() => latestSource() !== oldSource);
+    assert.equal(app.store.snapshot.session.id, "A");
+    assert.equal(saved.get("letcode.activeSessionId"), "A");
+    assert.deepEqual(app.store.messages.map((message) => message.text), messages.map((message) => message.text));
+    assert.equal(app.store.nextBefore, nextBefore);
+    assert.equal(oldSource.closed, true);
+    const source = latestSource();
+    assert.equal(source.url.searchParams.get("session_id"), "A");
+    assert.equal(source.url.searchParams.get("after_seq"), "110");
+    source.emit("user_message", {
+      seq: 111,
+      session_id: "A",
+      type: "user_message",
+      payload: { submission_id: "new", text: "New branch message" },
+    });
+    assert.deepEqual(app.store.messages.map((message) => message.text), [
+      ...messages.map((message) => message.text),
+      "New branch message",
+    ]);
+  });
+}
+
 test("recovery requested while activation finishes is applied after the transition", async () => {
   const pending = deferred();
   override = (url) => url.pathname === "/v1/sessions" && url.searchParams.get("session_id") === "B"

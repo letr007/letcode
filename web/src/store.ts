@@ -1011,7 +1011,7 @@ function handleSessionSwitched(payload: { session_id: string; kind: string }): v
   const localSwitch =
     transition?.kind === "create" ||
     (transition?.kind === "switch" && transition.sessionId === payload.session_id);
-  if (localSwitch || payload.session_id === currentSessionId()) return;
+  if (localSwitch) return;
   selection.commit(payload.session_id, selection.begin());
   deferredRecoveryGeneration = null;
   setStore("sessionTransition", null);
