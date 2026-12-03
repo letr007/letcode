@@ -2,6 +2,8 @@ import { createEffect } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import * as api from "./api";
 import { ApiClientError } from "./api";
+import { SessionSelection } from "./session/selection";
+import { SessionStream, type SessionStreamEvent } from "./session/stream";
 import { t } from "./i18n";
 import { ingestStreamText, resetStreamText } from "./components/streamText";
 import type {
@@ -40,7 +42,6 @@ interface AppStoreState {
   nextBefore: number | null;
   loadingEarlier: boolean;
   connectionStatus: ConnectionStatus;
-  latestSeq: number;
   sessions: SessionSummaryView[];
   childSessions: ChildSessionView[];
   childActivityVersion: number;
@@ -65,7 +66,6 @@ const [store, setStore] = createStore<AppStoreState>({
   nextBefore: null,
   loadingEarlier: false,
   connectionStatus: "disconnected",
-  latestSeq: 0,
   sessions: [],
   childSessions: [],
   childActivityVersion: 0,
@@ -83,16 +83,12 @@ const [store, setStore] = createStore<AppStoreState>({
 
 export { store };
 
-const ACTIVE_SESSION_STORAGE_KEY = "letcode.activeSessionId";
-
-let eventSource: EventSource | null = null;
-let reconnectTimer: number | null = null;
-let reconnectAttempt = 0;
-let resyncInFlight = false;
+const selection = new SessionSelection();
+const stream = new SessionStream();
+let recovery: { generation: number; promise: Promise<void> } | null = null;
+let deferredRecoveryGeneration: number | null = null;
 let wakeLockSentinel: WakeLockSentinel | null = null;
 let listenersBound = false;
-let activeSessionId: string | null = loadSavedSessionId();
-let sessionSwitchGeneration = 0;
 let lastDraftSessionId: string | undefined;
 
 function currentDraftId(): string | undefined {
@@ -101,30 +97,8 @@ function currentDraftId(): string | undefined {
   return store.sessions.find((session) => session.id === id && session.is_empty_draft)?.id;
 }
 
-function loadSavedSessionId(): string | null {
-  try {
-    const raw = window.sessionStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
-    return raw && raw.trim().length > 0 ? raw.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-function setActiveSessionId(id: string | null): void {
-  activeSessionId = id;
-  try {
-    if (id) {
-      window.sessionStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, id);
-    } else {
-      window.sessionStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage quota or private mode errors
-  }
-}
-
 function currentSessionId(): string | undefined {
-  return store.snapshot?.session.id ?? activeSessionId ?? undefined;
+  return selection.id;
 }
 
 const SESSION_CACHE_LIMIT = 8;
@@ -164,11 +138,11 @@ function restoreCachedSession(sessionId: string): boolean {
   const entry = sessionCache.get(sessionId);
   if (!entry) return false;
   resetStreamText();
-  setActiveSessionId(sessionId);
+  selection.commit(sessionId, selection.generation);
+  stream.reset(sessionId, entry.snapshot.latest_seq);
   setStore(
     produce((s) => {
       s.snapshot = entry.snapshot;
-      s.latestSeq = entry.snapshot.latest_seq;
       s.messages = entry.messages;
       s.nextBefore = entry.nextBefore;
       s.childSessions = entry.childSessions;
@@ -230,21 +204,6 @@ function clearPendingSettings(): void {
   pendingSettingsRequests.length = 0;
   latestSettingTokens.clear();
   setStore("settingsPending", []);
-}
-
-function clearReconnectTimer(): void {
-  if (reconnectTimer !== null) {
-    window.clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-  }
-}
-
-function closeEventSource(): void {
-  clearReconnectTimer();
-  if (eventSource) {
-    eventSource.close();
-    eventSource = null;
-  }
 }
 
 function setError(message: string, code?: string): void {
@@ -416,11 +375,6 @@ function resetOutputRate(): void {
 }
 
 function applyEnvelope(envelope: ServerEventEnvelope): void {
-  if (envelope.seq <= store.latestSeq) {
-    return;
-  }
-  setStore("latestSeq", envelope.seq);
-
   switch (envelope.type) {
     case "turn_started": {
       resetOutputRate();
@@ -923,44 +877,6 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       break;
     }
 
-    case "session_switched": {
-      resetOutputRate();
-      const p = envelope.payload as { session_id: string; kind: string };
-      const transition = store.sessionTransition;
-      const localSwitch =
-        transition?.kind === "create" ||
-        (transition?.kind === "switch" && transition.sessionId === p.session_id);
-      if (localSwitch || p.session_id === currentSessionId()) {
-        break;
-      }
-      setStore(
-        produce((s) => {
-          if (s.snapshot) {
-            s.snapshot.session = {
-              id: p.session_id,
-              title: null,
-              status: "idle",
-            };
-            s.snapshot.active_turn = null;
-            s.snapshot.queued_prompts = [];
-            s.snapshot.tasks = [];
-            s.snapshot.pending_permissions = [];
-            s.snapshot.pending_questions = [];
-            if (p.kind === "new") {
-              s.snapshot.todos = [];
-              s.snapshot.token_usage = null;
-            }
-          }
-          s.messages = [];
-          s.nextBefore = null;
-          s.retryBanner = null;
-          s.compactionPreview = null;
-        }),
-      );
-      void reloadCurrentSessionData();
-      break;
-    }
-
     case "session_title_updated": {
       const p = envelope.payload as { session_id: string; title: string };
       setStore(
@@ -1089,46 +1005,49 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
   }
 }
 
-const SSE_ENVELOPE_EVENTS = [
-  "turn_started",
-  "user_message",
-  "reasoning_delta",
-  "reasoning_done",
-  "assistant_delta",
-  "assistant_done",
-  "tool_pending",
-  "tool_started",
-  "tool_output_delta",
-  "tool_finished",
-  "tool_cancelled",
-  "queued_prompt_accepted",
-  "prompt_cancelled",
-  "permission_requested",
-  "permission_resolved",
-  "question_requested",
-  "question_resolved",
-  "todo_snapshot",
-  "tasks_snapshot",
-  "token_usage",
-  "retry_lifecycle",
-  "compaction_state",
-  "settings_changed",
-  "session_switched",
-  "session_title_updated",
-  "child_session_activity",
-  "child_session_summary",
-  "notice",
-  "error",
-  "interrupted",
-  "turn_finished",
-] as const;
+function handleSessionSwitched(payload: { session_id: string; kind: string }): void {
+  resetOutputRate();
+  const transition = store.sessionTransition;
+  const localSwitch =
+    transition?.kind === "create" ||
+    (transition?.kind === "switch" && transition.sessionId === payload.session_id);
+  if (localSwitch || payload.session_id === currentSessionId()) return;
+  selection.commit(payload.session_id, selection.begin());
+  deferredRecoveryGeneration = null;
+  setStore("sessionTransition", null);
+  stream.stop();
+  clearPendingSettings();
+  setStore(
+    produce((s) => {
+      if (s.snapshot) {
+        s.snapshot.session = { id: payload.session_id, title: null, status: "idle" };
+        s.snapshot.active_turn = null;
+        s.snapshot.queued_prompts = [];
+        s.snapshot.tasks = [];
+        s.snapshot.pending_permissions = [];
+        s.snapshot.pending_questions = [];
+        if (payload.kind === "new") {
+          s.snapshot.todos = [];
+          s.snapshot.token_usage = null;
+        }
+      }
+      s.messages = [];
+      s.nextBefore = null;
+      s.retryBanner = null;
+      s.compactionPreview = null;
+    }),
+  );
+  void verifyAuthAndReconnect();
+}
 
 function applySessionStatusChange(change: SessionStatusChange): void {
   if (change.deleted) {
     setStore("sessions", (prev) => prev.filter((item) => item.id !== change.session_id));
     if (currentSessionId() === change.session_id) {
-      setActiveSessionId(null);
-      void resyncFromServer();
+      selection.commit(null, selection.begin());
+      deferredRecoveryGeneration = null;
+      setStore("sessionTransition", null);
+      void verifyAuthAndReconnect();
     }
     return;
   }
@@ -1157,152 +1076,62 @@ function applySessionStatusChange(change: SessionStatusChange): void {
   );
 }
 
-function openEventStream(sessionIdOverride?: string): void {
-  if (store.authStatus !== "authenticated") {
-    return;
-  }
-  closeEventSource();
-  if (store.connectionStatus !== "connected") {
-    setStore("connectionStatus", reconnectAttempt > 0 ? "reconnecting" : "connecting");
-  }
-
-  const sid = sessionIdOverride ?? currentSessionId();
-  const params = new URLSearchParams();
-  params.set("after_seq", String(store.latestSeq));
-  if (sid) {
-    params.set("session_id", sid);
-  }
-  const url = `/v1/events?${params.toString()}`;
-  const es = new EventSource(url, { withCredentials: true });
-  eventSource = es;
-
-  es.onopen = () => {
-    reconnectAttempt = 0;
-    setStore("connectionStatus", "connected");
-  };
-
-  es.addEventListener("connected", (ev) => {
-    if (eventSource !== es) {
-      return;
-    }
-    try {
-      const data = JSON.parse((ev as MessageEvent<string>).data) as {
-        latest_seq?: number;
-      };
-      if (typeof data.latest_seq === "number" && data.latest_seq > store.latestSeq) {
-        setStore("latestSeq", data.latest_seq);
-      }
-    } catch {
-      // Ignore malformed payload
-    }
-    reconnectAttempt = 0;
-    setStore("connectionStatus", "connected");
-  });
-
-  es.addEventListener("resync_required", () => {
-    if (eventSource !== es) {
-      return;
-    }
-    void resyncFromServer();
-  });
-
-  es.addEventListener("session_status_changed", (ev) => {
-    if (eventSource !== es) {
-      return;
-    }
-    try {
-      const change = JSON.parse((ev as MessageEvent<string>).data) as SessionStatusChange;
-      applySessionStatusChange(change);
-    } catch {
-      // Ignore malformed status event
-    }
-  });
-
-  for (const eventName of SSE_ENVELOPE_EVENTS) {
-    es.addEventListener(eventName, (ev) => {
-      if (eventSource !== es) {
-        return;
-      }
-      try {
-        const envelope = JSON.parse(
-          (ev as MessageEvent<string>).data,
-        ) as ServerEventEnvelope;
-        const active = currentSessionId();
-        if (
-          active &&
-          envelope.session_id &&
-          envelope.session_id !== active &&
-          envelope.type !== "session_switched"
-        ) {
-          return;
+function openEventStream(sessionId: string, afterSeq: number): void {
+  if (store.authStatus !== "authenticated") return;
+  stream.connect(sessionId, afterSeq, (event: SessionStreamEvent) => {
+    switch (event.type) {
+      case "connection":
+        if (event.status !== "connecting" || store.connectionStatus !== "connected") {
+          setStore("connectionStatus", event.status);
         }
-        reconnectAttempt = 0;
-        if (store.connectionStatus !== "connected") {
-          setStore("connectionStatus", "connected");
+        break;
+      case "session_status":
+        applySessionStatusChange(event.change);
+        break;
+      case "envelope":
+        setStore("connectionStatus", "connected");
+        if (event.envelope.type === "session_switched") {
+          handleSessionSwitched(event.envelope.payload as { session_id: string; kind: string });
+        } else {
+          applyEnvelope(event.envelope);
         }
-        applyEnvelope(envelope);
-      } catch {
-        // Ignore malformed JSON frame
-      }
-    });
-  }
-
-  es.onerror = () => {
-    if (eventSource !== es) {
-      return;
+        break;
+      case "resync_required":
+      case "reconnect":
+        void verifyAuthAndReconnect();
+        break;
     }
-    es.close();
-    eventSource = null;
-    if (store.authStatus !== "authenticated") {
-      setStore("connectionStatus", "disconnected");
-      return;
-    }
-    setStore("connectionStatus", "reconnecting");
-    const delayMs = Math.min(15_000, 1000 * 2 ** Math.min(reconnectAttempt, 4));
-    reconnectAttempt += 1;
-    clearReconnectTimer();
-    reconnectTimer = window.setTimeout(() => {
-      reconnectTimer = null;
-      void verifyAuthAndReconnect();
-    }, delayMs);
-  };
+  });
 }
 
 async function verifyAuthAndReconnect(): Promise<void> {
-  if (store.authStatus !== "authenticated") {
+  if (store.authStatus !== "authenticated") return;
+  const generation = selection.generation;
+  if (store.sessionTransition) {
+    deferredRecoveryGeneration = generation;
     return;
   }
   try {
-    await resyncFromServer();
+    await recoverSelectedSession();
   } catch (err) {
+    if (!selection.isCurrent(generation)) return;
     if (err instanceof ApiClientError && err.status === 401) {
       handleUnauthorized();
     } else {
-      openEventStream();
+      const sid = selection.id;
+      if (sid) openEventStream(sid, stream.cursorFor(sid) ?? 0);
+      else handleActionError(err);
     }
   }
 }
 
-async function fetchStateWithFallback(preferredSessionId?: string | null): Promise<ServerSnapshot> {
-  if (preferredSessionId) {
-    try {
-      return await api.fetchState(preferredSessionId);
-    } catch (err) {
-      if (err instanceof ApiClientError && err.status === 404) {
-        try {
-          const activated = await api.resumeSession(preferredSessionId);
-          if (activated?.snapshot) {
-            return activated.snapshot;
-          }
-        } catch {
-          setActiveSessionId(null);
-        }
-      } else {
-        throw err;
-      }
-    }
+function finishSessionTransition(generation: number): void {
+  if (!selection.isCurrent(generation)) return;
+  setStore("sessionTransition", null);
+  if (deferredRecoveryGeneration === generation) {
+    deferredRecoveryGeneration = null;
+    void verifyAuthAndReconnect();
   }
-  return api.fetchState();
 }
 
 type SessionPrefetch = {
@@ -1317,19 +1146,18 @@ async function activateSessionSnapshot(
   prefetch?: SessionPrefetch,
 ): Promise<void> {
   const sid = snapshot.session.id;
+  if (!selection.commit(sid, generation)) return;
   resetStreamText();
-  setActiveSessionId(sid);
-  closeEventSource();
+  stream.stop();
   clearPendingSettings();
   setStore(
     produce((s) => {
       s.snapshot = snapshot;
-      s.latestSeq = snapshot.latest_seq;
       s.retryBanner = null;
       s.compactionPreview = null;
     }),
   );
-  openEventStream(sid);
+  openEventStream(sid, snapshot.latest_seq);
 
   try {
     const [history, sessionsResp, childrenResp] = await Promise.all([
@@ -1338,7 +1166,7 @@ async function activateSessionSnapshot(
       prefetch?.children ??
         api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
-    if (generation !== sessionSwitchGeneration) {
+    if (generation !== selection.generation) {
       return;
     }
     setStore(
@@ -1351,34 +1179,33 @@ async function activateSessionSnapshot(
     );
     cacheCurrentSession();
   } catch (err) {
-    if (generation === sessionSwitchGeneration) {
+    if (generation === selection.generation) {
       handleActionError(err);
     }
   }
 }
 
-async function resyncFromServer(): Promise<void> {
-  if (resyncInFlight) {
-    return;
-  }
-  resyncInFlight = true;
-  const generation = sessionSwitchGeneration;
-  closeEventSource();
-  try {
-    const snapshot = await fetchStateWithFallback(currentSessionId());
+function recoverSelectedSession(): Promise<void> {
+  const generation = selection.generation;
+  if (recovery?.generation === generation) return recovery.promise;
+  stream.stop();
+  const promise = (async () => {
+    const snapshot = await selection.resolve(generation);
+    if (!snapshot) return;
     const sid = snapshot.session.id;
     const [history, sessionsResp, childrenResp] = await Promise.all([
       api.fetchSessionMessages(sid),
       api.fetchSessions(sid),
       api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
-    if (generation !== sessionSwitchGeneration) return;
+    if (!selection.isCurrent(generation)) return;
+    const changedSession = selection.id !== sid;
+    selection.commit(sid, generation);
     resetStreamText();
-    setActiveSessionId(sid);
+    if (changedSession) clearPendingSettings();
     setStore(
       produce((s) => {
         s.snapshot = snapshot;
-        s.latestSeq = snapshot.latest_seq;
         s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
         s.sessions = sessionsResp.sessions;
@@ -1386,32 +1213,35 @@ async function resyncFromServer(): Promise<void> {
       }),
     );
     cacheCurrentSession();
-    openEventStream(sid);
-  } finally {
-    resyncInFlight = false;
-  }
+    openEventStream(sid, snapshot.latest_seq);
+  })();
+  const pending = { generation, promise };
+  recovery = pending;
+  return promise.finally(() => {
+    if (recovery === pending) recovery = null;
+  });
 }
 
 async function reloadCurrentSessionData(): Promise<void> {
-  const generation = sessionSwitchGeneration;
+  const generation = selection.generation;
   const sessionId = currentSessionId();
   try {
-    const snapshot = await fetchStateWithFallback(sessionId);
+    if (!sessionId) return;
+    const snapshot = await api.fetchState(sessionId);
     const sid = snapshot.session.id;
     const [history, sessionsResp, childrenResp] = await Promise.all([
       api.fetchSessionMessages(sid),
       api.fetchSessions(sid),
       api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
-    if (generation !== sessionSwitchGeneration || sessionId !== currentSessionId()) {
+    if (generation !== selection.generation || sessionId !== currentSessionId()) {
       return;
     }
     resetStreamText();
-    setActiveSessionId(sid);
+    stream.advance(snapshot.latest_seq);
     setStore(
       produce((s) => {
         s.snapshot = snapshot;
-        s.latestSeq = Math.max(s.latestSeq, snapshot.latest_seq);
         s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
         s.sessions = sessionsResp.sessions ?? [];
@@ -1420,8 +1250,12 @@ async function reloadCurrentSessionData(): Promise<void> {
     );
     cacheCurrentSession();
   } catch (err) {
-    if (generation === sessionSwitchGeneration) {
-      handleActionError(err);
+    if (generation === selection.generation) {
+      if (err instanceof ApiClientError && err.status === 404) {
+        await verifyAuthAndReconnect();
+      } else {
+        handleActionError(err);
+      }
     }
   }
 }
@@ -1441,9 +1275,10 @@ export async function refreshChildSessions(): Promise<void> {
 
 function handleUnauthorized(): void {
   resetStreamText();
-  closeEventSource();
+  stream.stop();
   releaseWakeLock();
-  sessionSwitchGeneration += 1;
+  selection.begin();
+  deferredRecoveryGeneration = null;
   clearPendingSettings();
   sessionCache.clear();
   lastDraftSessionId = undefined;
@@ -1456,7 +1291,6 @@ function handleUnauthorized(): void {
       s.messages = [];
       s.nextBefore = null;
       s.sessions = [];
-      s.latestSeq = 0;
       s.retryBanner = null;
     }),
   );
@@ -1493,20 +1327,21 @@ async function syncPushStatus(): Promise<void> {
 
 async function loadAuthenticatedWorkspace(): Promise<void> {
   resetStreamText();
-  const snapshot = await fetchStateWithFallback(activeSessionId);
+  const generation = selection.begin();
+  const snapshot = await selection.resolve(generation);
+  if (!snapshot) return;
   const sid = snapshot.session.id;
-  setActiveSessionId(sid);
   const [history, sessionsResp, childrenResp] = await Promise.all([
     api.fetchSessionMessages(sid),
     api.fetchSessions(sid),
     api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
   ]);
+  if (!selection.commit(sid, generation)) return;
   setStore(
     produce((s) => {
       s.authStatus = "authenticated";
       s.authError = null;
       s.snapshot = snapshot;
-      s.latestSeq = snapshot.latest_seq;
       s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
       s.nextBefore = history.next_before ?? null;
       s.sessions = sessionsResp.sessions ?? [];
@@ -1514,7 +1349,7 @@ async function loadAuthenticatedWorkspace(): Promise<void> {
     }),
   );
   cacheCurrentSession();
-  openEventStream(sid);
+  openEventStream(sid, snapshot.latest_seq);
   void syncPushStatus();
 }
 
@@ -1571,7 +1406,7 @@ function bindGlobalListeners(): void {
         void acquireWakeLock();
       }
       if (store.connectionStatus !== "connected") {
-        reconnectAttempt = 0;
+        stream.resetBackoff();
         void verifyAuthAndReconnect();
       }
     } else if (document.hidden) {
@@ -1581,7 +1416,7 @@ function bindGlobalListeners(): void {
 
   window.addEventListener("online", () => {
     if (store.authStatus === "authenticated" && store.connectionStatus !== "connected") {
-      reconnectAttempt = 0;
+      stream.resetBackoff();
       void verifyAuthAndReconnect();
     }
   });
@@ -1657,11 +1492,11 @@ export async function logout(): Promise<void> {
 }
 
 export async function refreshSessions(): Promise<void> {
-  const generation = sessionSwitchGeneration;
+  const generation = selection.generation;
   const sid = currentSessionId();
   try {
     const resp = await api.fetchSessions(sid);
-    if (generation !== sessionSwitchGeneration || sid !== currentSessionId()) return;
+    if (generation !== selection.generation || sid !== currentSessionId()) return;
     setStore("sessions", resp.sessions);
   } catch (err) {
     handleActionError(err);
@@ -1821,17 +1656,17 @@ export async function dismissQuestion(
 
 export async function startNewSession(): Promise<void> {
   if (store.sessionTransition) return;
-  const generation = ++sessionSwitchGeneration;
+  const generation = selection.begin();
   setStore("sessionTransition", { kind: "create" });
   try {
     const draftId = currentDraftId() ?? lastDraftSessionId;
     if (draftId) {
       const list = await api.fetchSessions(draftId);
-      if (generation !== sessionSwitchGeneration) return;
+      if (generation !== selection.generation) return;
       if (list.sessions.some((item) => item.id === draftId && item.is_empty_draft)) {
         if (draftId === currentSessionId()) return;
         const resumed = await api.resumeSession(draftId);
-        if (generation === sessionSwitchGeneration && resumed?.snapshot) {
+        if (generation === selection.generation && resumed?.snapshot) {
           await activateSessionSnapshot(resumed.snapshot, generation, { sessions: list });
         }
         return;
@@ -1839,20 +1674,18 @@ export async function startNewSession(): Promise<void> {
     }
     const activated = await api.createSession();
     if (activated && store.authStatus === "authenticated") lastDraftSessionId = activated.session_id;
-    if (generation !== sessionSwitchGeneration) {
+    if (generation !== selection.generation) {
       return;
     }
     if (activated?.snapshot) {
       await activateSessionSnapshot(activated.snapshot, generation);
     }
   } catch (err) {
-    if (generation === sessionSwitchGeneration) {
+    if (generation === selection.generation) {
       handleActionError(err);
     }
   } finally {
-    if (generation === sessionSwitchGeneration) {
-      setStore("sessionTransition", null);
-    }
+    finishSessionTransition(generation);
   }
 }
 
@@ -1861,9 +1694,9 @@ export async function switchSession(sessionId: string): Promise<void> {
     return;
   }
   lastDraftSessionId = currentDraftId() ?? lastDraftSessionId;
-  const generation = ++sessionSwitchGeneration;
+  const generation = selection.begin();
   setStore("sessionTransition", { kind: "switch", sessionId });
-  closeEventSource();
+  stream.stop();
   if (!restoreCachedSession(sessionId)) {
     setStore(
       produce((s) => {
@@ -1882,7 +1715,7 @@ export async function switchSession(sessionId: string): Promise<void> {
       api.fetchSessionMessages(sessionId).catch(() => undefined),
       api.fetchSessionChildren(sessionId).catch(() => undefined),
     ]);
-    if (generation !== sessionSwitchGeneration) {
+    if (generation !== selection.generation) {
       return;
     }
     if (activated?.snapshot) {
@@ -1892,13 +1725,11 @@ export async function switchSession(sessionId: string): Promise<void> {
       });
     }
   } catch (err) {
-    if (generation === sessionSwitchGeneration) {
+    if (generation === selection.generation) {
       handleActionError(err);
     }
   } finally {
-    if (generation === sessionSwitchGeneration) {
-      setStore("sessionTransition", null);
-    }
+    finishSessionTransition(generation);
   }
 }
 
@@ -1936,8 +1767,8 @@ export async function removeSession(sessionId: string): Promise<boolean> {
       if (next) {
         await switchSession(next.id);
       } else {
-        setActiveSessionId(null);
-        await resyncFromServer();
+        selection.commit(null, selection.begin());
+        await recoverSelectedSession();
       }
     }
     return true;
