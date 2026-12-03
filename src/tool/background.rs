@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use anyhow::{Context, Result};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 use super::fold_artifact::COMMAND_ARTIFACT_DIR;
 
@@ -208,6 +208,40 @@ struct TaskRecord {
     log: Option<Arc<Mutex<LogState>>>,
     cancel: Option<oneshot::Sender<()>>,
     observed: bool,
+    waiters: usize,
+    changed: Arc<Notify>,
+    deferred_completion: Option<TaskOutcome>,
+}
+
+struct TaskWait {
+    task_id: String,
+    changed: Arc<Notify>,
+}
+
+impl Drop for TaskWait {
+    fn drop(&mut self) {
+        let delivery = {
+            let mut registry = lock(registry());
+            let Some(task) = registry.tasks.get_mut(&self.task_id) else {
+                return;
+            };
+            task.waiters -= 1;
+            if task.waiters != 0 {
+                return;
+            }
+            let outcome = task.deferred_completion.take();
+            if task.observed {
+                return;
+            }
+            outcome.and_then(|outcome| {
+                notifier_for(&registry, outcome.session_id.as_deref())
+                    .map(|notifier| (notifier, outcome))
+            })
+        };
+        if let Some((notifier, outcome)) = delivery {
+            notifier(BackgroundEvent::Completed(outcome));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -288,6 +322,9 @@ pub(super) fn register(
             log: Some(log),
             cancel: Some(cancel),
             observed: false,
+            waiters: 0,
+            changed: Arc::new(Notify::new()),
+            deferred_completion: None,
         },
     );
     if let Some(notifier) = notifier_for(&registry, session_id) {
@@ -327,6 +364,7 @@ pub(crate) fn complete(
         }
         task.state = state.clone();
         task.cancel = None;
+        task.changed.notify_waiters();
         let outcome = TaskOutcome {
             task_id: task_id.to_string(),
             session_id: task.session_id.clone(),
@@ -356,12 +394,57 @@ fn mark_observed(task_id: &str) {
     }
 }
 
-pub(crate) fn take_observed(task_id: &str) -> bool {
+pub(crate) fn should_deliver_completion(outcome: &TaskOutcome) -> bool {
     let mut registry = lock(registry());
-    let Some(task) = registry.tasks.get_mut(task_id) else {
-        return false;
+    let Some(task) = registry.tasks.get_mut(&outcome.task_id) else {
+        return true;
     };
-    std::mem::replace(&mut task.observed, false)
+    if task.waiters != 0 {
+        task.deferred_completion = Some(outcome.clone());
+        return false;
+    }
+    !std::mem::replace(&mut task.observed, false)
+}
+
+pub(super) async fn wait_for_output(
+    task_id: &str,
+    timeout: std::time::Duration,
+    max_bytes: usize,
+) -> Result<OutputChunk> {
+    let wait = {
+        let mut registry = lock(registry());
+        let task = registry
+            .tasks
+            .get_mut(task_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown background task: {task_id}"))?;
+        task.waiters += 1;
+        TaskWait {
+            task_id: task_id.to_string(),
+            changed: Arc::clone(&task.changed),
+        }
+    };
+    let completion = async {
+        loop {
+            let notified = wait.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let registry = lock(registry());
+                let task = registry
+                    .tasks
+                    .get(task_id)
+                    .ok_or_else(|| anyhow::anyhow!("unknown background task: {task_id}"))?;
+                if task.state.is_terminal() {
+                    return Ok::<(), anyhow::Error>(());
+                }
+            }
+            notified.await;
+        }
+    };
+    if let Ok(result) = tokio::time::timeout(timeout, completion).await {
+        result?;
+    }
+    read_output(task_id, 0, max_bytes)
 }
 
 pub(super) fn cancel(task_id: &str) -> bool {
@@ -390,6 +473,14 @@ pub(super) struct OutputChunk {
 }
 
 pub(super) fn read_output(task_id: &str, offset: u64, max_bytes: usize) -> Result<OutputChunk> {
+    let chunk = read_output_chunk(task_id, offset, max_bytes)?;
+    if chunk.state.is_terminal() {
+        mark_observed(task_id);
+    }
+    Ok(chunk)
+}
+
+fn read_output_chunk(task_id: &str, offset: u64, max_bytes: usize) -> Result<OutputChunk> {
     let (state, log) = {
         let registry = lock(registry());
         let Some(task) = registry.tasks.get(task_id) else {
@@ -397,9 +488,6 @@ pub(super) fn read_output(task_id: &str, offset: u64, max_bytes: usize) -> Resul
         };
         (task.state.clone(), task.log.clone())
     };
-    if state.is_terminal() {
-        mark_observed(task_id);
-    }
     let Some(log) = log else {
         return Ok(OutputChunk {
             state,
@@ -467,6 +555,7 @@ pub(crate) fn end_session(session_id: &str) {
         }
     }
     for mut task in removed {
+        task.changed.notify_waiters();
         if let Some(cancel) = task.cancel.take() {
             let _ = cancel.send(());
         }
@@ -480,5 +569,5 @@ pub(crate) fn end_session(session_id: &str) {
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/tool/background/tests.rs"]
-mod tests;
+#[path = "../../tests/internal/tool/background/background_tests.rs"]
+mod background_tests;

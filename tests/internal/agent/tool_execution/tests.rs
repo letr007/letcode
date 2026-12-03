@@ -70,11 +70,15 @@ async fn dropping_parallel_join_future_aborts_the_tool_task() {
 }
 
 #[test]
-fn only_question_is_exempt_from_global_tool_timeout() {
-    assert_eq!(
-        non_shell_tool_timeout_secs(Some(60), tool_names::TOOL_QUESTION),
-        None
-    );
+fn tools_with_their_own_wait_lifecycle_are_exempt_from_global_timeout() {
+    for name in [
+        tool_names::TOOL_QUESTION,
+        tool_names::TOOL_SHELL_EXEC,
+        tool_names::TOOL_SHELL_WAIT,
+        tool_names::TOOL_AGENT_WAIT,
+    ] {
+        assert_eq!(non_shell_tool_timeout_secs(Some(60), name), None);
+    }
     assert_eq!(
         non_shell_tool_timeout_secs(Some(60), tool_names::TOOL_FS_READ),
         Some(60)

@@ -1290,6 +1290,7 @@ fn auto_review_return_message(reason: &str) -> String {
 
 fn non_shell_tool_timeout_secs(tool_timeout_secs: Option<u64>, tool_name: &str) -> Option<u64> {
     (tool_name != tool_names::TOOL_SHELL_EXEC
+        && tool_name != tool_names::TOOL_SHELL_WAIT
         && tool_name != tool_names::TOOL_QUESTION
         && !is_subagent_tool_name(tool_name)
         && !is_subagent_control_tool_name(tool_name))

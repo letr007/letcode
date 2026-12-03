@@ -34,6 +34,7 @@ const MAX_OUTPUT_CHUNK_BYTES: usize = 64 * 1024;
 pub(super) fn register(registry: &mut ToolRegistry) {
     registry.register(RunCommandTool);
     registry.register(ShellOutputTool);
+    registry.register(ShellWaitTool);
     registry.register(ShellCancelTool);
 }
 
@@ -46,7 +47,7 @@ impl ToolHandler for RunCommandTool {
     }
 
     fn description(&self) -> &'static str {
-        "Run a shell command in the current workspace when specialized tools are not a better fit (prefer fs__/search__/git__/edit tools for file and repo work). On Windows, commands prefer PowerShell 7 (pwsh.exe), then Windows PowerShell (powershell.exe), and fall back to cmd.exe; other platforms use /bin/sh. Avoid high-impact irreversible commands without clear scope; keep compound commands from chaining steps that need separate confirmation; ensure loops/listeners have exit/timeout limits. Authorization is handled by the tool-level permission policy."
+        "Run a shell command in the current workspace when specialized tools are not a better fit (prefer fs__/search__/git__/edit tools for file and repo work). On Windows, commands prefer PowerShell 7 (pwsh.exe), then Windows PowerShell (powershell.exe), and fall back to cmd.exe; other platforms use /bin/sh. In the main session, background tasks notify you on completion and can resume an ended reply. Use shell__wait when dependent work must wait; do not repeatedly poll or sleep just to await completion. Avoid high-impact irreversible commands without clear scope; keep compound commands from chaining steps that need separate confirmation; ensure loops/listeners have exit/timeout limits. Authorization is handled by the tool-level permission policy."
     }
 
     fn parameters(&self) -> Value {
@@ -66,11 +67,11 @@ impl ToolHandler for RunCommandTool {
                     "type": ["integer", "null"],
                     "minimum": 1,
                     "maximum": MAX_COMMAND_TIMEOUT_SECS,
-                    "description": "How long to wait in the foreground, in seconds. Defaults to 120, maximum 3600. At the deadline the main session moves the command to the background and returns a task_id; without background delivery the command is terminated."
+                    "description": "How long to wait in the foreground, in seconds. Defaults to 120, maximum 3600. At the deadline the main session moves the command to the background and returns a task_id, then notifies the session when it finishes; without background delivery the command is terminated."
                 },
                 "background": {
                     "type": ["boolean", "null"],
-                    "description": "Skip foreground waiting and move the command to the background immediately. Use for builds, installs, and other long jobs you do not need to block on. Available in the main session; subagent runs cannot receive background completions."
+                    "description": "Skip foreground waiting and move the command to the background immediately. Use for builds, installs, and other long jobs you do not need to block on. Continue independent work while it runs. If nothing else remains, you may end the reply; completion will resume the session. Use shell__wait when the next step depends on the result. Available in the main session; subagent runs cannot receive background completions."
                 }
             },
             // OpenAI strict tool schemas require every properties key to appear in
@@ -568,6 +569,7 @@ fn background_result(
             "output_path": path.map(|path| path.to_string_lossy().to_string()),
             "output_bytes": total,
             "preview": preview,
+            "note": "Completion will notify and resume this session. Continue independent work, or use shell__wait when the next step depends on the result. If nothing else remains, you may end the reply. Do not poll or sleep just to wait.",
         }),
     )
 }
@@ -637,6 +639,25 @@ async fn read_command_stream<R>(
     }
 }
 
+fn chunk_result(task_id: &str, chunk: &background::OutputChunk) -> Value {
+    let (exit_code, reason) = match &chunk.state {
+        background::TaskState::Exited { code } => (*code, None),
+        background::TaskState::Killed { reason } => (None, Some(reason.clone())),
+        background::TaskState::Running => (None, None),
+    };
+    json!({
+        "task_id": task_id,
+        "state": chunk.state.as_str(),
+        "exit_code": exit_code,
+        "reason": reason,
+        "window_start": chunk.window_start,
+        "next_offset": chunk.next_offset,
+        "total_bytes": chunk.total_bytes,
+        "output_path": chunk.output_path,
+        "text": chunk.text,
+    })
+}
+
 struct ShellOutputTool;
 
 #[async_trait]
@@ -646,7 +667,7 @@ impl ToolHandler for ShellOutputTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read output from a background shell task starting at a byte offset. Returns the task state, the retained window start, the next offset, and the output text."
+        "Read output from a background shell task starting at a byte offset and return immediately. Returns the task state, the retained window start, the next offset, and the output text. Use it to inspect progress; it does not wait for completion, so call shell__wait instead of polling in a loop when the next step needs the terminal state."
     }
 
     fn parameters(&self) -> Value {
@@ -672,22 +693,52 @@ impl ToolHandler for ShellOutputTool {
         let task_id = required_string(&args, "task_id")?;
         let offset = optional_usize(&args, "offset").unwrap_or(0) as u64;
         let chunk = background::read_output(task_id, offset, MAX_OUTPUT_CHUNK_BYTES)?;
-        let (exit_code, reason) = match &chunk.state {
-            background::TaskState::Exited { code } => (*code, None),
-            background::TaskState::Killed { reason } => (None, Some(reason.clone())),
-            background::TaskState::Running => (None, None),
-        };
-        Ok(json!({
-            "task_id": task_id,
-            "state": chunk.state.as_str(),
-            "exit_code": exit_code,
-            "reason": reason,
-            "window_start": chunk.window_start,
-            "next_offset": chunk.next_offset,
-            "total_bytes": chunk.total_bytes,
-            "output_path": chunk.output_path,
-            "text": chunk.text,
-        }))
+        Ok(chunk_result(task_id, &chunk))
+    }
+}
+
+struct ShellWaitTool;
+
+#[async_trait]
+impl ToolHandler for ShellWaitTool {
+    fn name(&self) -> &'static str {
+        "shell__wait"
+    }
+
+    fn description(&self) -> &'static str {
+        "Wait for a background shell task to finish, returning immediately if it is already terminal. Returns its state and up to 64 KiB from the start of the retained output window; use shell__output with next_offset for more. Timeout or interruption stops only the wait, not the process. Use this when the next step depends on the result instead of repeated polling."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "task_id": {
+                    "type": "string",
+                    "description": "Background task id returned by shell__exec."
+                },
+                "timeout_secs": {
+                    "type": ["integer", "null"],
+                    "minimum": 1,
+                    "maximum": MAX_COMMAND_TIMEOUT_SECS,
+                    "description": "How long to wait for the task to finish, in seconds. Defaults to 120, maximum 3600. If the task is still running at timeout, returns state running without terminating it."
+                }
+            },
+            "required": ["task_id", "timeout_secs"],
+            "additionalProperties": false
+        })
+    }
+
+    async fn execute(&self, args: Value) -> Result<Value> {
+        let task_id = required_string(&args, "task_id")?;
+        let timeout_secs = command_timeout_secs(&args)?;
+        let chunk = background::wait_for_output(
+            task_id,
+            Duration::from_secs(timeout_secs),
+            MAX_OUTPUT_CHUNK_BYTES,
+        )
+        .await?;
+        Ok(chunk_result(task_id, &chunk))
     }
 }
 
@@ -700,7 +751,7 @@ impl ToolHandler for ShellCancelTool {
     }
 
     fn description(&self) -> &'static str {
-        "Terminate a running background shell task."
+        "Terminate a running background shell task. Cancelling or timing out shell__wait does not terminate the task; use this tool to stop the process."
     }
 
     fn parameters(&self) -> Value {

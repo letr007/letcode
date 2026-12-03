@@ -16,6 +16,7 @@ pub const TOOL_CODE_AST_REPLACE_PREVIEW: &str = "code__ast_replace_preview";
 pub const TOOL_EDIT_APPLY_PATCH: &str = "edit__apply_patch";
 pub const TOOL_SHELL_EXEC: &str = "shell__exec";
 pub const TOOL_SHELL_OUTPUT: &str = "shell__output";
+pub const TOOL_SHELL_WAIT: &str = "shell__wait";
 pub const TOOL_SHELL_CANCEL: &str = "shell__cancel";
 pub const TOOL_WORKFLOW_TODOS: &str = "workflow__todos";
 pub const TOOL_WORKFLOW_AUTO_CONTINUE: &str = "workflow__auto_continue";

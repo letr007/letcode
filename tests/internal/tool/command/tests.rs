@@ -96,7 +96,23 @@ mod integration_tests {
             .get("task_id")
             .and_then(serde_json::Value::as_str)
             .expect("task id");
-        crate::tool::background::cancel(task_id);
+        let registry = ToolRegistry::default_tools();
+        let waited = registry
+            .call(
+                "shell__wait",
+                json!({"task_id": task_id, "timeout_secs": 10}),
+            )
+            .await;
+        assert!(waited.ok, "{waited:?}");
+        let output = waited.data.expect("wait data");
+        assert_eq!(output["state"], "exited");
+        assert_eq!(output["exit_code"], 0);
+        assert!(output["text"].as_str().unwrap().contains("hi"));
+        let terminal = ShellWaitTool
+            .execute(json!({"task_id": task_id}))
+            .await
+            .expect("completed task remains readable");
+        assert_eq!(terminal, output);
     }
 
     #[tokio::test]

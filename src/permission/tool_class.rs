@@ -107,7 +107,7 @@ pub(crate) fn tool_class(name: &str) -> Option<ToolClass> {
             explorer_allowed: false,
             effect: Effect::Command,
         },
-        tool_names::TOOL_SHELL_OUTPUT => ToolClass {
+        tool_names::TOOL_SHELL_OUTPUT | tool_names::TOOL_SHELL_WAIT => ToolClass {
             permission: Permission::Read,
             explorer_allowed: false,
             effect: Effect::Read,

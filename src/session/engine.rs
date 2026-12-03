@@ -3363,7 +3363,7 @@ pub(crate) fn observe_background_shell_completion(
     if outcome.session_id.as_deref() != Some(current_session_id.as_str()) {
         return false;
     }
-    if crate::tool::background::take_observed(&outcome.task_id) {
+    if !crate::tool::background::should_deliver_completion(outcome) {
         return false;
     }
     background_deliveries
