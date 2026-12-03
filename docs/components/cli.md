@@ -15,6 +15,8 @@ letcode [子命令 / 参数]
 | `letcode -p "..."` | 单次批处理模式 | 非交互单回合运行 | 脚本化调用、自动化任务与管道处理 |
 | `letcode resume <id>` | 会话恢复模式 | 进入 TUI 恢复指定会话 | 恢复中断的工作或切换历史上下文 |
 | `letcode acp` | ACP 服务端模式 | stdio 协议通信 | 供 Zed、VS Code 或外部控制中心接入 |
+| `letcode web` | Web / PWA 服务模式 | 浏览器与移动端界面 | 远程操控工作区会话、审批与在线配置 |
+| `letcode serve` | HTTP / SSE 接口模式 | REST 与 SSE 接口 | 供外部脚本或自定义客户端接入 |
 | `letcode config validate` | 配置校验命令 | 命令行输出校验结果 | 检查 `letcode.toml` 语法与模型配置 |
 | `letcode update` | 自动更新命令 | 交互式更新提示 | 检查并升级 GitHub Release 二进制文件 |
 
@@ -116,6 +118,27 @@ letcode update
 
 升级流程会自动检测当前操作系统的平台架构（如 `x86_64` 或 `aarch64`），下载对应的打包产物，校验 SHA-256 哈希值，对当前运行的文件执行备份，并完成原地原子替换。
 
+### 6. HTTP / SSE 与 Web 服务
+
+`letcode serve` 启动绑定当前工作区的 HTTP / SSE 接口服务，`letcode web` 额外挂载内嵌 SolidJS Web/PWA 前端并打印 60 秒一次性扫码配对链接与二维码。
+
+```sh
+# 仅启动 API 服务
+letcode serve --bind 127.0.0.1:8765
+
+# 启动 Web/PWA 服务并自动打开浏览器
+letcode web --bind 127.0.0.1:8765 --public-url https://dev.tailnet.ts.net --open
+```
+
+支持以下参数。
+
+- `--bind <host:port>` 指定监听地址，默认 `127.0.0.1:8765`。
+- `--token <token>` 指定访问主 Token。未配置时启动随机生成临时 Token。
+- `--public-url <url>` 指定外部访问基址（须以 `http://` 或 `https://` 开头），用于生成终端配对链接。
+- `--open` 仅适用于 `letcode web`，启动后自动打开系统默认浏览器。
+
+服务默认只监听回环地址，远程访问与 HTTPS 加密交由 Tailscale Serve、SSH 隧道或反向代理提供。架构、接口与认证细则参见 [HTTP / SSE 与 Web 服务端](server.md)。
+
 ## 环境变量参考
 
 letcode 在启动时读取以下环境变量：
@@ -125,6 +148,9 @@ letcode 在启动时读取以下环境变量：
 | `HOME` | 定位用户主目录，用于解析默认配置文件与全局技能路径 |
 | `OPENAI_API_KEY` | OpenAI 服务商默认读取的凭据变量（可在配置中自定义） |
 | `ANTHROPIC_API_KEY` | Anthropic 服务商默认读取的凭据变量 |
+| `LETCODE_SERVER_BIND` | 覆盖 `[server].bind` 的默认监听地址 |
+| `LETCODE_SERVER_TOKEN` | 覆盖 `[server]` 中的主访问 Token |
+| `LETCODE_SERVER_PUBLIC_URL` | 覆盖 `[server].public_url` 的外部访问基址 |
 | `LETCODE_LANGFUSE_ENABLED` | 设置为 `true` 开启 Langfuse / OpenTelemetry 调用遥测 |
 | `LANGFUSE_PUBLIC_KEY` | Langfuse 遥测公钥 |
 | `LANGFUSE_SECRET_KEY` | Langfuse 遥测私钥 |
@@ -137,3 +163,4 @@ letcode 在启动时读取以下环境变量：
 - `src/updater.rs`：实现 GitHub Release 检查、平台包匹配、哈希校验与原子更新。
 - `src/config.rs`：实现配置校验器 `run_config_validate`。
 - `src/acp/mod.rs`：处理 `acp` 子命令启动。
+- `src/server.rs`：处理 `serve` 与 `web` 子命令启动与配置解析。

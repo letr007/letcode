@@ -18,12 +18,13 @@
 
 ![letcode demo](docs/letcode-demo.gif)
 
-letcode is a terminal coding Agent built for developer productivity. Powered by Ratatui, it offers an interactive terminal user interface (TUI), a line-based REPL CLI, automated single-shot batch processing, and a built-in standard Agent Client Protocol (ACP) server.
+letcode is a terminal coding Agent built for developer productivity. Powered by Ratatui, it offers an interactive terminal user interface (TUI), a line-based REPL CLI, automated single-shot batch processing, a built-in standard Agent Client Protocol (ACP) server, and an HTTP/SSE server with an embedded Web/PWA interface.
 
 ## Key Features
 
 - **Multi-Expert Collaboration**: Six built-in subagents (`explorer`, `fixer`, `oracle`, `designer`, `librarian`, `general`) coordinated by a concurrent pool with path-based locking. The default `expert` mode keeps delegation with the parent; opt-in `swarm` mode adds recursive delegation and same-tree session messaging with shared tree limits. See [Subagents](docs/components/subagents.md).
 - **Terminal-Native Rich Rendering**: Streams Markdown, renders LaTeX math formulas, and draws Mermaid vector diagrams (flowcharts, sequence diagrams, state diagrams) natively in the terminal grid.
+- **Embedded Web/PWA & Remote Service**: Launch `letcode web` or `letcode serve` to expose an HTTP/SSE API with an embedded SolidJS Web/PWA frontend. Supports concurrent multi-session management, 60-second single-use QR code pairing, parent/subagent approval handoff, online configuration editing, and VAPID Web Push notifications. See [Server / Web](docs/components/server.md).
 - **Native Multi-Protocol Support**: Full native support for OpenAI Responses, Chat Completions, and Anthropic Messages protocols, including full-duplex WebSocket streaming for Responses.
 - **Layered Security & Permission Model**: Four operational modes (`safe`, `default`, `auto`, `yolo`) with session-scoped grant tables and parameter fingerprinting.
 - **Intelligent Compaction & Long-Term Memory**: Three-tier incremental history compaction via the internal `historian` expert, paired with a workspace-scoped SQLite store for long-term project memory.
@@ -35,7 +36,7 @@ letcode is a terminal coding Agent built for developer productivity. Powered by 
 
 **Method A: Pre-built binaries (Recommended)**
 
-Download the pre-compiled archive for your platform from [GitHub Releases](https://github.com/letr007/letcode/releases). Releases currently include Linux x86-64/ARM64, macOS Intel/Apple Silicon, and Windows x86-64/ARM64. Extract the matching archive and place the `letcode` binary into your `PATH`.
+Download the pre-compiled archive for your platform from [GitHub Releases](https://github.com/letr007/letcode/releases). Releases include the embedded Web/PWA assets and currently cover Linux x86-64/ARM64, macOS Intel/Apple Silicon, and Windows x86-64/ARM64. Extract the matching archive and place the `letcode` binary into your `PATH`.
 
 **Method B: Build from source**
 
@@ -43,6 +44,14 @@ Ensure the Rust toolchain (1.85+ recommended) is installed, then run in the repo
 
 ```sh
 cargo install --path .
+```
+
+To include the embedded Web/PWA frontend when building from source, build the frontend assets with Node.js and `pnpm` first:
+
+```sh
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
+cargo install --path . --locked --features embed-web
 ```
 
 ### 2. Configuration
@@ -96,6 +105,8 @@ The TUI supports English (`en`) and Simplified Chinese (`zh-CN`). Switch languag
 | **Batch Processing** | `letcode -p "review git diff" --json` | Single-shot prompt execution with streaming JSON output |
 | **Resume Session** | `letcode resume <session-id>` | Restore conversation context and open the TUI |
 | **ACP Server** | `letcode acp` | Start the stdio protocol server for Zed and other editors |
+| **Web / PWA UI** | `letcode web --open` | Start the HTTP/SSE server with the embedded Web/PWA frontend and QR pairing |
+| **HTTP / SSE API** | `letcode serve` | Start the headless HTTP/SSE server for scripts and custom clients |
 | **Validate Config** | `letcode config validate` | Validate `letcode.toml` syntax and model parameters |
 | **Check & Update** | `letcode update check`<br/>`letcode update` | Check GitHub releases and perform an in-place atomic update |
 
@@ -107,7 +118,7 @@ Comprehensive architectural and component documentation is available in the [Tec
 
 ## External Dependencies
 
-Building from source requires the Rust toolchain. Some built-in tools also invoke external programs when available on `PATH`:
+Building from source requires the Rust toolchain, and bundling the embedded Web/PWA frontend additionally requires Node.js and `pnpm` (pre-built GitHub Releases already include Web assets). Some built-in tools also invoke external programs when available on `PATH`:
 
 | Program | Used by | Requirement |
 | --- | --- | --- |

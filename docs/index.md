@@ -2,7 +2,7 @@
 
 ## 系统结构
 
-letcode 启动时先加载配置、指令文件和技能，创建 Agent 与 Transcript，再启动 Session Engine。TUI、交互式 CLI、单次 CLI 或外部 ACP 客户端均通过 Session Engine 提交命令，并接收执行事件。
+letcode 启动时先加载配置、指令文件和技能，创建 Agent 与 Transcript，再启动 Session Engine。TUI、交互式 CLI、单次 CLI、外部 ACP 客户端或 HTTP / Web 服务端均通过 Session Engine 提交命令，并接收执行事件。
 
 ```mermaid
 flowchart TD
@@ -71,7 +71,7 @@ flowchart TD
 7. 加载技能注册表并注册技能工具；
 8. 创建 Transcript，写入会话启动记录并建立文件写锁；
 9. 启动 Session Engine；
-10. 将 Session Engine 交付给选定的前端运行环境（TUI、交互式 CLI、单次 CLI 或 ACP 服务端）。
+10. 将 Session Engine 交付给选定的前端运行环境（TUI、交互式 CLI、单次 CLI、ACP 服务端或 HTTP / Web 服务端）。
 
 ## 组件
 
@@ -129,7 +129,7 @@ flowchart TD
 
 ### [Server / Web](components/server.md)
 
-提供基于 HTTP 与 SSE 的远程服务（`letcode serve`）以及内嵌 SolidJS Web/PWA 前端（`letcode web`），支持断线续传、二维码一次性配对、父子代理审批托管与 Web Push 离线通知。
+提供基于 HTTP 与 SSE 的远程服务（`letcode serve`）和内嵌 SolidJS Web/PWA 前端（`letcode web`），支持多会话并发托管、断线续传、二维码一次性配对、父子代理审批托管、在线配置编辑与 Web Push 离线通知。
 
 ### [TUI](components/tui.md)
 
@@ -155,7 +155,7 @@ flowchart TD
 
 ```mermaid
 sequenceDiagram
-    participant UI as TUI / CLI / ACP
+    participant UI as TUI / CLI / ACP / Server
     participant Session as Session Engine
     participant Runner as AgentRunner
     participant Agent as Agent
@@ -211,6 +211,7 @@ sequenceDiagram
 | 技能系统 | `src/skills.rs` |
 | 子代理 | `src/subagent.rs`、`src/subagent/pool.rs` |
 | ACP 协议 | `src/acp/` |
+| HTTP / Web 服务 | `src/server.rs`、`src/server/`、`web/src/` |
 | 客户端仿真 | `src/fake.rs` |
 | TUI 界面 | `src/tui/runtime.rs`、`src/tui/timeline.rs` |
 | 二进制更新 | `src/updater.rs` |

@@ -440,6 +440,33 @@ version = "1.2.15"
 
 未声明的字段由系统在运行时自动检测当前主机的真实环境补充。详细规范参见[客户端特征仿真](fake.md)。
 
+## 服务端配置 `[server]`
+
+配置 `letcode serve` 与 `letcode web` 的 HTTP / SSE 监听、鉴权、跨源和 Web Push 选项。该表不支持热重载，修改后需重启服务进程生效。
+
+```toml
+[server]
+bind = "127.0.0.1:8765"
+token_env = "LETCODE_SERVER_TOKEN"
+# token = "your-static-token"
+# public_url = "https://dev.tailnet.ts.net"
+# cors_origins = ["https://app.example.com"]
+push_enabled = true
+push_idle_delay_secs = 5
+```
+
+| 配置项 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `bind` | 字符串 | `"127.0.0.1:8765"` | 监听地址，须为合法 `host:port` 套接字地址 |
+| `token` | 字符串 | 省略 | 静态访问主 Token，不可与 `token_env` 同时设置 |
+| `token_env` | 字符串 | 省略 | 存放访问主 Token 的环境变量名，不可与 `token` 同时设置 |
+| `public_url` | 字符串 | 省略 | 外部访问基址，须以 `http://` 或 `https://` 开头，用于生成扫码配对链接 |
+| `cors_origins` | 字符串数组 | `[]` | 允许跨源访问的浏览器源列表，每项须以 `http://` 或 `https://` 开头；为空时拒绝跨源写请求 |
+| `push_enabled` | 布尔值 | `true` | 是否启用 VAPID Web Push 订阅与离线通知 |
+| `push_idle_delay_secs` | 整数 | `5` | 存在活跃 SSE 客户端时，挂起的权限或提问通知延迟推送秒数，范围 `0`～`300` |
+
+`bind`、`token` 与 `public_url` 的生效优先级依次为命令行参数、环境变量（`LETCODE_SERVER_BIND`、`LETCODE_SERVER_TOKEN`、`LETCODE_SERVER_PUBLIC_URL`）、`[server]` 配置表与内置默认值。`token` 与 `token_env` 均未提供时，服务启动生成 32 字节随机临时 Token。服务端架构与接口说明见 [HTTP / SSE 与 Web 服务端](server.md)。
+
 ## 最小可用示例
 
 创建 `~/.config/letcode/letcode.toml` 并写入以下内容即可启动：

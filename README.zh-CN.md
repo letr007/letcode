@@ -18,12 +18,13 @@
 
 ![letcode 演示视频](docs/letcode-demo.gif)
 
-letcode 是面向生产力打造的终端编程 Agent。它基于 Ratatui 构建了交互式终端界面（TUI），提供行命令式 REPL、自动化单次批处理调用，并内置标准 Agent Client Protocol（ACP）协议服务端。
+letcode 是面向生产力打造的终端编程 Agent。它基于 Ratatui 构建了交互式终端界面（TUI），提供行命令式 REPL、自动化单次批处理调用、标准 Agent Client Protocol（ACP）协议服务端，以及基于 HTTP / SSE 的本地服务与内嵌 Web/PWA 界面。
 
 ## 核心特性
 
 - **多专家协同机制**：内置 `explorer`（只读探索）、`fixer`（代码修复）、`oracle`（根因分析与风险审查）、`designer`（方案设计）、`librarian`（资料检索）与 `general`（通用任务与修改）六类专家，基于任务池管理并发调度与独占文件路径锁。默认 `expert` 模式仅由父代理委派；可选的 `swarm` 模式支持递归委派与同树会话消息，共享整树上限。详见[子代理文档](docs/components/subagents.md)；
 - **终端原生富文本渲染**：在终端网格中原生渲染流式 Markdown、LaTeX 数学公式与 Mermaid 矢量图表（流程图、时序图、状态图），无需外部浏览器辅助；
+- **内嵌 Web/PWA 与远程服务**。执行 `letcode web` 或 `letcode serve` 启动 HTTP / SSE 服务与内嵌 SolidJS Web/PWA 界面，支持多会话并发管理、60 秒一次性扫码配对、父子代理审批托管、在线配置编辑与 VAPID Web Push 离线通知。详见[服务端与 Web 文档](docs/components/server.md)；
 - **原生多协议支持**：完整支持 OpenAI Responses、Chat Completions 与 Anthropic Messages 协议，支持 Responses 协议下的全双工 WebSocket 流式传输；
 - **分层安全权限模型**。提供 `safe`（人工确认）、`default`（读放行写确认）、`auto`（智能审查）和 `yolo`（全自动）四种运行模式，支持会话级授权表与参数特征比对；
 - **智能历史整理与长期记忆**：通过内部 `historian` 专家执行三档增量上下文压缩，配合后台 SQLite 数据库实现工作区隔离的长期项目记忆库；
@@ -35,14 +36,22 @@ letcode 是面向生产力打造的终端编程 Agent。它基于 Ratatui 构建
 
 **方式 A：下载预编译二进制（推荐）**
 
-从 [GitHub Releases](https://github.com/letr007/letcode/releases) 下载适合当前平台的打包文件。目前提供 Linux x86-64/ARM64、macOS Intel/Apple Silicon，以及 Windows x86-64/ARM64 版本。解压后将 `letcode` 二进制放入系统的 `PATH` 路径中。
+从 [GitHub Releases](https://github.com/letr007/letcode/releases) 下载适合当前平台的打包文件。预编译产物已包含内嵌 Web/PWA 前端资源，目前提供 Linux x86-64/ARM64、macOS Intel/Apple Silicon，以及 Windows x86-64/ARM64 版本。解压后将 `letcode` 二进制放入系统的 `PATH` 路径中。
 
 **方式 B：通过源码编译安装**
 
-确保本地已安装 Rust 工具链（建议 1.85+），在源码目录执行：
+确保本地已安装 Rust 工具链（建议 1.85+），在源码目录执行以下命令。
 
 ```sh
 cargo install --path .
+```
+
+从源码构建并打包内嵌 Web/PWA 前端时，需提前使用 Node.js 与 `pnpm` 构建前端产物。
+
+```sh
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
+cargo install --path . --locked --features embed-web
 ```
 
 ### 2. 配置
@@ -96,6 +105,8 @@ TUI 界面支持 English（`en`）与简体中文（`zh-CN`）。进入界面后
 | **脚本批处理** | `letcode -p "审查当前 git diff" --json` | 单次执行提示词，输出结构化 JSON 数据流并自动退出 |
 | **恢复既有会话** | `letcode resume <session-id>` | 读取指定历史日志，恢复分支上下文并进入 TUI |
 | **ACP 协议服务** | `letcode acp` | 启动标准输入输出协议服务，供 Zed 等外部编辑器接入 |
+| **Web / PWA 界面** | `letcode web --open` | 启动 HTTP / SSE 服务与内嵌 Web/PWA 前端，并打印扫码配对二维码 |
+| **HTTP / SSE 接口** | `letcode serve` | 启动无界面的 HTTP / SSE 服务，供外部脚本或自定义客户端调用 |
 | **脱机配置校验** | `letcode config validate` | 校验 `letcode.toml` 格式与模型参数合法性 |
 | **版本检查与升级** | `letcode update check`<br/>`letcode update` | 检查 GitHub Release 新版本并执行安全原子升级 |
 
@@ -107,7 +118,7 @@ TUI 界面支持 English（`en`）与简体中文（`zh-CN`）。进入界面后
 
 ## 外部依赖
 
-从源码构建需要 Rust 工具链。部分内置工具会调用以下外部程序，请确保它们位于 `PATH` 中：
+从源码构建需要 Rust 工具链；如需打包内嵌 Web/PWA 前端，还需 Node.js 与 `pnpm`（GitHub Releases 预编译包已内嵌前端产物）。部分内置工具会调用以下外部程序，请确保它们位于 `PATH` 中：
 
 | 程序 | 使用位置 | 是否必需 |
 | --- | --- | --- |

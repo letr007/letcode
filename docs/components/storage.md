@@ -10,6 +10,7 @@ letcode 采用文件驱动的存储架构。系统在本地磁盘中保存配置
 ~/.config/letcode/                     # 用户全局配置目录
 ├── letcode.toml                       # 主配置文件
 ├── AGENTS.md                          # 全局行为指令
+├── web_push.json                      # VAPID 密钥对与 Web Push 订阅（Unix 权限 0600）
 ├── skills/                            # 用户全局技能目录
 └── memory/                            # 跨会话项目记忆库
     └── <workspace_sha256>/
