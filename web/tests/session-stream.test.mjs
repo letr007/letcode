@@ -23,9 +23,11 @@ class MockEventSource {
   }
 
   dispatch(name, data) {
+    const event = new MessageEvent(name, { data });
     for (const handler of this.handlers.get(name) ?? []) {
-      handler({ data });
+      handler(event);
     }
+    if (name === "error") this.onerror?.(event);
   }
 
   dispatchJson(name, payload) {
@@ -111,6 +113,19 @@ test("binds explicit session, dedupes envelopes and filters other sessions", () 
   es.dispatchJson("session_switched", envelope(7, "s2", "session_switched"));
   assert.equal(stream.cursorFor("s1"), 7);
   assert.equal(events.at(-1).envelope.type, "session_switched");
+});
+
+test("application errors keep the event stream open for subsequent messages", () => {
+  resetMocks();
+  const stream = new SessionStream();
+  const events = [];
+  stream.connect("s1", 0, (event) => events.push(event));
+  const source = MockEventSource.instances[0];
+  source.dispatchJson("error", envelope(1, "s1", "error"));
+  source.dispatchJson("assistant_delta", envelope(2, "s1"));
+  assert.equal(source.closed, false);
+  assert.equal(timers.length, 0);
+  assert.deepEqual(events.filter((event) => event.type === "envelope").map((event) => event.envelope.type), ["error", "assistant_delta"]);
 });
 
 test("stop cancels reconnect timer and queued callback cannot reach a new listener", () => {

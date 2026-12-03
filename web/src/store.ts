@@ -38,6 +38,7 @@ interface AppStoreState {
   authError: string | null;
   snapshot: ServerSnapshot | null;
   sessionTransition: SessionTransition | null;
+  messageActionPending: string | null;
   messages: HistoryMessageView[];
   nextBefore: number | null;
   loadingEarlier: boolean;
@@ -62,6 +63,7 @@ const [store, setStore] = createStore<AppStoreState>({
   authError: null,
   snapshot: null,
   sessionTransition: null,
+  messageActionPending: null,
   messages: [],
   nextBefore: null,
   loadingEarlier: false,
@@ -405,12 +407,16 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
               (item) => item.submission_id !== p.submission_id,
             );
           }
-          const alreadyCommitted = s.messages.some((m) => m.id === id);
-          const liveIndex = s.messages.findIndex((m) => m.id === liveId);
-          if (liveIndex >= 0) {
-            s.messages.splice(liveIndex, 1);
-          }
-          if (!alreadyCommitted) {
+          const liveIndex = s.messages.findIndex((message) => message.id === liveId);
+          if (liveIndex >= 0) s.messages.splice(liveIndex, 1);
+          const existing = s.messages.find(
+            (message) => message.id === id || message.id === p.submission_id,
+          );
+          if (existing) {
+            existing.id = id;
+            existing.text = p.text ?? "";
+            existing.attachments = p.attachments ?? [];
+          } else {
             commitActiveTurnToMessages(s, `turn-${envelope.seq}`);
             if (s.snapshot?.active_turn) {
               s.snapshot.active_turn = { steps: [] };
@@ -957,6 +963,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       const p = envelope.payload as { message: string; code?: string };
       setStore("errorBanner", { message: p.message, code: p.code });
       setStore("retryBanner", null);
+      setStore("messageActionPending", null);
       break;
     }
 
@@ -1005,13 +1012,43 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
   }
 }
 
-function handleSessionSwitched(payload: { session_id: string; kind: string }): void {
+interface SessionSwitchedPayload {
+  session_id: string;
+  kind: string;
+  snapshot?: ServerSnapshot;
+  messages?: HistoryMessageView[];
+  next_before?: number | null;
+}
+
+function handleSessionSwitched(payload: SessionSwitchedPayload): void {
   resetOutputRate();
   const transition = store.sessionTransition;
   const localSwitch =
     transition?.kind === "create" ||
     (transition?.kind === "switch" && transition.sessionId === payload.session_id);
   if (localSwitch) return;
+  const { snapshot, messages } = payload;
+  if (payload.session_id === currentSessionId() && snapshot && messages) {
+    selection.begin();
+    deferredRecoveryGeneration = null;
+    clearPendingSettings();
+    resetStreamText();
+    setStore(produce((s) => {
+      s.snapshot = snapshot;
+      s.messages = messages.map(normalizeHistoryMessage);
+      s.nextBefore = payload.next_before ?? null;
+      s.sessionTransition = null;
+      s.messageActionPending = null;
+      s.retryBanner = null;
+      s.compactionPreview = null;
+      s.childSessions = [];
+    }));
+    cacheCurrentSession();
+    void refreshSessions();
+    void refreshChildSessions();
+    return;
+  }
+  setStore("messageActionPending", null);
   selection.commit(payload.session_id, selection.begin());
   deferredRecoveryGeneration = null;
   setStore("sessionTransition", null);
@@ -1091,7 +1128,7 @@ function openEventStream(sessionId: string, afterSeq: number): void {
       case "envelope":
         setStore("connectionStatus", "connected");
         if (event.envelope.type === "session_switched") {
-          handleSessionSwitched(event.envelope.payload as { session_id: string; kind: string });
+          handleSessionSwitched(event.envelope.payload as SessionSwitchedPayload);
         } else {
           applyEnvelope(event.envelope);
         }
@@ -1153,6 +1190,7 @@ async function activateSessionSnapshot(
   setStore(
     produce((s) => {
       s.snapshot = snapshot;
+      s.messageActionPending = null;
       s.retryBanner = null;
       s.compactionPreview = null;
     }),
@@ -1206,6 +1244,7 @@ function recoverSelectedSession(): Promise<void> {
     setStore(
       produce((s) => {
         s.snapshot = snapshot;
+        s.messageActionPending = null;
         s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
         s.sessions = sessionsResp.sessions;
@@ -1242,6 +1281,7 @@ async function reloadCurrentSessionData(): Promise<void> {
     setStore(
       produce((s) => {
         s.snapshot = snapshot;
+        s.messageActionPending = null;
         s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
         s.sessions = sessionsResp.sessions ?? [];
@@ -1288,6 +1328,7 @@ function handleUnauthorized(): void {
       s.connectionStatus = "disconnected";
       s.snapshot = null;
       s.sessionTransition = null;
+      s.messageActionPending = null;
       s.messages = [];
       s.nextBefore = null;
       s.sessions = [];
@@ -1605,6 +1646,44 @@ export async function sendPrompt(
   }
 }
 
+export function canActOnMessage(messageId: string): boolean {
+  return store.authStatus === "authenticated"
+    && store.snapshot?.session.status === "idle"
+    && !store.sessionTransition
+    && !store.messageActionPending
+    && /^seq-\d+$/.test(messageId)
+    && store.messages.some((message) => message.id === messageId && message.role === "user");
+}
+
+async function actOnMessage(
+  messageId: string,
+  action: (sessionId: string, requestId: string) => Promise<void>,
+): Promise<boolean> {
+  const sessionId = currentSessionId();
+  if (!sessionId || !canActOnMessage(messageId)) return false;
+  const generation = selection.generation;
+  const requestId = generateSubmissionId();
+  setStore("messageActionPending", requestId);
+  try {
+    await action(sessionId, requestId);
+    return true;
+  } catch (err) {
+    if (store.messageActionPending === requestId) setStore("messageActionPending", null);
+    if (selection.isCurrent(generation)) handleActionError(err);
+    return false;
+  }
+}
+
+export function retryMessage(messageId: string, text?: string): Promise<boolean> {
+  return actOnMessage(messageId, (sessionId, requestId) =>
+    api.retryMessage(sessionId, messageId, requestId, text));
+}
+
+export function continueFromMessage(messageId: string): Promise<boolean> {
+  return actOnMessage(messageId, (sessionId) =>
+    api.navigateHistory(sessionId, messageId.replace(/^seq-/, "entry-")));
+}
+
 export async function cancelPrompt(submissionId: string): Promise<void> {
   try {
     await api.cancelQueuedPrompt(submissionId, currentSessionId());
@@ -1657,6 +1736,7 @@ export async function dismissQuestion(
 export async function startNewSession(): Promise<void> {
   if (store.sessionTransition) return;
   const generation = selection.begin();
+  setStore("messageActionPending", null);
   setStore("sessionTransition", { kind: "create" });
   try {
     const draftId = currentDraftId() ?? lastDraftSessionId;
@@ -1695,6 +1775,7 @@ export async function switchSession(sessionId: string): Promise<void> {
   }
   lastDraftSessionId = currentDraftId() ?? lastDraftSessionId;
   const generation = selection.begin();
+  setStore("messageActionPending", null);
   setStore("sessionTransition", { kind: "switch", sessionId });
   stream.stop();
   if (!restoreCachedSession(sessionId)) {

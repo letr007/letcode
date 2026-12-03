@@ -155,8 +155,8 @@ export class SessionStream {
       });
     }
 
-    es.onerror = () => {
-      if (this.source !== es) {
+    es.onerror = (event) => {
+      if (event instanceof MessageEvent || this.source !== es) {
         return;
       }
       es.close();

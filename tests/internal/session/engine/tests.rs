@@ -893,6 +893,142 @@ base_url = "http://127.0.0.1:1"
     }
 
     #[tokio::test]
+    async fn retry_from_history_runs_only_after_successful_navigation() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let stub = tokio::spawn(async move {
+                let app = axum::Router::new().fallback(|| async {
+                    ([("content-type", "text/event-stream")], stub_text_sse())
+                });
+                axum::serve(listener, app).await.unwrap();
+            });
+            let directory = tempfile::tempdir().unwrap();
+            let config_path = directory.path().join("letcode.toml");
+            let sessions_dir = directory.path().join("sessions");
+            fs::write(
+                &config_path,
+                format!(r#"
+active_provider = "test"
+[global]
+redact = false
+sessions_dir = "{}"
+[providers.test]
+protocol = "responses"
+default_model = "model"
+[providers.test.auth]
+type = "bearer"
+credential = "test-key"
+[providers.test.endpoints]
+base_url = "http://{address}"
+[providers.test.models.model]
+"#, toml_path(&sessions_dir)),
+            )
+            .unwrap();
+            let config = AppConfig::load_from_path(&config_path).unwrap();
+            let mut recorder = TranscriptRecorder::create(&sessions_dir).unwrap();
+            recorder.record_session_started("test/model").unwrap();
+            recorder.record_user_message("Earlier prompt").unwrap();
+            recorder.record_assistant_message("Earlier answer").unwrap();
+            let target_entry_id = format!("entry-{}", recorder.sequence);
+            recorder.record_user_message("Original prompt").unwrap();
+            let transcript = Arc::new(StdMutex::new(recorder));
+            let factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
+                config.providers.clone(),
+                config.global.retry.clone(),
+                config.runtime_catalog.clone(),
+            ));
+            let mut agent = Agent::new("model", 1, 1);
+            agent.apply_prepared_route(factory.prepare_route(ModelRoute::new("test", "model")).unwrap());
+            agent.set_primary_route_factory(factory);
+            crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
+            let settings =
+                crate::session_engine_config(&config, Default::default(), String::new(), None);
+            let (mut engine, _) =
+                SessionEngine::start(agent, transcript.clone(), "model".into(), settings).unwrap();
+            let ingress = engine.take_ingress();
+            let mut events = engine.take_event_egress().into_receiver();
+            ingress
+                .submit(SessionCommand::SubmitPromptFromHistory {
+                    target_entry_id: "entry-99".into(),
+                    prompt: crate::user_content::UserMessageSubmission::new(
+                        "retry-fail",
+                        crate::user_content::UserMessageContent::from("retry"),
+                    ),
+                })
+                .unwrap();
+
+            loop {
+                match tokio::time::timeout(Duration::from_secs(2), events.recv())
+                    .await
+                    .expect("retry navigation failure is reported")
+                    .expect("engine event stream")
+                {
+                    SessionTransportEvent::Error(error)
+                        if error.message.contains("history target 99 is unavailable") =>
+                    {
+                        break;
+                    }
+                    SessionTransportEvent::TurnStarted => {
+                        panic!("failed navigation must not start a turn")
+                    }
+                    SessionTransportEvent::Error(error) => panic!("unexpected error: {error:?}"),
+                    _ => {}
+                }
+            }
+            let (reply, barrier) = tokio::sync::oneshot::channel();
+            ingress.submit_transitional(SessionEngineCommand::InspectHistory(reply)).unwrap();
+            barrier.await.unwrap();
+            while let Ok(event) = events.try_recv() {
+                assert!(!matches!(event, SessionTransportEvent::TurnStarted | SessionTransportEvent::UserMessage(_)));
+            }
+            ingress.submit(SessionCommand::SubmitPromptFromHistory {
+                target_entry_id,
+                prompt: crate::user_content::UserMessageSubmission::new("retry-ok", "Edited prompt".into()),
+            }).unwrap();
+            let mut resumed = false;
+            let mut message_id = None;
+            loop {
+                match events.recv().await.unwrap() {
+                    SessionTransportEvent::SessionResumed { .. } => resumed = true,
+                    SessionTransportEvent::UserMessage(event) => {
+                        assert!(resumed);
+                        assert_eq!(event.content.text, "Edited prompt");
+                        message_id = event.message_id;
+                    }
+                    SessionTransportEvent::TurnFinished { outcome } => {
+                        assert_eq!(outcome, TurnOutcome::Completed);
+                        break;
+                    }
+                    SessionTransportEvent::Error(error) => panic!("unexpected error: {error:?}"),
+                    _ => {}
+                }
+            }
+            let records = crate::transcript::read_records(transcript.lock().unwrap().path()).unwrap();
+            let selected = crate::transcript::transcript_projection::selected_source_records(
+                &records,
+                crate::transcript::transcript_projection::SessionContextCursor { branch_id: None, leaf_sequence: None },
+            ).unwrap();
+            let user_texts = selected.iter().filter_map(|record| match &record.event {
+                crate::transcript::TranscriptEvent::UserMessage { content } => Some(content.text.as_str()),
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert_eq!(user_texts, ["Earlier prompt", "Edited prompt"]);
+            assert!(records.iter().any(|record| matches!(&record.event,
+                crate::transcript::TranscriptEvent::UserMessage { content } if content.text == "Original prompt")));
+            let edited = selected.iter().find(|record| matches!(&record.event,
+                crate::transcript::TranscriptEvent::UserMessage { content } if content.text == "Edited prompt")).unwrap();
+            assert_eq!(message_id, Some(format!("seq-{}", edited.sequence)));
+            assert!(edited.context_branch_id.as_ref().is_some_and(|id| id.starts_with("history-")));
+            ingress.shutdown().unwrap();
+            engine.join().await.unwrap();
+            stub.abort();
+        })
+        .await
+        .expect("retry navigation failure timed out");
+    }
+
+    #[tokio::test]
     async fn interrupted_manual_compaction_reports_cancelled() {
         tokio::time::timeout(Duration::from_secs(10), async {
             let directory = tempfile::tempdir().unwrap();

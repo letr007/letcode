@@ -1094,6 +1094,188 @@ async fn prompt_submission_projects_idle_immediately_and_queues_while_running() 
 }
 
 #[tokio::test]
+async fn projected_user_message_with_stable_id_is_echoed() {
+    let tmp = TempDir::new().expect("temp dir");
+    let (engine, ingress, egress) = SessionEngine::new();
+    let event_tx = engine.event_sender();
+    let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
+    let bridge = ServerBridge::start(
+        ingress,
+        egress.into_receiver(),
+        ServerInitialState {
+            workspace_dir: tmp.path().to_path_buf(),
+            session_id: "sess-echo".to_string(),
+            session_title: None,
+            model_id: "openai/gpt-5".to_string(),
+            model_label: "GPT-5".to_string(),
+            reasoning_effort: None,
+            permission_mode: "default".to_string(),
+            fast_mode_tier: None,
+            fake_client: None,
+            redact_enabled: false,
+            skills: Vec::new(),
+            models: Vec::new(),
+        },
+        push,
+    );
+    let (_, _, mut rx) = bridge.replay_and_subscribe(None);
+    bridge
+        .submit_prompt(
+            "sub-echo".to_string(),
+            "hello".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    let projected = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(projected.payload["message_id"], Value::Null);
+
+    let submission = crate::user_content::UserMessageSubmission::new(
+        "sub-echo",
+        UserMessageContent::from("hello"),
+    );
+    let mut recorded = crate::session::UserMessageEvent::from_submission(submission);
+    recorded.message_id = Some("seq-1".to_string());
+    event_tx
+        .send(SessionTransportEvent::UserMessage(recorded))
+        .unwrap();
+    let echoed = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(echoed.event_type, "user_message");
+    assert_eq!(echoed.payload["message_id"], "seq-1");
+
+    bridge.shutdown();
+    bridge.join().await;
+}
+
+#[tokio::test]
+async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
+    let mut h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let image =
+        crate::user_content::UserImageAttachment::from_bytes("shot", "image/png", b"image bytes");
+    let records = [
+        TranscriptRecord {
+            session_id: "sess-test-1".into(),
+            sequence: 1,
+            timestamp_ms: 100,
+            context_branch_id: None,
+            event: TranscriptEvent::UserMessage {
+                content: "First prompt".into(),
+            },
+        },
+        TranscriptRecord {
+            session_id: "sess-test-1".into(),
+            sequence: 2,
+            timestamp_ms: 200,
+            context_branch_id: None,
+            event: TranscriptEvent::AssistantMessage {
+                content: "First answer".into(),
+            },
+        },
+        TranscriptRecord {
+            session_id: "sess-test-1".into(),
+            sequence: 3,
+            timestamp_ms: 300,
+            context_branch_id: None,
+            event: TranscriptEvent::UserMessage {
+                content: UserMessageContent::new("Original continuation", vec![image.clone()])
+                    .with_selected_skills(vec!["zh-tech-writing".to_string()]),
+            },
+        },
+    ];
+    let journal = records
+        .iter()
+        .map(|record| serde_json::to_string(record).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(h._tmp.path().join("sessions/sess-test-1.jsonl"), journal).unwrap();
+
+    let non_user = client
+        .post(format!(
+            "{}/v1/sessions/sess-test-1/messages/seq-2/retry",
+            h.base_url
+        ))
+        .bearer_auth(&h.token)
+        .json(&json!({ "submission_id": "retry-non-user", "text": "again" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(non_user.status(), StatusCode::BAD_REQUEST);
+    assert!(h.engine.try_recv_control().is_err());
+
+    let unknown = client
+        .post(format!(
+            "{}/v1/sessions/sess-test-1/messages/seq-99/retry",
+            h.base_url
+        ))
+        .bearer_auth(&h.token)
+        .json(&json!({ "submission_id": "retry-unknown" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert!(h.engine.try_recv_control().is_err());
+
+    let empty = client
+        .post(format!(
+            "{}/v1/sessions/sess-test-1/messages/seq-1/retry",
+            h.base_url
+        ))
+        .bearer_auth(&h.token)
+        .json(&json!({ "submission_id": "retry-empty", "text": "" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+    assert!(h.engine.try_recv_control().is_err());
+
+    let retried = client
+        .post(format!(
+            "{}/v1/sessions/sess-test-1/messages/seq-3/retry",
+            h.base_url
+        ))
+        .bearer_auth(&h.token)
+        .json(&json!({ "submission_id": "retry-1", "text": "Second try" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retried.status(), StatusCode::ACCEPTED);
+    match h.engine.recv_control().await.unwrap() {
+        SessionEngineControl::Command(SessionEngineCommand::SubmitPromptFromHistory {
+            target_entry_id,
+            prompt,
+        }) => {
+            assert_eq!(target_entry_id, "entry-2");
+            assert_eq!(prompt.id, "retry-1");
+            assert_eq!(prompt.content.text, "Second try");
+            assert_eq!(prompt.content.attachments, vec![image]);
+            assert_eq!(prompt.content.selected_skills, vec!["zh-tech-writing"]);
+        }
+        other => panic!("unexpected control: {other:?}"),
+    }
+
+    let duplicate = client
+        .post(format!(
+            "{}/v1/sessions/sess-test-1/messages/seq-3/retry",
+            h.base_url
+        ))
+        .bearer_auth(&h.token)
+        .json(&json!({ "submission_id": "retry-1", "text": "Second try" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), StatusCode::ACCEPTED);
+    assert!(h.engine.try_recv_control().is_err());
+}
+
+#[tokio::test]
 async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
     let mut h = TestHarness::start(Vec::new(), false, 5).await;
     let client = h.client();
@@ -1161,19 +1343,30 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
         .send(SessionTransportEvent::SessionResumed {
             session_id: "sess-resumed".to_string(),
             branch_id: "main".to_string(),
-            records: vec![TranscriptRecord {
-                session_id: "sess-resumed".to_string(),
-                sequence: 1,
-                timestamp_ms: 100,
-                context_branch_id: None,
-                event: TranscriptEvent::TodoSnapshot {
-                    items: vec![crate::agent::TodoItem {
-                        id: "t1".to_string(),
-                        content: "Wire todo panel".to_string(),
-                        status: crate::workflow_state::TodoStatus::InProgress,
-                    }],
+            records: vec![
+                TranscriptRecord {
+                    session_id: "sess-resumed".to_string(),
+                    sequence: 1,
+                    timestamp_ms: 100,
+                    context_branch_id: None,
+                    event: TranscriptEvent::TodoSnapshot {
+                        items: vec![crate::agent::TodoItem {
+                            id: "t1".to_string(),
+                            content: "Wire todo panel".to_string(),
+                            status: crate::workflow_state::TodoStatus::InProgress,
+                        }],
+                    },
                 },
-            }],
+                TranscriptRecord {
+                    session_id: "sess-resumed".into(),
+                    sequence: 2,
+                    timestamp_ms: 200,
+                    context_branch_id: None,
+                    event: TranscriptEvent::UserMessage {
+                        content: "Earlier prompt".into(),
+                    },
+                },
+            ],
             model_id: None,
             expert_models: indexmap::IndexMap::new(),
             token_usage: None,
@@ -1210,6 +1403,39 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
     assert_eq!(state["settings"]["mcp_servers"][0]["tool_count"], 3);
     assert_eq!(state["todos"][0]["content"], "Wire todo panel");
     assert_eq!(state["todos"][0]["status"], "in_progress");
+    let mut stream = client
+        .get(format!("{}/v1/events?after_seq=0", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .bytes_stream();
+    let envelope = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut data = String::new();
+        loop {
+            data.push_str(&String::from_utf8_lossy(
+                &stream.next().await.unwrap().unwrap(),
+            ));
+            if let Some(envelope) = data
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .filter_map(|json| serde_json::from_str::<Value>(json).ok())
+                .find(|envelope| envelope["type"] == "session_switched")
+            {
+                break envelope;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        envelope["payload"]["snapshot"]["latest_seq"],
+        envelope["seq"]
+    );
+    assert_eq!(envelope["payload"]["snapshot"]["todos"], state["todos"]);
+    assert_eq!(envelope["payload"]["messages"][0]["id"], "seq-2");
+    assert_eq!(envelope["payload"]["messages"][0]["text"], "Earlier prompt");
+    assert_eq!(envelope["payload"]["next_before"], Value::Null);
 }
 
 #[tokio::test]

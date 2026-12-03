@@ -120,6 +120,13 @@ pub(crate) struct SubmitPromptRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub(crate) struct RetryMessageRequest {
+    pub submission_id: String,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub(crate) struct RenameSessionRequest {
     pub title: String,
 }

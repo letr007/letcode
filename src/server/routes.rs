@@ -32,7 +32,7 @@ use crate::transcript::transcript_projection::{
 use crate::transcript::{
     TranscriptEvent, TranscriptRecord, read_child_session_records_allow_partial_tail, read_records,
 };
-use crate::user_content::UserImageAttachment;
+use crate::user_content::{UserImageAttachment, UserMessageContent};
 
 use super::assets;
 use super::auth::{
@@ -48,9 +48,9 @@ use super::protocol::{
     HistoryToolView, LoginRequest, NavigateHistoryRequest, PROTOCOL_VERSION, PairExchangeRequest,
     PermissionDecisionRequest, ProviderConfigView, ProviderModelConfigView,
     PushSubscriptionRequest, PushUnsubscribeRequest, QuestionAnswerRequest, RenameSessionRequest,
-    SessionHistoryResponse, SessionListResponse, SessionMessagesResponse, SessionRunStatus,
-    SessionSummaryView, SubagentResultView, SubmitPromptRequest, UpdateConfigRequest,
-    UpdateExpertModelsRequest, UpdateSettingsRequest, VapidPublicKeyResponse,
+    RetryMessageRequest, SessionHistoryResponse, SessionListResponse, SessionMessagesResponse,
+    SessionRunStatus, SessionSummaryView, SubagentResultView, SubmitPromptRequest,
+    UpdateConfigRequest, UpdateExpertModelsRequest, UpdateSettingsRequest, VapidPublicKeyResponse,
 };
 use super::push::PushManager;
 
@@ -58,7 +58,7 @@ const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 const MAX_STORED_ATTACHMENTS: usize = 32;
 const ATTACHMENT_TTL: Duration = Duration::from_secs(30 * 60);
 const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
-const DEFAULT_MESSAGES_LIMIT: usize = 50;
+pub(super) const DEFAULT_MESSAGES_LIMIT: usize = 50;
 const MAX_MESSAGES_LIMIT: usize = 200;
 
 #[derive(Clone)]
@@ -163,6 +163,10 @@ pub(crate) fn build_router(state: AppState) -> Router {
             patch(rename_session).delete(delete_session),
         )
         .route("/v1/sessions/{id}/messages", get(get_session_messages))
+        .route(
+            "/v1/sessions/{id}/messages/{message_id}/retry",
+            post(retry_message),
+        )
         .route(
             "/v1/sessions/{id}/attachments/{attachment_id}",
             get(get_session_attachment),
@@ -988,6 +992,63 @@ async fn get_session_history(
     .map_err(|error| ApiError::internal(format!("history read join failed: {error}")))?
     .map_err(map_session_load_error)?;
     Ok(Json(history))
+}
+
+async fn retry_message(
+    State(state): State<AppState>,
+    AxumPath((session_id, message_id)): AxumPath<(String, String)>,
+    Json(payload): Json<RetryMessageRequest>,
+) -> Result<StatusCode, ApiError> {
+    let bridge = state.sessions.loaded_bridge_for_mutation(&session_id)?;
+    let RetryMessageRequest {
+        submission_id,
+        text,
+    } = payload;
+    let resolved_id = state.sessions.resolve_session_id(Some(&session_id));
+    let sessions_dir = state.sessions_dir.clone();
+    let (target_entry_id, content) = tokio::task::spawn_blocking(move || {
+        let sequence = parse_history_message_sequence(&message_id)?;
+        let records =
+            load_session_records(&sessions_dir, &resolved_id).map_err(map_session_load_error)?;
+        let record = records
+            .iter()
+            .find(|record| record.sequence == sequence)
+            .ok_or_else(|| ApiError::not_found(format!("message '{message_id}' not found")))?;
+        let TranscriptEvent::UserMessage { content } = &record.event else {
+            return Err(ApiError::bad_request(format!(
+                "message '{message_id}' is not a user message"
+            )));
+        };
+        let content = match text {
+            Some(text) => UserMessageContent::new(text, content.attachments.clone())
+                .with_selected_skills(content.selected_skills.clone()),
+            None => content.clone(),
+        };
+        if content.text.trim().is_empty() && content.attachments.is_empty() {
+            return Err(ApiError::bad_request(
+                "retried message must include non-empty text or at least one attachment",
+            ));
+        }
+        let entry_id = format!("entry-{sequence}");
+        let target_entry_id = project_session_history_tree(&records)
+            .into_iter()
+            .find(|entry| entry.id == entry_id)
+            .and_then(|entry| entry.parent_id)
+            .unwrap_or_else(|| "entry-0".to_string());
+        Ok::<_, ApiError>((target_entry_id, content))
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("history retry read join failed: {error}")))??;
+    bridge.retry_message(&session_id, target_entry_id, submission_id, content)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+fn parse_history_message_sequence(message_id: &str) -> Result<u64, ApiError> {
+    message_id
+        .trim()
+        .strip_prefix("seq-")
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| ApiError::bad_request(format!("invalid message id '{message_id}'")))
 }
 
 async fn navigate_history(
@@ -1951,7 +2012,7 @@ fn load_session_records(
     Ok(records)
 }
 
-fn restore_transcript_records(records: &mut [TranscriptRecord]) {
+pub(super) fn restore_transcript_records(records: &mut [TranscriptRecord]) {
     let Some(session_id) = records.first().map(|record| record.session_id.clone()) else {
         return;
     };

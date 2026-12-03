@@ -266,6 +266,18 @@ export async function navigateHistory(sessionId: string, targetEntryId: string):
   });
 }
 
+export async function retryMessage(
+  sessionId: string,
+  messageId: string,
+  submissionId: string,
+  text?: string,
+): Promise<void> {
+  await request<void>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/retry`,
+    { method: "POST", body: JSON.stringify({ submission_id: submissionId, text }) },
+  );
+}
+
 export async function undoTurn(sessionId = "current"): Promise<void> {
   await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}/undo`, { method: "POST" });
 }

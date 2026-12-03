@@ -2395,6 +2395,7 @@ impl TuiRuntime {
             | crate::session::SessionCommand::SetFastMode(_)
             | crate::session::SessionCommand::ToggleMcpServer(_)
             | crate::session::SessionCommand::SubmitPrompt(_)
+            | crate::session::SessionCommand::SubmitPromptFromHistory { .. }
             | crate::session::SessionCommand::Compact
             | crate::session::SessionCommand::ShowHistoryTree
             | crate::session::SessionCommand::Undo
@@ -2443,6 +2444,7 @@ impl TuiRuntime {
             | crate::session::SessionCommand::SetFastMode(_)
             | crate::session::SessionCommand::ToggleMcpServer(_)
             | crate::session::SessionCommand::SubmitPrompt(_)
+            | crate::session::SessionCommand::SubmitPromptFromHistory { .. }
             | crate::session::SessionCommand::Compact
             | crate::session::SessionCommand::ShowHistoryTree
             | crate::session::SessionCommand::Undo
@@ -2487,6 +2489,7 @@ impl TuiRuntime {
                 | crate::session::SessionCommand::Undo
                 | crate::session::SessionCommand::Redo
                 | crate::session::SessionCommand::NavigateHistory { .. }
+                | crate::session::SessionCommand::SubmitPromptFromHistory { .. }
         ) && self.history_navigation_is_unavailable()
     }
 
@@ -2858,7 +2861,9 @@ impl TuiRuntime {
         use crate::session::SessionCommand;
 
         match command {
-            SessionCommand::SubmitPrompt(_) => Ok(None),
+            SessionCommand::SubmitPrompt(_) | SessionCommand::SubmitPromptFromHistory { .. } => {
+                Ok(None)
+            }
             SessionCommand::SetModel(model_id) => self.handle_model_selection(model_id),
             SessionCommand::SetExpertAllowedModels {
                 agent_name,

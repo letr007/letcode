@@ -1997,6 +1997,26 @@ async fn run_engine_loop(
                         crate::user_content::UserMessageSubmission::new(crate::subagent::generate_message_id(), crate::user_content::UserMessageContent::from(message))
                     }
                     SessionEngineCommand::Prompt(prompt) => prompt,
+                    SessionEngineCommand::SubmitPromptFromHistory { target_entry_id, prompt } => {
+                        if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
+                        match crate::session::SessionCoordinator::dispatch_idle_command(
+                            crate::session::SessionCommand::NavigateHistory { target_entry_id },
+                            &mut agent,
+                            &transcript,
+                            &session_transport_tx,
+                            Some(config.sessions_dir.as_path()),
+                            &child_live_text,
+                        ) {
+                            Ok(crate::session::coordinator::IdleDispatch::HistoryNavigated) => prompt,
+                            Ok(_) => continue,
+                            Err(error) => {
+                                let _ = session_transport_tx.send(SessionTransportEvent::Error(
+                                    ErrorEvent::new(format!("failed to dispatch retry: {error}")),
+                                ));
+                                continue;
+                            }
+                        }
+                    }
                     SessionEngineCommand::PeerMessage(message) => {
                         if message.to != peer_client.info().address {
                             continue;
@@ -2184,7 +2204,7 @@ async fn run_engine_loop(
                                         &session_id,
                                         &snapshot.snapshot.active_protocol_frames(),
                                     ),
-                                    records, model_id: Some(agent.route_display_name()), token_usage: None,
+                                    records: snapshot.records, model_id: Some(agent.route_display_name()), token_usage: None,
                                     runtime_context,
                                     expert_models: config.expert_default_routes.iter().map(|(name, route)| (name.clone(), route.display_name())).collect(),
                                 })

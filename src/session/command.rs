@@ -25,6 +25,10 @@ pub(crate) enum ActiveTurnCommandDisposition {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionCommand {
     SubmitPrompt(UserMessageSubmission),
+    SubmitPromptFromHistory {
+        target_entry_id: String,
+        prompt: UserMessageSubmission,
+    },
     CancelQueuedPrompt(String),
     Compact,
     ShowHistoryTree,
@@ -66,6 +70,7 @@ impl SessionCommand {
     pub(crate) fn schedule(&self) -> CommandSchedule {
         let (idle, active_turn) = match self {
             Self::SubmitPrompt(_) => (false, ActiveTurnCommandDisposition::QueuePrompt),
+            Self::SubmitPromptFromHistory { .. } => (false, ActiveTurnCommandDisposition::Reject),
             Self::ViewChild { .. } | Self::ViewParent => {
                 (true, ActiveTurnCommandDisposition::Immediate)
             }

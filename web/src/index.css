@@ -434,6 +434,26 @@
   z-index: 31;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .user-message-actions {
+    opacity: 0;
+    transition: opacity 140ms ease;
+  }
+
+  .group:hover .user-message-actions,
+  .group:focus-within .user-message-actions {
+    opacity: 1;
+  }
+}
+
+@media (pointer: coarse) {
+  .user-message-actions button,
+  .user-message-edit button {
+    min-height: 2.25rem;
+    padding-inline: 0.6rem;
+  }
+}
+
 .model-picker {
   --picker-time: 260ms;
   --picker-curve: cubic-bezier(.32, .72, 0, 1);

@@ -9,6 +9,10 @@ use super::*;
 #[derive(Debug)]
 pub(crate) enum SessionEngineCommand {
     Prompt(crate::user_content::UserMessageSubmission),
+    SubmitPromptFromHistory {
+        target_entry_id: String,
+        prompt: crate::user_content::UserMessageSubmission,
+    },
     CancelQueuedPrompt(String),
     CancelPrompt(String),
     PeerMessage(crate::peer::PeerMessage),
@@ -60,6 +64,13 @@ impl SessionEngineCommand {
     pub(crate) fn from_session_command(command: SessionCommand) -> Self {
         match command {
             SessionCommand::SubmitPrompt(prompt) => Self::Prompt(prompt),
+            SessionCommand::SubmitPromptFromHistory {
+                target_entry_id,
+                prompt,
+            } => Self::SubmitPromptFromHistory {
+                target_entry_id,
+                prompt,
+            },
             SessionCommand::CancelQueuedPrompt(id) => Self::CancelQueuedPrompt(id),
             SessionCommand::Compact => Self::Compact,
             SessionCommand::ShowHistoryTree => Self::ShowHistoryTree,
@@ -172,6 +183,7 @@ pub(crate) fn session_engine_command_as_session_command(
             crate::session::SessionCommand::CancelQueuedPrompt(id.clone()),
         ),
         SessionEngineCommand::Prompt(_)
+        | SessionEngineCommand::SubmitPromptFromHistory { .. }
         | SessionEngineCommand::CancelPrompt(_)
         | SessionEngineCommand::PeerMessage(_)
         | SessionEngineCommand::SwarmMessageReady { .. } => None,
@@ -273,7 +285,9 @@ pub(crate) fn handle_active_turn_command(
             ));
             return;
         }
-        SessionEngineCommand::ShowHistoryTree | SessionEngineCommand::NavigateHistory { .. } => {
+        SessionEngineCommand::ShowHistoryTree
+        | SessionEngineCommand::NavigateHistory { .. }
+        | SessionEngineCommand::SubmitPromptFromHistory { .. } => {
             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
                 "history navigation is unavailable while a turn is active",
             )));
@@ -355,6 +369,7 @@ fn deferred_command_key(command: &SessionEngineCommand) -> Option<DeferredComman
         SessionEngineCommand::SetReasoningEffort(_) => Some(DeferredCommandKey::ReasoningEffort),
         SessionEngineCommand::SetFakeClient(_) => Some(DeferredCommandKey::FakeClient),
         SessionEngineCommand::Prompt(_)
+        | SessionEngineCommand::SubmitPromptFromHistory { .. }
         | SessionEngineCommand::CancelQueuedPrompt(_)
         | SessionEngineCommand::CancelPrompt(_)
         | SessionEngineCommand::PeerMessage(_)

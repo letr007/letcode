@@ -13,6 +13,7 @@ import { MarkdownBlock } from "./MarkdownBlock";
 import { ToolList } from "./ToolCard";
 import { streamRevision } from "./streamText";
 import { useStreamText } from "./useStreamText";
+import { UserMessageActions } from "./UserMessageActions";
 
 function cleanReasoningLine(raw: string): string {
   let text = raw.trim();
@@ -302,11 +303,11 @@ function MessageRow(props: {
               <div class="whitespace-pre-wrap break-words">{props.message.text ?? ""}</div>
             </div>
           </div>
-          <Show when={(props.message.text ?? "").trim().length > 0}>
-            <div class="self-end opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+          <UserMessageActions message={props.message}>
+            <Show when={(props.message.text ?? "").trim().length > 0}>
               <CopyButton text={props.message.text ?? ""} />
-            </div>
-          </Show>
+            </Show>
+          </UserMessageActions>
           <Show when={preview()}>
             {(url) => (
               <Portal>

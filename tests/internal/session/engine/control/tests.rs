@@ -169,6 +169,50 @@ fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
 }
 
 #[test]
+fn active_turn_rejects_retry_from_history_without_parking() {
+    let base_dir = std::env::temp_dir().join(format!(
+        "letcode-engine-control-retry-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time ok")
+            .as_nanos()
+    ));
+    let transcript = Arc::new(StdMutex::new(
+        crate::transcript::TranscriptRecorder::create(&base_dir).expect("create transcript"),
+    ));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut parked = VecDeque::new();
+    let mut background_deliveries = HashMap::new();
+    let mut change_notice_sent = false;
+
+    handle_active_turn_command(
+        SessionEngineCommand::SubmitPromptFromHistory {
+            target_entry_id: "entry-1".into(),
+            prompt: crate::user_content::UserMessageSubmission::new(
+                "retry-mid-turn",
+                crate::user_content::UserMessageContent::from("retry"),
+            ),
+        },
+        &mut parked,
+        &tx,
+        &transcript,
+        &SubagentPool::default(),
+        &mut background_deliveries,
+        &mut change_notice_sent,
+    );
+
+    assert!(parked.is_empty());
+    assert!(!change_notice_sent);
+    match rx.try_recv().expect("rejection event") {
+        SessionTransportEvent::Error(error) => {
+            assert!(error.message.contains("history navigation is unavailable"));
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn active_turn_rename_records_the_title_without_parking() {
     let base_dir = std::env::temp_dir().join(format!(
         "letcode-engine-control-rename-{}",

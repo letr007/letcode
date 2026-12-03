@@ -632,10 +632,6 @@ where {
         let redaction_enabled = agent.pending_redaction_enabled();
         self.record(|recorder| recorder.record_session_redaction(redaction_enabled))
             .or_else(|error| self.finish_with_error(error))?;
-        if record_user_prompt {
-            let user_event = UserMessageEvent::from_submission(prompt.clone());
-            self.emit(SessionTransportEvent::UserMessage(user_event))?;
-        }
         let pending_title = match self.pending_session_title(agent, record_user_prompt) {
             Ok(pending_title) => pending_title,
             Err(error) => {
@@ -644,8 +640,13 @@ where {
             }
         };
         if record_user_prompt {
-            self.record(|recorder| recorder.record_user_message_content(prompt_content.clone()))
-                .or_else(|error| self.finish_with_error(error))?;
+            let mut recorded_user_sequence = None;
+            self.record(|recorder| {
+                recorder.record_user_message_content(prompt_content.clone())?;
+                recorded_user_sequence = Some(recorder.sequence);
+                Ok(())
+            })
+            .or_else(|error| self.finish_with_error(error))?;
             emit_context_projection_updates(
                 &self.event_tx,
                 &self.transcript,
@@ -654,6 +655,10 @@ where {
                 self.parent_tool_call_id.as_deref(),
             )
             .or_else(|error| self.finish_with_error(error))?;
+            let mut user_event = UserMessageEvent::from_submission(prompt.clone());
+            user_event.message_id =
+                recorded_user_sequence.map(|sequence| format!("seq-{sequence}"));
+            self.emit(SessionTransportEvent::UserMessage(user_event))?;
         }
         if let Some((session_id, mut title_agent)) = pending_title {
             let transcript = self.transcript.clone();

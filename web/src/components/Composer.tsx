@@ -626,6 +626,7 @@ export function Composer(props: ComposerProps) {
   }
 
   async function handleSubmit(keyboard: boolean) {
+    if (store.sessionTransition || store.messageActionPending) return;
     const trimmed = text().trim();
     if (attachments().length === 0) {
       const lower = trimmed.toLowerCase();
@@ -860,7 +861,7 @@ export function Composer(props: ComposerProps) {
 
   const hasInput = () => text().trim().length > 0 || attachments().length > 0;
   const canSend = () =>
-    !sending() && !uploading() && !store.sessionTransition && hasInput();
+    !sending() && !uploading() && !store.sessionTransition && !store.messageActionPending && hasInput();
   const showStop = () => isRunning() && !hasInput() && !sending();
 
   return (

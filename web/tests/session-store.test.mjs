@@ -301,3 +301,107 @@ test("a deleted activation target releases its transition before selecting a rep
   assert.equal(app.store.sessionTransition, null);
   assert.equal(latestSource().url.searchParams.get("session_id"), "A");
 });
+
+test("persisted user messages acquire their history id without moving or duplicating", () => {
+  const source = latestSource();
+  const user = (seq, submissionId, messageId, text) => source.emit("user_message", {
+    seq, session_id: "A", type: "user_message",
+    payload: { submission_id: submissionId, message_id: messageId, text },
+  });
+  user(101, "first", null, "First");
+  user(102, "queued", null, "Queued");
+  user(103, "first", "seq-7", "First");
+  assert.deepEqual(app.store.messages.map(({ id, text }) => [id, text]), [
+    ["seq-7", "First"], ["queued", "Queued"],
+  ]);
+  assert.equal(app.canActOnMessage("seq-7"), true);
+  assert.equal(app.canActOnMessage("queued"), false);
+  user(104, "first", "seq-7", "First");
+  assert.equal(app.store.messages.length, 2);
+});
+
+for (const [action, text] of [["retry", undefined], ["retry", "Edited prompt"], ["continue", undefined]]) {
+  test(`${action} of a persisted user message${text ? " with edits" : ""} waits for navigation`, async () => {
+    latestSource().emit("user_message", {
+      seq: 101, session_id: "A", type: "user_message",
+      payload: { submission_id: "original", message_id: "seq-7", text: "Original" },
+    });
+    let request;
+    override = (url, init) => {
+      if (init?.method === "POST") {
+        request = { path: url.pathname, body: JSON.parse(init.body) };
+        return new Response(null, { status: 202 });
+      }
+    };
+    const ok = action === "retry"
+      ? await app.retryMessage("seq-7", text)
+      : await app.continueFromMessage("seq-7");
+    assert.equal(ok, true);
+    assert.equal(app.canActOnMessage("seq-7"), false);
+    assert.equal(app.store.messages[0].text, "Original");
+    assert.equal(await app.retryMessage("seq-7"), false);
+    if (action === "retry") {
+      assert.equal(request.path, "/v1/sessions/A/messages/seq-7/retry");
+      assert.ok(request.body.submission_id);
+      assert.equal(request.body.text, text);
+      assert.equal("text" in request.body, text !== undefined);
+    } else {
+      assert.equal(request.path, "/v1/sessions/A/navigate");
+      assert.deepEqual(request.body, { target_entry_id: "entry-7" });
+    }
+    latestSource().emit("error", {
+      seq: 102, session_id: "A", type: "error", payload: { message: "navigation failed" },
+    });
+    assert.equal(app.store.messageActionPending, null);
+    assert.equal(app.canActOnMessage("seq-7"), true);
+    assert.equal(app.store.messages[0].text, "Original");
+    assert.equal(app.store.errorBanner.message, "navigation failed");
+  });
+}
+
+test("message actions reject running sessions and release pending state on HTTP failure", async () => {
+  const source = latestSource();
+  source.emit("user_message", {
+    seq: 101, session_id: "A", type: "user_message",
+    payload: { submission_id: "original", message_id: "seq-7", text: "Original" },
+  });
+  override = (url) => url.pathname.endsWith("/retry")
+    ? Response.json({ error: { message: "cannot retry" } }, { status: 409 }) : undefined;
+  assert.equal(await app.retryMessage("seq-7"), false);
+  assert.equal(app.store.messageActionPending, null);
+  assert.equal(app.store.errorBanner.message, "cannot retry");
+  source.emit("turn_started", { seq: 102, session_id: "A", type: "turn_started", payload: {} });
+  const count = calls.length;
+  assert.equal(app.canActOnMessage("seq-7"), false);
+  assert.equal(await app.retryMessage("seq-7"), false);
+  assert.equal(await app.continueFromMessage("seq-7"), false);
+  assert.equal(calls.length, count);
+});
+
+test("history navigation installs its event baseline before the retried turn without fetching messages", async () => {
+  const source = latestSource();
+  source.emit("user_message", {
+    seq: 101, session_id: "A", type: "user_message",
+    payload: { submission_id: "old", message_id: "seq-7", text: "Old branch" },
+  });
+  override = (url) => url.pathname.endsWith("/retry")
+    ? new Response(null, { status: 202 }) : undefined;
+  await app.retryMessage("seq-7");
+  const baseline = makeSnapshot("A", 102);
+  const emit = (seq, type, payload) => source.emit(type, { seq, session_id: "A", type, payload });
+  emit(102, "session_switched", {
+    session_id: "A", kind: "resumed", snapshot: baseline,
+    messages: [{ id: "seq-2", role: "user", text: "Earlier prompt" }], next_before: null,
+  });
+  emit(103, "turn_started", {});
+  emit(104, "user_message", { submission_id: "retry", message_id: "seq-20", text: "Edited prompt" });
+  emit(105, "assistant_delta", { message_id: "answer", delta: "New answer" });
+  emit(106, "assistant_done", { message_id: "answer" });
+  emit(107, "turn_finished", { outcome: "completed" });
+  await tick();
+  assert.equal(latestSource(), source);
+  assert.equal(source.closed, false);
+  assert.equal(app.store.messageActionPending, null);
+  assert.deepEqual(app.store.messages.map((message) => message.text), ["Earlier prompt", "Edited prompt", "New answer"]);
+  assert.equal(calls.some((path) => path.includes("/messages?") || path === "/v1/state?session_id=A"), false);
+});

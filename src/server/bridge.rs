@@ -488,21 +488,8 @@ impl ServerBridge {
                 "prompt must include non-empty text or at least one attachment",
             ));
         }
-        {
-            let mut seen = self
-                .seen_submissions
-                .lock()
-                .expect("seen_submissions lock poisoned");
-            if seen.1.contains(&submission_id) {
-                return Ok(false);
-            }
-            seen.0.push_back(submission_id.clone());
-            seen.1.insert(submission_id.clone());
-            while seen.0.len() > MAX_SEEN_SUBMISSIONS {
-                if let Some(evicted) = seen.0.pop_front() {
-                    seen.1.remove(&evicted);
-                }
-            }
+        if !self.mark_submission_seen(&submission_id) {
+            return Ok(false);
         }
         let submission = UserMessageSubmission::new(submission_id.clone(), content.clone());
         let attachments = content
@@ -547,6 +534,53 @@ impl ServerBridge {
             let _ = self.broadcast_tx.send(envelope);
         }
         Ok(true)
+    }
+
+    pub(crate) fn retry_message(
+        &self,
+        session_id: &str,
+        target_entry_id: String,
+        submission_id: String,
+        content: UserMessageContent,
+    ) -> Result<bool, ApiError> {
+        self.ensure_idle()?;
+        let submission_id = submission_id.trim().to_string();
+        if submission_id.is_empty() {
+            return Err(ApiError::bad_request("submission_id must not be empty"));
+        }
+        let target_entry_id = target_entry_id.trim().to_string();
+        if target_entry_id.is_empty() {
+            return Err(ApiError::bad_request("target_entry_id must not be empty"));
+        }
+        let current = self.current_session_id();
+        if session_id != "current" && session_id != current {
+            return Err(ApiError::conflict("the active session has changed"));
+        }
+        if !self.mark_submission_seen(&submission_id) {
+            return Ok(false);
+        }
+        self.submit_command(SessionCommand::SubmitPromptFromHistory {
+            target_entry_id,
+            prompt: UserMessageSubmission::new(submission_id, content),
+        })?;
+        Ok(true)
+    }
+
+    fn mark_submission_seen(&self, submission_id: &str) -> bool {
+        let mut seen = self
+            .seen_submissions
+            .lock()
+            .expect("seen_submissions lock poisoned");
+        if !seen.1.insert(submission_id.to_string()) {
+            return false;
+        }
+        seen.0.push_back(submission_id.to_string());
+        while seen.0.len() > MAX_SEEN_SUBMISSIONS {
+            if let Some(evicted) = seen.0.pop_front() {
+                seen.1.remove(&evicted);
+            }
+        }
+        true
     }
 
     pub(crate) fn cancel_queued_prompt(&self, submission_id: String) -> Result<(), ApiError> {
@@ -1036,7 +1070,8 @@ impl ServerBridge {
                     state
                         .queued_prompts
                         .retain(|item| item.submission_id != ev.submission_id);
-                    if state.projected_user_submissions.remove(&ev.submission_id) {
+                    let projected = state.projected_user_submissions.remove(&ev.submission_id);
+                    if projected && ev.message_id.is_none() {
                         None
                     } else {
                         Some(state.push_event(
@@ -1713,6 +1748,14 @@ impl ServerBridge {
                         status: todo_status_str(item.status).to_string(),
                     })
                     .collect();
+                let mut history_records = records;
+                super::routes::restore_transcript_records(&mut history_records);
+                let mut messages = super::routes::project_history_messages(&history_records);
+                let start = messages
+                    .len()
+                    .saturating_sub(super::routes::DEFAULT_MESSAGES_LIMIT);
+                let messages = messages.split_off(start);
+                let next_before = (start > 0).then_some(start);
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     state.context_branch = (!branch_id.trim().is_empty()).then_some(branch_id);
@@ -1746,9 +1789,17 @@ impl ServerBridge {
                     state.projected_user_submissions.clear();
                     state.pending_permissions.clear();
                     state.pending_questions.clear();
+                    let mut snapshot = state.snapshot();
+                    snapshot.latest_seq = state.latest_seq + 1;
                     state.push_event(
                         "session_switched",
-                        json!({ "session_id": session_id, "kind": "resumed" }),
+                        json!({
+                            "session_id": session_id,
+                            "kind": "resumed",
+                            "snapshot": snapshot,
+                            "messages": messages,
+                            "next_before": next_before,
+                        }),
                     )
                 };
                 let _ = self.broadcast_tx.send(envelope);
