@@ -1146,7 +1146,7 @@ impl AttemptAccumulator {
             .terminal
             .ok_or_else(|| self.failed(runtime_invalid("missing terminal event")))?;
         let snapshot = self.snapshot();
-        if !snapshot.pending_tools.is_empty() {
+        if terminal != TerminalStatus::Length && !snapshot.pending_tools.is_empty() {
             return Err(ModelAttemptFailure {
                 failure: runtime_invalid("terminal contains incomplete tools"),
                 partial: Box::new(snapshot),

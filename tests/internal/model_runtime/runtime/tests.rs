@@ -264,6 +264,22 @@ fn accumulator_accepts_length_terminal() {
         .unwrap();
     let result = accumulator.finish().unwrap();
     assert_eq!(result.terminal, TerminalStatus::Length);
+
+    let mut accumulator = AttemptAccumulator::default();
+    accumulator
+        .consume_observed(ModelEvent::ToolStarted {
+            id: "call-1".into(),
+            name: "search".into(),
+        })
+        .unwrap();
+    accumulator
+        .consume_observed(ModelEvent::Terminal {
+            status: TerminalStatus::Length,
+        })
+        .unwrap();
+    let result = accumulator.finish().unwrap();
+    assert_eq!(result.terminal, TerminalStatus::Length);
+    assert_eq!(result.snapshot.pending_tools.len(), 1);
 }
 
 #[test]
