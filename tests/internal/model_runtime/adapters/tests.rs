@@ -119,11 +119,13 @@ fn responses_websocket_frame_uses_response_create_and_previous_response_id() {
     let input = ModelRequestInput::new("gpt-responses", Vec::new());
     let request = binding.prepare_request(&input).unwrap();
     let normal: Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(normal["stream"], true);
     assert!(normal.get("previous_response_id").is_none());
     let first_frame: Value =
         serde_json::from_slice(&binding.websocket_frame(&request, None, None).unwrap()).unwrap();
     assert_eq!(first_frame["type"], "response.create");
     assert_eq!(first_frame["model"], "gpt-responses");
+    assert!(first_frame.get("stream").is_none());
     assert!(first_frame.get("previous_response_id").is_none());
     let frame: Value = serde_json::from_slice(
         &binding

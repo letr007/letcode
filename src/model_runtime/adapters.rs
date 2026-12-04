@@ -2817,6 +2817,8 @@ impl ProtocolBinding for ResponsesBinding {
             *input = input[input_start..].to_vec();
         }
         fields.insert("type".into(), Value::String("response.create".into()));
+        // The socket streams on its own; `stream` is an HTTP transport field.
+        fields.remove("stream");
         if let Some(previous_response_id) = previous_response_id {
             fields.insert(
                 "previous_response_id".into(),
