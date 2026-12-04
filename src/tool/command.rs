@@ -633,7 +633,6 @@ fn drain_utf8_prefix(pending: &mut Vec<u8>) -> String {
                         decoded.push(char::REPLACEMENT_CHARACTER);
                         start += invalid;
                     }
-                    // Truncated tail: keep the bytes for the next read.
                     None => break,
                 }
             }
