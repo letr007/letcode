@@ -1116,6 +1116,22 @@ fn completions_adapter_standard_and_deepseek_request_goldens() {
 }
 
 #[test]
+fn completions_non_streaming_request_omits_stream_options() {
+    let binding = completions_binding("standard");
+    let mut input = ModelRequestInput::new(
+        "chat-model",
+        vec![ModelMessage::text(MessageRole::User, "hi")],
+    );
+    input.control.stream = false;
+
+    let prepared = binding.prepare_request(&input).unwrap();
+    assert_eq!(prepared.protocol_headers["accept"], "application/json");
+    let body: Value = serde_json::from_slice(&prepared.body).unwrap();
+    assert_eq!(body["stream"], false);
+    assert!(body.get("stream_options").is_none());
+}
+
+#[test]
 fn completions_adapter_cache_key_ignores_volatile_messages_but_tracks_shape() {
     let binding = completions_binding("standard");
     let request = |message: &str, model: &str| {
