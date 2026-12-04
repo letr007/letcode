@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { beforeEach, afterEach, test } from "node:test";
 import { createRoot } from "solid-js";
 
-const saved = new Map([["letcode.activeSessionId", "A"]]);
+const saved = new Map([["letcode.activeSessionId:ws1", "A"]]);
 const windowListeners = new Map();
 const storage = {
   getItem: (key) => saved.get(key) ?? null,
@@ -55,10 +55,24 @@ const makeSnapshot = (id, seq) => ({
 const missing = () => Response.json({ error: { message: "missing" } }, { status: 404 });
 
 globalThis.fetch = async (path, init) => {
-  const url = new URL(path, "http://localhost");
+  const rawUrl = new URL(path, "http://localhost");
   calls?.push(path);
+  const url = new URL(rawUrl);
+  const workspacePrefix = /^\/w\/(?:ws1|ws2)(?=\/)/.exec(url.pathname)?.[0];
+  if (workspacePrefix) {
+    url.pathname = url.pathname.slice(workspacePrefix.length);
+  }
   const custom = override?.(url, init);
   if (custom !== undefined) return custom;
+  if (url.pathname === "/v1/workspaces") {
+    return Response.json({
+      default_workspace_id: "ws1",
+      workspaces: [
+        { id: "ws1", name: "ws1", path: "/tmp/ws1", status: "running" },
+        { id: "ws2", name: "ws2", path: "/tmp/ws2", status: "stopped" },
+      ],
+    });
+  }
   if (url.pathname.startsWith("/v1/auth/")) return new Response(null, { status: 204 });
   if (url.pathname === "/v1/state") {
     const id = url.searchParams.get("session_id") ?? defaultId;
@@ -100,7 +114,7 @@ beforeEach(async () => {
   snapshots = new Map([["A", makeSnapshot("A", 100)], ["B", makeSnapshot("B", 5)]]);
   defaultId = "A";
   saved.clear();
-  saved.set("letcode.activeSessionId", "A");
+  saved.set("letcode.activeSessionId:ws1", "A");
   windowListeners.clear();
   FakeEventSource.all.length = 0;
   app = await import(`../src/store.ts?instance=${++instance}`);
@@ -133,9 +147,9 @@ test("switching sessions discards an older recovery and uses the new session cur
   await tick();
   await tick();
   assert.equal(app.store.snapshot.session.id, "B");
-  assert.equal(saved.get("letcode.activeSessionId"), "B");
+  assert.equal(saved.get("letcode.activeSessionId:ws1"), "B");
   assert.equal(oldSource.closed, true);
-  assert.equal(calls.some((path) => path === "/v1/sessions/A/resume"), false);
+  assert.equal(calls.some((path) => path === "/w/ws1/v1/sessions/A/resume"), false);
   oldSource.emit("turn_started", { seq: 101, session_id: "A", type: "turn_started", payload: {} });
   assert.equal(app.store.snapshot.session.status, "idle");
   sourceB.emit("turn_started", { seq: 6, session_id: "B", type: "turn_started", payload: {} });
@@ -148,7 +162,7 @@ test("recovery rebinds an unavailable session to an available session", async ()
   const source = latestSource();
   source.emit("resync_required", {});
   await until(() => app.store.snapshot.session.id === "B");
-  assert.equal(saved.get("letcode.activeSessionId"), "B");
+  assert.equal(saved.get("letcode.activeSessionId:ws1"), "B");
   assert.equal(latestSource().url.searchParams.get("session_id"), "B");
 });
 
@@ -187,7 +201,7 @@ test("a remote session switch selects and reconnects the effective session", asy
   });
   await until(() => latestSource().url.searchParams.get("session_id") === "B");
   assert.equal(app.store.snapshot.session.id, "B");
-  assert.equal(saved.get("letcode.activeSessionId"), "B");
+  assert.equal(saved.get("letcode.activeSessionId:ws1"), "B");
 });
 
 for (const [target, messages, nextBefore] of [
@@ -216,7 +230,7 @@ for (const [target, messages, nextBefore] of [
 
     await until(() => latestSource() !== oldSource);
     assert.equal(app.store.snapshot.session.id, "A");
-    assert.equal(saved.get("letcode.activeSessionId"), "A");
+    assert.equal(saved.get("letcode.activeSessionId:ws1"), "A");
     assert.deepEqual(app.store.messages.map((message) => message.text), messages.map((message) => message.text));
     assert.equal(app.store.nextBefore, nextBefore);
     assert.equal(oldSource.closed, true);
@@ -403,5 +417,120 @@ test("history navigation installs its event baseline before the retried turn wit
   assert.equal(source.closed, false);
   assert.equal(app.store.messageActionPending, null);
   assert.deepEqual(app.store.messages.map((message) => message.text), ["Earlier prompt", "Edited prompt", "New answer"]);
-  assert.equal(calls.some((path) => path.includes("/messages?") || path === "/v1/state?session_id=A"), false);
+  assert.equal(calls.some((path) => path.includes("/messages?") || path === "/w/ws1/v1/state?session_id=A"), false);
+});
+
+test("switching workspaces closes the old stream, scopes requests, and restores that workspace's session", async () => {
+  const oldSource = latestSource();
+  saved.set("letcode.activeSessionId:ws2", "B");
+  const starts = [];
+  override = (url, init) => {
+    if (url.pathname === "/v1/workspaces/ws2/start" && init?.method === "POST") {
+      starts.push(url.pathname);
+      return Response.json({ id: "ws2", name: "ws2", path: "/tmp/ws2", status: "running" });
+    }
+  };
+
+  await app.switchWorkspace("ws2");
+
+  assert.equal(oldSource.closed, true);
+  assert.equal(app.store.workspaceTransition, false);
+  assert.equal(app.store.activeWorkspaceId, "ws2");
+  assert.equal(saved.get("letcode.activeWorkspaceId"), "ws2");
+  assert.equal(app.store.workspaceError, null, app.store.workspaceError);
+  assert.equal(app.store.snapshot?.session.id, "B");
+  assert.equal(saved.get("letcode.activeSessionId:ws2"), "B");
+  assert.deepEqual(starts, ["/v1/workspaces/ws2/start"]);
+  assert.ok(calls.includes("/w/ws2/v1/state?session_id=B"));
+  assert.equal(latestSource().url.pathname, "/w/ws2/v1/events");
+  assert.equal(latestSource().url.searchParams.get("session_id"), "B");
+  assert.equal(calls.some((path) => path.endsWith("/stop")), false);
+
+  await app.switchWorkspace("ws1");
+
+  assert.equal(app.store.activeWorkspaceId, "ws1");
+  assert.equal(app.store.snapshot.session.id, "A");
+  assert.equal(latestSource().url.pathname, "/w/ws1/v1/events");
+  assert.equal(saved.get("letcode.activeSessionId:ws1"), "A");
+});
+
+test("a deep-linked workspace id survives the login redirect", async () => {
+  window.location.href = "http://localhost/?workspace_id=ws2";
+  saved.set("letcode.activeSessionId:ws2", "B");
+  let authed = false;
+  override = (url, init) => {
+    if (!authed && (url.pathname === "/v1/workspaces" || url.pathname === "/v1/state")) {
+      return Response.json({ error: { message: "unauthorized" } }, { status: 401 });
+    }
+    if (url.pathname === "/v1/workspaces/ws2/start" && init?.method === "POST") {
+      return Response.json({ id: "ws2", name: "ws2", path: "/tmp/ws2", status: "running" });
+    }
+  };
+
+  try {
+    await app.initApp();
+    assert.equal(app.store.authStatus, "unauthenticated");
+
+    authed = true;
+    assert.equal(await app.login("token"), true);
+    assert.equal(app.store.activeWorkspaceId, "ws2");
+    assert.equal(app.store.snapshot.session.id, "B");
+    assert.ok(calls.includes("/w/ws2/v1/state?session_id=B"));
+    assert.equal(latestSource().url.pathname, "/w/ws2/v1/events");
+  } finally {
+    window.location.href = "http://localhost/";
+  }
+});
+
+test("a stale child-session response cannot overwrite the switched workspace", async () => {
+  const pending = deferred();
+  let armed = false;
+  override = (url, init) => {
+    if (url.pathname === "/v1/workspaces/ws2/start" && init?.method === "POST") {
+      return Response.json({ id: "ws2", name: "ws2", path: "/tmp/ws2", status: "running" });
+    }
+    if (url.pathname.endsWith("/children")) {
+      if (armed) {
+        armed = false;
+        return pending.promise;
+      }
+      return Response.json({ children: [{ id: "ws2-child" }] });
+    }
+  };
+  saved.set("letcode.activeSessionId:ws2", "A");
+
+  armed = true;
+  const loading = app.refreshChildSessions();
+  await app.switchWorkspace("ws2");
+  assert.deepEqual(app.store.childSessions.map((child) => child.id), ["ws2-child"]);
+
+  pending.resolve(Response.json({ children: [{ id: "ws1-child" }] }));
+  await loading;
+
+  assert.deepEqual(app.store.childSessions.map((child) => child.id), ["ws2-child"]);
+});
+
+test("stopping the active workspace invalidates an in-flight recovery", async () => {
+  const pending = deferred();
+  override = (url, init) => {
+    if (url.pathname === "/v1/state" && url.searchParams.get("session_id") === "A") {
+      return pending.promise;
+    }
+    if (url.pathname === "/v1/workspaces/ws1/stop" && init?.method === "POST") {
+      return new Response(null, { status: 204 });
+    }
+  };
+
+  latestSource().emit("resync_required", {});
+  await tick();
+  assert.equal(await app.stopWorkspace("ws1"), true);
+  const sourcesAfterStop = FakeEventSource.all.length;
+
+  pending.resolve(Response.json(makeSnapshot("A", 300)));
+  await tick();
+  await tick();
+
+  assert.equal(app.store.snapshot, null);
+  assert.equal(app.store.activeWorkspaceId, "ws1");
+  assert.equal(FakeEventSource.all.length, sourcesAfterStop);
 });

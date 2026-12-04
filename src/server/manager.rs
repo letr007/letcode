@@ -512,30 +512,27 @@ impl SessionManager {
         }
     }
 
-    pub(crate) fn set_expert_allowed_models(
-        &self,
-        agent_name: String,
-        model_ids: Vec<String>,
-    ) -> Result<(), ApiError> {
-        let bridges = self.all_bridges();
-        let mut first_err = None;
-        for bridge in bridges {
-            if let Err(err) =
-                bridge.set_expert_allowed_models(agent_name.clone(), model_ids.clone())
-                && first_err.is_none()
-            {
-                first_err = Some(err);
-            }
-        }
-        if let Some(err) = first_err {
-            return Err(err);
-        }
-        Ok(())
+    pub(crate) fn loaded_workspace(&self, session_id: &str) -> Option<PathBuf> {
+        let sessions = self.sessions.read().expect("sessions lock poisoned");
+        let entry = sessions.get(session_id).or_else(|| {
+            sessions
+                .values()
+                .find(|entry| entry.bridge.current_session_id() == session_id)
+        })?;
+        Some(PathBuf::from(entry.bridge.snapshot().workspace_dir))
     }
 
     pub(crate) fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
-        for bridge in self.all_bridges() {
+        let loaded = {
+            let sessions = self.sessions.read().expect("sessions lock poisoned");
+            sessions
+                .iter()
+                .map(|(session_id, entry)| (session_id.clone(), entry.bridge.clone()))
+                .collect::<Vec<_>>()
+        };
+        for (session_id, bridge) in loaded {
+            crate::tool::background::end_session(&session_id);
             bridge.shutdown();
         }
     }

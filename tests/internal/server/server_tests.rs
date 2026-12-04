@@ -20,7 +20,10 @@ use super::bridge::{ServerBridge, ServerInitialState};
 use super::manager::{ServerSessionFactory, SessionManager, SpawnedServerSession};
 use super::protocol::ModelOptionView;
 use super::push::{PushManager, PushNotificationPayload};
-use super::routes::{AppState, AttachmentStore, build_router, project_history_messages};
+use super::routes::{
+    AppState, AttachmentStore, GlobalState, build_global_router, build_router, build_worker_router,
+    project_history_messages,
+};
 use crate::fast_mode::FastModeTier;
 use crate::permission::PermissionMode;
 use crate::request_builder::{HistoryToolCall, ModelReasoningEffort};
@@ -2164,8 +2167,8 @@ async fn background_results_match_live_events_and_persist_without_duplicates() {
 }
 
 #[tokio::test]
-async fn agents_and_config_endpoints_manage_providers_subagents_and_expert_models() {
-    let mut h = TestHarness::start(Vec::new(), false, 5).await;
+async fn agents_and_config_endpoints_manage_providers_and_subagents() {
+    let h = TestHarness::start(Vec::new(), false, 5).await;
     let client = h.client();
     let config_path = h._tmp.path().join("letcode.toml");
     std::fs::write(
@@ -2243,25 +2246,6 @@ credential = "sk-initial"
             .iter()
             .any(|e| e["agent_name"] == "explorer")
     );
-
-    let patch_models = client
-        .patch(format!("{}/v1/agents/explorer/models", h.base_url))
-        .bearer_auth(&h.token)
-        .json(&json!({ "model_ids": ["openai/gpt-5"] }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(patch_models.status(), StatusCode::ACCEPTED);
-    match h.engine.recv_control().await.unwrap() {
-        SessionEngineControl::Command(SessionEngineCommand::SetExpertAllowedModels {
-            agent_name,
-            model_ids,
-        }) => {
-            assert_eq!(agent_name, "explorer");
-            assert_eq!(model_ids, vec!["openai/gpt-5"]);
-        }
-        other => panic!("unexpected command: {other:?}"),
-    }
 }
 
 #[tokio::test]
@@ -3078,4 +3062,256 @@ async fn session_list_scopes_empty_drafts_to_viewer() {
     sessions.shutdown();
     sessions.join().await;
     server_task.abort();
+}
+
+#[tokio::test]
+async fn global_router_serves_global_api_without_session_engine() {
+    let tmp = TempDir::new().expect("temp dir");
+    let token = "global-token".to_string();
+    let auth = Arc::new(AuthManager::new(Some(token.clone()), Vec::new()).unwrap());
+    let push = Arc::new(PushManager::load_or_create(tmp.path(), true, 5).unwrap());
+    let config_path = tmp.path().join("letcode.toml");
+    std::fs::write(
+        &config_path,
+        r#"active_provider = "local"
+
+[providers.local]
+protocol = "responses"
+default_model = "fixture-model"
+
+[providers.local.endpoints]
+base_url = "http://127.0.0.1:1/v1"
+
+[providers.local.auth]
+type = "bearer"
+credential = "fixture-key"
+
+[providers.local.models.fixture-model]
+"#,
+    )
+    .unwrap();
+    let router = build_global_router(GlobalState {
+        auth,
+        push,
+        config_path: config_path.clone(),
+        web_enabled: false,
+        config_write: Arc::new(tokio::sync::Mutex::new(())),
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    let health = client
+        .get(format!("http://{addr}/v1/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+
+    let unauthorized = client
+        .get(format!("http://{addr}/v1/config"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+    let vapid = client
+        .get(format!("http://{addr}/v1/push/vapid-public-key"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(vapid.status(), StatusCode::OK);
+    let vapid: Value = vapid.json().await.unwrap();
+    assert_eq!(vapid["enabled"], true);
+
+    let patch_models = client
+        .patch(format!("http://{addr}/v1/agents/explorer/models"))
+        .bearer_auth(&token)
+        .json(&json!({ "model_ids": ["local/fixture-model"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch_models.status(), StatusCode::ACCEPTED);
+    let config: toml::Value = std::fs::read_to_string(&config_path)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        config["agents"]["explorer"]["allowed_models"],
+        toml::Value::Array(vec![toml::Value::String("local/fixture-model".into())])
+    );
+
+    task.abort();
+}
+
+#[tokio::test]
+async fn worker_router_is_workspace_scoped_and_rejects_global_redact() {
+    let tmp = TempDir::new().expect("temp dir");
+    let sessions_dir = tmp.path().join("sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    let workspace_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+
+    let (engine, ingress, egress) = SessionEngine::new();
+    let _engine = engine;
+    let token = "worker-token".to_string();
+    let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
+    let bridge = ServerBridge::start(
+        ingress,
+        egress.into_receiver(),
+        ServerInitialState {
+            workspace_dir: workspace_dir.clone(),
+            session_id: "sess-worker".to_string(),
+            session_title: None,
+            model_id: "openai/gpt-5".to_string(),
+            model_label: "GPT-5".to_string(),
+            reasoning_effort: None,
+            permission_mode: "default".to_string(),
+            fast_mode_tier: None,
+            fake_client: None,
+            redact_enabled: false,
+            skills: Vec::new(),
+            models: Vec::new(),
+        },
+        push.clone(),
+    );
+    let router = build_worker_router(AppState {
+        auth: Arc::new(AuthManager::new(Some(token.clone()), Vec::new()).unwrap()),
+        sessions: SessionManager::from_single(bridge),
+        push,
+        attachments: Arc::new(AttachmentStore::default()),
+        config_path: tmp.path().join("letcode.toml"),
+        sessions_dir: sessions_dir.clone(),
+        workspace_dir,
+        web_enabled: false,
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    let state = client
+        .get(format!("http://{addr}/v1/state"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(state.status(), StatusCode::OK);
+
+    let redact = client
+        .patch(format!("http://{addr}/v1/settings"))
+        .bearer_auth(&token)
+        .json(&json!({ "redact_enabled": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(redact.status(), StatusCode::BAD_REQUEST);
+
+    let config = client
+        .get(format!("http://{addr}/v1/config"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(config.status(), StatusCode::NOT_FOUND);
+
+    let foreign = TranscriptRecord {
+        session_id: "foreign".into(),
+        sequence: 1,
+        timestamp_ms: 1,
+        context_branch_id: None,
+        event: TranscriptEvent::SessionWorkspace {
+            root: "/other/workspace".into(),
+        },
+    };
+    let foreign_lines = [foreign]
+        .iter()
+        .map(|record| serde_json::to_string(record).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(
+        sessions_dir.join("foreign.jsonl"),
+        format!("{foreign_lines}\n"),
+    )
+    .unwrap();
+
+    let messages = client
+        .get(format!("http://{addr}/v1/sessions/foreign/messages"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(messages.status(), StatusCode::NOT_FOUND);
+
+    let encoded = client
+        .get(format!("http://{addr}/v1/sessions/fore%69gn/messages"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(encoded.status(), StatusCode::NOT_FOUND);
+
+    task.abort();
+}
+
+async fn relay_capture(
+    axum::extract::State(tx): axum::extract::State<mpsc::UnboundedSender<(Option<String>, String)>>,
+    headers: axum::http::HeaderMap,
+    body: String,
+) -> StatusCode {
+    let authorization = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let _ = tx.send((authorization, body));
+    StatusCode::NO_CONTENT
+}
+
+#[tokio::test]
+async fn push_relay_posts_bearer_payload_with_workspace_query() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let app = Router::new()
+        .route("/relay", post(relay_capture))
+        .with_state(tx);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let push = PushManager::relay(
+        format!("http://{addr}/relay"),
+        "relay-secret".to_string(),
+        "workspace 42".to_string(),
+        0,
+    )
+    .unwrap();
+    push.send_notification(PushNotificationPayload {
+        kind: "turn_finished".to_string(),
+        title: "letcode".to_string(),
+        body: "done".to_string(),
+        session_id: "s1".to_string(),
+        request_id: None,
+        url: "/?view=1".to_string(),
+    })
+    .await;
+
+    let (authorization, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(authorization.as_deref(), Some("Bearer relay-secret"));
+    let payload: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        payload["url"],
+        "/?view=1&workspace_id=workspace%2042&session_id=s1"
+    );
+
+    task.abort();
 }

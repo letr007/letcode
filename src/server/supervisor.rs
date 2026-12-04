@@ -1,0 +1,400 @@
+use std::future::IntoFuture;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use axum::body::Body;
+use axum::extract::{Path, Request, State};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::middleware;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get, patch, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+use subtle::ConstantTimeEq;
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+
+use super::ResolvedServerSettings;
+use super::auth::AuthManager;
+use super::protocol::ApiError;
+use super::push::{PushManager, PushNotificationPayload};
+use super::routes::{
+    GlobalState, build_global_router, global_origin_and_cors, require_global_auth,
+};
+use super::workspace::WorkspaceManager;
+
+#[derive(Clone)]
+struct Supervisor {
+    workspaces: Arc<WorkspaceManager>,
+    client: reqwest::Client,
+    push: Arc<PushManager>,
+    global: GlobalState,
+}
+
+pub(crate) async fn run(
+    config: crate::config::AppConfig,
+    settings: ResolvedServerSettings,
+    installation_id: String,
+) -> Result<()> {
+    let listener = TcpListener::bind(settings.bind)
+        .await
+        .with_context(|| format!("failed to bind server on {}", settings.bind))?;
+    let local_addr = listener.local_addr()?;
+    let callback_ip = match local_addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    let callback_url = format!("http://{}", SocketAddr::new(callback_ip, local_addr.port()));
+    let auth = Arc::new(AuthManager::new(
+        settings.token.clone(),
+        settings.cors_origins.clone(),
+    )?);
+    let push = Arc::new(PushManager::load_or_create(
+        &config.config_dir,
+        settings.push_enabled,
+        settings.push_idle_delay_secs,
+    )?);
+    let workspaces = Arc::new(WorkspaceManager::new(
+        &config.config_dir,
+        config.config_path.clone(),
+        installation_id,
+        callback_url,
+        std::env::current_dir()?,
+    )?);
+    let global = GlobalState {
+        auth: auth.clone(),
+        push: push.clone(),
+        config_path: config.config_path,
+        web_enabled: settings.web_enabled,
+        config_write: Arc::new(tokio::sync::Mutex::new(())),
+    };
+    let state = Supervisor {
+        workspaces: workspaces.clone(),
+        client: reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .build()?,
+        push,
+        global: global.clone(),
+    };
+    workspaces.start(workspaces.default_id()).await?;
+    let router = build_router(state, global, settings.web_enabled);
+    super::print_startup_banner(
+        local_addr,
+        settings.public_url.as_deref(),
+        &auth,
+        settings.web_enabled,
+    );
+    if settings.web_enabled && settings.open_browser {
+        super::open_in_browser(
+            settings
+                .public_url
+                .as_deref()
+                .unwrap_or(&format!("http://{local_addr}")),
+        );
+    }
+    let (stop_tx, mut stop_rx) = watch::channel(false);
+    let server = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        let _ = stop_rx.changed().await;
+    })
+    .into_future();
+    tokio::pin!(server);
+    let result = tokio::select! {
+        result = &mut server => result.context("supervisor HTTP server failed"),
+        _ = super::shutdown_signal() => Ok(()),
+    };
+    let _ = stop_tx.send(true);
+    workspaces.shutdown().await;
+    result
+}
+
+fn build_router(state: Supervisor, global: GlobalState, web_enabled: bool) -> Router {
+    let protected = Router::new()
+        .route("/v1/workspaces", get(list).post(open))
+        .route("/v1/workspaces/{id}/start", post(start))
+        .route("/v1/workspaces/{id}/stop", post(stop))
+        .route("/w/{id}/{*path}", any(proxy))
+        .route("/w/{id}/v1/settings", patch(workspace_settings))
+        .route("/v1/settings", patch(settings))
+        .route("/v1/{*path}", any(default_proxy))
+        .layer(middleware::from_fn_with_state(
+            global.clone(),
+            require_global_auth,
+        ))
+        .layer(middleware::from_fn_with_state(
+            global.clone(),
+            global_origin_and_cors,
+        ))
+        .with_state(state.clone());
+    let callbacks = Router::new()
+        .route("/_internal/workspaces/{id}/push", post(relay_push))
+        .with_state(state);
+    let mut router = build_global_router(global)
+        .merge(protected)
+        .merge(callbacks);
+    if web_enabled {
+        router = router.fallback(super::assets::serve_web_asset);
+    }
+    router
+}
+
+async fn list(State(state): State<Supervisor>) -> Json<serde_json::Value> {
+    Json(json!({
+        "default_workspace_id": state.workspaces.default_id(),
+        "workspaces": state.workspaces.list().await,
+    }))
+}
+
+#[derive(Deserialize)]
+struct OpenWorkspace {
+    path: String,
+}
+
+async fn open(
+    State(state): State<Supervisor>,
+    Json(input): Json<OpenWorkspace>,
+) -> Result<impl IntoResponse, ApiError> {
+    let workspace = state
+        .workspaces
+        .open(&input.path)
+        .await
+        .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
+    Ok(Json(workspace))
+}
+
+async fn start(
+    State(state): State<Supervisor>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let workspace = state
+        .workspaces
+        .start(&id)
+        .await
+        .map_err(|error| ApiError::conflict(format!("{error:#}")))?;
+    Ok(Json(workspace))
+}
+
+async fn stop(
+    State(state): State<Supervisor>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .workspaces
+        .stop(&id)
+        .await
+        .map_err(|error| ApiError::conflict(format!("{error:#}")))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn proxy(
+    State(state): State<Supervisor>,
+    Path((id, _path)): Path<(String, String)>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let prefix = format!("/w/{id}");
+    let path = request
+        .uri()
+        .path_and_query()
+        .map(|value| value.as_str())
+        .unwrap_or("");
+    let path = path
+        .strip_prefix(&prefix)
+        .ok_or_else(|| ApiError::bad_request("invalid workspace route"))?;
+    let path = path.to_string();
+    forward(&state, &id, &path, request).await
+}
+
+async fn default_proxy(
+    State(state): State<Supervisor>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let path = request
+        .uri()
+        .path_and_query()
+        .map(|value| value.as_str())
+        .unwrap_or("/")
+        .to_string();
+    forward(&state, state.workspaces.default_id(), &path, request).await
+}
+
+async fn settings(
+    State(state): State<Supervisor>,
+    uri: Uri,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<Response, ApiError> {
+    apply_settings(&state, state.workspaces.default_id(), &uri, payload).await
+}
+
+async fn workspace_settings(
+    State(state): State<Supervisor>,
+    Path(id): Path<String>,
+    uri: Uri,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<Response, ApiError> {
+    apply_settings(&state, &id, &uri, payload).await
+}
+
+async fn apply_settings(
+    state: &Supervisor,
+    id: &str,
+    uri: &Uri,
+    mut payload: serde_json::Value,
+) -> Result<Response, ApiError> {
+    let parsed: super::protocol::UpdateSettingsRequest = serde_json::from_value(payload.clone())
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let has_engine_updates = parsed.model_id.is_some()
+        || parsed.reasoning_effort.is_some()
+        || parsed.permission_mode.is_some()
+        || parsed.fast_mode.is_some()
+        || parsed.fake_client.is_some();
+    if !has_engine_updates && parsed.redact_enabled.is_none() && parsed.toggle_mcp_server.is_none()
+    {
+        return Err(ApiError::bad_request("no settings fields provided"));
+    }
+    if has_engine_updates {
+        let object = payload.as_object_mut().expect("settings is an object");
+        object.remove("redact_enabled");
+        object.remove("toggle_mcp_server");
+        let request = Request::builder()
+            .method("PATCH")
+            .uri(uri.clone())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(payload.to_string()))
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        let path = match uri.query() {
+            Some(query) => format!("/v1/settings?{query}"),
+            None => "/v1/settings".to_string(),
+        };
+        let response = forward(state, id, &path, request).await?;
+        if !response.status().is_success() {
+            return Ok(response);
+        }
+    }
+    if let Some(enabled) = parsed.redact_enabled {
+        super::routes::set_global_redact(&state.global, enabled).await?;
+    }
+    if let Some(name) = parsed.toggle_mcp_server {
+        let _guard = state.global.config_write.lock().await;
+        let config_path = state.global.config_path.clone();
+        tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            let config = crate::config::AppConfig::load_from_path(&config_path)?;
+            let name = name.trim();
+            let server = config
+                .mcp
+                .get(name)
+                .ok_or_else(|| anyhow::anyhow!("unknown MCP server: {name}"))?;
+            crate::config::persist_mcp_server_enabled(&config_path, name, !server.enabled)?;
+            Ok(())
+        })
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?
+        .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
+    }
+    Ok(StatusCode::ACCEPTED.into_response())
+}
+
+async fn forward(
+    state: &Supervisor,
+    id: &str,
+    path: &str,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let endpoint = state
+        .workspaces
+        .endpoint(id)
+        .await
+        .map_err(|error| ApiError::conflict(format!("{error:#}")))?;
+    let url = format!("http://{}{path}", endpoint.address);
+    let (parts, body) = request.into_parts();
+    let mut headers = parts.headers;
+    strip_hop_headers(&mut headers);
+    headers.remove(header::AUTHORIZATION);
+    headers.remove(header::COOKIE);
+    headers.remove(header::HOST);
+    headers.remove(header::ORIGIN);
+    headers.remove("x-forwarded-host");
+    headers.remove("x-forwarded-proto");
+    let response = state
+        .client
+        .request(parts.method, url)
+        .headers(headers)
+        .bearer_auth(&endpoint.token)
+        .body(reqwest::Body::wrap_stream(body.into_data_stream()))
+        .send()
+        .await
+        .map_err(|error| ApiError::internal(format!("workspace request failed: {error}")))?;
+    let status = response.status();
+    let mut headers = response.headers().clone();
+    strip_hop_headers(&mut headers);
+    headers.remove(header::SET_COOKIE);
+    let stream = futures_util::stream::try_unfold(response, |mut response| async move {
+        response
+            .chunk()
+            .await
+            .map(|chunk| chunk.map(|chunk| (chunk, response)))
+    });
+    let mut result = Response::new(Body::from_stream(stream));
+    *result.status_mut() = status;
+    *result.headers_mut() = headers;
+    Ok(result)
+}
+
+fn strip_hop_headers(headers: &mut HeaderMap) {
+    let nominated = headers
+        .get(header::CONNECTION)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value
+                .split(',')
+                .map(|name| name.trim().to_string())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for name in nominated {
+        headers.remove(name);
+    }
+    for name in [
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ] {
+        headers.remove(name);
+    }
+}
+
+async fn relay_push(
+    State(state): State<Supervisor>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(payload): Json<PushNotificationPayload>,
+) -> Result<StatusCode, ApiError> {
+    let endpoint = state
+        .workspaces
+        .endpoint(&id)
+        .await
+        .map_err(|_| ApiError::unauthorized("worker is not running"))?;
+    let supplied = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if !bool::from(supplied.as_bytes().ct_eq(endpoint.token.as_bytes())) {
+        return Err(ApiError::unauthorized("invalid worker credentials"));
+    }
+    state.push.send_notification(payload).await;
+    Ok(StatusCode::NO_CONTENT)
+}

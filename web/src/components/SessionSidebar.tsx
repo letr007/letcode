@@ -12,6 +12,7 @@ import {
 } from "../store";
 import type { SessionSummaryView } from "../types";
 import { captureSessionTitleTransition } from "./SessionHeading";
+import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 interface SessionSidebarProps {
   onCloseMobile?: () => void;
@@ -296,17 +297,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
               alt="letcode"
               class="h-7 w-7 shrink-0 rounded-lg border border-[var(--border-subtle)]"
             />
-            <div class="min-w-0">
-              <div class="truncate text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-                {store.snapshot?.workspace_name ?? "letcode"}
-              </div>
-              <div
-                class="truncate font-mono text-[10.5px] text-[var(--text-muted)]"
-                title={store.snapshot?.workspace_dir}
-              >
-                {store.snapshot?.workspace_dir ?? ""}
-              </div>
-            </div>
+            <WorkspaceSwitcher />
           </div>
 
           <Show when={props.onCollapseDesktop}>

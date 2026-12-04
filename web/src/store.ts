@@ -4,6 +4,8 @@ import * as api from "./api";
 import { ApiClientError } from "./api";
 import { SessionSelection } from "./session/selection";
 import { SessionStream, type SessionStreamEvent } from "./session/stream";
+import { WorkspaceSelection } from "./workspace/selection";
+import { setWorkspaceScope } from "./workspace/scope";
 import { t } from "./i18n";
 import { ingestStreamText, resetStreamText } from "./components/streamText";
 import type {
@@ -29,6 +31,8 @@ import type {
   TodoItemView,
   TokenUsageView,
   UpdateSettingsRequest,
+  WorkspaceView,
+  WorkspacesResponse,
 } from "./types";
 
 export type AuthStatus = "checking" | "unauthenticated" | "authenticated";
@@ -56,6 +60,10 @@ interface AppStoreState {
   outputTokenRate: number | null;
   compactionPreview: string | null;
   attachedSkills: string[];
+  workspaces: WorkspaceView[];
+  activeWorkspaceId: string | null;
+  workspaceTransition: boolean;
+  workspaceError: string | null;
 }
 
 const [store, setStore] = createStore<AppStoreState>({
@@ -81,12 +89,19 @@ const [store, setStore] = createStore<AppStoreState>({
   outputTokenRate: null,
   compactionPreview: null,
   attachedSkills: [],
+  workspaces: [],
+  activeWorkspaceId: null,
+  workspaceTransition: false,
+  workspaceError: null,
 });
 
 export { store };
 
 const selection = new SessionSelection();
+const workspaceSelection = new WorkspaceSelection();
 const stream = new SessionStream();
+let workspaceRevision = 0;
+let pendingDeepLink: WorkspaceLoadOptions | null = null;
 let recovery: { generation: number; promise: Promise<void> } | null = null;
 let deferredRecoveryGeneration: number | null = null;
 let wakeLockSentinel: WakeLockSentinel | null = null;
@@ -1302,9 +1317,11 @@ async function reloadCurrentSessionData(): Promise<void> {
 
 export async function refreshChildSessions(): Promise<void> {
   if (store.authStatus !== "authenticated") return;
+  const revision = workspaceRevision;
   const sid = currentSessionId() ?? "current";
   try {
     const resp = await api.fetchSessionChildren(sid);
+    if (revision !== workspaceRevision) return;
     if (currentSessionId() === sid || sid === "current") {
       setStore("childSessions", resp.children ?? []);
     }
@@ -1317,6 +1334,8 @@ function handleUnauthorized(): void {
   resetStreamText();
   stream.stop();
   releaseWakeLock();
+  setWorkspaceScope(null);
+  workspaceRevision += 1;
   selection.begin();
   deferredRecoveryGeneration = null;
   clearPendingSettings();
@@ -1332,7 +1351,12 @@ function handleUnauthorized(): void {
       s.messages = [];
       s.nextBefore = null;
       s.sessions = [];
+      s.loadingEarlier = false;
       s.retryBanner = null;
+      s.workspaces = [];
+      s.activeWorkspaceId = null;
+      s.workspaceTransition = false;
+      s.workspaceError = null;
     }),
   );
 }
@@ -1366,31 +1390,164 @@ async function syncPushStatus(): Promise<void> {
   }
 }
 
-async function loadAuthenticatedWorkspace(): Promise<void> {
-  resetStreamText();
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : t("store.unexpectedError");
+}
+
+function applyWorkspaceScope(workspaceId: string): void {
+  setWorkspaceScope(workspaceId);
+  selection.useWorkspace(workspaceId);
+  workspaceSelection.set(workspaceId);
+}
+
+function updateWorkspace(view: WorkspaceView): void {
+  setStore(
+    produce((s) => {
+      const index = s.workspaces.findIndex((item) => item.id === view.id);
+      if (index >= 0) s.workspaces[index] = view;
+      else s.workspaces.push(view);
+    }),
+  );
+}
+
+function pickWorkspace(
+  list: WorkspacesResponse,
+  preferred?: string | null,
+): string | null {
+  const exists = (id: string | null | undefined) =>
+    !!id && list.workspaces.some((item) => item.id === id);
+  if (exists(preferred)) return preferred ?? null;
+  const stored = workspaceSelection.id;
+  if (exists(stored)) return stored ?? null;
+  if (exists(list.default_workspace_id)) return list.default_workspace_id;
+  return list.workspaces[0]?.id ?? null;
+}
+
+interface WorkspaceLoadOptions {
+  workspaceId?: string | null;
+  sessionId?: string | null;
+}
+
+interface WorkspaceActivationOptions {
+  sessionId?: string | null;
+  workspace?: WorkspaceView;
+}
+
+async function activateWorkspace(
+  workspaceId: string,
+  revision: number,
+  options: WorkspaceActivationOptions = {},
+): Promise<boolean> {
+  applyWorkspaceScope(workspaceId);
+  if (options.sessionId) selection.prefer(options.sessionId);
+  if (options.workspace) updateWorkspace(options.workspace);
+  setStore(
+    produce((s) => {
+      s.activeWorkspaceId = workspaceId;
+      s.workspaceError = null;
+    }),
+  );
+
+  let view = store.workspaces.find((item) => item.id === workspaceId);
+  if (!view) {
+    const message = t("workspace.missing");
+    setStore("workspaceError", message);
+    setError(message);
+    return false;
+  }
+
+  if (view.status !== "running") {
+    try {
+      view = await api.startWorkspace(workspaceId);
+    } catch (err) {
+      if (revision !== workspaceRevision) return false;
+      const message = errorMessage(err);
+      updateWorkspace({
+        ...(store.workspaces.find((item) => item.id === workspaceId) ?? view),
+        status: "failed",
+        error: message,
+      });
+      setStore("workspaceError", message);
+      setError(message);
+      return false;
+    }
+    if (revision !== workspaceRevision) return false;
+    updateWorkspace(view);
+    if (view.status === "failed") {
+      const message = view.error || t("workspace.startFailed");
+      setStore("workspaceError", message);
+      setError(message);
+      return false;
+    }
+  }
+
   const generation = selection.begin();
   const snapshot = await selection.resolve(generation);
-  if (!snapshot) return;
+  if (revision !== workspaceRevision || !selection.isCurrent(generation)) return false;
+  if (!snapshot) return false;
+
   const sid = snapshot.session.id;
   const [history, sessionsResp, childrenResp] = await Promise.all([
     api.fetchSessionMessages(sid),
     api.fetchSessions(sid),
     api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
   ]);
-  if (!selection.commit(sid, generation)) return;
+  if (revision !== workspaceRevision || !selection.isCurrent(generation)) return false;
+  if (!selection.commit(sid, generation)) return false;
+
   setStore(
     produce((s) => {
-      s.authStatus = "authenticated";
-      s.authError = null;
       s.snapshot = snapshot;
+      s.messageActionPending = null;
       s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
       s.nextBefore = history.next_before ?? null;
       s.sessions = sessionsResp.sessions ?? [];
       s.childSessions = childrenResp.children ?? [];
+      s.retryBanner = null;
+      s.compactionPreview = null;
     }),
   );
   cacheCurrentSession();
   openEventStream(sid, snapshot.latest_seq);
+  return true;
+}
+
+async function loadAuthenticatedWorkspace(
+  options: WorkspaceLoadOptions = {},
+): Promise<void> {
+  resetStreamText();
+  const revision = ++workspaceRevision;
+  const list = await api.fetchWorkspaces();
+  if (revision !== workspaceRevision) return;
+  setStore(
+    produce((s) => {
+      s.authStatus = "authenticated";
+      s.authError = null;
+      s.workspaces = list.workspaces;
+    }),
+  );
+
+  const deepLink = options.workspaceId || options.sessionId ? options : pendingDeepLink;
+  pendingDeepLink = null;
+  if (deepLink?.workspaceId && !list.workspaces.some((item) => item.id === deepLink.workspaceId)) {
+    setError(t("workspace.missing"));
+  }
+  const workspaceId = pickWorkspace(list, deepLink?.workspaceId);
+  if (!workspaceId) {
+    setStore("workspaceError", t("workspace.empty"));
+    return;
+  }
+
+  try {
+    await activateWorkspace(workspaceId, revision, {
+      sessionId: deepLink?.sessionId,
+      workspace: list.workspaces.find((item) => item.id === workspaceId),
+    });
+  } catch (err) {
+    if (revision !== workspaceRevision) return;
+    if (err instanceof ApiClientError && err.status === 401) throw err;
+    setStore("workspaceError", errorMessage(err));
+  }
   void syncPushStatus();
 }
 
@@ -1467,15 +1624,32 @@ export async function initApp(): Promise<void> {
   bindGlobalListeners();
   const url = new URL(window.location.href);
   const pairCode = url.pathname === "/pair" ? url.searchParams.get("code") : null;
+  const workspaceParam = url.searchParams.get("workspace_id");
+  const sessionParam = url.searchParams.get("session_id");
+  const deepLinkOptions = {
+    workspaceId: workspaceParam,
+    sessionId: sessionParam,
+  };
+  if (workspaceParam || sessionParam) {
+    pendingDeepLink = deepLinkOptions;
+  }
 
   if (url.pathname === "/pair") {
     window.history.replaceState({}, "", "/");
+  } else if (workspaceParam || sessionParam) {
+    url.searchParams.delete("workspace_id");
+    url.searchParams.delete("session_id");
+    window.history.replaceState(
+      {},
+      "",
+      `${url.pathname}${url.search}${url.hash}`,
+    );
   }
 
   if (pairCode) {
     try {
       await api.pairWithCode(pairCode);
-      await loadAuthenticatedWorkspace();
+      await loadAuthenticatedWorkspace(deepLinkOptions);
       return;
     } catch (err) {
       setStore(
@@ -1492,7 +1666,7 @@ export async function initApp(): Promise<void> {
   }
 
   try {
-    await loadAuthenticatedWorkspace();
+    await loadAuthenticatedWorkspace(deepLinkOptions);
   } catch (err) {
     if (err instanceof ApiClientError && err.status === 401) {
       setStore("authStatus", "unauthenticated");
@@ -1532,6 +1706,144 @@ export async function logout(): Promise<void> {
   handleUnauthorized();
 }
 
+export async function switchWorkspace(workspaceId: string): Promise<void> {
+  if (workspaceId === store.activeWorkspaceId) return;
+  if (!store.workspaces.some((item) => item.id === workspaceId)) return;
+
+  const revision = ++workspaceRevision;
+  resetStreamText();
+  stream.stop();
+  clearPendingSettings();
+  clearAttachedSkills();
+  sessionCache.clear();
+  setWorkspaceScope(workspaceId);
+  selection.useWorkspace(workspaceId);
+  workspaceSelection.set(workspaceId);
+  setStore(
+    produce((s) => {
+      s.activeWorkspaceId = workspaceId;
+      s.workspaceTransition = true;
+      s.workspaceError = null;
+      s.snapshot = null;
+      s.messages = [];
+      s.nextBefore = null;
+      s.sessions = [];
+      s.childSessions = [];
+      s.sessionTransition = null;
+      s.messageActionPending = null;
+      s.retryBanner = null;
+      s.compactionPreview = null;
+      s.loadingEarlier = false;
+      s.connectionStatus = "disconnected";
+    }),
+  );
+
+  try {
+    await activateWorkspace(workspaceId, revision);
+  } catch (err) {
+    if (revision !== workspaceRevision) return;
+    if (err instanceof ApiClientError && err.status === 401) {
+      handleUnauthorized();
+      return;
+    }
+    setStore("workspaceError", errorMessage(err));
+    setError(errorMessage(err));
+  } finally {
+    if (revision === workspaceRevision) {
+      setStore("workspaceTransition", false);
+    }
+  }
+}
+
+export async function startActiveWorkspace(): Promise<void> {
+  const workspaceId = store.activeWorkspaceId;
+  if (!workspaceId) return;
+
+  const revision = ++workspaceRevision;
+  resetStreamText();
+  stream.stop();
+  clearPendingSettings();
+  clearAttachedSkills();
+  setStore(
+    produce((s) => {
+      s.workspaceTransition = true;
+      s.workspaceError = null;
+    }),
+  );
+
+  try {
+    await activateWorkspace(workspaceId, revision);
+  } catch (err) {
+    if (revision !== workspaceRevision) return;
+    if (err instanceof ApiClientError && err.status === 401) {
+      handleUnauthorized();
+      return;
+    }
+    setStore("workspaceError", errorMessage(err));
+    setError(errorMessage(err));
+  } finally {
+    if (revision === workspaceRevision) {
+      setStore("workspaceTransition", false);
+    }
+  }
+}
+
+export async function stopWorkspace(workspaceId: string): Promise<boolean> {
+  const view = store.workspaces.find((item) => item.id === workspaceId);
+  if (!view) return false;
+  try {
+    await api.stopWorkspace(workspaceId);
+  } catch (err) {
+    setStore("workspaceError", errorMessage(err));
+    handleActionError(err);
+    return false;
+  }
+
+  updateWorkspace({ ...view, status: "stopped", error: null });
+  if (store.activeWorkspaceId === workspaceId) {
+    workspaceRevision += 1;
+    selection.begin();
+    deferredRecoveryGeneration = null;
+    resetStreamText();
+    stream.stop();
+    clearPendingSettings();
+    clearAttachedSkills();
+    sessionCache.clear();
+    setStore(
+      produce((s) => {
+        s.snapshot = null;
+        s.messages = [];
+        s.nextBefore = null;
+        s.sessions = [];
+        s.childSessions = [];
+        s.sessionTransition = null;
+        s.messageActionPending = null;
+        s.retryBanner = null;
+        s.compactionPreview = null;
+        s.loadingEarlier = false;
+        s.connectionStatus = "disconnected";
+      }),
+    );
+  }
+  return true;
+}
+
+export async function openWorkspace(path: string): Promise<boolean> {
+  const target = path.trim();
+  if (!target) return false;
+  setStore("workspaceError", null);
+  try {
+    const view = await api.registerWorkspace(target);
+    updateWorkspace(view);
+    if (view.id === store.activeWorkspaceId) await startActiveWorkspace();
+    else await switchWorkspace(view.id);
+    return true;
+  } catch (err) {
+    setStore("workspaceError", errorMessage(err));
+    return false;
+  }
+}
+
 export async function refreshSessions(): Promise<void> {
   const generation = selection.generation;
   const sid = currentSessionId();
@@ -1549,10 +1861,12 @@ export async function loadEarlierMessages(): Promise<void> {
   if (before === null || store.loadingEarlier) {
     return;
   }
+  const revision = workspaceRevision;
   const sid = currentSessionId() ?? "current";
   setStore("loadingEarlier", true);
   try {
     const resp = await api.fetchSessionMessages(sid, before);
+    if (revision !== workspaceRevision) return;
     if (currentSessionId() !== sid && sid !== "current") {
       return;
     }
@@ -1570,7 +1884,7 @@ export async function loadEarlierMessages(): Promise<void> {
   } catch (err) {
     handleActionError(err);
   } finally {
-    setStore("loadingEarlier", false);
+    if (revision === workspaceRevision) setStore("loadingEarlier", false);
   }
 }
 

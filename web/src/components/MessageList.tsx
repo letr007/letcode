@@ -4,6 +4,7 @@ import { t } from "../i18n";
 import { useModalExit } from "./useModalExit";
 import { thoughtsMode } from "../preferences";
 import { loadEarlierMessages, store } from "../store";
+import { scopedPath } from "../workspace/scope";
 import type { HistoryAttachmentView, HistoryMessageView } from "../types";
 import { AgentActivityCard } from "./AgentActivityCard";
 import { agentActivityKind } from "./agentActivity";
@@ -198,7 +199,9 @@ function MessageRow(props: {
   function attachmentUrl(att: HistoryAttachmentView): string {
     const sessionId = store.snapshot?.session.id;
     if (!sessionId) return "";
-    return `/v1/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(att.id)}`;
+    return scopedPath(
+      `/v1/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(att.id)}`,
+    );
   }
 
   return (

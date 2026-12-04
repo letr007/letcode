@@ -801,23 +801,6 @@ impl ServerBridge {
         self.submit_command(SessionCommand::Compact)
     }
 
-    pub(crate) fn set_expert_allowed_models(
-        &self,
-        agent_name: String,
-        model_ids: Vec<String>,
-    ) -> Result<(), ApiError> {
-        let agent_name = agent_name.trim().to_string();
-        if !crate::delegation::supported_agent_names().any(|name| name == agent_name) {
-            return Err(ApiError::bad_request(format!(
-                "unknown expert agent: {agent_name}"
-            )));
-        }
-        self.submit_command(SessionCommand::SetExpertAllowedModels {
-            agent_name,
-            model_ids,
-        })
-    }
-
     pub(crate) fn update_settings(&self, request: UpdateSettingsRequest) -> Result<(), ApiError> {
         let mut commands = Vec::new();
         if let Some(model_id) = request.model_id {

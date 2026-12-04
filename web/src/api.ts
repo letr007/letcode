@@ -13,7 +13,10 @@ import type {
   UpdateConfigRequest,
   UpdateSettingsRequest,
   VapidPublicKeyResponse,
+  WorkspaceView,
+  WorkspacesResponse,
 } from "./types";
+import { scopedPath } from "./workspace/scope";
 
 export class ApiClientError extends Error {
   status: number;
@@ -30,6 +33,7 @@ async function request<T>(
   path: string,
   init: RequestInit = {},
   timeoutMs = 15_000,
+  global = false,
 ): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
@@ -40,7 +44,7 @@ async function request<T>(
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(global ? path : scopedPath(path), {
       ...init,
       headers,
       credentials: "include",
@@ -294,10 +298,27 @@ export async function updateSettings(
   patch: UpdateSettingsRequest,
   sessionId?: string,
 ): Promise<void> {
-  await request<void>(withSessionQuery("/v1/settings", sessionId), {
-    method: "PATCH",
-    body: JSON.stringify(patch),
-  });
+  const { redact_enabled, ...workspacePatch } = patch;
+  const requests: Promise<unknown>[] = [];
+  if (redact_enabled !== undefined) {
+    requests.push(
+      request<void>(
+        "/v1/settings",
+        { method: "PATCH", body: JSON.stringify({ redact_enabled }) },
+        15_000,
+        true,
+      ),
+    );
+  }
+  if (Object.keys(workspacePatch).length > 0) {
+    requests.push(
+      request<void>(withSessionQuery("/v1/settings", sessionId), {
+        method: "PATCH",
+        body: JSON.stringify(workspacePatch),
+      }),
+    );
+  }
+  await Promise.all(requests);
 }
 
 export async function fetchAgents(): Promise<AgentsCatalogResponse> {
@@ -345,5 +366,34 @@ export async function unsubscribePush(endpoint: string): Promise<void> {
   await request<void>("/v1/push/subscriptions", {
     method: "DELETE",
     body: JSON.stringify({ endpoint }),
+  });
+}
+
+export async function fetchWorkspaces(): Promise<WorkspacesResponse> {
+  return request<WorkspacesResponse>("/v1/workspaces");
+}
+
+// The supervisor waits up to 30s for a worker to report ready.
+const WORKSPACE_START_TIMEOUT_MS = 40_000;
+
+export async function registerWorkspace(path: string): Promise<WorkspaceView> {
+  return request<WorkspaceView>(
+    "/v1/workspaces",
+    { method: "POST", body: JSON.stringify({ path }) },
+    WORKSPACE_START_TIMEOUT_MS,
+  );
+}
+
+export async function startWorkspace(workspaceId: string): Promise<WorkspaceView> {
+  return request<WorkspaceView>(
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/start`,
+    { method: "POST" },
+    WORKSPACE_START_TIMEOUT_MS,
+  );
+}
+
+export async function stopWorkspace(workspaceId: string): Promise<void> {
+  await request<void>(`/v1/workspaces/${encodeURIComponent(workspaceId)}/stop`, {
+    method: "POST",
   });
 }

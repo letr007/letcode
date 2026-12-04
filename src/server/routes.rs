@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
 
+use axum::extract::rejection::PathRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{MethodRouter, delete, get, patch, post};
 use axum::{Json, Router};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::stream::Stream;
@@ -34,6 +35,7 @@ use crate::transcript::{
 };
 use crate::user_content::{UserImageAttachment, UserMessageContent};
 
+#[cfg(test)]
 use super::assets;
 use super::auth::{
     AuthError, AuthManager, build_clear_cookie, build_session_cookie, is_secure_request,
@@ -65,11 +67,13 @@ const MAX_MESSAGES_LIMIT: usize = 200;
 pub(crate) struct AppState {
     pub auth: Arc<AuthManager>,
     pub sessions: Arc<SessionManager>,
+    #[allow(dead_code)]
     pub push: Arc<PushManager>,
     pub attachments: Arc<AttachmentStore>,
     pub config_path: PathBuf,
     pub sessions_dir: PathBuf,
     pub workspace_dir: PathBuf,
+    #[allow(dead_code)]
     pub web_enabled: bool,
 }
 
@@ -137,14 +141,57 @@ impl AttachmentStore {
     }
 }
 
-pub(crate) fn build_router(state: AppState) -> Router {
+#[derive(Clone)]
+pub(crate) struct GlobalState {
+    pub auth: Arc<AuthManager>,
+    pub push: Arc<PushManager>,
+    pub config_path: PathBuf,
+    pub web_enabled: bool,
+    pub config_write: Arc<tokio::sync::Mutex<()>>,
+}
+
+pub(crate) fn build_global_router(state: GlobalState) -> Router {
     let public_api = Router::new()
-        .route("/v1/health", get(health))
-        .route("/v1/auth/pair", post(auth_pair))
-        .route("/v1/auth/login", post(auth_login));
+        .route("/v1/health", get(global_health))
+        .route("/v1/auth/pair", post(global_auth_pair))
+        .route("/v1/auth/login", post(global_auth_login));
 
     let protected_api = Router::new()
-        .route("/v1/auth/logout", post(auth_logout))
+        .route("/v1/auth/logout", post(global_auth_logout))
+        .route("/v1/agents", get(global_get_agents))
+        .route(
+            "/v1/agents/{name}/models",
+            patch(global_update_agent_models),
+        )
+        .route(
+            "/v1/config",
+            get(global_get_config).patch(global_update_config),
+        )
+        .route(
+            "/v1/push/vapid-public-key",
+            get(global_get_vapid_public_key),
+        )
+        .route(
+            "/v1/push/subscriptions",
+            post(global_subscribe_push).delete(global_unsubscribe_push),
+        )
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_global_auth,
+        ));
+
+    Router::new()
+        .merge(public_api)
+        .merge(protected_api)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            global_origin_and_cors,
+        ))
+        .with_state(state)
+}
+
+fn worker_routes(settings: MethodRouter<AppState>) -> Router<AppState> {
+    Router::new()
         .route("/v1/state", get(get_state))
         .route("/v1/events", get(sse_events))
         .route(
@@ -181,15 +228,46 @@ pub(crate) fn build_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/undo", post(undo_turn))
         .route("/v1/sessions/{id}/redo", post(redo_turn))
         .route("/v1/sessions/{id}/compact", post(compact_session))
-        .route("/v1/settings", patch(update_settings))
+        .route("/v1/settings", settings)
         .route("/v1/agents", get(get_agents))
-        .route("/v1/agents/{name}/models", patch(update_agent_models))
+}
+
+pub(crate) fn build_worker_router(state: AppState) -> Router {
+    worker_routes(patch(update_worker_settings))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            ensure_session_workspace,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_auth_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            origin_and_cors_middleware,
+        ))
+        .with_state(state)
+}
+
+#[cfg(test)]
+pub(crate) fn build_router(state: AppState) -> Router {
+    let public_api = Router::new()
+        .route("/v1/health", get(health))
+        .route("/v1/auth/pair", post(auth_pair))
+        .route("/v1/auth/login", post(auth_login));
+
+    let protected_api = worker_routes(patch(update_settings))
+        .route("/v1/auth/logout", post(auth_logout))
         .route("/v1/config", get(get_config).patch(update_config))
         .route("/v1/push/vapid-public-key", get(get_vapid_public_key))
         .route(
             "/v1/push/subscriptions",
             post(subscribe_push).delete(unsubscribe_push),
         )
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            ensure_session_workspace,
+        ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_auth_middleware,
@@ -213,9 +291,25 @@ async fn origin_and_cors_middleware(
     request: axum::extract::Request,
     next: Next,
 ) -> Response {
+    origin_and_cors(state.auth.as_ref(), request, next).await
+}
+
+pub(crate) async fn global_origin_and_cors(
+    State(state): State<GlobalState>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    origin_and_cors(state.auth.as_ref(), request, next).await
+}
+
+async fn origin_and_cors(
+    auth: &AuthManager,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
     let method = request.method().clone();
     let headers = request.headers().clone();
-    let allowed_cors = state.auth.allowed_cors_origin(&headers).map(str::to_string);
+    let allowed_cors = auth.allowed_cors_origin(&headers).map(str::to_string);
 
     if method == Method::OPTIONS {
         let Some(origin) = allowed_cors else {
@@ -230,7 +324,7 @@ async fn origin_and_cors_middleware(
         method,
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     );
-    if is_mutating && !state.auth.check_origin_allowed(&headers) {
+    if is_mutating && !auth.check_origin_allowed(&headers) {
         return ApiError::forbidden("cross-origin state-changing request rejected").into_response();
     }
 
@@ -271,50 +365,200 @@ async fn require_auth_middleware(
     next.run(request).await
 }
 
+pub(crate) async fn require_global_auth(
+    State(state): State<GlobalState>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if !state.auth.is_authorized(request.headers()) {
+        return ApiError::unauthorized("authentication required").into_response();
+    }
+    next.run(request).await
+}
+
+async fn ensure_session_workspace(
+    State(state): State<AppState>,
+    params: Result<AxumPath<HashMap<String, String>>, PathRejection>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let ids = match params {
+        Ok(AxumPath(params)) => session_ids_from_params(&params),
+        Err(_) => Vec::new(),
+    };
+    if ids.is_empty() {
+        return next.run(request).await;
+    }
+    let expected = crate::transcript::workspace_root(&state.workspace_dir);
+    for session_id in ids {
+        if session_id == "current" {
+            continue;
+        }
+        if let Some(workspace) = state.sessions.loaded_workspace(&session_id) {
+            if crate::transcript::workspace_root(&workspace) != expected {
+                return ApiError::not_found("session not found in this workspace").into_response();
+            }
+            continue;
+        }
+        let sessions_dir = state.sessions_dir.clone();
+        let query = session_id.clone();
+        let workspace =
+            tokio::task::spawn_blocking(move || session_record_workspace(&sessions_dir, &query))
+                .await;
+        match workspace {
+            Ok(Ok(Some(workspace))) if workspace != expected => {
+                return ApiError::not_found("session not found in this workspace").into_response();
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                return ApiError::internal(format!(
+                    "failed to resolve session workspace: {error:#}"
+                ))
+                .into_response();
+            }
+            Err(error) => {
+                return ApiError::internal(format!("session workspace check join failed: {error}"))
+                    .into_response();
+            }
+        }
+    }
+    next.run(request).await
+}
+
+fn session_ids_from_params(params: &HashMap<String, String>) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(session_id) = params.get("id").filter(|id| !id.is_empty()) {
+        ids.push(session_id.clone());
+    }
+    if let Some(child_id) = params.get("child_id").filter(|id| !id.is_empty()) {
+        ids.push(child_id.clone());
+    }
+    ids
+}
+
+fn session_record_workspace(sessions_dir: &Path, query: &str) -> anyhow::Result<Option<String>> {
+    let resolved = if sessions_dir.join(format!("{query}.jsonl")).is_file() {
+        query.to_string()
+    } else {
+        match resolve_session_prefix(sessions_dir, query) {
+            Ok(session_id) => session_id,
+            Err(ResolveSessionError::ListFailed(error)) => return Err(error),
+            Err(_) => return Ok(None),
+        }
+    };
+    let path = sessions_dir.join(format!("{resolved}.jsonl"));
+    if path.is_file() {
+        return Ok(read_records(&path)?
+            .into_iter()
+            .find_map(|record| match record.event {
+                TranscriptEvent::SessionWorkspace { root } => Some(root),
+                _ => None,
+            }));
+    }
+    Ok(merged_session_summaries(sessions_dir)?
+        .into_iter()
+        .find(|summary| summary.session_id == resolved)
+        .and_then(|summary| summary.workspace))
+}
+
+#[cfg(test)]
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    health_response(state.web_enabled)
+}
+
+async fn global_health(State(state): State<GlobalState>) -> Json<HealthResponse> {
+    health_response(state.web_enabled)
+}
+
+fn health_response(web_enabled: bool) -> Json<HealthResponse> {
     Json(HealthResponse {
         ok: true,
         version: env!("CARGO_PKG_VERSION"),
         protocol_version: PROTOCOL_VERSION,
-        web_enabled: state.web_enabled,
+        web_enabled,
     })
 }
 
+#[cfg(test)]
 async fn auth_pair(
     State(state): State<AppState>,
     headers: HeaderMap,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Json(payload): Json<PairExchangeRequest>,
 ) -> Result<Response, ApiError> {
-    let session_id = state
-        .auth
+    auth_pair_response(&state.auth, &headers, addr, payload)
+}
+
+async fn global_auth_pair(
+    State(state): State<GlobalState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(payload): Json<PairExchangeRequest>,
+) -> Result<Response, ApiError> {
+    auth_pair_response(&state.auth, &headers, addr, payload)
+}
+
+fn auth_pair_response(
+    auth: &AuthManager,
+    headers: &HeaderMap,
+    addr: SocketAddr,
+    payload: PairExchangeRequest,
+) -> Result<Response, ApiError> {
+    let session_id = auth
         .exchange_pair_code(&payload.code, addr.ip())
         .map_err(map_auth_error)?;
-    let cookie = build_session_cookie(&session_id, is_secure_request(&headers));
+    let cookie = build_session_cookie(&session_id, is_secure_request(headers));
     let mut response = StatusCode::NO_CONTENT.into_response();
     response.headers_mut().insert(header::SET_COOKIE, cookie);
     Ok(response)
 }
 
+#[cfg(test)]
 async fn auth_login(
     State(state): State<AppState>,
     headers: HeaderMap,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Json(payload): Json<LoginRequest>,
 ) -> Result<Response, ApiError> {
-    let session_id = state
-        .auth
+    auth_login_response(&state.auth, &headers, addr, payload)
+}
+
+async fn global_auth_login(
+    State(state): State<GlobalState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(payload): Json<LoginRequest>,
+) -> Result<Response, ApiError> {
+    auth_login_response(&state.auth, &headers, addr, payload)
+}
+
+fn auth_login_response(
+    auth: &AuthManager,
+    headers: &HeaderMap,
+    addr: SocketAddr,
+    payload: LoginRequest,
+) -> Result<Response, ApiError> {
+    let session_id = auth
         .login_with_token(&payload.token, addr.ip())
         .map_err(map_auth_error)?;
-    let cookie = build_session_cookie(&session_id, is_secure_request(&headers));
+    let cookie = build_session_cookie(&session_id, is_secure_request(headers));
     let mut response = StatusCode::NO_CONTENT.into_response();
     response.headers_mut().insert(header::SET_COOKIE, cookie);
     Ok(response)
 }
 
+#[cfg(test)]
 async fn auth_logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    state.auth.logout(&headers);
-    let cookie = build_clear_cookie(is_secure_request(&headers));
+    auth_logout_response(&state.auth, &headers)
+}
+
+async fn global_auth_logout(State(state): State<GlobalState>, headers: HeaderMap) -> Response {
+    auth_logout_response(&state.auth, &headers)
+}
+
+fn auth_logout_response(auth: &AuthManager, headers: &HeaderMap) -> Response {
+    auth.logout(headers);
+    let cookie = build_clear_cookie(is_secure_request(headers));
     let mut response = StatusCode::NO_CONTENT.into_response();
     response.headers_mut().insert(header::SET_COOKIE, cookie);
     response
@@ -1088,10 +1332,32 @@ async fn compact_session(
     Ok(StatusCode::ACCEPTED)
 }
 
+#[cfg(test)]
 async fn update_settings(
     State(state): State<AppState>,
     Query(query): Query<SessionQuery>,
-    Json(mut payload): Json<UpdateSettingsRequest>,
+    Json(payload): Json<UpdateSettingsRequest>,
+) -> Result<StatusCode, ApiError> {
+    update_settings_inner(&state, query, payload).await
+}
+
+async fn update_worker_settings(
+    State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
+    Json(payload): Json<UpdateSettingsRequest>,
+) -> Result<StatusCode, ApiError> {
+    if payload.redact_enabled.is_some() || payload.toggle_mcp_server.is_some() {
+        return Err(ApiError::bad_request(
+            "global settings must be sent through the supervisor",
+        ));
+    }
+    update_settings_inner(&state, query, payload).await
+}
+
+async fn update_settings_inner(
+    state: &AppState,
+    query: SessionQuery,
+    mut payload: UpdateSettingsRequest,
 ) -> Result<StatusCode, ApiError> {
     let target_session = query.session_id.or_else(|| payload.session_id.take());
     let redact_enabled = payload.redact_enabled.take();
@@ -1128,10 +1394,40 @@ async fn update_settings(
     Ok(StatusCode::ACCEPTED)
 }
 
+pub(crate) async fn set_global_redact(
+    state: &GlobalState,
+    enabled: bool,
+) -> Result<StatusCode, ApiError> {
+    let _guard = state.config_write.lock().await;
+    let config_path = state.config_path.clone();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let config = crate::config::AppConfig::load_from_path(&config_path)?;
+        crate::config::persist_redact_switch(&config_path, &config.global.sessions_dir, enabled)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("redaction task failed: {error}")))?
+    .map_err(|error| {
+        ApiError::internal(format!("failed to persist redaction switch: {error:#}"))
+    })?;
+    Ok(StatusCode::ACCEPTED)
+}
+
 async fn get_agents(
     State(state): State<AppState>,
 ) -> Result<Json<AgentsCatalogResponse>, ApiError> {
-    let config_path = state.config_path.clone();
+    agents_catalog_response(&state.config_path).await
+}
+
+async fn global_get_agents(
+    State(state): State<GlobalState>,
+) -> Result<Json<AgentsCatalogResponse>, ApiError> {
+    agents_catalog_response(&state.config_path).await
+}
+
+async fn agents_catalog_response(
+    config_path: &Path,
+) -> Result<Json<AgentsCatalogResponse>, ApiError> {
+    let config_path = config_path.to_path_buf();
     let experts = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<ExpertAgentView>> {
         let config = crate::config::AppConfig::load_from_path(&config_path)?;
         Ok(crate::delegation::supported_agent_names()
@@ -1158,21 +1454,54 @@ async fn get_agents(
     Ok(Json(AgentsCatalogResponse { experts }))
 }
 
-async fn update_agent_models(
-    State(state): State<AppState>,
+async fn global_update_agent_models(
+    State(state): State<GlobalState>,
     AxumPath(name): AxumPath<String>,
     Json(payload): Json<UpdateExpertModelsRequest>,
 ) -> Result<StatusCode, ApiError> {
-    state
-        .sessions
-        .set_expert_allowed_models(name, payload.model_ids)?;
+    let _guard = state.config_write.lock().await;
+    let config_path = state.config_path.clone();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let config = crate::config::AppConfig::load_from_path(&config_path)?;
+        let agent_name = name.trim();
+        if !crate::delegation::supported_agent_names().any(|supported| supported == agent_name) {
+            anyhow::bail!("unknown expert agent: {agent_name}");
+        }
+        let mut routes = Vec::with_capacity(payload.model_ids.len());
+        let mut seen = std::collections::HashSet::new();
+        for model_id in &payload.model_ids {
+            let route = crate::config::ModelRoute::parse(model_id)?;
+            config.resolve_route(&route)?;
+            if !seen.insert(route.display_name()) {
+                anyhow::bail!("duplicate model: {}", route.display_name());
+            }
+            routes.push(route);
+        }
+        crate::config::persist_expert_allowed_models(&config_path, agent_name, &routes)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("agents update join failed: {error}")))?
+    .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
     Ok(StatusCode::ACCEPTED)
 }
 
+#[cfg(test)]
 async fn get_config(
     State(state): State<AppState>,
 ) -> Result<Json<ConfigSnapshotResponse>, ApiError> {
-    let config_path = state.config_path.clone();
+    config_snapshot_response(&state.config_path).await
+}
+
+async fn global_get_config(
+    State(state): State<GlobalState>,
+) -> Result<Json<ConfigSnapshotResponse>, ApiError> {
+    config_snapshot_response(&state.config_path).await
+}
+
+async fn config_snapshot_response(
+    config_path: &Path,
+) -> Result<Json<ConfigSnapshotResponse>, ApiError> {
+    let config_path = config_path.to_path_buf();
     let snapshot = tokio::task::spawn_blocking(move || build_config_snapshot(&config_path))
         .await
         .map_err(|error| ApiError::internal(format!("config read join failed: {error}")))?
@@ -1180,11 +1509,27 @@ async fn get_config(
     Ok(Json(snapshot))
 }
 
+#[cfg(test)]
 async fn update_config(
     State(state): State<AppState>,
     Json(payload): Json<UpdateConfigRequest>,
 ) -> Result<Json<ConfigSnapshotResponse>, ApiError> {
-    let config_path = state.config_path.clone();
+    config_update_response(&state.config_path, payload).await
+}
+
+async fn global_update_config(
+    State(state): State<GlobalState>,
+    Json(payload): Json<UpdateConfigRequest>,
+) -> Result<Json<ConfigSnapshotResponse>, ApiError> {
+    let _guard = state.config_write.lock().await;
+    config_update_response(&state.config_path, payload).await
+}
+
+async fn config_update_response(
+    config_path: &Path,
+    payload: UpdateConfigRequest,
+) -> Result<Json<ConfigSnapshotResponse>, ApiError> {
+    let config_path = config_path.to_path_buf();
     let updated = tokio::task::spawn_blocking(move || apply_config_update(&config_path, payload))
         .await
         .map_err(|error| ApiError::internal(format!("config update join failed: {error}")))?
@@ -1882,31 +2227,68 @@ fn apply_config_update(
     build_config_snapshot(config_path)
 }
 
+#[cfg(test)]
 async fn get_vapid_public_key(State(state): State<AppState>) -> Json<VapidPublicKeyResponse> {
+    vapid_public_key_response(&state.push)
+}
+
+async fn global_get_vapid_public_key(
+    State(state): State<GlobalState>,
+) -> Json<VapidPublicKeyResponse> {
+    vapid_public_key_response(&state.push)
+}
+
+fn vapid_public_key_response(push: &PushManager) -> Json<VapidPublicKeyResponse> {
     Json(VapidPublicKeyResponse {
-        enabled: state.push.enabled(),
-        public_key: state.push.public_key(),
+        enabled: push.enabled(),
+        public_key: push.public_key(),
     })
 }
 
+#[cfg(test)]
 async fn subscribe_push(
     State(state): State<AppState>,
     Json(payload): Json<PushSubscriptionRequest>,
 ) -> Result<StatusCode, ApiError> {
-    state
-        .push
-        .subscribe(payload.endpoint, payload.keys.p256dh, payload.keys.auth)
+    subscribe_push_inner(&state.push, payload)
+}
+
+async fn global_subscribe_push(
+    State(state): State<GlobalState>,
+    Json(payload): Json<PushSubscriptionRequest>,
+) -> Result<StatusCode, ApiError> {
+    subscribe_push_inner(&state.push, payload)
+}
+
+fn subscribe_push_inner(
+    push: &PushManager,
+    payload: PushSubscriptionRequest,
+) -> Result<StatusCode, ApiError> {
+    push.subscribe(payload.endpoint, payload.keys.p256dh, payload.keys.auth)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
     Ok(StatusCode::CREATED)
 }
 
+#[cfg(test)]
 async fn unsubscribe_push(
     State(state): State<AppState>,
     Json(payload): Json<PushUnsubscribeRequest>,
 ) -> Result<StatusCode, ApiError> {
-    state
-        .push
-        .unsubscribe(&payload.endpoint)
+    unsubscribe_push_inner(&state.push, payload)
+}
+
+async fn global_unsubscribe_push(
+    State(state): State<GlobalState>,
+    Json(payload): Json<PushUnsubscribeRequest>,
+) -> Result<StatusCode, ApiError> {
+    unsubscribe_push_inner(&state.push, payload)
+}
+
+fn unsubscribe_push_inner(
+    push: &PushManager,
+    payload: PushUnsubscribeRequest,
+) -> Result<StatusCode, ApiError> {
+    push.unsubscribe(&payload.endpoint)
         .map_err(|error| ApiError::internal(error.to_string()))?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -1,6 +1,7 @@
 import { Index, createEffect, createMemo, on } from "solid-js";
 import { t } from "../i18n";
 import { renderMarkdownBlock, splitMarkdownBlocks } from "../markdown";
+import { scopedPath } from "../workspace/scope";
 import { splitGraphemes } from "./streamText";
 
 interface MarkdownBlockProps {
@@ -85,6 +86,16 @@ async function enhanceMermaid(root: HTMLElement): Promise<void> {
     container.dataset.mermaidSource = source;
     block.replaceWith(container);
     void renderMermaidElement(container);
+  }
+}
+
+function scopeLocalUrls(root: HTMLElement): void {
+  for (const el of Array.from(root.querySelectorAll<HTMLElement>("[src], [href]"))) {
+    const attr = el.hasAttribute("src") ? "src" : "href";
+    const value = el.getAttribute(attr) ?? "";
+    if (!value.startsWith("/v1/")) continue;
+    const next = scopedPath(value);
+    if (next !== value) el.setAttribute(attr, next);
   }
 }
 
@@ -231,6 +242,7 @@ function MarkdownSegment(props: { block: string; streaming: boolean }) {
     const el = containerRef;
     if (!el) return;
     el.innerHTML = rendered;
+    scopeLocalUrls(el);
     const nextText = textNodesOf(el).map((node) => node.nodeValue ?? "").join("");
     if (prevText === undefined || !props.streaming) {
       prevText = nextText;

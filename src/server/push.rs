@@ -35,13 +35,13 @@ struct PersistedPushStore {
     subscriptions: Vec<StoredPushSubscription>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PushNotificationPayload {
     pub kind: String,
     pub title: String,
     pub body: String,
     pub session_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
     pub url: String,
 }
@@ -49,9 +49,16 @@ pub(crate) struct PushNotificationPayload {
 pub(crate) struct PushManager {
     enabled: bool,
     idle_delay: Duration,
-    store_path: PathBuf,
+    store_path: Option<PathBuf>,
+    relay: Option<RelayTarget>,
     client: reqwest::Client,
     state: Mutex<PushState>,
+}
+
+struct RelayTarget {
+    callback_url: String,
+    token: String,
+    workspace_id: String,
 }
 
 struct PushState {
@@ -76,7 +83,8 @@ impl PushManager {
             return Ok(Self {
                 enabled: false,
                 idle_delay: Duration::from_secs(idle_delay_secs),
-                store_path,
+                store_path: Some(store_path),
+                relay: None,
                 client,
                 state: Mutex::new(PushState {
                     key_pair: None,
@@ -109,13 +117,53 @@ impl PushManager {
         Ok(Self {
             enabled: true,
             idle_delay: Duration::from_secs(idle_delay_secs),
-            store_path,
+            store_path: Some(store_path),
+            relay: None,
             client,
             state: Mutex::new(PushState {
                 key_pair: Some(Arc::new(key_pair)),
                 public_key_b64url: Some(public_key_b64url),
                 private_key_b64url: Some(persisted.vapid_private_key_b64url),
                 subscriptions: persisted.subscriptions,
+            }),
+        })
+    }
+
+    pub(crate) fn relay(
+        callback_url: String,
+        token: String,
+        workspace_id: String,
+        idle_delay_secs: u64,
+    ) -> Result<Self> {
+        let parsed = reqwest::Url::parse(&callback_url)
+            .with_context(|| format!("invalid push relay callback URL: {callback_url}"))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            bail!("push relay callback URL must use http:// or https://");
+        }
+        if token.trim().is_empty() {
+            bail!("push relay token must not be empty");
+        }
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(PUSH_TIMEOUT)
+            .build()
+            .context("failed to build Web Push HTTP client")?;
+        Ok(Self {
+            enabled: true,
+            idle_delay: Duration::from_secs(idle_delay_secs),
+            store_path: None,
+            relay: Some(RelayTarget {
+                callback_url,
+                token,
+                workspace_id,
+            }),
+            client,
+            state: Mutex::new(PushState {
+                key_pair: None,
+                public_key_b64url: None,
+                private_key_b64url: None,
+                subscriptions: Vec::new(),
             }),
         })
     }
@@ -156,10 +204,16 @@ impl PushManager {
                 subscriptions: state.subscriptions.clone(),
             }
         };
-        write_store_atomic(&self.store_path, &snapshot)
+        let Some(store_path) = self.store_path.as_ref() else {
+            bail!("web push subscriptions are managed by the supervisor");
+        };
+        write_store_atomic(store_path, &snapshot)
     }
 
     pub(crate) fn unsubscribe(&self, endpoint: &str) -> Result<bool> {
+        let Some(store_path) = self.store_path.as_ref() else {
+            return Ok(false);
+        };
         let (removed, snapshot) = {
             let mut state = self.state.lock().expect("push state lock poisoned");
             let before = state.subscriptions.len();
@@ -173,13 +227,17 @@ impl PushManager {
             (removed, snapshot)
         };
         if let Some(snapshot) = snapshot {
-            write_store_atomic(&self.store_path, &snapshot)?;
+            write_store_atomic(store_path, &snapshot)?;
         }
         Ok(removed)
     }
 
     pub(crate) async fn send_notification(&self, payload: PushNotificationPayload) {
         if !self.enabled {
+            return;
+        }
+        if let Some(relay) = self.relay.as_ref() {
+            self.send_relay(relay, &payload).await;
             return;
         }
         let (key_pair, subscriptions) = {
@@ -216,6 +274,55 @@ impl PushManager {
             }
         }
     }
+
+    async fn send_relay(&self, relay: &RelayTarget, payload: &PushNotificationPayload) {
+        let mut payload = payload.clone();
+        let session_id = payload.session_id.clone();
+        payload.url = append_query_param(&payload.url, "workspace_id", &relay.workspace_id);
+        payload.url = append_query_param(&payload.url, "session_id", &session_id);
+        let body = match serde_json::to_vec(&payload) {
+            Ok(body) => body,
+            Err(error) => {
+                warn!(%error, "failed to encode push relay payload");
+                return;
+            }
+        };
+        let response = self
+            .client
+            .post(&relay.callback_url)
+            .bearer_auth(&relay.token)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()
+            .await;
+        match response {
+            Ok(response) if response.status().is_success() => {}
+            Ok(response) => {
+                warn!(status = %response.status(), "push relay delivery failed");
+            }
+            Err(error) => {
+                warn!(%error, "push relay delivery failed");
+            }
+        }
+    }
+}
+
+fn append_query_param(url: &str, key: &str, value: &str) -> String {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{separator}{key}={}", encode_query_value(value))
+}
+
+fn encode_query_value(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char)
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
 }
 
 enum DeliveryOutcome {

@@ -6,31 +6,28 @@ mod protocol;
 mod push;
 mod routes;
 mod running_tasks;
+mod supervisor;
+mod worker;
+mod workspace;
 
 use std::env;
-use std::future::IntoFuture;
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use tokio::net::TcpListener;
-use tokio::sync::watch;
 
 use crate::config::ServerConfig;
-use crate::session::{SessionEngine, SessionEngineProjection};
 
-pub(crate) use bridge::ServerInitialState;
 pub use manager::{ServerSessionFactory, SpawnedServerSession};
 pub(crate) use protocol::{
     ModelOptionView, PromptCompositionView, SkillCardView, TodoItemView, TokenUsageView,
 };
+pub(crate) use supervisor::run as run_supervisor;
+pub(crate) use worker::run as run_worker;
+
+#[cfg(test)]
+use bridge::ServerInitialState;
 
 use auth::{AuthManager, render_qr_terminal};
-use manager::SessionManager;
-use push::PushManager;
-use routes::{AppState, AttachmentStore, build_router};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerCliOptions {
@@ -39,13 +36,6 @@ pub struct ServerCliOptions {
     pub public_url: Option<String>,
     pub open_browser: bool,
     pub web_enabled: bool,
-}
-
-pub struct ServerLocations {
-    pub config_dir: PathBuf,
-    pub config_path: PathBuf,
-    pub sessions_dir: PathBuf,
-    pub workspace_dir: PathBuf,
 }
 
 pub struct ResolvedServerSettings {
@@ -110,117 +100,6 @@ impl ResolvedServerSettings {
         })
     }
 }
-
-#[allow(clippy::too_many_arguments)]
-pub async fn run(
-    engine: SessionEngine,
-    projection: SessionEngineProjection,
-    settings: ResolvedServerSettings,
-    locations: ServerLocations,
-    models: Vec<ModelOptionView>,
-    skills: Vec<SkillCardView>,
-    initial_reasoning: Option<crate::request_builder::ModelReasoningEffort>,
-    session_factory: Option<ServerSessionFactory>,
-) -> Result<()> {
-    let auth = Arc::new(AuthManager::new(
-        settings.token.clone(),
-        settings.cors_origins.clone(),
-    )?);
-    let push = Arc::new(PushManager::load_or_create(
-        &locations.config_dir,
-        settings.push_enabled,
-        settings.push_idle_delay_secs,
-    )?);
-
-    let initial = ServerInitialState {
-        workspace_dir: locations.workspace_dir.clone(),
-        session_id: projection.session_id,
-        session_title: projection.session_title,
-        model_id: projection.model_id,
-        model_label: projection.model_label,
-        reasoning_effort: initial_reasoning,
-        permission_mode: projection.permission_mode_label,
-        fast_mode_tier: projection.fast_mode_tier,
-        fake_client: projection.fake_client,
-        redact_enabled: crate::redact::active().is_some(),
-        skills,
-        models,
-    };
-
-    let sessions = SessionManager::new(engine, initial, push.clone(), session_factory);
-
-    let app_state = AppState {
-        auth: auth.clone(),
-        sessions: sessions.clone(),
-        push,
-        attachments: Arc::new(AttachmentStore::default()),
-        config_path: locations.config_path,
-        sessions_dir: locations.sessions_dir,
-        workspace_dir: locations.workspace_dir,
-        web_enabled: settings.web_enabled,
-    };
-
-    let router = build_router(app_state);
-    let listener = TcpListener::bind(settings.bind)
-        .await
-        .with_context(|| format!("failed to bind server on {}", settings.bind))?;
-    let local_addr = listener.local_addr()?;
-
-    print_startup_banner(
-        local_addr,
-        settings.public_url.as_deref(),
-        &auth,
-        settings.web_enabled,
-    );
-
-    if settings.web_enabled && settings.open_browser {
-        let open_url = settings
-            .public_url
-            .clone()
-            .unwrap_or_else(|| format!("http://{local_addr}"));
-        open_in_browser(&open_url);
-    }
-
-    let (signal_tx, mut signal_rx) = watch::channel(false);
-    let shutdown_sessions = sessions.clone();
-    let server = axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move {
-        let _ = signal_rx.wait_for(|&stopped| stopped).await;
-        shutdown_sessions.shutdown();
-    })
-    .into_future();
-    tokio::pin!(server);
-
-    let serve_result = tokio::select! {
-        result = &mut server => result.context("HTTP server failed"),
-        _ = shutdown_signal() => {
-            let _ = signal_tx.send(true);
-            sessions.shutdown();
-            tokio::select! {
-                result = &mut server => result.context("HTTP server failed"),
-                _ = tokio::time::sleep(GRACEFUL_SHUTDOWN_TIMEOUT) => Ok(()),
-                _ = shutdown_signal() => Ok(()),
-            }
-        }
-    };
-
-    sessions.shutdown();
-    let teardown = async {
-        sessions.join().await;
-    };
-    tokio::select! {
-        _ = teardown => {}
-        _ = tokio::time::sleep(GRACEFUL_SHUTDOWN_TIMEOUT) => {}
-        _ = shutdown_signal() => {}
-    }
-
-    serve_result
-}
-
-const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn print_startup_banner(
     local_addr: SocketAddr,

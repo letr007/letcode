@@ -3,6 +3,7 @@ import type {
   ServerEventEnvelope,
   SessionStatusChange,
 } from "../types";
+import { scopedPath } from "../workspace/scope";
 
 const SSE_ENVELOPE_EVENTS = [
   "turn_started",
@@ -74,7 +75,7 @@ export class SessionStream {
     if (sessionId) {
       params.set("session_id", sessionId);
     }
-    const es = new EventSource(`/v1/events?${params.toString()}`, {
+    const es = new EventSource(scopedPath(`/v1/events?${params.toString()}`), {
       withCredentials: true,
     });
     this.source = es;

@@ -144,6 +144,7 @@ export function Composer(props: ComposerProps) {
   const [historyCursor, setHistoryCursor] = createSignal<number | null>(null);
   const [historyDraft, setHistoryDraft] = createSignal("");
 
+  let uploadGeneration = 0;
   let fileInputRef: HTMLInputElement | undefined;
   let textareaRef: HTMLTextAreaElement | undefined;
   let rootRef: HTMLDivElement | undefined;
@@ -535,6 +536,24 @@ export function Composer(props: ComposerProps) {
     });
   });
 
+  createEffect(
+    on(
+      () => [store.activeWorkspaceId, store.workspaces.find((item) => item.id === store.activeWorkspaceId)?.status] as const,
+      () => {
+        uploadGeneration += 1;
+        setUploading(false);
+        setUploadError(null);
+        setAttachments((prev) => {
+          for (const item of prev) {
+            if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+          }
+          return [];
+        });
+      },
+      { defer: true },
+    ),
+  );
+
   function resizeTextarea() {
     if (!textareaRef) {
       return;
@@ -567,9 +586,11 @@ export function Composer(props: ComposerProps) {
     }
     setUploadError(null);
     setUploading(true);
+    const generation = ++uploadGeneration;
     try {
       for (const file of supported) {
         const uploaded = await api.uploadAttachment(file);
+        if (generation !== uploadGeneration) return;
         const previewUrl =
           uploaded.mime.startsWith("image/") || file.type.startsWith("image/")
             ? URL.createObjectURL(file)
@@ -577,11 +598,15 @@ export function Composer(props: ComposerProps) {
         setAttachments((prev) => [...prev, { ...uploaded, previewUrl }]);
       }
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : t("composer.uploadFailed"));
+      if (generation === uploadGeneration) {
+        setUploadError(err instanceof Error ? err.message : t("composer.uploadFailed"));
+      }
     } finally {
-      setUploading(false);
-      if (fileInputRef) {
-        fileInputRef.value = "";
+      if (generation === uploadGeneration) {
+        setUploading(false);
+        if (fileInputRef) {
+          fileInputRef.value = "";
+        }
       }
     }
   }

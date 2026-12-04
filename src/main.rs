@@ -81,6 +81,9 @@ use tui::runtime::{AvailableExpert, AvailableModel};
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    if env::args().nth(1).as_deref() == Some("__workspace-worker") {
+        return server::run_worker().await;
+    }
     let options = CliOptions::parse()?;
     dotenvy::dotenv().ok();
     match options.entry_mode {
@@ -119,6 +122,11 @@ async fn main() -> Result<()> {
         Err(error) => return Err(error),
     };
     let _tracing_guards = init_tracing(&config.global.log_file);
+    if let EntryMode::Server(ref cli) = options.entry_mode {
+        let settings = server::ResolvedServerSettings::resolve(cli, &config.server)?;
+        let installation_id = server_installation_id(&config)?;
+        return server::run_supervisor(config, settings, installation_id).await;
+    }
     redact::install(
         config.global.redact,
         &config.config_dir,
@@ -290,49 +298,6 @@ async fn main() -> Result<()> {
                 .await?;
             }
         },
-        EntryMode::Server(server_cli) => {
-            let settings = server::ResolvedServerSettings::resolve(&server_cli, &config.server)?;
-            let models = server_model_options(&config);
-            let skills = skill_registry
-                .cards()
-                .into_iter()
-                .map(|card| server::SkillCardView {
-                    name: card.name,
-                    description: card.description,
-                    location: card.location,
-                })
-                .collect();
-            let fallback_config = config.clone();
-            let factory_workspace = workspace_dir.clone();
-            let factory_installation_id = installation_id.clone();
-            let factory_skills = skill_registry.clone();
-            let session_factory: server::ServerSessionFactory =
-                Arc::new(move |resume_session_id| {
-                    spawn_server_session(
-                        &fallback_config,
-                        &factory_workspace,
-                        &factory_installation_id,
-                        factory_skills.clone(),
-                        resume_session_id,
-                    )
-                });
-            server::run(
-                engine,
-                projection,
-                settings,
-                server::ServerLocations {
-                    config_dir: config.config_dir.clone(),
-                    config_path: config.config_path.clone(),
-                    sessions_dir: config.global.sessions_dir.clone(),
-                    workspace_dir: workspace_dir.clone(),
-                },
-                models,
-                skills,
-                initial_reasoning,
-                Some(session_factory),
-            )
-            .await?;
-        }
         EntryMode::Acp => {
             let settings = acp::SessionSettings::new(
                 available_models
@@ -394,7 +359,8 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        EntryMode::ValidateConfig { .. }
+        EntryMode::Server(_)
+        | EntryMode::ValidateConfig { .. }
         | EntryMode::GenerateSchema { .. }
         | EntryMode::Version
         | EntryMode::Update { .. } => {
@@ -403,6 +369,18 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+fn server_installation_id(config: &AppConfig) -> Result<String> {
+    if let Some(id) = config.fake.identity.installation_id.clone() {
+        return Ok(id);
+    }
+    let mut preferences = tui::preferences::TuiPreferences::load_from_dir(&config.config_dir);
+    let id = preferences.ensure_fake_installation_id();
+    tui::preferences::TuiPreferences::update_in_dir(&config.config_dir, |prefs| {
+        prefs.fake_installation_id = Some(id.clone());
+    })?;
+    Ok(id)
 }
 
 fn server_model_options(config: &AppConfig) -> Vec<server::ModelOptionView> {

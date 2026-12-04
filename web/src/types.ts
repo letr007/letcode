@@ -420,3 +420,18 @@ export interface UpdateConfigRequest {
     model_id: string;
   };
 }
+
+export type WorkspaceStatus = "stopped" | "starting" | "running" | "stopping" | "failed";
+
+export interface WorkspaceView {
+  id: string;
+  name: string;
+  path: string;
+  status: WorkspaceStatus;
+  error?: string | null;
+}
+
+export interface WorkspacesResponse {
+  default_workspace_id: string;
+  workspaces: WorkspaceView[];
+}
