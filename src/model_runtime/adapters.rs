@@ -1140,7 +1140,7 @@ impl AnthropicDecoder {
                                 });
                             }
                         }
-                        _ => return Err(anthropic_invalid("unknown content block type")),
+                        _ => {}
                     }
                 }
                 "content_block_delta" => {
@@ -1156,6 +1156,12 @@ impl AnthropicDecoder {
                         .ok_or_else(|| anthropic_invalid("content block was not started"))?;
                     if state.done {
                         return Err(anthropic_invalid("content block is already complete"));
+                    }
+                    if !matches!(
+                        state.kind.as_str(),
+                        "text" | "thinking" | "redacted_thinking" | "tool_use"
+                    ) {
+                        continue;
                     }
                     let delta = parsed
                         .delta
@@ -1213,7 +1219,7 @@ impl AnthropicDecoder {
                                 delta: text,
                             });
                         }
-                        _ => return Err(anthropic_invalid("unknown content delta")),
+                        _ => {}
                     }
                 }
                 "content_block_stop" => {
@@ -1301,7 +1307,7 @@ impl AnthropicDecoder {
                     }
                 }
                 "message_delta" => {
-                    if !self.message_started || self.message_stopped || self.stop_announced {
+                    if !self.message_started || self.message_stopped {
                         return Err(anthropic_invalid("message_delta out of order"));
                     }
                     if self.blocks.values().any(|block| !block.done) {
@@ -1317,7 +1323,8 @@ impl AnthropicDecoder {
                     }
                     let stop_reason = parsed
                         .stop_reason
-                        .or_else(|| parsed.delta.and_then(|delta| delta.stop_reason));
+                        .or_else(|| parsed.delta.and_then(|delta| delta.stop_reason))
+                        .filter(|reason| !reason.is_empty());
                     if let Some(reason) = stop_reason {
                         if self.blocks.values().any(|block| !block.done) {
                             return Err(anthropic_invalid(
@@ -1343,7 +1350,7 @@ impl AnthropicDecoder {
                     output.push(ModelEvent::Failure(anthropic_provider_error(parsed.error)));
                     self.finished = true;
                 }
-                _ => return Err(anthropic_invalid("unknown Anthropic lifecycle event")),
+                _ => {}
             }
         }
         Ok(output)
