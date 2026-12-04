@@ -801,7 +801,7 @@ fn anthropic_adapter_chunked_signed_tool_usage_ping_and_terminal() {
 }
 
 #[test]
-fn anthropic_replay_skips_thinking_without_text() {
+fn anthropic_replay_keeps_empty_thinking_that_carries_a_signature() {
     let replay = OpaqueReplayState::new(
         "anthropic.thinking_blocks",
         1,
@@ -835,11 +835,14 @@ fn anthropic_replay_skips_thinking_without_text() {
             .body,
     )
     .unwrap();
-    assert_eq!(body["messages"][0]["content"][0]["type"], "text");
+    assert_eq!(body["messages"][0]["content"][0]["type"], "thinking");
+    assert_eq!(body["messages"][0]["content"][0]["thinking"], "");
+    assert_eq!(body["messages"][0]["content"][0]["signature"], "encrypted");
+    assert_eq!(body["messages"][0]["content"][1]["type"], "text");
 }
 
 #[test]
-fn anthropic_decoder_skips_thinking_replay_without_text() {
+fn anthropic_decoder_replays_empty_thinking_that_carries_a_signature() {
     let thinking_stream = |signature: &str| {
         vec![
             sse("message_start", r#"{"type":"message_start","message":{}}"#),
@@ -875,7 +878,7 @@ fn anthropic_decoder_skips_thinking_replay_without_text() {
             })
             .flatten()
     };
-    assert!(replay_for("encrypted").is_none());
+    assert!(replay_for("encrypted").is_some());
     assert!(replay_for("").is_none());
 }
 
@@ -2491,10 +2494,15 @@ fn anthropic_replay_drops_thinking_blocks_without_signatures() {
         {"type": "redacted_thinking", "data": ""}
     ]))
     .unwrap();
-    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks.len(), 2);
     assert!(matches!(
         &blocks[0],
         AnthropicBlock::Thinking { thinking, signature, .. }
             if thinking == "two" && signature == "sig"
+    ));
+    assert!(matches!(
+        &blocks[1],
+        AnthropicBlock::Thinking { thinking, signature, .. }
+            if thinking.is_empty() && signature == "sig"
     ));
 }

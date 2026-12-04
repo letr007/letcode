@@ -898,12 +898,12 @@ fn parse_anthropic_replay(payload: &Value) -> Result<Vec<AnthropicBlock>, ModelF
                 let thinking = item
                     .get("thinking")
                     .and_then(Value::as_str)
-                    .filter(|value| !value.is_empty());
-                let signature = item
+                    .unwrap_or_default();
+                let Some(signature) = item
                     .get("signature")
                     .and_then(Value::as_str)
-                    .filter(|value| !value.is_empty());
-                let (Some(thinking), Some(signature)) = (thinking, signature) else {
+                    .filter(|value| !value.is_empty())
+                else {
                     continue;
                 };
                 blocks.push(AnthropicBlock::Thinking {
@@ -1178,7 +1178,9 @@ impl AnthropicDecoder {
                                 .clone()
                                 .unwrap_or_else(|| format!("thinking-{index}"));
                             let replayable = if state.kind == "thinking" {
-                                !state.text.is_empty()
+                                // Adaptive thinking can emit an empty text block
+                                // whose signature is still required on replay.
+                                !state.text.is_empty() || !state.signature.is_empty()
                             } else {
                                 !state.redacted_data.is_empty()
                             };

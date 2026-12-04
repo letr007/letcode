@@ -41,6 +41,31 @@ fn assistant_history_parts(
     assistant_history_parts_filtered(assistant, None)
 }
 
+pub(super) fn merge_replay(
+    current: Option<crate::protocol_frames::OpaqueReplayState>,
+    next: Option<crate::protocol_frames::OpaqueReplayState>,
+) -> Option<crate::protocol_frames::OpaqueReplayState> {
+    let (mut current, next) = match (current, next) {
+        (Some(current), Some(next)) => (current, next),
+        (current, next) => return current.or(next),
+    };
+    // One assistant message can carry several replay blocks of the same kind
+    // (thinking + redacted_thinking); keep all of them.
+    if current.namespace != next.namespace
+        || current.version != next.version
+        || current.producer != next.producer
+        || !current.payload.is_array()
+        || !next.payload.is_array()
+    {
+        return Some(next);
+    }
+    let items = next.payload.as_array().cloned().unwrap_or_default();
+    if let Some(merged) = current.payload.as_array_mut() {
+        merged.extend(items);
+    }
+    Some(current)
+}
+
 fn assistant_history_parts_filtered(
     assistant: &ModelMessage,
     allowed_call_ids: Option<&BTreeSet<String>>,
@@ -63,7 +88,7 @@ fn assistant_history_parts_filtered(
                 ..
             } => {
                 reasoning.push_str(value);
-                replay = value_replay.clone();
+                replay = merge_replay(replay, value_replay.clone());
             }
             crate::model_runtime::ContentPart::ToolCall {
                 id,

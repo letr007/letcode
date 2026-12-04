@@ -626,6 +626,33 @@ fn active_epoch_history_with_complete_tool_group() -> Vec<HistoryItem> {
 }
 
 #[test]
+fn one_turn_keeps_every_replay_block_it_emitted() {
+    use crate::model_runtime::{OpaqueReplayState, ProtocolId, ReplayProducer, ReplayScope};
+
+    let producer = ReplayProducer {
+        scope: ReplayScope::Protocol,
+        protocol_id: ProtocolId::new("anthropic").unwrap(),
+        profile_identity: None,
+        route_identity: None,
+    };
+    let thinking = OpaqueReplayState::new(
+        "anthropic.thinking_blocks",
+        1,
+        producer.clone(),
+        json!([{"type":"thinking","thinking":"a","signature":"s1"}]),
+    );
+    let redacted = OpaqueReplayState::new(
+        "anthropic.thinking_blocks",
+        1,
+        producer,
+        json!([{"type":"redacted_thinking","data":"d2"}]),
+    );
+    let merged = super::protocol_stream::merge_replay(Some(thinking), Some(redacted))
+        .expect("merged replay");
+    assert_eq!(merged.payload.as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn protocol_switch_rebuilds_request_observation_without_rewriting_history() {
     use crate::model_runtime::{OpaqueReplayState, ProfileIdentity, ReplayProducer, ReplayScope};
 
