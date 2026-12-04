@@ -315,6 +315,23 @@ fn cli_options_parse_version_and_update_commands() {
 }
 
 #[test]
+fn cli_options_parse_help() {
+    assert_eq!(
+        CliOptions::parse_from(["--help"])
+            .expect("help should parse")
+            .entry_mode,
+        EntryMode::Help
+    );
+    assert_eq!(
+        CliOptions::parse_from(["-h"])
+            .expect("short help should parse")
+            .entry_mode,
+        EntryMode::Help
+    );
+    assert!(CliOptions::parse_from(["help", "extra"]).is_err());
+}
+
+#[test]
 fn cli_options_parse_config_schema_commands() {
     assert_eq!(
         CliOptions::parse_from(["config", "schema"])

@@ -93,6 +93,10 @@ async fn main() -> Result<()> {
             println!("letcode {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        EntryMode::Help => {
+            print!("{USAGE}");
+            return Ok(());
+        }
         EntryMode::Update { check_only } => {
             return tokio::task::spawn_blocking(move || updater::run(check_only))
                 .await
@@ -363,6 +367,7 @@ async fn main() -> Result<()> {
         | EntryMode::ValidateConfig { .. }
         | EntryMode::GenerateSchema { .. }
         | EntryMode::Version
+        | EntryMode::Help
         | EntryMode::Update { .. } => {
             unreachable!("early command exits before AppConfig::load")
         }
@@ -722,6 +727,7 @@ enum EntryMode {
     ValidateConfig { path: Option<String> },
     GenerateSchema { check: bool },
     Version,
+    Help,
     Update { check_only: bool },
 }
 
@@ -858,6 +864,14 @@ impl CliOptions {
                     }
                     return Ok(Self {
                         entry_mode: EntryMode::Version,
+                    });
+                }
+                "--help" | "-h" | "help" => {
+                    if args.next().is_some() {
+                        bail!("help accepts no arguments");
+                    }
+                    return Ok(Self {
+                        entry_mode: EntryMode::Help,
                     });
                 }
                 "update" => {
@@ -1020,6 +1034,28 @@ fn provider_api_key_hint(config: &AppConfig, provider_name: &str) -> String {
 #[cfg(test)]
 #[path = "../tests/internal/main/tests.rs"]
 mod tests;
+
+const USAGE: &str = "\
+letcode - a terminal coding agent
+
+Usage:
+  letcode                              Start the interactive TUI (default)
+  letcode --cli | repl                 Start the line-based REPL
+  letcode -p <PROMPT> [--json]         Run one prompt and exit
+  letcode resume <SESSION_ID>          Resume a session in the TUI
+  letcode acp                          Start the ACP server on stdio
+  letcode web [--open]                 Serve the embedded Web/PWA UI
+  letcode serve                        Serve the HTTP/SSE API
+  letcode config validate [PATH]       Validate the configuration file
+  letcode config schema [check]        Emit or verify the JSON schema
+  letcode update [check]               Check for updates, or install one
+
+Flags:
+  -p, --prompt <PROMPT>   Prompt for one-shot mode
+      --json              Stream JSON events (requires -p)
+  -V, --version           Print the version
+  -h, --help              Print this help
+";
 
 fn init_tracing(log_path: &Path) -> TracingGuards {
     let log_file = match open_log_file(log_path) {
