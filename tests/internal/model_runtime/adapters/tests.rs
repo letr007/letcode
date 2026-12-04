@@ -1082,24 +1082,29 @@ fn anthropic_request_merges_parallel_tool_results_filters_empty_text_and_keeps_o
     let body: Value = serde_json::from_slice(&prepared.body).unwrap();
     assert_eq!(body["system"].as_array().unwrap().len(), 1);
     assert_eq!(body["system"][0]["text"], "rules");
-    assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(body["messages"].as_array().unwrap().len(), 3);
     assert_eq!(body["messages"][1]["role"], "user");
-    let user_blocks = body["messages"][1]["content"].as_array().unwrap();
-    assert_eq!(user_blocks.len(), 3);
-    assert_eq!(user_blocks[0]["type"], "tool_result");
-    assert_eq!(user_blocks[0]["tool_use_id"], "call-1");
-    assert_eq!(user_blocks[0]["content"].as_array().unwrap().len(), 1);
-    assert_eq!(user_blocks[1]["type"], "tool_result");
-    assert_eq!(user_blocks[1]["tool_use_id"], "call-2");
-    assert_eq!(user_blocks[2]["type"], "text");
-    assert_eq!(user_blocks[2]["text"], "follow up");
-    assert!(user_blocks[2].get("cache_control").is_some());
+    let tool_blocks = body["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(tool_blocks.len(), 2);
+    assert_eq!(tool_blocks[0]["type"], "tool_result");
+    assert_eq!(tool_blocks[0]["tool_use_id"], "call-1");
+    assert_eq!(tool_blocks[0]["content"].as_array().unwrap().len(), 1);
+    assert_eq!(tool_blocks[1]["type"], "tool_result");
+    assert_eq!(tool_blocks[1]["tool_use_id"], "call-2");
+    assert!(tool_blocks[1].get("cache_control").is_some());
+    assert_eq!(body["messages"][2]["role"], "user");
+    assert_eq!(body["messages"][2]["content"][0]["type"], "text");
+    assert_eq!(body["messages"][2]["content"][0]["text"], "follow up");
 
     let inspection = binding.inspect_prepared_request(&prepared, None).unwrap();
-    assert_eq!(inspection.prompt_units.len(), 3);
+    assert_eq!(inspection.prompt_units.len(), 4);
     assert_eq!(
         inspection.prompt_units[2].semantic_segment_ids,
-        vec!["tool-1", "tool-2", "follow-up"]
+        vec!["tool-1", "tool-2"]
+    );
+    assert_eq!(
+        inspection.prompt_units[3].semantic_segment_ids,
+        vec!["follow-up"]
     );
 }
 
