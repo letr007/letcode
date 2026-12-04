@@ -143,6 +143,13 @@ impl HistorianRuntime {
         }
     }
 
+    /// One rejected request must not cap every later pass.
+    fn clear_pass_limit(&self) {
+        if let Ok(mut limit) = self.pass_limit.lock() {
+            *limit = None;
+        }
+    }
+
     pub(crate) fn is_running(&self) -> bool {
         self.pending.lock().is_ok_and(|pending| pending.is_some())
     }
@@ -398,6 +405,7 @@ impl HistorianRuntime {
                 match result {
                     Ok(publication) => {
                         self.clear_failure();
+                        self.clear_pass_limit();
                         Ok(Some(publication))
                     }
                     Err(error) => {
