@@ -804,6 +804,89 @@ fn anthropic_adapter_chunked_signed_tool_usage_ping_and_terminal() {
 }
 
 #[test]
+fn anthropic_decoder_accepts_repeated_message_delta_and_skips_unknown_events() {
+    let mut decoder = anthropic_binding("").unwrap().new_decoder();
+    let repeated_delta = [
+        sse("message_start", r#"{"type":"message_start","message":{}}"#),
+        sse(
+            "message_delta",
+            r#"{"type":"message_delta","usage":{"output_tokens":4}}"#,
+        ),
+        sse(
+            "message_delta",
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
+        ),
+        sse("message_stop", r#"{"type":"message_stop"}"#),
+    ];
+    let mut output = Vec::new();
+    for event in repeated_delta {
+        output.extend(decoder.push(&event).unwrap());
+    }
+    output.extend(decoder.finish().unwrap());
+    assert!(matches!(
+        output.as_slice(),
+        [
+            ModelEvent::Usage {
+                output_tokens: 4,
+                ..
+            },
+            ModelEvent::Terminal {
+                status: TerminalStatus::Completed
+            }
+        ]
+    ));
+
+    let mut decoder = anthropic_binding("").unwrap().new_decoder();
+    let skipped = [
+        sse("message_start", r#"{"type":"message_start","message":{}}"#),
+        sse("future_event", r#"{"type":"future_event"}"#),
+        sse(
+            "content_block_start",
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"future_block"}}"#,
+        ),
+        sse(
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"future_delta"}}"#,
+        ),
+        sse(
+            "content_block_stop",
+            r#"{"type":"content_block_stop","index":0}"#,
+        ),
+        sse(
+            "content_block_start",
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":"visible"}}"#,
+        ),
+        sse(
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"future_delta"}}"#,
+        ),
+        sse(
+            "content_block_stop",
+            r#"{"type":"content_block_stop","index":1}"#,
+        ),
+        sse(
+            "message_delta",
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
+        ),
+        sse("message_stop", r#"{"type":"message_stop"}"#),
+    ];
+    let mut output = Vec::new();
+    for event in skipped {
+        output.extend(decoder.push(&event).unwrap());
+    }
+    output.extend(decoder.finish().unwrap());
+    assert!(matches!(
+        output.as_slice(),
+        [
+            ModelEvent::TextDelta { text },
+            ModelEvent::Terminal {
+                status: TerminalStatus::Completed
+            }
+        ] if text == "visible"
+    ));
+}
+
+#[test]
 fn anthropic_replay_preserves_signed_thinking_without_text() {
     let replay = OpaqueReplayState::new(
         "anthropic.thinking_blocks",
