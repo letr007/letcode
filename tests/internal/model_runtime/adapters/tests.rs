@@ -1472,6 +1472,23 @@ fn completions_stream_error_frame_fails_the_attempt() {
     assert_eq!(failure.retry_hint, RetryHint::Never);
     assert_eq!(failure.code.as_deref(), Some("insufficient_quota"));
     assert!(decoder.finish().unwrap().is_empty());
+
+    let binding = completions_binding("standard");
+    for code in ["insufficient_quota", "billing_hard_limit_reached"] {
+        let body = serde_json::json!({"error": {"code": code}}).to_string();
+        let failure = binding
+            .decode_http_error(429, body.as_bytes(), RetryHint::Retryable)
+            .unwrap();
+        assert_eq!(failure.retry_hint, RetryHint::Never);
+    }
+    let rate_limit = binding
+        .decode_http_error(
+            429,
+            br#"{"error":{"code":"rate_limit_exceeded"}}"#,
+            RetryHint::Retryable,
+        )
+        .unwrap();
+    assert_eq!(rate_limit.retry_hint, RetryHint::Retryable);
 }
 
 #[test]
@@ -3144,6 +3161,37 @@ fn google_adapter_decodes_http_errors_and_emits_cache_event() {
 #[test]
 fn google_decoder_reports_provider_errors_and_missing_finish() {
     let binding = google_binding();
+    for (code, status, expected_retry) in [
+        (Some(404), "NOT_FOUND", RetryHint::Never),
+        (Some(402), "RESOURCE_EXHAUSTED", RetryHint::Never),
+        (Some(429), "RESOURCE_EXHAUSTED", RetryHint::Retryable),
+        (Some(503), "UNAVAILABLE", RetryHint::Retryable),
+        (None, "NOT_FOUND", RetryHint::Never),
+        (None, "UNAVAILABLE", RetryHint::Retryable),
+    ] {
+        let mut decoder = binding.new_decoder();
+        let events = decoder
+            .push(&google_stream(
+                &serde_json::json!({
+                    "error": {
+                        "code": code,
+                        "status": status,
+                        "message": "provider error"
+                    }
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let failure = events
+            .into_iter()
+            .find_map(|event| match event {
+                ModelEvent::Failure(failure) => Some(failure),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(failure.retry_hint, expected_retry);
+    }
+
     let mut decoder = binding.new_decoder();
     let events = decoder
         .push(&google_stream(
