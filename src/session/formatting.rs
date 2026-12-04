@@ -142,6 +142,13 @@ fn summarize_array_count(data: &Value, key: &str, label: &str) -> String {
         .and_then(Value::as_array)
         .map(Vec::len)
         .unwrap_or(0);
+    if let Some(total) = data
+        .get("total")
+        .and_then(Value::as_u64)
+        .filter(|total| *total > count as u64)
+    {
+        return format!("{count} of {total} {label} shown");
+    }
     let truncated = data
         .get("truncated")
         .and_then(Value::as_bool)
