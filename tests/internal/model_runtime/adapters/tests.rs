@@ -1349,6 +1349,100 @@ fn completions_accepts_tool_id_change_before_started() {
     ));
 }
 
+#[test]
+fn completions_ignores_empty_id_and_name_on_argument_fragments() {
+    let binding = completions_binding("standard");
+    let mut decoder = binding.new_decoder();
+    let mut events = decoder
+        .push(&sse(
+            "message",
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"fs__list","arguments":"{\"path\":"}}]},"finish_reason":null}]}"#,
+        ))
+        .unwrap();
+    events.extend(
+        decoder
+            .push(&sse(
+                "message",
+                r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"","type":"","function":{"name":"","arguments":"\".\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+            ))
+            .unwrap(),
+    );
+    events.extend(decoder.push(b"data: [DONE]\n\n").unwrap());
+
+    let started = events
+        .iter()
+        .filter_map(|event| match event {
+            ModelEvent::ToolStarted { id, name } => Some((id.as_str(), name.as_str())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(started, vec![("call-1", "fs__list")]);
+    let done = events
+        .iter()
+        .filter_map(|event| match event {
+            ModelEvent::ToolDone {
+                id,
+                name,
+                arguments,
+            } => Some((id.as_str(), name.as_str(), arguments.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        done,
+        vec![("call-1", "fs__list", serde_json::json!({ "path": "." }))]
+    );
+}
+
+#[test]
+fn completions_empty_id_does_not_erase_id_collected_before_started() {
+    let binding = completions_binding("standard");
+    let mut decoder = binding.new_decoder();
+    let mut events = decoder
+        .push(&sse(
+            "message",
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"arguments":"{\"q\":"}}]},"finish_reason":null}]}"#,
+        ))
+        .unwrap();
+    events.extend(
+        decoder
+            .push(&sse(
+                "message",
+                r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"","function":{"name":"search","arguments":"\"rust\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+            ))
+            .unwrap(),
+    );
+    events.extend(decoder.push(b"data: [DONE]\n\n").unwrap());
+
+    let started = events
+        .iter()
+        .filter_map(|event| match event {
+            ModelEvent::ToolStarted { id, name } => Some((id.as_str(), name.as_str())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(started, vec![("call-1", "search")]);
+}
+
+#[test]
+fn completions_still_rejects_a_different_id_after_started() {
+    let binding = completions_binding("standard");
+    let mut decoder = binding.new_decoder();
+    decoder
+        .push(&sse(
+            "message",
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"search","arguments":"{}"}}]},"finish_reason":null}]}"#,
+        ))
+        .unwrap();
+    let error = decoder
+        .push(&sse(
+            "message",
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-2","function":{"arguments":""}}]},"finish_reason":"tool_calls"}]}"#,
+        ))
+        .unwrap_err();
+    assert_eq!(error.code.as_deref(), Some("invalid_completions_event"));
+}
+
 fn structured_schema() -> super::super::StructuredOutputSchema {
     super::super::StructuredOutputSchema {
         name: "demo".into(),
