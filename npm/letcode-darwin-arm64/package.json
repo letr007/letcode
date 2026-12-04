@@ -1,0 +1,19 @@
+{
+  "name": "@letr/letcode-darwin-arm64",
+  "version": "0.32.0",
+  "description": "letcode binary for macOS Apple Silicon",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/letr007/letcode.git"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "bin"
+  ]
+}

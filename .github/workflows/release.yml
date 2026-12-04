@@ -153,3 +153,54 @@ jobs:
           files: dist/*
           fail_on_unmatched_files: true
           generate_release_notes: false
+
+  npm:
+    name: npm
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install npm for OIDC publishing
+        run: npm install -g npm@^11.5.1
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Check npm versions match tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          for manifest in npm/*/package.json; do
+            version="$(node -p "require('./${manifest}').version")"
+            if [[ "$version" != "$tag" ]]; then
+              echo "${manifest} declares ${version}, tag is ${tag}"
+              exit 1
+            fi
+          done
+
+      - name: Stage platform binaries
+        shell: bash
+        run: bash npm/stage-binaries.sh "${GITHUB_REF_NAME#v}" dist
+
+      - name: Publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in letcode-linux-x64 letcode-linux-arm64 letcode-darwin-x64 letcode-darwin-arm64 letcode-win32-x64 letcode-win32-arm64; do
+            npm publish "./npm/${dir}" --access public
+          done
+          npm publish ./npm/letcode --access public

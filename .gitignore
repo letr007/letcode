@@ -13,3 +13,4 @@
 /.codegraph/
 /web/node_modules
 /web/dist
+/npm/letcode-*/bin/

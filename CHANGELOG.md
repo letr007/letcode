@@ -7,6 +7,32 @@
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-05
+
+### Added
+
+- 新增 npm 分发，支持 `npm install -g @letr/letcode` 和 `npx @letr/letcode`。安装包通过 `@letr/letcode-<platform>-<arch>` 可选依赖获取对应平台二进制，发版流程随 tag 通过 OIDC 自动发布。
+- Web/PWA 新增多工作区管理和服务端目录选择器，支持在界面中增删、启动和切换多个项目工作区，各工作区独立维护会话与事件流。
+- Web/PWA 支持编辑历史用户消息、重试回复和从指定节点继续对话，配置界面新增 `model_override` 和 `anthropic` 协议切换。
+- CLI 新增 `--help`（`-h`）用法说明。
+- 新增 `shell__wait` 工具，支持显式等待后台 shell 任务完成并引导模型避免轮询。
+
+### Changed
+
+- `fs__list` 改为按目录优先排序后分页返回（默认每页 200 条，上限 1000 条），并输出总条目数和下一页偏移量。
+- 模型请求新增 300 秒读超时，避免服务端返回响应头后长时间无数据时回合一直挂起。
+
+### Fixed
+
+- 修复 `search__rg` 将 `-` 开头的模式或 glob 误解析为 ripgrep 参数的安全问题。
+- 修复 `shell__exec` 流式读取时跨块多字节 UTF-8 字符出现乱码的问题。
+- 修复 OpenAI Responses 协议在 HTTPS 下 WebSocket 握手失败，以及缓存键边界、拒绝回复与重放处理异常。
+- 修复 OpenAI Chat Completions 协议在非流式请求中发送流式参数、掩盖 200 SSE 错误帧与截断工具调用，以及空工具调用 ID 触发中断的问题。
+- 修复 Anthropic 协议适配未将缓存 token 计入用量、工具结果合并破坏前缀缓存、空文本块、`strict=false` 字段和 HTTP 错误解码问题。
+- 修复 Google 协议适配中基础 URL 含 `/v1beta` 时路径重复、`thoughtSignature` 丢失、工具结果合并破坏前缀缓存、工具调用 ID 冲突和 HTTP 错误解码问题。
+- 修复 `historian` 压缩失败一次后永久缩小后续读取消息上限的问题。
+- 修复 Web 端历史跳转后时间线未刷新，以及菜单折叠时工作区切换入口丢失的问题。
+
 ## [0.31.0] - 2026-12-03
 
 ### Added

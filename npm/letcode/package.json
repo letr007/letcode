@@ -1,0 +1,33 @@
+{
+  "name": "@letr/letcode",
+  "version": "0.32.0",
+  "description": "A terminal coding agent with a Ratatui TUI and REPL CLI",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/letr007/letcode.git"
+  },
+  "keywords": [
+    "agent",
+    "tui",
+    "cli",
+    "llm"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "letcode": "bin/letcode.js"
+  },
+  "files": [
+    "bin"
+  ],
+  "optionalDependencies": {
+    "@letr/letcode-darwin-arm64": "0.32.0",
+    "@letr/letcode-darwin-x64": "0.32.0",
+    "@letr/letcode-linux-arm64": "0.32.0",
+    "@letr/letcode-linux-x64": "0.32.0",
+    "@letr/letcode-win32-arm64": "0.32.0",
+    "@letr/letcode-win32-x64": "0.32.0"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "@letr/letcode-linux-x64",
+  "version": "0.32.0",
+  "description": "letcode binary for Linux x64 (glibc)",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/letr007/letcode.git"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "files": [
+    "bin"
+  ]
+}

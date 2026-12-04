@@ -54,6 +54,16 @@ pnpm --dir web build
 cargo install --path . --locked --features embed-web
 ```
 
+**Method C: npm**
+
+Requires Node.js 18+. The package resolves the binary for the current platform through optional dependencies.
+
+```sh
+npm install -g @letr/letcode
+```
+
+`npx @letr/letcode` runs the same package without a global install.
+
 ### 2. Configuration
 
 letcode loads its configuration from `~/.config/letcode/letcode.toml`. Create this file with minimal settings:
