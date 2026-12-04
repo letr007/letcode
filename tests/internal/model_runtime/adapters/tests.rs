@@ -1163,6 +1163,33 @@ fn completions_adapter_cache_key_ignores_volatile_messages_but_tracks_shape() {
 }
 
 #[test]
+fn cache_keys_stay_within_the_provider_limit() {
+    let long_namespace = "n".repeat(64);
+    let caching = |request: &mut ModelRequestInput| {
+        request.cache = CacheIntent {
+            enabled: true,
+            namespace: Some(long_namespace.clone()),
+            retention: None,
+            stable_prefix: Some(StablePrefixMetadata { segment_count: 1 }),
+        };
+    };
+    for binding in [
+        completions_binding("standard"),
+        binding("standard", all_support().0, all_support().1),
+    ] {
+        let mut request = ModelRequestInput::new(
+            "chat-model",
+            vec![ModelMessage::text(MessageRole::User, "hi")],
+        );
+        caching(&mut request);
+        let body: Value =
+            serde_json::from_slice(&binding.prepare_request(&request).unwrap().body).unwrap();
+        let key = body["prompt_cache_key"].as_str().unwrap();
+        assert!(key.len() <= 64, "{} is {} chars", key, key.len());
+    }
+}
+
+#[test]
 fn completions_adapter_fragmented_tools_reasoning_usage_and_done() {
     let binding = completions_binding("standard");
     let mut decoder = binding.new_decoder();

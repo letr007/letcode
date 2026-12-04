@@ -3625,20 +3625,38 @@ fn cache_key_for_completions(
             .with_detail(error.to_string())
     })?;
     let digest = crate::request_builder::sha256_hex(&wire);
-    Ok(format!(
+    Ok(cache_key_within_limit(format!(
         "{namespace}:{}:{}:{digest}",
+        binding.identity.profile_identity.as_str(),
+        binding.identity.route_identity.as_str()
+    )))
+}
+
+fn cache_key(binding: &ResponsesBinding, input: &ModelRequestInput) -> String {
+    let namespace = input.cache.namespace.as_deref().unwrap_or("responses");
+    cache_key_within_limit(format!(
+        "{namespace}:{}:{}",
         binding.identity.profile_identity.as_str(),
         binding.identity.route_identity.as_str()
     ))
 }
 
-fn cache_key(binding: &ResponsesBinding, input: &ModelRequestInput) -> String {
-    let namespace = input.cache.namespace.as_deref().unwrap_or("responses");
-    format!(
-        "{namespace}:{}:{}",
-        binding.identity.profile_identity.as_str(),
-        binding.identity.route_identity.as_str()
-    )
+/// OpenAI caps `prompt_cache_key` at 64 characters; the hex digest alone is
+/// already that long, so long keys keep a readable head plus a digest tail.
+fn cache_key_within_limit(key: String) -> String {
+    const LIMIT: usize = 64;
+    if key.len() <= LIMIT {
+        return key;
+    }
+    let digest = crate::request_builder::sha256_hex(key.as_bytes());
+    let mut head = String::new();
+    for ch in key.chars() {
+        if head.len() + ch.len_utf8() > LIMIT - 17 {
+            break;
+        }
+        head.push(ch);
+    }
+    format!("{head}-{}", &digest[..16])
 }
 
 fn base64_encode(data: &[u8]) -> String {
