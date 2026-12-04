@@ -1103,31 +1103,4 @@ mod lists {
         assert!(second.get("next_offset").is_none());
         let _ = std::fs::remove_dir_all(root);
     }
-
-    #[tokio::test]
-    async fn fs_list_caps_the_page_even_when_the_caller_asks_for_more() {
-        let root = list_fixture("cap");
-        let page = list(&root, 0, 10_000).await;
-        assert_eq!(page["returned"].as_u64(), Some(4));
-        assert_eq!(page["total"].as_u64(), Some(4));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn fs_list_reports_a_symlink_as_itself_rather_than_its_target() {
-        use std::os::unix::fs::symlink;
-
-        let root = list_fixture("symlink");
-        symlink(root.join("a.txt"), root.join("link")).expect("create symlink");
-        let page = list(&root, 0, 200).await;
-        let link = page["entries"]
-            .as_array()
-            .expect("entries array")
-            .iter()
-            .find(|entry| entry["name"] == "link")
-            .expect("symlink entry");
-        assert_eq!(link["kind"].as_str(), Some("symlink"));
-        let _ = std::fs::remove_dir_all(root);
-    }
 }

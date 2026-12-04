@@ -16,10 +16,7 @@ use super::{
     secure_write_writable_leaf, writable_leaf_for_execution,
 };
 
-/// Entries per `fs__list` page unless the caller asks for fewer.
 const DEFAULT_LIST_ENTRIES: usize = 200;
-
-/// Ceiling for `limit`: a dependency tree must not drain the context window.
 const MAX_LIST_ENTRIES: usize = 1000;
 
 struct ListDirTool;
@@ -321,7 +318,6 @@ async fn list_dir(args: Value, context: ToolExecutionContext) -> Result<Value> {
     Ok(payload)
 }
 
-/// `read_dir` already reported the type, so this adds no lookup of its own.
 async fn directory_entry_kind(entry: &fs::DirEntry) -> &'static str {
     match entry.file_type().await {
         Ok(file_type) if file_type.is_symlink() => "symlink",
