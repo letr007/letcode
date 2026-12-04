@@ -4113,8 +4113,8 @@ impl ProtocolBinding for GoogleBinding {
                 generation_config.response_mime_type = Some("application/json".into());
                 generation_config.response_format = Some(GoogleResponseFormat {
                     text: GoogleTextResponseFormat {
-                        mime_type: Some("APPLICATION_JSON".into()),
-                        schema: Some(schema.schema.clone()),
+                        mime_type: "APPLICATION_JSON",
+                        schema: schema.schema.clone(),
                     },
                 });
             }
@@ -4419,10 +4419,9 @@ struct GoogleResponseFormat {
 
 #[derive(Debug, Serialize)]
 struct GoogleTextResponseFormat {
-    #[serde(rename = "mimeType", skip_serializing_if = "Option::is_none")]
-    mime_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    schema: Option<Value>,
+    #[serde(rename = "mimeType")]
+    mime_type: &'static str,
+    schema: Value,
 }
 
 #[derive(Debug, Serialize)]
