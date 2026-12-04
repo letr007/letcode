@@ -427,6 +427,7 @@ export function WorkspaceSwitcher() {
         title={t("workspace.title")}
         aria-label={t("workspace.title")}
         aria-expanded={open()}
+        data-picker-active={mounted() ? "" : undefined}
         aria-haspopup="dialog"
         class="press-scale flex w-full min-w-0 items-center gap-1.5 rounded-lg px-1 py-0.5 text-left hover:bg-[var(--bg-surface-hover)]"
       >
