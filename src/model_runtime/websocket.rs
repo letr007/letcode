@@ -49,7 +49,7 @@ impl TurnLocalWsSession {
                 .with_detail_redacted(error.to_string(), secrets)
         })?;
 
-        let response = tokio::time::timeout(timeout, client.execute(handshake))
+        let mut response = tokio::time::timeout(timeout, client.execute(handshake))
             .await
             .map_err(|_| {
                 ModelFailure::new(FailurePhase::Transport, FailureKind::Timeout)
@@ -65,14 +65,30 @@ impl TurnLocalWsSession {
                 429 => FailureKind::RateLimited,
                 _ => FailureKind::Http,
             };
-            return Err(ModelFailure::new(FailurePhase::Transport, kind)
+            let mut failure = ModelFailure::new(FailurePhase::Transport, kind)
                 .with_status(status)
                 .with_code("websocket_handshake_status")
                 .with_retry_hint(if status == 429 || status >= 500 {
                     RetryHint::Retryable
                 } else {
                     RetryHint::Never
-                }));
+                });
+            let mut body = Vec::new();
+            let _ = tokio::time::timeout(timeout, async {
+                while let Ok(Some(chunk)) = response.chunk().await {
+                    let remaining = 16_384usize.saturating_sub(body.len());
+                    if remaining == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                }
+            })
+            .await;
+            let detail = String::from_utf8_lossy(&body).trim().to_owned();
+            if !detail.is_empty() {
+                failure = failure.with_detail_redacted(detail, secrets);
+            }
+            return Err(failure);
         }
         let expected_accept = derive_accept_key(key.as_bytes());
         let valid_accept = response

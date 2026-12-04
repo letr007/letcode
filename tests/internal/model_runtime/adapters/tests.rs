@@ -124,6 +124,7 @@ fn responses_websocket_frame_uses_response_create_and_previous_response_id() {
         serde_json::from_slice(&binding.websocket_frame(&request, None, None).unwrap()).unwrap();
     assert_eq!(first_frame["type"], "response.create");
     assert_eq!(first_frame["model"], "gpt-responses");
+    assert!(first_frame.get("stream").is_none());
     assert!(first_frame.get("previous_response_id").is_none());
     let frame: Value = serde_json::from_slice(
         &binding
@@ -134,6 +135,7 @@ fn responses_websocket_frame_uses_response_create_and_previous_response_id() {
     assert_eq!(frame["type"], "response.create");
     assert_eq!(frame["model"], "gpt-responses");
     assert_eq!(frame["previous_response_id"], "resp-previous");
+    assert!(frame.get("stream").is_none());
     assert!(frame.get("stream_id").is_none());
     assert!(frame.get("generate").is_none());
 }

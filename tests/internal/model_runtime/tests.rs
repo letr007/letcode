@@ -491,6 +491,23 @@ fn bearer_auth_is_applied_by_the_real_request_builder() {
             .1,
         "global"
     );
+
+    let without_query = transport
+        .request(
+            reqwest::Method::POST,
+            "https://example.invalid/v1/responses",
+            "vendor",
+            &auth,
+            &headers,
+            &BTreeMap::new(),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    assert_eq!(
+        without_query.url().as_str(),
+        "https://example.invalid/v1/responses"
+    );
 }
 
 #[test]
