@@ -911,18 +911,23 @@ fn anthropic_adapter_terminal_error_and_order_guards() {
 
     let adaptive = anthropic_binding(r#"anthropic_thinking = { mode = "adaptive" }"#).unwrap();
     let mut adaptive_request = ModelRequestInput::new("claude", Vec::new());
-    adaptive_request.generation.reasoning = ReasoningIntent {
-        enabled: true,
-        effort: Some(super::super::ReasoningEffort::High),
-    };
-    let body: Value = serde_json::from_slice(
-        &adaptive
-            .prepare_request(&adaptive_request)
-            .expect("adaptive reasoning request")
-            .body,
-    )
-    .unwrap();
-    assert_eq!(body["output_config"]["effort"], "high");
+    adaptive_request.generation.reasoning.enabled = true;
+    for (effort, expected) in [
+        (super::super::ReasoningEffort::Minimal, "low"),
+        (super::super::ReasoningEffort::High, "high"),
+    ] {
+        adaptive_request.generation.reasoning.effort = Some(effort);
+        let body: Value = serde_json::from_slice(
+            &adaptive
+                .prepare_request(&adaptive_request)
+                .expect("adaptive reasoning request")
+                .body,
+        )
+        .unwrap();
+        assert_eq!(body["output_config"]["effort"], expected);
+    }
+    adaptive_request.generation.reasoning.effort = Some(super::super::ReasoningEffort::None);
+    assert!(adaptive.prepare_request(&adaptive_request).is_err());
 
     let mut usage_before_stop = binding.new_decoder();
     usage_before_stop
