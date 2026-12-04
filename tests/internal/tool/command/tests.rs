@@ -361,3 +361,25 @@ mod output {
         }
     }
 }
+
+#[test]
+fn stream_decode_keeps_multibyte_chars_split_across_reads() {
+    let mut pending = Vec::new();
+    let bytes = "中文".as_bytes();
+
+    // The first read ends inside the second character.
+    pending.extend_from_slice(&bytes[..4]);
+    assert_eq!(super::drain_utf8_prefix(&mut pending), "中");
+    assert_eq!(pending, vec![bytes[3]]);
+
+    pending.extend_from_slice(&bytes[4..]);
+    assert_eq!(super::drain_utf8_prefix(&mut pending), "文");
+    assert!(pending.is_empty());
+}
+
+#[test]
+fn stream_decode_marks_invalid_bytes_without_stalling() {
+    let mut pending = vec![b'a', 0xFF, b'b'];
+    assert_eq!(super::drain_utf8_prefix(&mut pending), "a\u{FFFD}b");
+    assert!(pending.is_empty());
+}
