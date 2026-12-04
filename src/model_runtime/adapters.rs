@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_GOOGLE_CALL_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Default endpoint paths registered with the built-in protocol adapters.
 pub(crate) fn default_endpoint_path(protocol: &str) -> Option<&'static str> {
@@ -3815,24 +3818,6 @@ impl ProtocolBinding for GoogleBinding {
 
         let mut signatures = BTreeMap::new();
         let mut tool_names = BTreeMap::new();
-        for message in &input.messages {
-            for part in &message.content {
-                match part {
-                    ContentPart::ToolCall { id, name, .. } => {
-                        tool_names.insert(id.clone(), name.clone());
-                    }
-                    ContentPart::Reasoning {
-                        replay: Some(replay),
-                        ..
-                    } if self.accepts_replay(replay) => {
-                        if let Some((id, signature)) = google_replay_signature(replay) {
-                            signatures.insert(id, signature);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
 
         let mut system = String::new();
         for segment in &input.segments {
@@ -3847,9 +3832,20 @@ impl ProtocolBinding for GoogleBinding {
             }
         }
 
-        let mut contents = Vec::new();
-        let mut message_indices = Vec::new();
+        let mut contents: Vec<GoogleContent> = Vec::new();
+        let mut message_groups: Vec<Vec<usize>> = Vec::new();
         for (index, message) in input.messages.iter().enumerate() {
+            for part in &message.content {
+                if let ContentPart::Reasoning {
+                    replay: Some(replay),
+                    ..
+                } = part
+                    && self.accepts_replay(replay)
+                    && let Some((id, signature)) = google_replay_signature(replay)
+                {
+                    signatures.insert(id, signature);
+                }
+            }
             let role = match message.role {
                 MessageRole::Assistant => "model",
                 MessageRole::User | MessageRole::Tool => "user",
@@ -3889,8 +3885,16 @@ impl ProtocolBinding for GoogleBinding {
                         name,
                         arguments,
                     } => {
+                        tool_names.insert(id.clone(), name.clone());
+                        let mut function_call = serde_json::json!({
+                            "name": name,
+                            "args": arguments,
+                        });
+                        if !id.starts_with("google-call-") {
+                            function_call["id"] = Value::String(id.clone());
+                        }
                         let mut call = serde_json::json!({
-                            "functionCall": { "name": name, "args": arguments }
+                            "functionCall": function_call,
                         });
                         if let Some(signature) = signatures.get(id) {
                             call["thoughtSignature"] = Value::String(signature.clone());
@@ -3921,11 +3925,15 @@ impl ProtocolBinding for GoogleBinding {
                             })
                             .collect::<Vec<_>>()
                             .join("\n");
+                        let mut function_response = serde_json::json!({
+                            "name": name,
+                            "response": { "content": text },
+                        });
+                        if !id.starts_with("google-call-") {
+                            function_response["id"] = Value::String(id.clone());
+                        }
                         parts.push(serde_json::json!({
-                            "functionResponse": {
-                                "name": name,
-                                "response": { "content": text },
-                            }
+                            "functionResponse": function_response,
                         }));
                     }
                     // A replay carries the thought signature, which is emitted on
@@ -3937,11 +3945,20 @@ impl ProtocolBinding for GoogleBinding {
             if parts.is_empty() {
                 continue;
             }
-            message_indices.push(index);
-            contents.push(GoogleContent {
-                role: role.to_string(),
-                parts,
-            });
+            if let Some(last) = contents.last_mut()
+                && last.role == role
+            {
+                last.parts.extend(parts);
+                if let Some(group) = message_groups.last_mut() {
+                    group.push(index);
+                }
+            } else {
+                message_groups.push(vec![index]);
+                contents.push(GoogleContent {
+                    role: role.to_string(),
+                    parts,
+                });
+            }
         }
 
         let mut generation_config = GoogleGenerationConfig {
@@ -4052,12 +4069,13 @@ impl ProtocolBinding for GoogleBinding {
                     .collect(),
             );
         }
-        prompt_unit_origins.extend(
-            message_indices
+        prompt_unit_origins.extend(message_groups.iter().map(|group| {
+            group
                 .iter()
                 .filter_map(|index| input.message_origins.get(*index))
-                .map(|origin| vec![origin.clone()]),
-        );
+                .cloned()
+                .collect()
+        }));
         Ok(PreparedHttpRequest {
             method: super::HttpMethod::Post,
             url,
@@ -4102,6 +4120,27 @@ impl ProtocolBinding for GoogleBinding {
 
     fn new_decoder(&self) -> Box<dyn ModelStreamDecoder> {
         Box::new(GoogleDecoder::new())
+    }
+
+    fn decode_http_error(
+        &self,
+        status: u16,
+        body: &[u8],
+        retry_hint: RetryHint,
+    ) -> Option<ModelFailure> {
+        let error = match serde_json::from_slice::<GoogleHttpErrorEnvelope>(body).ok()? {
+            GoogleHttpErrorEnvelope::Object { error } => error,
+            GoogleHttpErrorEnvelope::Array(items) => items.into_iter().next()?.error,
+        };
+        let mut failure = google_provider_error(error);
+        failure.phase = FailurePhase::Transport;
+        failure.status = Some(status);
+        failure.retry_hint = if status == 429 || status >= 500 {
+            retry_hint
+        } else {
+            RetryHint::Never
+        };
+        Some(failure)
     }
 }
 
@@ -4351,10 +4390,17 @@ impl GoogleDecoder {
         part: GooglePart,
         output: &mut Vec<ModelEvent>,
     ) -> Result<(), ModelFailure> {
+        let part_signature = part.thought_signature.filter(|value| !value.is_empty());
         if let Some(call) = part.function_call {
-            let id = format!("google-call-{}", self.tool_calls + 1);
             self.tool_calls += 1;
-            self.close_thought(output, Some(&id))?;
+            let id = call
+                .id
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| {
+                    let seq = NEXT_GOOGLE_CALL_SEQ.fetch_add(1, Ordering::Relaxed);
+                    format!("google-call-{seq}")
+                });
+            self.close_thought(output, Some(&id), part_signature)?;
             if call.name.trim().is_empty() {
                 return Err(google_invalid("function call without a name"));
             }
@@ -4379,10 +4425,15 @@ impl GoogleDecoder {
             return Ok(());
         }
         if let Some(text) = part.text {
+            let is_thought = part.thought.unwrap_or(false);
             if text.is_empty() {
-                return Ok(());
-            }
-            if part.thought.unwrap_or(false) {
+                if is_thought && self.thought.open {
+                    if let Some(signature) = part_signature {
+                        self.thought.signature = Some(signature);
+                    }
+                    return Ok(());
+                }
+            } else if is_thought {
                 if !self.thought.open {
                     self.thought.open = true;
                     self.thought.item_id = format!("google-thought-{}", self.tool_calls + 1);
@@ -4393,7 +4444,7 @@ impl GoogleDecoder {
                     });
                 }
                 self.thought.text.push_str(&text);
-                if let Some(signature) = part.thought_signature.filter(|value| !value.is_empty()) {
+                if let Some(signature) = part_signature {
                     self.thought.signature = Some(signature);
                 }
                 output.push(ModelEvent::ReasoningDelta {
@@ -4401,12 +4452,12 @@ impl GoogleDecoder {
                     text,
                 });
                 return Ok(());
+            } else {
+                self.close_thought(output, None, None)?;
+                output.push(ModelEvent::TextDelta { text });
             }
-            self.close_thought(output, None)?;
-            output.push(ModelEvent::TextDelta { text });
-            return Ok(());
         }
-        if let Some(signature) = part.thought_signature.filter(|value| !value.is_empty())
+        if let Some(signature) = part_signature
             && let Some((id, _)) = self.last_tool_call.clone()
         {
             // Some models attach the signature to a trailing part instead of
@@ -4426,11 +4477,20 @@ impl GoogleDecoder {
         &mut self,
         output: &mut Vec<ModelEvent>,
         tool_call_id: Option<&str>,
+        fallback_signature: Option<String>,
     ) -> Result<(), ModelFailure> {
         if !self.thought.open {
+            if let (Some(signature), Some(tool_call_id)) = (fallback_signature, tool_call_id) {
+                output.push(ModelEvent::ReasoningDone {
+                    item_id: format!("google-thought-{}", self.tool_calls.max(1)),
+                    text: String::new(),
+                    replay: Some(google_replay_state(tool_call_id, &signature)),
+                });
+            }
             return Ok(());
         }
-        let signature = self.thought.signature.take();
+        let signature = fallback_signature.or_else(|| self.thought.signature.take());
+        self.thought.signature = None;
         let text = std::mem::take(&mut self.thought.text);
         let item_id = std::mem::take(&mut self.thought.item_id);
         self.thought.open = false;
@@ -4449,7 +4509,7 @@ impl GoogleDecoder {
     }
 
     fn finish_stream(&mut self, output: &mut Vec<ModelEvent>) -> Result<(), ModelFailure> {
-        self.close_thought(output, None)?;
+        self.close_thought(output, None, None)?;
         let status = match self.finish_reason.as_deref() {
             Some("STOP") if self.tool_calls > 0 => TerminalStatus::ToolUse,
             Some("STOP") => TerminalStatus::Completed,
@@ -4480,6 +4540,13 @@ impl GoogleDecoder {
                 reasoning_tokens: usage.thoughts_tokens,
                 cached_input_tokens: usage.cached_tokens,
             });
+            if let Some(read_tokens) = usage.cached_tokens.filter(|tokens| *tokens > 0) {
+                output.push(ModelEvent::Cache {
+                    hit: true,
+                    read_tokens,
+                    write_tokens: 0,
+                });
+            }
         }
         output.push(ModelEvent::Terminal { status });
         self.finished = true;
@@ -4559,6 +4626,8 @@ struct GooglePart {
 #[derive(Debug, Deserialize, Default)]
 struct GoogleFunctionCall {
     #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
     name: String,
     #[serde(default)]
     args: Option<Value>,
@@ -4602,6 +4671,18 @@ impl GoogleUsage {
             self.cached_tokens = other.cached_tokens;
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum GoogleHttpErrorEnvelope {
+    Object { error: GoogleError },
+    Array(Vec<GoogleHttpErrorItem>),
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleHttpErrorItem {
+    error: GoogleError,
 }
 
 #[derive(Debug, Deserialize, Default)]

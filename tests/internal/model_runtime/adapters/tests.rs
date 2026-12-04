@@ -2435,6 +2435,14 @@ fn google_decoder_binds_thought_signature_to_the_function_call() {
     );
     events.extend(decoder.finish().unwrap());
 
+    let call_id = events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::ToolStarted { id, name } if name == "fs__read" => Some(id.clone()),
+            _ => None,
+        })
+        .expect("tool call started");
+    assert!(call_id.starts_with("google-call-"));
     let replay = events
         .iter()
         .find_map(|event| match event {
@@ -2443,20 +2451,21 @@ fn google_decoder_binds_thought_signature_to_the_function_call() {
         })
         .expect("signature replay is retained");
     assert_eq!(replay.namespace, "google.thought_signature");
-    assert_eq!(replay.payload["tool_call_id"], "google-call-1");
+    assert_eq!(replay.payload["tool_call_id"], call_id);
     assert_eq!(replay.payload["signature"], "SIG");
     assert!(matches!(
         &events[3],
-        ModelEvent::ToolStarted { id, name } if id == "google-call-1" && name == "fs__read"
+        ModelEvent::ToolStarted { id, name } if id == &call_id && name == "fs__read"
     ));
     assert!(matches!(
         &events[4],
         ModelEvent::ToolArgumentsDelta { id, delta }
-            if id == "google-call-1" && delta == "{\"path\":\"/tmp/x\"}"
+            if id == &call_id && delta == "{\"path\":\"/tmp/x\"}"
     ));
     assert!(matches!(
         &events[5],
-        ModelEvent::ToolDone { name, arguments, .. } if name == "fs__read" && arguments["path"] == "/tmp/x"
+        ModelEvent::ToolDone { id, name, arguments }
+            if id == &call_id && name == "fs__read" && arguments["path"] == "/tmp/x"
     ));
     assert!(matches!(
         &events[7],
@@ -2464,6 +2473,265 @@ fn google_decoder_binds_thought_signature_to_the_function_call() {
             status: TerminalStatus::ToolUse
         }
     ));
+}
+
+#[test]
+fn google_decoder_preserves_thought_signature_on_call_and_empty_text() {
+    let binding = google_binding();
+    let mut decoder = binding.new_decoder();
+    let mut events = decoder
+        .push(&google_stream(
+            &serde_json::json!({
+                "candidates": [{"content": {"role": "model", "parts": [
+                    {"functionCall": {"name": "fs__read", "args": {"path": "/a"}}, "thoughtSignature": "CALL_SIG"},
+                    {"functionCall": {"name": "fs__list", "args": {"path": "/b"}}},
+                    {"text": "", "thoughtSignature": "TAIL_SIG"}
+                ]}}]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    events.extend(
+        decoder
+            .push(&google_stream(
+                &serde_json::json!({
+                    "candidates": [{"finishReason": "STOP"}]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    );
+    events.extend(decoder.finish().unwrap());
+
+    let call_ids: Vec<String> = events
+        .iter()
+        .filter_map(|event| match event {
+            ModelEvent::ToolStarted { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(call_ids.len(), 2);
+    assert_ne!(call_ids[0], call_ids[1]);
+
+    let replays: Vec<(String, String)> = events
+        .iter()
+        .filter_map(|event| match event {
+            ModelEvent::ReasoningDone {
+                replay: Some(replay),
+                ..
+            } => google_replay_signature(replay),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        replays,
+        vec![
+            (call_ids[0].clone(), "CALL_SIG".to_string()),
+            (call_ids[1].clone(), "TAIL_SIG".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn google_decoder_uses_server_call_id_and_unique_synthetic_ids() {
+    let binding = google_binding();
+    let mut first = binding.new_decoder();
+    let mut first_events = first
+        .push(&google_stream(
+            &serde_json::json!({
+                "candidates": [{"content": {"role": "model", "parts": [
+                    {"functionCall": {"id": "srv-call-42", "name": "fs__read", "args": {"path": "/a"}}},
+                    {"functionCall": {"name": "fs__list", "args": {"path": "/b"}}}
+                ]}, "finishReason": "STOP"}]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    first_events.extend(first.finish().unwrap());
+
+    let first_ids: Vec<String> = first_events
+        .iter()
+        .filter_map(|event| match event {
+            ModelEvent::ToolStarted { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(first_ids[0], "srv-call-42");
+
+    let mut second = binding.new_decoder();
+    let mut second_events = second
+        .push(&google_stream(
+            &serde_json::json!({
+                "candidates": [{"content": {"role": "model", "parts": [
+                    {"functionCall": {"name": "fs__list", "args": {"path": "/c"}}}
+                ]}, "finishReason": "STOP"}]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    second_events.extend(second.finish().unwrap());
+    let second_id = second_events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::ToolStarted { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_ne!(first_ids[1], second_id);
+}
+
+#[test]
+fn google_request_merges_parallel_tool_results_and_isolates_turn_ids() {
+    let binding = google_binding();
+    let mut input = google_input();
+    input.messages.push(ModelMessage {
+        role: MessageRole::Assistant,
+        content: vec![
+            ContentPart::Reasoning {
+                item_id: "t1".into(),
+                text: String::new(),
+                replay: Some(google_replay_state("google-call-1", "SIG_A")),
+            },
+            ContentPart::ToolCall {
+                id: "google-call-1".into(),
+                name: "fs__read".into(),
+                arguments: serde_json::json!({"path": "/a"}),
+            },
+            ContentPart::ToolCall {
+                id: "srv-2".into(),
+                name: "fs__list".into(),
+                arguments: serde_json::json!({"path": "/b"}),
+            },
+        ],
+    });
+    input.messages.push(ModelMessage {
+        role: MessageRole::Tool,
+        content: vec![ContentPart::ToolResult {
+            id: "google-call-1".into(),
+            content: vec![ContentPart::Text("body-a".into())],
+        }],
+    });
+    input.messages.push(ModelMessage {
+        role: MessageRole::Tool,
+        content: vec![ContentPart::ToolResult {
+            id: "srv-2".into(),
+            content: vec![ContentPart::Text("body-b".into())],
+        }],
+    });
+    input.messages.push(ModelMessage {
+        role: MessageRole::Assistant,
+        content: vec![
+            ContentPart::Reasoning {
+                item_id: "t2".into(),
+                text: String::new(),
+                replay: Some(google_replay_state("google-call-1", "SIG_B")),
+            },
+            ContentPart::ToolCall {
+                id: "google-call-1".into(),
+                name: "search__rg".into(),
+                arguments: serde_json::json!({"pattern": "x"}),
+            },
+        ],
+    });
+    input.messages.push(ModelMessage {
+        role: MessageRole::Tool,
+        content: vec![ContentPart::ToolResult {
+            id: "google-call-1".into(),
+            content: vec![ContentPart::Text("body-c".into())],
+        }],
+    });
+    input.message_origins.extend([
+        "assistant-1".into(),
+        "tool-1a".into(),
+        "tool-1b".into(),
+        "assistant-2".into(),
+        "tool-2".into(),
+    ]);
+
+    let request = binding.prepare_request(&input).unwrap();
+    let body: Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(body["contents"].as_array().unwrap().len(), 5);
+    assert_eq!(body["contents"][1]["parts"][0]["thoughtSignature"], "SIG_A");
+    assert!(
+        body["contents"][1]["parts"][0]["functionCall"]
+            .get("id")
+            .is_none()
+    );
+    assert_eq!(
+        body["contents"][1]["parts"][1]["functionCall"]["id"],
+        "srv-2"
+    );
+    assert_eq!(body["contents"][2]["role"], "user");
+    assert_eq!(body["contents"][2]["parts"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        body["contents"][2]["parts"][0]["functionResponse"]["name"],
+        "fs__read"
+    );
+    assert_eq!(
+        body["contents"][2]["parts"][1]["functionResponse"]["name"],
+        "fs__list"
+    );
+    assert_eq!(
+        body["contents"][2]["parts"][1]["functionResponse"]["id"],
+        "srv-2"
+    );
+    assert_eq!(body["contents"][3]["parts"][0]["thoughtSignature"], "SIG_B");
+    assert_eq!(
+        body["contents"][4]["parts"][0]["functionResponse"]["name"],
+        "search__rg"
+    );
+
+    let inspection = binding.inspect_prepared_request(&request, None).unwrap();
+    assert_eq!(inspection.prompt_units.len(), 6);
+}
+
+#[test]
+fn google_adapter_decodes_http_errors_and_emits_cache_event() {
+    let binding = google_binding();
+    let auth_err = binding
+        .decode_http_error(
+            403,
+            br#"{"error":{"code":403,"status":"PERMISSION_DENIED","message":"bad key"}}"#,
+            RetryHint::Retryable,
+        )
+        .unwrap();
+    assert_eq!(auth_err.kind, FailureKind::Authentication);
+    assert_eq!(auth_err.retry_hint, RetryHint::Never);
+
+    let array_err = binding
+        .decode_http_error(
+            429,
+            br#"[{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"quota"}}]"#,
+            RetryHint::Retryable,
+        )
+        .unwrap();
+    assert_eq!(array_err.kind, FailureKind::RateLimited);
+    assert_eq!(array_err.retry_hint, RetryHint::Retryable);
+
+    let mut decoder = binding.new_decoder();
+    let mut events = decoder
+        .push(&google_stream(
+            &serde_json::json!({
+                "candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {
+                    "promptTokenCount": 20,
+                    "candidatesTokenCount": 5,
+                    "totalTokenCount": 25,
+                    "cachedContentTokenCount": 12
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    events.extend(decoder.finish().unwrap());
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ModelEvent::Cache {
+            hit: true,
+            read_tokens: 12,
+            write_tokens: 0
+        }
+    )));
 }
 
 #[test]
