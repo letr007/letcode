@@ -4133,6 +4133,19 @@ fn google_replay_state(tool_call_id: &str, signature: &str) -> OpaqueReplayState
     }
 }
 
+fn google_call_prefix() -> String {
+    use std::fmt::Write as _;
+    let mut bytes = [0u8; 8];
+    if getrandom::fill(&mut bytes).is_err() {
+        return "0".repeat(16);
+    }
+    let mut prefix = String::with_capacity(16);
+    for byte in bytes {
+        let _ = write!(prefix, "{byte:02x}");
+    }
+    prefix
+}
+
 fn google_replay_signature(replay: &OpaqueReplayState) -> Option<(String, String)> {
     let id = replay.payload.get("tool_call_id")?.as_str()?.to_owned();
     let signature = replay.payload.get("signature")?.as_str()?.to_owned();
@@ -4256,6 +4269,9 @@ struct GoogleDecoder {
     finish_reason: Option<String>,
     block_reason: Option<String>,
     response_id: Option<String>,
+    /// Distinct per decoder so call ids from later turns cannot shadow the
+    /// ids already stored in history.
+    call_prefix: String,
     tool_calls: usize,
     last_tool_call: Option<(String, String)>,
     thought: GoogleThought,
@@ -4278,6 +4294,7 @@ impl GoogleDecoder {
             finish_reason: None,
             block_reason: None,
             response_id: None,
+            call_prefix: google_call_prefix(),
             tool_calls: 0,
             last_tool_call: None,
             thought: GoogleThought::default(),
@@ -4352,7 +4369,13 @@ impl GoogleDecoder {
         output: &mut Vec<ModelEvent>,
     ) -> Result<(), ModelFailure> {
         if let Some(call) = part.function_call {
-            let id = format!("google-call-{}", self.tool_calls + 1);
+            let id = call
+                .id
+                .clone()
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| {
+                    format!("google-call-{}-{}", self.call_prefix, self.tool_calls + 1)
+                });
             self.tool_calls += 1;
             self.close_thought(output, Some(&id))?;
             if call.name.trim().is_empty() {
@@ -4558,6 +4581,8 @@ struct GooglePart {
 
 #[derive(Debug, Deserialize, Default)]
 struct GoogleFunctionCall {
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default)]
     name: String,
     #[serde(default)]

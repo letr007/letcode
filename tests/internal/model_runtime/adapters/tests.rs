@@ -2408,6 +2408,35 @@ fn google_decoder_streams_thought_text_usage_and_terminal() {
 }
 
 #[test]
+fn google_decoder_call_ids_do_not_repeat_across_turns() {
+    let binding = google_binding();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let mut decoder = binding.new_decoder();
+        let events = decoder
+            .push(&google_stream(
+                &serde_json::json!({
+                    "candidates": [{"content": {"role": "model", "parts": [
+                        {"functionCall": {"name": "fs__read", "args": {}}}
+                    ]}}]
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        ids.push(
+            events
+                .iter()
+                .find_map(|event| match event {
+                    ModelEvent::ToolStarted { id, .. } => Some(id.clone()),
+                    _ => None,
+                })
+                .expect("tool started"),
+        );
+    }
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
 fn google_decoder_binds_thought_signature_to_the_function_call() {
     let binding = google_binding();
     let mut decoder = binding.new_decoder();
@@ -2442,17 +2471,25 @@ fn google_decoder_binds_thought_signature_to_the_function_call() {
             _ => None,
         })
         .expect("signature replay is retained");
+    let call_id = events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::ToolStarted { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .expect("tool started");
+    assert!(call_id.starts_with("google-call-"));
     assert_eq!(replay.namespace, "google.thought_signature");
-    assert_eq!(replay.payload["tool_call_id"], "google-call-1");
+    assert_eq!(replay.payload["tool_call_id"], call_id);
     assert_eq!(replay.payload["signature"], "SIG");
     assert!(matches!(
         &events[3],
-        ModelEvent::ToolStarted { id, name } if id == "google-call-1" && name == "fs__read"
+        ModelEvent::ToolStarted { id, name } if *id == call_id && name == "fs__read"
     ));
     assert!(matches!(
         &events[4],
         ModelEvent::ToolArgumentsDelta { id, delta }
-            if id == "google-call-1" && delta == "{\"path\":\"/tmp/x\"}"
+            if *id == call_id && delta == "{\"path\":\"/tmp/x\"}"
     ));
     assert!(matches!(
         &events[5],
