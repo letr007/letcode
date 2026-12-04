@@ -1705,6 +1705,17 @@ impl CompletionsDecoder {
         Ok(())
     }
 
+    fn close_reasoning(&mut self, output: &mut Vec<ModelEvent>) {
+        if self.reasoning_started && !self.reasoning_done {
+            self.reasoning_done = true;
+            output.push(ModelEvent::ReasoningDone {
+                item_id: "reasoning".into(),
+                text: self.reasoning_text.clone(),
+                replay: None,
+            });
+        }
+    }
+
     fn finish_stream(&mut self, output: &mut Vec<ModelEvent>) -> Result<(), ModelFailure> {
         if self.finished_once {
             return Ok(());
@@ -1718,19 +1729,20 @@ impl CompletionsDecoder {
                 if !self.calls.is_empty() {
                     return Err(completions_invalid("stop with tool calls"));
                 }
-                if self.reasoning_started && !self.reasoning_done {
-                    self.reasoning_done = true;
-                    output.push(ModelEvent::ReasoningDone {
-                        item_id: "reasoning".into(),
-                        text: self.reasoning_text.clone(),
-                        replay: None,
-                    });
-                }
+                self.close_reasoning(output);
                 output.push(ModelEvent::Terminal {
                     status: TerminalStatus::Completed,
                 });
             }
-            "tool_calls" | "function_call" | "length" => {
+            "length" => {
+                // Truncation may land mid-argument; the caller resumes instead
+                // of running a call that only looks complete.
+                self.close_reasoning(output);
+                output.push(ModelEvent::Terminal {
+                    status: TerminalStatus::Length,
+                });
+            }
+            "tool_calls" | "function_call" => {
                 if self.calls.values().any(|call| {
                     call.id.is_empty()
                         || call.name.is_empty()
@@ -1751,23 +1763,22 @@ impl CompletionsDecoder {
                         });
                     }
                 }
-                if self.reasoning_started && !self.reasoning_done {
-                    self.reasoning_done = true;
-                    output.push(ModelEvent::ReasoningDone {
-                        item_id: "reasoning".into(),
-                        text: self.reasoning_text.clone(),
-                        replay: None,
-                    });
-                }
-                let status = if reason == "length" && self.calls.is_empty() {
-                    TerminalStatus::Length
-                } else {
-                    TerminalStatus::ToolUse
-                };
-                output.push(ModelEvent::Terminal { status });
+                self.close_reasoning(output);
+                output.push(ModelEvent::Terminal {
+                    status: TerminalStatus::ToolUse,
+                });
             }
-            "content_filter" | "refusal" => {
-                return Err(completions_invalid("non-success finish reason"));
+            "content_filter" => {
+                self.close_reasoning(output);
+                output.push(ModelEvent::Terminal {
+                    status: TerminalStatus::ContentFilter,
+                });
+            }
+            "refusal" => {
+                self.close_reasoning(output);
+                output.push(ModelEvent::Terminal {
+                    status: TerminalStatus::Refusal,
+                });
             }
             _ => return Err(completions_invalid("unknown finish reason")),
         }

@@ -1267,13 +1267,17 @@ fn completions_adapter_rejects_done_and_invalid_terminal_contracts() {
     ));
 
     let mut content_filter = binding.new_decoder();
-    assert!(
-        content_filter
-            .push(
-                b"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n",
-            )
-            .is_err()
-    );
+    let filtered = content_filter
+        .push(
+            b"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n",
+        )
+        .unwrap();
+    assert!(matches!(
+        filtered.last(),
+        Some(ModelEvent::Terminal {
+            status: TerminalStatus::ContentFilter
+        })
+    ));
 
     let mut post_done = binding.new_decoder();
     post_done
@@ -1298,6 +1302,31 @@ fn completions_adapter_rejects_done_and_invalid_terminal_contracts() {
         ))
         .unwrap_err();
     assert_eq!(failure.retry_hint, RetryHint::Retryable);
+}
+
+#[test]
+fn completions_length_truncation_wins_over_a_partial_tool_call() {
+    let binding = completions_binding("standard");
+    let mut decoder = binding.new_decoder();
+    let mut events = decoder
+        .push(&sse(
+            "message",
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"read","arguments":"{\"path\":"}}]},"finish_reason":"length"}]}"#,
+        ))
+        .unwrap();
+    events.extend(decoder.push(b"data: [DONE]\n\n").unwrap());
+
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, ModelEvent::ToolDone { .. }))
+    );
+    assert!(matches!(
+        events.last(),
+        Some(ModelEvent::Terminal {
+            status: TerminalStatus::Length
+        })
+    ));
 }
 
 #[test]
