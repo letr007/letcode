@@ -141,8 +141,7 @@ async fn rg(args: Value, context: ToolExecutionContext) -> Result<Value> {
     }
 
     if let Some(include) = include {
-        command_args.push("--glob".to_string());
-        command_args.push(include.to_string());
+        command_args.push(format!("--glob={include}"));
     }
 
     let mut target_path = display_workspace_relative(&path)?;
@@ -150,8 +149,7 @@ async fn rg(args: Value, context: ToolExecutionContext) -> Result<Value> {
         target_path = ".".to_string();
     }
 
-    command_args.push(pattern.to_string());
-    command_args.push(target_path.clone());
+    command_args.extend(pattern_arguments(pattern, &target_path));
 
     let output =
         super::command::run_workspace_command("rg", &command_args, COMMAND_TIMEOUT_SECS).await?;
@@ -191,6 +189,15 @@ async fn rg(args: Value, context: ToolExecutionContext) -> Result<Value> {
         data[key] = value;
     }
     Ok(data)
+}
+
+/// `--pre=/bin/sh` must stay a pattern, not become a flag.
+fn pattern_arguments(pattern: &str, target_path: &str) -> Vec<String> {
+    vec![
+        "--".to_string(),
+        pattern.to_string(),
+        target_path.to_string(),
+    ]
 }
 
 fn parse_match_events(stdout: &str, max_results: usize) -> (Vec<Value>, bool) {

@@ -104,3 +104,11 @@ fn counts_split_path_from_count() {
     assert_eq!(counts[1].get("count").and_then(Value::as_u64), Some(5));
     assert_eq!(total, 7);
 }
+
+#[test]
+fn pattern_cannot_be_read_as_a_flag() {
+    assert_eq!(
+        pattern_arguments("--pre=/bin/sh", "."),
+        vec!["--", "--pre=/bin/sh", "."]
+    );
+}
