@@ -1871,8 +1871,7 @@ fn completions_decoder_handles_refusal_deepseek_cache_and_http_errors() {
 }
 
 #[test]
-fn responses_preserves_reasoning_before_text_omits_empty_replay_vecs_and_decodes_incomplete_refusal()
- {
+fn responses_replays_reasoning_with_summary_and_decodes_incomplete_refusal() {
     let (capabilities, generation) = all_support();
     let deepseek = binding("deepseek", capabilities.clone(), generation.clone());
     let mut input = ModelRequestInput::new(
@@ -1946,8 +1945,16 @@ fn responses_preserves_reasoning_before_text_omits_empty_replay_vecs_and_decodes
             _ => None,
         })
         .unwrap();
-    assert!(replay.payload.get("summary").is_none());
+    assert_eq!(replay.payload["summary"], serde_json::json!([]));
     assert!(replay.payload.get("content").is_none());
+    input.messages[0].content[0] = ContentPart::Reasoning {
+        item_id: "r1".into(),
+        text: String::new(),
+        replay: Some(replay.clone()),
+    };
+    let body: Value =
+        serde_json::from_slice(&standard.prepare_request(&input).unwrap().body).unwrap();
+    assert_eq!(body["input"][0], replay.payload);
     assert!(
         events
             .iter()
