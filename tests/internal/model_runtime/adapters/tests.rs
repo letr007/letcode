@@ -801,6 +801,85 @@ fn anthropic_adapter_chunked_signed_tool_usage_ping_and_terminal() {
 }
 
 #[test]
+fn anthropic_decoder_ignores_unknown_events_and_repeated_deltas() {
+    let binding = anthropic_binding("").unwrap();
+    let mut decoder = binding.new_decoder();
+    let mut events = decoder
+        .push(&sse(
+            "message_start",
+            r#"{"type":"message_start","message":{}}"#,
+        ))
+        .unwrap();
+    for (event, data) in [
+        ("future_event", r#"{"type":"future_event"}"#),
+        (
+            "content_block_start",
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"x"}}"#,
+        ),
+        (
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"citations_delta","citation":"c"}}"#,
+        ),
+        (
+            "content_block_stop",
+            r#"{"type":"content_block_stop","index":0}"#,
+        ),
+        (
+            "message_delta",
+            r#"{"type":"message_delta","usage":{"output_tokens":2}}"#,
+        ),
+        (
+            "message_delta",
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}"#,
+        ),
+        ("message_stop", r#"{"type":"message_stop"}"#),
+    ] {
+        events.extend(decoder.push(&sse(event, data)).unwrap());
+    }
+    assert!(matches!(
+        events.last(),
+        Some(ModelEvent::Terminal {
+            status: TerminalStatus::Completed
+        })
+    ));
+}
+
+#[test]
+fn anthropic_max_tokens_with_tool_blocks_ends_as_length() {
+    let binding = anthropic_binding("").unwrap();
+    let mut decoder = binding.new_decoder();
+    let mut events = decoder
+        .push(&sse(
+            "message_start",
+            r#"{"type":"message_start","message":{}}"#,
+        ))
+        .unwrap();
+    for (event, data) in [
+        (
+            "content_block_start",
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-1","name":"read","input":{}}}"#,
+        ),
+        (
+            "content_block_stop",
+            r#"{"type":"content_block_stop","index":0}"#,
+        ),
+        (
+            "message_delta",
+            r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#,
+        ),
+        ("message_stop", r#"{"type":"message_stop"}"#),
+    ] {
+        events.extend(decoder.push(&sse(event, data)).unwrap());
+    }
+    assert!(matches!(
+        events.last(),
+        Some(ModelEvent::Terminal {
+            status: TerminalStatus::Length
+        })
+    ));
+}
+
+#[test]
 fn anthropic_replay_skips_thinking_without_text() {
     let replay = OpaqueReplayState::new(
         "anthropic.thinking_blocks",

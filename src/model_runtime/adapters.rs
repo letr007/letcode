@@ -1087,7 +1087,7 @@ impl AnthropicDecoder {
                                 });
                             }
                         }
-                        _ => return Err(anthropic_invalid("unknown content block type")),
+                        _ => {}
                     }
                 }
                 "content_block_delta" => {
@@ -1160,7 +1160,7 @@ impl AnthropicDecoder {
                                 delta: text,
                             });
                         }
-                        _ => return Err(anthropic_invalid("unknown content delta")),
+                        _ => {}
                     }
                 }
                 "content_block_stop" => {
@@ -1245,7 +1245,9 @@ impl AnthropicDecoder {
                     }
                 }
                 "message_delta" => {
-                    if !self.message_started || self.message_stopped || self.stop_announced {
+                    // A model may send several deltas; only a delta that names
+                    // the stop reason ends the content.
+                    if !self.message_started || self.message_stopped {
                         return Err(anthropic_invalid("message_delta out of order"));
                     }
                     if self.blocks.values().any(|block| !block.done) {
@@ -1253,21 +1255,16 @@ impl AnthropicDecoder {
                             "message_delta before content blocks completed",
                         ));
                     }
-                    self.stop_announced = true;
                     if let Some(usage) = parsed.usage {
                         self.usage
                             .get_or_insert_with(AnthropicUsage::default)
                             .merge(usage);
                     }
+                    self.stop_announced = true;
                     let stop_reason = parsed
                         .stop_reason
                         .or_else(|| parsed.delta.and_then(|delta| delta.stop_reason));
                     if let Some(reason) = stop_reason {
-                        if self.blocks.values().any(|block| !block.done) {
-                            return Err(anthropic_invalid(
-                                "stop reason before content blocks completed",
-                            ));
-                        }
                         if let Some(previous) = &self.stop_reason
                             && previous != &reason
                         {
@@ -1287,7 +1284,9 @@ impl AnthropicDecoder {
                     output.push(ModelEvent::Failure(anthropic_provider_error(parsed.error)));
                     self.finished = true;
                 }
-                _ => return Err(anthropic_invalid("unknown Anthropic lifecycle event")),
+                // Forward compatibility: Anthropic asks clients to ignore event,
+                // block and delta kinds they do not know.
+                _ => {}
             }
         }
         Ok(output)
@@ -1305,7 +1304,10 @@ impl AnthropicDecoder {
             return Err(anthropic_invalid("incomplete content block"));
         }
         let has_tools = self.blocks.values().any(|block| block.kind == "tool_use");
-        if (reason == "tool_use") != has_tools {
+        // A truncated or paused turn may stop before the tool answer is final;
+        // only complete turns must agree with their tool blocks.
+        let complete = matches!(reason, "end_turn" | "stop_sequence" | "tool_use");
+        if complete && (reason == "tool_use") != has_tools {
             return Err(anthropic_invalid("stop reason does not match tool blocks"));
         }
         let status = match reason {
