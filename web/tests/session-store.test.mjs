@@ -74,6 +74,9 @@ globalThis.fetch = async (path, init) => {
     });
   }
   if (url.pathname.startsWith("/v1/auth/")) return new Response(null, { status: 204 });
+  if (url.pathname.startsWith("/v1/workspaces/") && init?.method === "DELETE") {
+    return new Response(null, { status: 204 });
+  }
   if (url.pathname === "/v1/state") {
     const id = url.searchParams.get("session_id") ?? defaultId;
     return snapshots.has(id) ? Response.json(snapshots.get(id)) : missing();
@@ -154,6 +157,42 @@ test("switching sessions discards an older recovery and uses the new session cur
   assert.equal(app.store.snapshot.session.status, "idle");
   sourceB.emit("turn_started", { seq: 6, session_id: "B", type: "turn_started", payload: {} });
   assert.equal(app.store.snapshot.session.status, "running");
+});
+
+test("removing the active workspace clears the view without stopping or starting workers", async () => {
+  const oldSource = latestSource();
+  const pending = deferred();
+  let requested = false;
+  override = (url) => {
+    if (url.pathname === "/v1/state" && url.searchParams.get("session_id") === "A") {
+      requested = true;
+      return pending.promise;
+    }
+    return undefined;
+  };
+  oldSource.emit("resync_required", {});
+  await until(() => requested);
+
+  assert.equal(await app.removeWorkspace("ws1"), true);
+  assert.equal(app.store.activeWorkspaceId, null);
+  assert.equal(app.store.snapshot, null);
+  assert.equal(app.store.workspaces.some((item) => item.id === "ws1"), false);
+  assert.equal(saved.has("letcode.activeSessionId:ws1"), false);
+  assert.equal(oldSource.closed, true);
+  assert.deepEqual(
+    calls.filter((path) => path.endsWith("/start") || path.endsWith("/stop")),
+    [],
+  );
+
+  pending.resolve(Response.json(makeSnapshot("A", 999)));
+  await tick();
+  await tick();
+  const requestCount = calls.length;
+  windowListeners.get("online")();
+  await app.startNewSession();
+  await tick();
+  assert.equal(calls.length, requestCount);
+  assert.equal(app.store.snapshot, null);
 });
 
 test("recovery rebinds an unavailable session to an available session", async () => {

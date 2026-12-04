@@ -332,7 +332,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
         <button
           type="button"
           ref={newSessionButton}
-          disabled={store.sessionTransition !== null}
+          disabled={!store.snapshot || store.sessionTransition !== null}
           onClick={() => {
             if (store.sessionTransition) return;
             void startNewSession();

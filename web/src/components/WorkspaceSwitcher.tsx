@@ -1,13 +1,16 @@
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { t } from "../i18n";
 import {
   openWorkspace,
+  removeWorkspace,
   startActiveWorkspace,
   stopWorkspace,
   store,
   switchWorkspace,
 } from "../store";
 import type { WorkspaceStatus, WorkspaceView } from "../types";
+import { DirectoryPicker } from "./DirectoryPicker";
+import { useModalExit } from "./useModalExit";
 
 function statusLabel(status: WorkspaceStatus): string {
   switch (status) {
@@ -40,21 +43,49 @@ function dotClass(status: WorkspaceStatus): string {
 
 export function WorkspaceSwitcher() {
   const [open, setOpen] = createSignal(false);
-  const [path, setPath] = createSignal("");
-  const [opening, setOpening] = createSignal(false);
+  const [pickerOpen, setPickerOpen] = createSignal(false);
   const [stopping, setStopping] = createSignal(false);
   const [stopTargetId, setStopTargetId] = createSignal<string | null>(null);
+  const [removeTargetId, setRemoveTargetId] = createSignal<string | null>(null);
+  const [removingId, setRemovingId] = createSignal<string | null>(null);
+  const { mounted, closing } = useModalExit(open, 150);
   let root: HTMLDivElement | undefined;
+  let panelRef: HTMLDivElement | undefined;
+  let triggerButton: HTMLButtonElement | undefined;
 
   const active = () =>
     store.workspaces.find((item) => item.id === store.activeWorkspaceId);
   const name = () => active()?.name ?? store.snapshot?.workspace_name ?? "letcode";
   const pathText = () => active()?.path ?? store.snapshot?.workspace_dir ?? "";
-  const busy = () => store.workspaceTransition;
+  const busy = () => store.workspaceTransition || stopping() || removingId() !== null;
 
-  function close() {
+  function close(restoreFocus = false) {
     setOpen(false);
     setStopTargetId(null);
+    setRemoveTargetId(null);
+    if (restoreFocus) triggerButton?.focus({ preventScroll: true });
+  }
+
+  createEffect(() => {
+    if (!open()) return;
+    requestAnimationFrame(() => {
+      if (!open()) return;
+      panelRef
+        ?.querySelector<HTMLElement>("button:not([disabled])")
+        ?.focus({ preventScroll: true });
+    });
+  });
+
+  function openPicker() {
+    if (busy()) return;
+    setOpen(false);
+    setStopTargetId(null);
+    setPickerOpen(true);
+  }
+
+  function closePicker() {
+    setPickerOpen(false);
+    triggerButton?.focus({ preventScroll: true });
   }
 
   onMount(() => {
@@ -65,34 +96,28 @@ export function WorkspaceSwitcher() {
       close();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && open()) close();
+      if (event.key === "Escape" && open()) {
+        event.preventDefault();
+        event.stopPropagation();
+        close(true);
+      }
     };
     document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
     onCleanup(() => {
       document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("keydown", onKeyDown, true);
     });
   });
 
   async function selectWorkspace(item: WorkspaceView) {
     if (item.id === store.activeWorkspaceId) {
-      close();
+      close(true);
       return;
     }
     if (busy()) return;
-    close();
+    close(true);
     await switchWorkspace(item.id);
-  }
-
-  async function submitPath(event: SubmitEvent) {
-    event.preventDefault();
-    const value = path().trim();
-    if (!value || opening()) return;
-    setOpening(true);
-    const ok = await openWorkspace(value);
-    setOpening(false);
-    if (ok) setPath("");
   }
 
   async function confirmStop() {
@@ -102,15 +127,27 @@ export function WorkspaceSwitcher() {
     const ok = await stopWorkspace(id);
     setStopping(false);
     setStopTargetId(null);
-    if (ok) close();
+    if (ok) close(true);
+  }
+
+  async function confirmRemove(id: string) {
+    if (removeTargetId() !== id || removingId()) return;
+    setRemovingId(id);
+    const ok = await removeWorkspace(id);
+    setRemovingId(null);
+    if (ok) close(true);
   }
 
   return (
     <div ref={root} class="relative min-w-0 flex-1">
       <button
+        ref={triggerButton}
         type="button"
         onClick={() => setOpen((value) => !value)}
         title={t("workspace.title")}
+        aria-label={t("workspace.title")}
+        aria-expanded={open()}
+        aria-haspopup="dialog"
         class="press-scale flex w-full min-w-0 items-center gap-1.5 rounded-lg px-1 py-0.5 text-left hover:bg-[var(--bg-surface-hover)]"
       >
         <span class="min-w-0 flex-1">
@@ -138,38 +175,91 @@ export function WorkspaceSwitcher() {
         </svg>
       </button>
 
-      <Show when={open()}>
-        <div class="absolute left-0 right-0 top-full z-30 mt-1.5 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-xl">
-          <div class="px-2.5 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            {t("workspace.title")}
-          </div>
-
-          <div class="max-h-56 overflow-y-auto px-1.5 pb-1">
+      <Show when={mounted()}>
+        <div
+          ref={panelRef}
+          role="dialog"
+          aria-label={t("workspace.title")}
+          inert={closing()}
+          class={`${closing() ? "anim-popover-out" : "anim-popover"} absolute right-0 top-full z-30 mt-1.5 w-[216px] max-w-[calc(100vw-2rem)] origin-top-right overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)]`}
+        >
+          <div class="max-h-56 overflow-y-auto px-1.5 pb-1 pt-1.5">
             <For each={store.workspaces}>
               {(item) => (
-                <button
-                  type="button"
-                  onClick={() => void selectWorkspace(item)}
-                  disabled={busy()}
-                  class={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left disabled:cursor-not-allowed disabled:opacity-50 ${
-                    item.id === store.activeWorkspaceId
-                      ? "bg-[var(--bg-surface-hover)]"
-                      : "hover:bg-[var(--bg-surface-hover)]"
-                  }`}
+                <Show
+                  when={removeTargetId() === item.id}
+                  fallback={
+                    <div
+                      class={`flex items-center gap-1 rounded-lg ${
+                        item.id === store.activeWorkspaceId
+                          ? "bg-[var(--bg-surface-hover)]"
+                          : "hover:bg-[var(--bg-surface-hover)]"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void selectWorkspace(item)}
+                        disabled={busy()}
+                        class="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <span class={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass(item.status)}`} />
+                        <span class="min-w-0 flex-1">
+                          <span class="block truncate text-[12px] font-medium text-[var(--text-primary)]">
+                            {item.name}
+                          </span>
+                          <span class="block truncate font-mono text-[10px] text-[var(--text-muted)]">
+                            {item.path}
+                          </span>
+                        </span>
+                        <span class="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                          {statusLabel(item.status)}
+                        </span>
+                      </button>
+                      <Show when={item.status === "stopped" || item.status === "failed"}>
+                        <button
+                          type="button"
+                          onClick={() => setRemoveTargetId(item.id)}
+                          disabled={busy() || removingId() !== null}
+                          aria-label={t("workspace.remove")}
+                          title={t("workspace.remove")}
+                          class="shrink-0 rounded-md px-1.5 py-1 text-[10.5px] text-[var(--danger)] hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          {t("workspace.remove")}
+                        </button>
+                      </Show>
+                    </div>
+                  }
                 >
-                  <span class={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass(item.status)}`} />
-                  <span class="min-w-0 flex-1">
-                    <span class="block truncate text-[12px] font-medium text-[var(--text-primary)]">
+                  <div class="rounded-lg border border-[var(--danger)] bg-[var(--danger-soft)] px-2 py-1.5">
+                    <div class="truncate text-[12px] font-medium text-[var(--text-primary)]" title={item.name}>
                       {item.name}
-                    </span>
-                    <span class="block truncate font-mono text-[10px] text-[var(--text-muted)]">
+                    </div>
+                    <div class="truncate font-mono text-[10px] text-[var(--text-muted)]" title={item.path}>
                       {item.path}
-                    </span>
-                  </span>
-                  <span class="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
-                    {statusLabel(item.status)}
-                  </span>
-                </button>
+                    </div>
+                    <div class="mt-1 text-[11px] leading-snug text-[var(--danger)]">
+                      {t("workspace.removeConfirm")}
+                    </div>
+                    <div class="mt-1.5 flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setRemoveTargetId(null)}
+                        disabled={removingId() !== null}
+                        class="rounded-md px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                      >
+                        {t("workspace.cancel")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void confirmRemove(item.id)}
+                        disabled={removingId() !== null}
+                        class="rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-45"
+                      >
+                        {t("workspace.remove")}
+                      </button>
+                    </div>
+                  </div>
+                </Show>
               )}
             </For>
             <Show when={store.workspaces.length === 0}>
@@ -186,26 +276,14 @@ export function WorkspaceSwitcher() {
           </Show>
 
           <div class="border-t border-[var(--border-subtle)] p-2">
-            <div class="mb-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+            <button
+              type="button"
+              onClick={openPicker}
+              disabled={busy()}
+              class="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45"
+            >
               {t("workspace.openDirectory")}
-            </div>
-            <form onSubmit={(event) => void submitPath(event)} class="flex gap-1.5">
-              <input
-                type="text"
-                value={path()}
-                onInput={(event) => setPath(event.currentTarget.value)}
-                placeholder={t("workspace.pathPlaceholder")}
-                spellcheck={false}
-                class="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1.5 font-mono text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!path().trim() || opening()}
-                class="press-scale shrink-0 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                {opening() ? "…" : t("workspace.open")}
-              </button>
-            </form>
+            </button>
 
             <Show when={active()}>
               {(item) => (
@@ -267,6 +345,14 @@ export function WorkspaceSwitcher() {
           </div>
         </div>
       </Show>
+
+      <DirectoryPicker
+        open={pickerOpen()}
+        initialPath={active()?.path ?? store.snapshot?.workspace_dir ?? ""}
+        error={store.workspaceError}
+        onClose={closePicker}
+        onOpen={openWorkspace}
+      />
     </div>
   );
 }

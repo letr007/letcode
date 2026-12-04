@@ -263,6 +263,9 @@ impl WorkspaceManager {
     pub async fn start(&self, id: &str) -> Result<WorkspaceView> {
         let entry = self.entry(id)?;
         let _spawn = entry.spawn.lock().await;
+        if !Arc::ptr_eq(&entry, &self.entry(id)?) {
+            bail!("workspace registration changed; open it again");
+        }
         {
             let mut state = entry.state.lock().await;
             refresh(&entry, &mut state);
@@ -344,6 +347,32 @@ impl WorkspaceManager {
         }
     }
 
+    pub async fn remove(&self, id: &str) -> Result<()> {
+        let entry = self.entry(id)?;
+        let _spawn = entry.spawn.lock().await;
+        let mut state = entry.state.lock().await;
+        refresh(&entry, &mut state);
+        if state.runtime.is_some() {
+            bail!("stop the workspace before removing it");
+        }
+        let _writing = self.manifest.lock().expect("workspace manifest poisoned");
+        let mut entries = self.entries.lock().expect("workspace registry poisoned");
+        if !entries
+            .get(id)
+            .is_some_and(|current| Arc::ptr_eq(current, &entry))
+        {
+            bail!("unknown workspace id {id}");
+        }
+        let retained: HashMap<_, _> = entries
+            .iter()
+            .filter(|(key, _)| key.as_str() != id)
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        self.write_entries(&retained)?;
+        entries.remove(id);
+        Ok(())
+    }
+
     pub async fn shutdown(&self) {
         let entries: Vec<Arc<WorkspaceEntry>> = {
             let entries = self.entries.lock().expect("workspace registry poisoned");
@@ -392,19 +421,20 @@ impl WorkspaceManager {
 
     fn persist(&self) -> Result<()> {
         let _writing = self.manifest.lock().expect("workspace manifest poisoned");
-        let workspaces = {
-            let entries = self.entries.lock().expect("workspace registry poisoned");
-            let mut workspaces: Vec<PersistedWorkspace> = entries
-                .values()
-                .map(|entry| PersistedWorkspace {
-                    id: entry.id.clone(),
-                    name: entry.name.clone(),
-                    path: entry.path.clone(),
-                })
-                .collect();
-            workspaces.sort_by(|left, right| left.path.cmp(&right.path));
-            workspaces
-        };
+        let entries = self.entries.lock().expect("workspace registry poisoned");
+        self.write_entries(&entries)
+    }
+
+    fn write_entries(&self, entries: &HashMap<String, Arc<WorkspaceEntry>>) -> Result<()> {
+        let mut workspaces: Vec<PersistedWorkspace> = entries
+            .values()
+            .map(|entry| PersistedWorkspace {
+                id: entry.id.clone(),
+                name: entry.name.clone(),
+                path: entry.path.clone(),
+            })
+            .collect();
+        workspaces.sort_by(|left, right| left.path.cmp(&right.path));
         let manifest = PersistedManifest {
             default_id: self.default_id.clone(),
             workspaces,

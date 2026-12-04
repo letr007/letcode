@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::body::Body;
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, patch, post};
+use axum::routing::{any, delete, get, patch, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
@@ -19,6 +19,7 @@ use tokio::sync::watch;
 
 use super::ResolvedServerSettings;
 use super::auth::AuthManager;
+use super::directory::DirectoryListing;
 use super::protocol::ApiError;
 use super::push::{PushManager, PushNotificationPayload};
 use super::routes::{
@@ -120,6 +121,8 @@ pub(crate) async fn run(
 fn build_router(state: Supervisor, global: GlobalState, web_enabled: bool) -> Router {
     let protected = Router::new()
         .route("/v1/workspaces", get(list).post(open))
+        .route("/v1/workspaces/directories", get(directories))
+        .route("/v1/workspaces/{id}", delete(remove))
         .route("/v1/workspaces/{id}/start", post(start))
         .route("/v1/workspaces/{id}/stop", post(stop))
         .route("/w/{id}/{*path}", any(proxy))
@@ -152,6 +155,25 @@ async fn list(State(state): State<Supervisor>) -> Json<serde_json::Value> {
         "default_workspace_id": state.workspaces.default_id(),
         "workspaces": state.workspaces.list().await,
     }))
+}
+
+#[derive(Deserialize)]
+struct DirectoryQuery {
+    path: Option<std::path::PathBuf>,
+}
+
+async fn directories(
+    Query(query): Query<DirectoryQuery>,
+) -> Result<Json<DirectoryListing>, ApiError> {
+    let path = match query.path {
+        Some(path) => path,
+        None => std::env::current_dir().map_err(|error| ApiError::internal(error.to_string()))?,
+    };
+    let listing = tokio::task::spawn_blocking(move || DirectoryListing::read(&path))
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?
+        .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
+    Ok(Json(listing))
 }
 
 #[derive(Deserialize)]
@@ -190,6 +212,18 @@ async fn stop(
     state
         .workspaces
         .stop(&id)
+        .await
+        .map_err(|error| ApiError::conflict(format!("{error:#}")))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove(
+    State(state): State<Supervisor>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .workspaces
+        .remove(&id)
         .await
         .map_err(|error| ApiError::conflict(format!("{error:#}")))?;
     Ok(StatusCode::NO_CONTENT)

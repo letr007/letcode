@@ -13,6 +13,7 @@ import type {
   UpdateConfigRequest,
   UpdateSettingsRequest,
   VapidPublicKeyResponse,
+  WorkspaceDirectoriesResponse,
   WorkspaceView,
   WorkspacesResponse,
 } from "./types";
@@ -42,13 +43,16 @@ async function request<T>(
 
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  const signal = init.signal
+    ? AbortSignal.any([init.signal, controller.signal])
+    : controller.signal;
   let response: Response;
   try {
     response = await fetch(global ? path : scopedPath(path), {
       ...init,
       headers,
       credentials: "include",
-      signal: init.signal ?? controller.signal,
+      signal,
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") {
@@ -373,6 +377,19 @@ export async function fetchWorkspaces(): Promise<WorkspacesResponse> {
   return request<WorkspacesResponse>("/v1/workspaces");
 }
 
+export async function fetchWorkspaceDirectories(
+  path?: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceDirectoriesResponse> {
+  const query = path ? `?path=${encodeURIComponent(path)}` : "";
+  return request<WorkspaceDirectoriesResponse>(
+    `/v1/workspaces/directories${query}`,
+    { signal },
+    15_000,
+    true,
+  );
+}
+
 // The supervisor waits up to 30s for a worker to report ready.
 const WORKSPACE_START_TIMEOUT_MS = 40_000;
 
@@ -395,5 +412,11 @@ export async function startWorkspace(workspaceId: string): Promise<WorkspaceView
 export async function stopWorkspace(workspaceId: string): Promise<void> {
   await request<void>(`/v1/workspaces/${encodeURIComponent(workspaceId)}/stop`, {
     method: "POST",
+  });
+}
+
+export async function removeWorkspace(workspaceId: string): Promise<void> {
+  await request<void>(`/v1/workspaces/${encodeURIComponent(workspaceId)}`, {
+    method: "DELETE",
   });
 }

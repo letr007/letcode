@@ -1,6 +1,7 @@
 mod assets;
 mod auth;
 mod bridge;
+mod directory;
 mod manager;
 mod protocol;
 mod push;

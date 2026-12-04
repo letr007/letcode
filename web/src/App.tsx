@@ -524,6 +524,7 @@ export function App() {
                   </div>
                 </Show>
 
+                <Show when={store.snapshot}>
                 <Composer
                   introLayout={isEmptySession()}
                   onFirstSubmit={captureFirstSend}
@@ -536,6 +537,7 @@ export function App() {
                   onToggleTodos={handleToggleTodos}
                   onOpenHelp={() => setHelpOpen(true)}
                 />
+                </Show>
               </div>
             </div>
 

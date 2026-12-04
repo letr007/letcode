@@ -435,3 +435,14 @@ export interface WorkspacesResponse {
   default_workspace_id: string;
   workspaces: WorkspaceView[];
 }
+
+export interface WorkspaceDirectoryView {
+  name: string;
+  path: string;
+}
+
+export interface WorkspaceDirectoriesResponse {
+  path: string;
+  parent: string | null;
+  directories: WorkspaceDirectoryView[];
+}

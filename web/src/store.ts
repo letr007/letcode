@@ -1157,7 +1157,8 @@ function openEventStream(sessionId: string, afterSeq: number): void {
 }
 
 async function verifyAuthAndReconnect(): Promise<void> {
-  if (store.authStatus !== "authenticated") return;
+  if (store.authStatus !== "authenticated"
+    || !store.workspaces.some((item) => item.id === store.activeWorkspaceId && item.status === "running")) return;
   const generation = selection.generation;
   if (store.sessionTransition) {
     deferredRecoveryGeneration = generation;
@@ -1408,6 +1409,12 @@ function updateWorkspace(view: WorkspaceView): void {
       else s.workspaces.push(view);
     }),
   );
+}
+
+function clearWorkspaceSessionSelection(workspaceId: string): void {
+  try {
+    window.sessionStorage.removeItem(`letcode.activeSessionId:${workspaceId}`);
+  } catch {}
 }
 
 function pickWorkspace(
@@ -1828,6 +1835,61 @@ export async function stopWorkspace(workspaceId: string): Promise<boolean> {
   return true;
 }
 
+export async function removeWorkspace(workspaceId: string): Promise<boolean> {
+  if (!store.workspaces.some((item) => item.id === workspaceId)) return false;
+  try {
+    await api.removeWorkspace(workspaceId);
+  } catch (err) {
+    setStore("workspaceError", errorMessage(err));
+    handleActionError(err);
+    return false;
+  }
+
+  clearWorkspaceSessionSelection(workspaceId);
+  const wasActive = store.activeWorkspaceId === workspaceId;
+  const remaining = store.workspaces.filter((item) => item.id !== workspaceId);
+  if (!wasActive) {
+    setStore("workspaces", remaining);
+    return true;
+  }
+
+  workspaceRevision += 1;
+  selection.begin();
+  deferredRecoveryGeneration = null;
+  resetStreamText();
+  stream.stop();
+  clearPendingSettings();
+  clearAttachedSkills();
+  sessionCache.clear();
+  setWorkspaceScope(null);
+  selection.useWorkspace(null);
+  workspaceSelection.set(null);
+
+  const nextRunning = remaining.find((item) => item.status === "running");
+  setStore(
+    produce((s) => {
+      s.workspaces = remaining;
+      s.activeWorkspaceId = null;
+      s.workspaceTransition = false;
+      s.workspaceError = null;
+      s.snapshot = null;
+      s.messages = [];
+      s.nextBefore = null;
+      s.sessions = [];
+      s.childSessions = [];
+      s.sessionTransition = null;
+      s.messageActionPending = null;
+      s.retryBanner = null;
+      s.compactionPreview = null;
+      s.loadingEarlier = false;
+      s.connectionStatus = "disconnected";
+    }),
+  );
+
+  if (nextRunning) await switchWorkspace(nextRunning.id);
+  return true;
+}
+
 export async function openWorkspace(path: string): Promise<boolean> {
   const target = path.trim();
   if (!target) return false;
@@ -2048,7 +2110,7 @@ export async function dismissQuestion(
 }
 
 export async function startNewSession(): Promise<void> {
-  if (store.sessionTransition) return;
+  if (store.sessionTransition || !store.activeWorkspaceId || !store.snapshot) return;
   const generation = selection.begin();
   setStore("messageActionPending", null);
   setStore("sessionTransition", { kind: "create" });

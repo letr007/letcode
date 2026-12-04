@@ -747,6 +747,69 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
     let server = ModelServer::start().await;
     sandbox.configure(server.address);
     let supervisor = Supervisor::start(&sandbox).await;
+    let selected = sandbox.cwd.join("project #1");
+    std::fs::create_dir_all(&selected).unwrap();
+    std::fs::write(sandbox.cwd.join("file.txt"), "not a directory").unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(IO_TIMEOUT)
+        .build()
+        .unwrap();
+    let browse_url = format!("http://{}/v1/workspaces/directories", supervisor.address);
+    assert_eq!(client.get(&browse_url).send().await.unwrap().status(), 401);
+    let listing: Value = client
+        .get(&browse_url)
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listing["path"], json!(sandbox.cwd.canonicalize().unwrap()));
+    assert_eq!(
+        listing["directories"],
+        json!([{
+            "name": "project #1", "path": selected.canonicalize().unwrap()
+        }])
+    );
+    let mut selected_url = reqwest::Url::parse(&browse_url).unwrap();
+    selected_url
+        .query_pairs_mut()
+        .append_pair("path", selected.to_str().unwrap());
+    let nested: Value = client
+        .get(selected_url)
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(nested["path"], listing["directories"][0]["path"]);
+    assert_eq!(nested["parent"], listing["path"]);
+    assert_eq!(nested["directories"], json!([]));
+    for path in [sandbox.cwd.join("missing"), sandbox.cwd.join("file.txt")] {
+        let mut url = reqwest::Url::parse(&browse_url).unwrap();
+        url.query_pairs_mut()
+            .append_pair("path", path.to_str().unwrap());
+        let response = client.get(url).bearer_auth(TOKEN).send().await.unwrap();
+        assert_eq!(response.status(), 400);
+    }
+    let (status, body) = http(supervisor.address, "GET", "/v1/workspaces", None).await;
+    expect_status(status, 200, "workspace registry after browsing", &body);
+    assert_eq!(
+        json_body(&body, "workspaces")["workspaces"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
     let (status, body) = http(supervisor.address, "GET", "/v1/state", None).await;
     expect_status(status, 200, "default workspace compatibility", &body);
     assert_eq!(
@@ -826,6 +889,15 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         &body,
     );
 
+    let path = format!("/v1/workspaces/{alpha}");
+    let (status, body) = http(supervisor.address, "DELETE", &path, None).await;
+    expect_status(
+        status,
+        409,
+        "running workspace must be stopped before removal",
+        &body,
+    );
+
     let path = format!("/v1/workspaces/{alpha}/stop");
     let (status, body) = http(supervisor.address, "POST", &path, None).await;
     expect_status(status, 204, "stop alpha workspace", &body);
@@ -862,6 +934,48 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         alpha_session
     );
     wait_for_message(&supervisor, &alpha, &alpha_session, ALPHA_CONTENT).await;
+
+    let (status, body) = http(
+        supervisor.address,
+        "POST",
+        &format!("/v1/workspaces/{alpha}/stop"),
+        None,
+    )
+    .await;
+    expect_status(status, 204, "stop before removal", &body);
+    let (status, body) = http(
+        supervisor.address,
+        "DELETE",
+        &format!("/v1/workspaces/{alpha}"),
+        None,
+    )
+    .await;
+    expect_status(status, 204, "remove stopped workspace", &body);
+    assert_eq!(
+        std::fs::read_to_string(sandbox.alpha.join(READ_PATH)).unwrap(),
+        ALPHA_CONTENT
+    );
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(sandbox.config.parent().unwrap().join("web_workspaces.json"))
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        manifest["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|view| view["id"] != alpha)
+    );
+    assert_eq!(open_workspace(&supervisor, &sandbox.alpha).await, alpha);
+    let (status, body) = http(
+        supervisor.address,
+        "POST",
+        &format!("/w/{alpha}/v1/sessions/{alpha_session}/resume"),
+        None,
+    )
+    .await;
+    expect_status(status, 200, "history survives workspace removal", &body);
 
     server.assert_clean();
     supervisor.terminate().await;
