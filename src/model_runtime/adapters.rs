@@ -2021,7 +2021,15 @@ impl ProtocolBinding for CompletionsBinding {
                 .with_detail(error.to_string())
         })?;
         let mut protocol_headers = BTreeMap::new();
-        protocol_headers.insert("accept".into(), "text/event-stream".into());
+        protocol_headers.insert(
+            "accept".into(),
+            if input.control.stream {
+                "text/event-stream"
+            } else {
+                "application/json"
+            }
+            .into(),
+        );
         protocol_headers.insert("content-type".into(), "application/json".into());
         Ok(PreparedHttpRequest {
             method: super::HttpMethod::Post,
@@ -2083,7 +2091,9 @@ struct CompletionsRequest {
     messages: Vec<CompletionsMessage>,
     n: u8,
     stream: bool,
-    stream_options: CompletionsStreamOptions,
+    // OpenAI accepts `stream_options` only alongside `stream: true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<CompletionsStreamOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2575,9 +2585,9 @@ impl CompletionsRequest {
             messages,
             n: 1,
             stream: input.control.stream,
-            stream_options: CompletionsStreamOptions {
+            stream_options: input.control.stream.then_some(CompletionsStreamOptions {
                 include_usage: true,
-            },
+            }),
             temperature: g.temperature,
             top_p: g.top_p,
             max_completion_tokens: (binding.flavor == CompletionsFlavor::Standard)
