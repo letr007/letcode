@@ -113,3 +113,25 @@ fn a_prefix_matching_two_archived_sessions_is_ambiguous() {
     matches.sort();
     assert_eq!(matches, vec![parent_id, sibling_id]);
 }
+
+#[test]
+fn session_id_validation_rejects_path_like_ids() {
+    assert!(is_valid_session_id("1764800000000-4242-7"));
+    for bad in ["", "..", "../escape", "a/b", "a\\b", "x\0y"] {
+        assert!(!is_valid_session_id(bad), "{bad:?} must be rejected");
+    }
+}
+
+#[test]
+fn resolve_session_prefix_rejects_path_traversal() {
+    let root = tempfile::tempdir().unwrap();
+    let sessions = root.path().join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    // A traversal query would otherwise resolve to this file's stem.
+    fs::write(root.path().join("escape.jsonl"), b"").unwrap();
+
+    assert!(matches!(
+        resolve_session_prefix(&sessions, "../escape"),
+        Err(ResolveSessionError::NotFound { .. })
+    ));
+}

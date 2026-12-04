@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 
 use crate::session::archive::{delete_session_family, merged_session_summaries};
 use crate::session::child_view::project_session_members;
-use crate::session::lifecycle::ResolveSessionError;
+use crate::session::lifecycle::{ResolveSessionError, is_valid_session_id};
 use crate::session::resolve_session_prefix;
 use crate::transcript::transcript_projection::{
     SessionContextCursor, SessionHistoryEntryKind, project_session_history_tree,
@@ -1158,11 +1158,7 @@ async fn get_child_session_messages(
 ) -> Result<Json<ChildSessionMessagesResponse>, ApiError> {
     let resolved_parent = state.sessions.resolve_session_id(Some(&session_id));
     let child_id_clean = child_id.trim().to_string();
-    if child_id_clean.is_empty()
-        || child_id_clean.contains('/')
-        || child_id_clean.contains('\\')
-        || child_id_clean.contains("..")
-    {
+    if !is_valid_session_id(&child_id_clean) {
         return Err(ApiError::bad_request("invalid child_id"));
     }
     let sessions_dir = state.sessions_dir.clone();
@@ -2382,6 +2378,10 @@ fn load_session_records(
     sessions_dir: &Path,
     session_id: &str,
 ) -> anyhow::Result<Vec<TranscriptRecord>> {
+    // The id comes from the URL and becomes a file name, so validate it here.
+    if !is_valid_session_id(session_id) {
+        anyhow::bail!("invalid session id: {session_id}");
+    }
     let direct = sessions_dir.join(format!("{session_id}.jsonl"));
     let path = if direct.is_file() {
         direct

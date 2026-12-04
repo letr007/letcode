@@ -233,6 +233,15 @@ impl fmt::Display for ResolveSessionError {
 
 impl std::error::Error for ResolveSessionError {}
 
+/// Session ids become `<id>.jsonl` paths, so path-like ids must be rejected.
+pub fn is_valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.contains('/')
+        && !id.contains('\\')
+        && !id.contains("..")
+        && !id.contains('\0')
+}
+
 /// Resolve a unique session id under `sessions_dir` from a prefix query.
 ///
 /// Archived sessions are candidates like live ones, so a selection made from a
@@ -243,6 +252,11 @@ pub fn resolve_session_prefix(
 ) -> std::result::Result<String, ResolveSessionError> {
     if query.is_empty() {
         return Err(ResolveSessionError::EmptyQuery);
+    }
+    if !is_valid_session_id(query) {
+        return Err(ResolveSessionError::NotFound {
+            query: query.to_string(),
+        });
     }
     let sessions_dir = sessions_dir.as_ref();
     // Exact id (picker selection) must not pay for a full directory scan.
