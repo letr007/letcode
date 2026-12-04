@@ -1006,6 +1006,7 @@ struct AnthropicBlockState {
     arguments: String,
     accepts_argument_deltas: bool,
     initial_empty_input: bool,
+    tool_done: bool,
     done: bool,
 }
 
@@ -1100,6 +1101,7 @@ impl AnthropicDecoder {
                         initial_empty_input: initial_input.as_ref().is_some_and(|value| {
                             value.as_object().is_some_and(|object| object.is_empty())
                         }),
+                        tool_done: false,
                         done: false,
                     };
                     if self.blocks.insert(index, state).is_some() {
@@ -1272,26 +1274,22 @@ impl AnthropicDecoder {
                             } else {
                                 state.arguments.as_str()
                             };
-                            let input: Value =
-                                serde_json::from_str(arguments).map_err(|error| {
-                                    ModelFailure::new(
-                                        FailurePhase::Decode,
-                                        FailureKind::MalformedResponse,
-                                    )
-                                    .with_code("malformed_tool_arguments")
-                                    .with_detail(error.to_string())
-                                })?;
-                            output.push(ModelEvent::ToolDone {
-                                id: state
+                            if let Ok(input) = serde_json::from_str(arguments) {
+                                let id = state
                                     .id
                                     .clone()
-                                    .ok_or_else(|| anthropic_invalid("tool id is required"))?,
-                                name: state
+                                    .ok_or_else(|| anthropic_invalid("tool id is required"))?;
+                                let name = state
                                     .name
                                     .clone()
-                                    .ok_or_else(|| anthropic_invalid("tool name is required"))?,
-                                arguments: input,
-                            });
+                                    .ok_or_else(|| anthropic_invalid("tool name is required"))?;
+                                output.push(ModelEvent::ToolDone {
+                                    id,
+                                    name,
+                                    arguments: input,
+                                });
+                                state.tool_done = true;
+                            }
                         }
                     } else {
                         return Err(anthropic_invalid("content block was not started"));
@@ -1358,7 +1356,38 @@ impl AnthropicDecoder {
             return Err(anthropic_invalid("incomplete content block"));
         }
         let has_tools = self.blocks.values().any(|block| block.kind == "tool_use");
-        if (reason == "tool_use") != has_tools {
+        let tool_calls = if reason == "max_tokens" {
+            Vec::new()
+        } else {
+            self.blocks
+                .values()
+                .filter(|block| block.kind == "tool_use" && !block.tool_done)
+                .map(|block| {
+                    let arguments = if block.arguments.is_empty() {
+                        "{}"
+                    } else {
+                        block.arguments.as_str()
+                    };
+                    let input: Value = serde_json::from_str(arguments).map_err(|error| {
+                        ModelFailure::new(FailurePhase::Decode, FailureKind::MalformedResponse)
+                            .with_code("malformed_tool_arguments")
+                            .with_detail(error.to_string())
+                    })?;
+                    Ok(ModelEvent::ToolDone {
+                        id: block
+                            .id
+                            .clone()
+                            .ok_or_else(|| anthropic_invalid("tool id is required"))?,
+                        name: block
+                            .name
+                            .clone()
+                            .ok_or_else(|| anthropic_invalid("tool name is required"))?,
+                        arguments: input,
+                    })
+                })
+                .collect::<Result<Vec<_>, ModelFailure>>()?
+        };
+        if reason != "max_tokens" && (reason == "tool_use") != has_tools {
             return Err(anthropic_invalid("stop reason does not match tool blocks"));
         }
         let status = match reason {
@@ -1369,6 +1398,9 @@ impl AnthropicDecoder {
             "max_tokens" | "model_context_window_exceeded" => TerminalStatus::Length,
             _ => return Err(anthropic_invalid("unknown stop reason")),
         };
+        if status == TerminalStatus::ToolUse {
+            output.extend(tool_calls);
+        }
         if let Some(usage) = &self.usage {
             // Anthropic splits the prompt into three buckets; emit one inclusive count.
             let cached_read = usage.cache_read_input_tokens.unwrap_or(0);
