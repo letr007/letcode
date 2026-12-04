@@ -2816,6 +2816,7 @@ impl ProtocolBinding for ResponsesBinding {
             }
             *input = input[input_start..].to_vec();
         }
+        fields.remove("stream");
         fields.insert("type".into(), Value::String("response.create".into()));
         if let Some(previous_response_id) = previous_response_id {
             fields.insert(

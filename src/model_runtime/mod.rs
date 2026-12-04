@@ -2537,6 +2537,7 @@ pub fn user_agent() -> String {
 #[derive(Debug, Clone)]
 pub struct ProviderTransport {
     client: reqwest::Client,
+    ws_client: reqwest::Client,
     connect_timeout: Duration,
     no_proxy_loopback: bool,
 }
@@ -2556,13 +2557,7 @@ impl ProviderTransport {
                     .with_code("invalid_connect_timeout"),
             );
         }
-        let mut builder = reqwest::Client::builder()
-            .user_agent(user_agent())
-            .connect_timeout(Duration::from_secs(config.connect_timeout_secs))
-            // Without this, a stream that stops sending bytes after its
-            // headers never ends the turn.
-            .read_timeout(Duration::from_secs(300));
-        if config.no_proxy_loopback
+        let no_proxy = config.no_proxy_loopback
             && endpoint.is_some_and(|value| {
                 reqwest::Url::parse(value).is_ok_and(|url| {
                     url.host_str().is_some_and(|host| {
@@ -2571,16 +2566,31 @@ impl ProviderTransport {
                             || host == "::1"
                     })
                 })
+            });
+        let build_client = |http1_only: bool| {
+            let mut builder = reqwest::Client::builder()
+                .user_agent(user_agent())
+                .connect_timeout(Duration::from_secs(config.connect_timeout_secs))
+                // Without this, a stream that stops sending bytes after its
+                // headers never ends the turn.
+                .read_timeout(Duration::from_secs(300));
+            if no_proxy {
+                builder = builder.no_proxy();
+            }
+            if http1_only {
+                builder = builder.http1_only();
+            }
+            builder.build().map_err(|_| {
+                ModelFailure::new(FailurePhase::Bind, FailureKind::Internal)
+                    .with_code("transport_build_failed")
             })
-        {
-            builder = builder.no_proxy();
-        }
-        let client = builder.build().map_err(|_| {
-            ModelFailure::new(FailurePhase::Bind, FailureKind::Internal)
-                .with_code("transport_build_failed")
-        })?;
+        };
+        let client = build_client(false)?;
+        // RFC 6455 Upgrade + reqwest::Response::upgrade requires HTTP/1.1; feature unification enables HTTP/2 on reqwest.
+        let ws_client = build_client(true)?;
         Ok(Self {
             client,
+            ws_client,
             connect_timeout: Duration::from_secs(config.connect_timeout_secs),
             no_proxy_loopback: config.no_proxy_loopback,
         })
@@ -2628,7 +2638,7 @@ impl ProviderTransport {
         );
         let secrets = owned_secrets.iter().map(String::as_str).collect::<Vec<_>>();
         websocket::TurnLocalWsSession::connect(
-            self.client.clone(),
+            self.ws_client.clone(),
             request,
             self.connect_timeout,
             &secrets,
@@ -2775,7 +2785,7 @@ impl ProviderTransport {
         let method = request.method().clone();
         let mut url = request.url().clone();
         let credential = auth.credential.as_deref().unwrap_or_default();
-        {
+        if matches!(auth.scheme, AuthScheme::Query) || !query.is_empty() {
             let mut pairs = url.query_pairs_mut();
             if matches!(auth.scheme, AuthScheme::Query) {
                 let name = auth.name.as_deref().unwrap_or("api_key");

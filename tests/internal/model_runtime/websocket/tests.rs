@@ -151,7 +151,7 @@ mod integration_tests {
             .expect("handshake request timed out");
             stream
                 .write_all(
-                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 26\r\nConnection: close\r\n\r\nforbidden token top-secret",
                 )
                 .await
                 .unwrap();
@@ -163,7 +163,7 @@ mod integration_tests {
             client,
             request,
             Duration::from_secs(10),
-            &[],
+            &["top-secret"],
         )
         .await
         {
@@ -172,6 +172,8 @@ mod integration_tests {
         };
         assert_eq!(failure.status, Some(403));
         assert_eq!(failure.retry_hint, RetryHint::Never);
+        assert!(failure.detail().contains("forbidden token"));
+        assert!(!failure.detail().contains("top-secret"));
         server.await.unwrap();
     }
 
