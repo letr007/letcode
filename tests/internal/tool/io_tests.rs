@@ -24,6 +24,23 @@ mod reads {
         use super::*;
 
         #[tokio::test]
+        async fn config_validate_outside_workspace_requires_explicit_grant() {
+            let outside_path = std::env::temp_dir().join(format!(
+                "letcode-outside-config-{}.toml",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("system time")
+                    .as_nanos()
+            ));
+            std::fs::write(&outside_path, "model = 1\n").expect("write outside fixture");
+            let args = json!({"path": outside_path.to_string_lossy()});
+            let access = external_workspace_access_for_tool("config__validate", &args)
+                .expect("outside config path should require approval");
+            assert_eq!(access.paths.len(), 1);
+            let _ = std::fs::remove_file(&outside_path);
+        }
+
+        #[tokio::test]
         async fn external_workspace_read_requires_explicit_grant() {
             let outside_path = std::env::temp_dir().join(format!(
                 "letcode-outside-tool-read-{}.txt",

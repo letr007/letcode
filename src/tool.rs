@@ -561,6 +561,13 @@ pub fn external_workspace_access_for_tool(
                 paths.insert(path);
             }
         }
+        "config__validate" => {
+            if let Some(path) = args.get("path").and_then(Value::as_str)
+                && let Some(path) = outside_existing_workspace_path(path)
+            {
+                paths.insert(path);
+            }
+        }
         _ => {}
     }
 
