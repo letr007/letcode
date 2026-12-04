@@ -920,6 +920,7 @@ async fn active_epoch_cold_rebuilds_on_provider_identity_changes() {
         ApiProtocol::Responses,
         ApiProtocol::Completions,
         ApiProtocol::Anthropic,
+        ApiProtocol::Google,
     ] {
         let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
         install_active_epoch_route(&mut agent, protocol);

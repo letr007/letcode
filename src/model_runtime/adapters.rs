@@ -3960,6 +3960,7 @@ impl ProtocolBinding for GoogleBinding {
 
         let mut contents: Vec<GoogleContent> = Vec::new();
         let mut message_groups: Vec<Vec<usize>> = Vec::new();
+        let mut last_was_tool = false;
         for (index, message) in input.messages.iter().enumerate() {
             for part in &message.content {
                 if let ContentPart::Reasoning {
@@ -4071,14 +4072,16 @@ impl ProtocolBinding for GoogleBinding {
             if parts.is_empty() {
                 continue;
             }
-            if let Some(last) = contents.last_mut()
-                && last.role == role
+            if message.role == MessageRole::Tool
+                && last_was_tool
+                && let Some(last) = contents.last_mut()
             {
                 last.parts.extend(parts);
                 if let Some(group) = message_groups.last_mut() {
                     group.push(index);
                 }
             } else {
+                last_was_tool = message.role == MessageRole::Tool;
                 message_groups.push(vec![index]);
                 contents.push(GoogleContent {
                     role: role.to_string(),
