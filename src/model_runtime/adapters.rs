@@ -4991,7 +4991,7 @@ struct ResponsesStreamItem {
     arguments: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     summary: Vec<ResponsesSummaryBlock>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     content: Vec<ResponsesSummaryBlock>,
