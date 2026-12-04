@@ -61,4 +61,7 @@ jobs:
         run: cargo clippy --all-targets --locked --features embed-web -- -D warnings
 
       - name: Tests
-        run: cargo test --locked --features embed-web
+        run: cargo test --locked --features embed-web --bins
+
+      - name: Process tests
+        run: cargo test --locked --features embed-web --test '*' ${{ runner.os == 'Windows' && '-- --test-threads=1' || '' }}
