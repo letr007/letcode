@@ -3847,7 +3847,7 @@ impl ProtocolBinding for GoogleBinding {
             }
         }
 
-        let mut contents = Vec::new();
+        let mut contents: Vec<GoogleContent> = Vec::new();
         let mut message_indices = Vec::new();
         for (index, message) in input.messages.iter().enumerate() {
             let role = match message.role {
@@ -3935,6 +3935,17 @@ impl ProtocolBinding for GoogleBinding {
             }
             parts.extend(tool_calls);
             if parts.is_empty() {
+                continue;
+            }
+            // Gemini wants the parallel `functionResponse` parts answering one
+            // model turn inside a single user content.
+            if let Some(last) = contents.last_mut()
+                && last.role == role
+            {
+                last.parts.extend(parts);
+                if let Some(slot) = message_indices.last_mut() {
+                    *slot = index;
+                }
                 continue;
             }
             message_indices.push(index);

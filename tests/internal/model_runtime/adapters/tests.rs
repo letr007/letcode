@@ -2262,6 +2262,56 @@ fn google_request_maps_tool_names_and_replays_thought_signature() {
 }
 
 #[test]
+fn google_merges_parallel_tool_results_into_one_user_content() {
+    let binding = google_binding();
+    let mut input = google_input();
+    input.messages.push(ModelMessage {
+        role: MessageRole::Assistant,
+        content: vec![
+            ContentPart::ToolCall {
+                id: "call-1".into(),
+                name: "read".into(),
+                arguments: serde_json::json!({"path": "a"}),
+            },
+            ContentPart::ToolCall {
+                id: "call-2".into(),
+                name: "read".into(),
+                arguments: serde_json::json!({"path": "b"}),
+            },
+        ],
+    });
+    for (id, text) in [("call-1", "a body"), ("call-2", "b body")] {
+        input.messages.push(ModelMessage {
+            role: MessageRole::Tool,
+            content: vec![ContentPart::ToolResult {
+                id: id.into(),
+                content: vec![ContentPart::Text(text.into())],
+            }],
+        });
+        input.message_origins.push(format!("tool-{id}"));
+    }
+    input.message_origins.push("assistant".into());
+
+    let body: Value =
+        serde_json::from_slice(&binding.prepare_request(&input).unwrap().body).unwrap();
+    let contents = body["contents"].as_array().unwrap();
+    assert_eq!(contents.len(), 3);
+    assert_eq!(contents[1]["role"], "model");
+    assert_eq!(contents[2]["role"], "user");
+    let parts = contents[2]["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0]["functionResponse"]["name"], "read");
+    assert_eq!(
+        parts[0]["functionResponse"]["response"]["content"],
+        "a body"
+    );
+    assert_eq!(
+        parts[1]["functionResponse"]["response"]["content"],
+        "b body"
+    );
+}
+
+#[test]
 fn google_adapter_rejects_fields_it_cannot_encode() {
     let binding = google_binding();
     let mut input = google_input();
