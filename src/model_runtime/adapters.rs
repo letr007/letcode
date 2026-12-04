@@ -1317,10 +1317,20 @@ impl AnthropicDecoder {
             _ => return Err(anthropic_invalid("unknown stop reason")),
         };
         if let Some(usage) = &self.usage {
+            // Anthropic splits the prompt into three buckets; emit one inclusive count.
+            let cached_read = usage.cache_read_input_tokens.unwrap_or(0);
+            let cached_write = usage
+                .cache_creation_input_tokens
+                .or(usage.cache_write_input_tokens)
+                .unwrap_or(0);
+            let input_tokens = usage
+                .input_tokens
+                .saturating_add(cached_read)
+                .saturating_add(cached_write);
             output.push(ModelEvent::Usage {
-                input_tokens: usage.input_tokens,
+                input_tokens,
                 output_tokens: usage.output_tokens,
-                total_tokens: usage.input_tokens.saturating_add(usage.output_tokens),
+                total_tokens: input_tokens.saturating_add(usage.output_tokens),
                 reasoning_tokens: None,
                 cached_input_tokens: usage.cache_read_input_tokens,
             });
