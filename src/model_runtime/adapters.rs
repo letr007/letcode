@@ -1655,13 +1655,14 @@ impl CompletionsDecoder {
                 done: false,
                 emitted: false,
             });
-        if let Some(id) = id {
+        // Some backends send an empty id/name on every fragment instead of omitting it.
+        if let Some(id) = id.filter(|id| !id.is_empty()) {
             if state.emitted && !state.id.is_empty() && state.id != id {
                 return Err(completions_invalid("tool call id changed"));
             }
             state.id = id;
         }
-        if let Some(name) = name {
+        if let Some(name) = name.filter(|name| !name.is_empty()) {
             if state.emitted && !state.name.is_empty() && state.name != name {
                 return Err(completions_invalid("tool call name changed"));
             }
