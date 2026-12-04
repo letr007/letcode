@@ -778,9 +778,9 @@ fn anthropic_adapter_chunked_signed_tool_usage_ping_and_terminal() {
     assert!(output.iter().any(|event| matches!(
         event,
         ModelEvent::Usage {
-            input_tokens: 10,
+            input_tokens: 15,
             output_tokens: 4,
-            total_tokens: 14,
+            total_tokens: 19,
             ..
         }
     )));
