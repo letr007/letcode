@@ -710,6 +710,86 @@ fn tool_schema_projection_degrades_what_a_protocol_cannot_express() {
 }
 
 #[test]
+fn tool_schema_projection_drops_keywords_google_and_strict_mode_reject() {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "const": "note"},
+            "ratio": {"type": "number", "exclusiveMinimum": 0},
+            "tags": {"type": "array", "items": {"type": "string"}, "uniqueItems": true}
+        },
+        "required": ["kind"],
+        "additionalProperties": false
+    });
+
+    let google = crate::model_runtime::tool_schema::project(
+        &schema,
+        crate::model_runtime::tool_schema::ToolSchemaDialect::GoogleOpenApi,
+    );
+    assert!(google.get("additionalProperties").is_none());
+    assert!(google["properties"]["kind"].get("const").is_none());
+    assert!(
+        google["properties"]["ratio"]
+            .get("exclusiveMinimum")
+            .is_none()
+    );
+    assert!(google["properties"]["tags"].get("uniqueItems").is_none());
+    assert!(
+        google["properties"]["kind"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("const")
+    );
+    assert_eq!(google["type"], "object");
+    assert_eq!(google["required"][0], "kind");
+
+    let composed = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "value": {
+                "allOf": [{"type": "string"}],
+                "not": {"const": "x"},
+                "if": {"type": "string"},
+                "then": {"minLength": 2}
+            }
+        },
+        "required": ["value"]
+    });
+    let strict = crate::model_runtime::tool_schema::project(
+        &composed,
+        crate::model_runtime::tool_schema::ToolSchemaDialect::OpenAiStrict,
+    );
+    let value = &strict["properties"]["value"];
+    assert!(value.get("allOf").is_none());
+    assert!(value.get("not").is_none());
+    assert!(value.get("if").is_none());
+    assert!(value.get("then").is_none());
+    assert!(value["description"].as_str().unwrap().contains("allOf"));
+
+    let anthropic = crate::model_runtime::tool_schema::project(
+        &composed,
+        crate::model_runtime::tool_schema::ToolSchemaDialect::Anthropic,
+    );
+    assert!(anthropic["properties"]["value"].get("allOf").is_some());
+
+    let array_root = serde_json::json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {"title": {"type": "string"}},
+            "additionalProperties": false
+        }
+    });
+    let response = crate::model_runtime::tool_schema::project_response(
+        &array_root,
+        crate::model_runtime::tool_schema::ToolSchemaDialect::GoogleOpenApi,
+    );
+    assert_eq!(response["type"], "array");
+    assert!(response.get("properties").is_none());
+    assert!(response["items"].get("additionalProperties").is_none());
+}
+
+#[test]
 fn anthropic_adapter_chunked_signed_tool_usage_ping_and_terminal() {
     let binding = anthropic_binding("").unwrap();
     let mut decoder = binding.new_decoder();
@@ -2101,6 +2181,55 @@ fn google_adapter_prepares_streaming_generate_content_request() {
     let inspection = binding.inspect_prepared_request(&request, None).unwrap();
     assert_eq!(inspection.prompt_units.len(), 2);
     assert!(!inspection.cache.hint_serialized);
+}
+
+#[test]
+fn google_structured_output_projects_onto_the_openapi_subset() {
+    let (capabilities, mut generation) = all_support();
+    generation.structured_output = Some(super::super::StructuredOutputSupport::JsonSchema);
+    let binding = google_binding_with(capabilities, generation);
+    let mut input = google_input();
+    input.generation = GenerationSettings {
+        structured_output: Some(super::super::StructuredOutput::JsonSchema(
+            super::super::StructuredOutputSchema {
+                name: "project_memory_update".into(),
+                strict: true,
+                schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "memories": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {"title": {"type": "string"}},
+                                "required": ["title"],
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "required": ["memories"],
+                    "additionalProperties": false
+                }),
+            },
+        )),
+        ..GenerationSettings::default()
+    };
+
+    let request = binding.prepare_request(&input).unwrap();
+    let body: Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(
+        body["generationConfig"]["responseMimeType"],
+        "application/json"
+    );
+    let schema = &body["generationConfig"]["responseSchema"];
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["required"][0], "memories");
+    assert!(schema.get("additionalProperties").is_none());
+    assert!(
+        schema["properties"]["memories"]["items"]
+            .get("additionalProperties")
+            .is_none()
+    );
 }
 
 #[test]

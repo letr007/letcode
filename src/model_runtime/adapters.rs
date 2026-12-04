@@ -3947,7 +3947,10 @@ impl ProtocolBinding for GoogleBinding {
                     self.generation_support.structured_output,
                 )?;
                 generation_config.response_mime_type = Some("application/json".into());
-                generation_config.response_schema = Some(schema.schema.clone());
+                generation_config.response_schema = Some(super::tool_schema::project_response(
+                    &schema.schema,
+                    super::tool_schema::ToolSchemaDialect::GoogleOpenApi,
+                ));
             }
         }
         let thinking_level = input

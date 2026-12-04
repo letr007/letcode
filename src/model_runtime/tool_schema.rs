@@ -4,6 +4,14 @@ use serde_json::{Map, Value};
 pub(crate) enum ToolSchemaDialect {
     Anthropic,
     OpenAiStrict,
+    /// Gemini `Schema` is an OpenAPI 3.0 subset that rejects keys it does not declare.
+    GoogleOpenApi,
+}
+
+impl ToolSchemaDialect {
+    fn admits_additional_properties(self) -> bool {
+        self != Self::GoogleOpenApi
+    }
 }
 
 /// Projects a tool schema onto what a protocol can express natively. Features the
@@ -11,14 +19,21 @@ pub(crate) enum ToolSchemaDialect {
 /// still reads; the tool implementation owns enforcement.
 pub(crate) fn project(schema: &Value, dialect: ToolSchemaDialect) -> Value {
     let Value::Object(mut projected) = project_node(schema, dialect, true) else {
-        return empty_object_schema();
+        return empty_object_schema(dialect);
     };
     projected.insert("type".into(), Value::String("object".into()));
     projected
         .entry("properties")
         .or_insert_with(|| Value::Object(Map::new()));
-    projected.insert("additionalProperties".into(), Value::Bool(false));
+    if dialect.admits_additional_properties() {
+        projected.insert("additionalProperties".into(), Value::Bool(false));
+    }
     Value::Object(projected)
+}
+
+/// Like [`project`], but the root may be an array or union, not only an object.
+pub(crate) fn project_response(schema: &Value, dialect: ToolSchemaDialect) -> Value {
+    project_node(schema, dialect, false)
 }
 
 fn project_node(node: &Value, dialect: ToolSchemaDialect, root: bool) -> Value {
@@ -29,6 +44,43 @@ fn project_node(node: &Value, dialect: ToolSchemaDialect, root: bool) -> Value {
     let mut notes = Vec::new();
     for (key, value) in map {
         match key.as_str() {
+            "additionalProperties"
+            | "$schema"
+            | "$id"
+            | "$anchor"
+            | "$defs"
+            | "patternProperties"
+            | "propertyNames"
+            | "dependencies"
+            | "prefixItems"
+            | "uniqueItems"
+            | "multipleOf"
+            | "exclusiveMinimum"
+            | "exclusiveMaximum"
+            | "examples"
+            | "deprecated"
+            | "readOnly"
+            | "writeOnly"
+            | "contentEncoding"
+            | "contentMediaType"
+                if dialect == ToolSchemaDialect::GoogleOpenApi => {}
+            "$ref" if dialect == ToolSchemaDialect::GoogleOpenApi => {
+                if let Some(reference) = value.as_str() {
+                    notes.push(format!("$ref {reference}"));
+                }
+            }
+            "const" if dialect == ToolSchemaDialect::GoogleOpenApi => {
+                notes.push(format!("const: {value}"));
+            }
+            // OpenAI rejects these under `strict`; Anthropic takes full JSON Schema.
+            "allOf" | "not" | "dependentRequired" | "dependentSchemas" | "if" | "then" | "else"
+                if matches!(
+                    dialect,
+                    ToolSchemaDialect::OpenAiStrict | ToolSchemaDialect::GoogleOpenApi
+                ) =>
+            {
+                notes.push(describe_composition(key, value));
+            }
             "oneOf" => notes.push(describe_composition(key, value)),
             "anyOf" | "allOf" if root => notes.push(describe_composition(key, value)),
             "minLength" | "maxLength" | "minimum" | "maximum" | "exclusiveMinimum"
@@ -83,7 +135,7 @@ fn project_node(node: &Value, dialect: ToolSchemaDialect, root: bool) -> Value {
 
 fn describe_composition(key: &str, value: &Value) -> String {
     let Value::Array(branches) = value else {
-        return format!("{key}: {value}");
+        return format!("{key}: {value}").chars().take(240).collect();
     };
     let branches = branches
         .iter()
@@ -117,10 +169,12 @@ fn describe_composition(key: &str, value: &Value) -> String {
     note.chars().take(240).collect()
 }
 
-fn empty_object_schema() -> Value {
+fn empty_object_schema(dialect: ToolSchemaDialect) -> Value {
     let mut map = Map::new();
     map.insert("type".into(), Value::String("object".into()));
     map.insert("properties".into(), Value::Object(Map::new()));
-    map.insert("additionalProperties".into(), Value::Bool(false));
+    if dialect.admits_additional_properties() {
+        map.insert("additionalProperties".into(), Value::Bool(false));
+    }
     Value::Object(map)
 }
