@@ -576,6 +576,7 @@ pub(crate) struct ProviderModelConfigView {
     pub id: String,
     pub label: String,
     pub display_name: Option<String>,
+    pub model_override: Option<String>,
     pub protocol: Option<String>,
     pub context_window: Option<u64>,
     pub max_output_tokens: Option<u64>,
@@ -647,6 +648,8 @@ pub(crate) struct UpsertModelRequest {
     pub model_id: String,
     #[serde(default, deserialize_with = "deserialize_some_option")]
     pub display_name: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub model_override: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_some_option")]
     pub protocol: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_some_option")]

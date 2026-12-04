@@ -340,6 +340,7 @@ export interface ProviderModelConfigView {
   id: string;
   label: string;
   display_name?: string | null;
+  model_override?: string | null;
   protocol?: string | null;
   context_window?: number | null;
   max_output_tokens?: number | null;
@@ -404,6 +405,7 @@ export interface UpdateConfigRequest {
     provider: string;
     model_id: string;
     display_name?: string | null;
+    model_override?: string | null;
     protocol?: string | null;
     context_window?: number | null;
     max_output_tokens?: number | null;

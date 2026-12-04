@@ -293,7 +293,7 @@ reasoning_efforts = ["none", "low", "medium", "high", "max"]
 
 ### 能力声明 `[capabilities]`
 
-声明模型具备的基础能力。所有标志默认均为 `false`：
+声明模型具备的基础能力。除 `tools` 默认为 `true` 外，其余标志默认均为 `false`：
 
 - `tools`：是否支持工具调用。
 - `parallel_tool_calls`：是否支持单次响应中并行调用多个工具。

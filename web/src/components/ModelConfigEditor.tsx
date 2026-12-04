@@ -4,6 +4,7 @@ import { t } from "../i18n";
 export interface ModelConfigDraft {
   modelId: string;
   displayName: string;
+  modelOverride: string;
   contextWindow: string;
   maxOutputTokens: string;
   supportsTools: boolean;
@@ -35,6 +36,7 @@ const clearButtonClass =
 
 type OptionalTextKey =
   | "displayName"
+  | "modelOverride"
   | "contextWindow"
   | "maxOutputTokens"
   | "protocol"
@@ -272,6 +274,28 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                     {(proto) => <option value={proto}>{proto}</option>}
                   </For>
                 </select>
+              </div>
+
+              <div>
+                <label class={labelClass}>{t("settings.providers.modelOverride")}</label>
+                <div class="flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={draft().modelOverride}
+                    onInput={(event) => patch({ modelOverride: event.currentTarget.value })}
+                    placeholder="openai/gpt-5"
+                    class={inputClass}
+                  />
+                  <Show when={draft().modelOverride !== ""}>
+                    <button
+                      type="button"
+                      onClick={() => clearField("modelOverride")}
+                      class={clearButtonClass}
+                    >
+                      {t("settings.providers.optionalClear")}
+                    </button>
+                  </Show>
+                </div>
               </div>
 
               <div>

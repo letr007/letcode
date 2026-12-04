@@ -1871,15 +1871,9 @@ impl RuntimeConfig {
                     .query
                     .keys()
                     .any(|key| key.eq_ignore_ascii_case(name))
-                    || [
-                        "authorization",
-                        "api_key",
-                        "access_token",
-                        "model",
-                        "stream",
-                    ]
-                    .iter()
-                    .any(|key| key.eq_ignore_ascii_case(name))
+                    || ["authorization", "access_token", "model", "stream"]
+                        .iter()
+                        .any(|key| key.eq_ignore_ascii_case(name))
                 {
                     return Err(RuntimeConfigError::InvalidValue {
                         field: format!("providers.{provider_name}.auth.name"),

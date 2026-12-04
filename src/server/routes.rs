@@ -1624,6 +1624,7 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
                         id: id.clone(),
                         label: provider.model_label(id),
                         display_name: config_table_string(raw_model, "display"),
+                        model_override: config_table_string(raw_model, "model_override"),
                         protocol: config_table_string(raw_model, "protocol"),
                         context_window: config_table_integer(raw_model, "context_window")
                             .and_then(|value| u64::try_from(value).ok()),
@@ -2037,6 +2038,19 @@ fn apply_config_update(
             }
             Some(Some(_)) => {}
         }
+        let model_override_path = ["providers", provider, "models", model_id, "model_override"];
+        match model.model_override {
+            None => {}
+            Some(None) => remove_config_key(&mut document, &model_override_path)?,
+            Some(Some(value)) if !value.trim().is_empty() => {
+                set_config_scalar(
+                    &mut document,
+                    &model_override_path,
+                    ConfigScalar::String(value.trim().to_string()),
+                )?;
+            }
+            Some(Some(_)) => remove_config_key(&mut document, &model_override_path)?,
+        }
         match model.protocol {
             None => {}
             Some(None) => remove_config_key(
@@ -2197,6 +2211,99 @@ fn apply_config_update(
                 } else {
                     remove_config_key(&mut document, &path)?;
                 }
+            }
+        }
+        let provider_item = document
+            .get("providers")
+            .and_then(|item| item.get(provider));
+        let model_item = provider_item
+            .and_then(|item| item.get("models"))
+            .and_then(|item| item.get(model_id));
+        let effective_protocol = config_table_string(model_item, "protocol")
+            .or_else(|| config_table_string(provider_item, "protocol"))
+            .unwrap_or_else(|| "completions".to_string());
+        let generation_item = model_item.and_then(|item| item.get("generation"));
+        let has_reasoning_effort = config_table_string(generation_item, "reasoning_effort")
+            .is_some()
+            || !config_table_string_array(generation_item, "reasoning_efforts").is_empty();
+        if effective_protocol == "anthropic" {
+            if has_reasoning_effort {
+                let current_mode = model_item
+                    .and_then(|item| item.get("protocol_settings"))
+                    .and_then(|item| item.get("anthropic_thinking"))
+                    .and_then(|item| item.as_table_like())
+                    .and_then(|table| table.get("mode"))
+                    .and_then(toml_edit::Item::as_str);
+                if current_mode != Some("adaptive") {
+                    set_config_scalar(
+                        &mut document,
+                        &[
+                            "providers",
+                            provider,
+                            "models",
+                            model_id,
+                            "protocol_settings",
+                            "anthropic_thinking",
+                            "mode",
+                        ],
+                        ConfigScalar::String("adaptive".to_string()),
+                    )?;
+                    remove_config_key(
+                        &mut document,
+                        &[
+                            "providers",
+                            provider,
+                            "models",
+                            model_id,
+                            "protocol_settings",
+                            "anthropic_thinking",
+                            "budget_tokens",
+                        ],
+                    )?;
+                }
+            }
+        } else {
+            remove_config_key(
+                &mut document,
+                &[
+                    "providers",
+                    provider,
+                    "models",
+                    model_id,
+                    "protocol_settings",
+                    "anthropic_thinking",
+                ],
+            )?;
+            remove_config_key(
+                &mut document,
+                &[
+                    "providers",
+                    provider,
+                    "models",
+                    model_id,
+                    "protocol_settings",
+                    "anthropic_betas",
+                ],
+            )?;
+            let empty_protocol_settings = document
+                .get("providers")
+                .and_then(|item| item.get(provider))
+                .and_then(|item| item.get("models"))
+                .and_then(|item| item.get(model_id))
+                .and_then(|item| item.get("protocol_settings"))
+                .and_then(toml_edit::Item::as_table_like)
+                .is_some_and(toml_edit::TableLike::is_empty);
+            if empty_protocol_settings {
+                remove_config_key(
+                    &mut document,
+                    &[
+                        "providers",
+                        provider,
+                        "models",
+                        model_id,
+                        "protocol_settings",
+                    ],
+                )?;
             }
         }
         if model.set_default {

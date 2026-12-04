@@ -2431,6 +2431,71 @@ protocol_settings.anthropic_thinking = { mode = "budget", budget_tokens = 1024 }
     assert_eq!(model["supports_reasoning"], true);
     assert_eq!(model["supports_input_images"], true);
 
+    let anthropic_switched: Value = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "upsert_model": {
+                "provider": "edgeapp",
+                "model_id": "gpt-5-mini",
+                "model_override": "openai/gpt-5-mini",
+                "protocol": "anthropic"
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let model = anthropic_switched["providers"][0]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == "gpt-5-mini")
+        .unwrap();
+    assert_eq!(model["model_override"], "openai/gpt-5-mini");
+    assert_eq!(model["protocol"], "anthropic");
+    let saved = std::fs::read_to_string(&config_path).unwrap();
+    let parsed: toml::Value = toml::from_str(&saved).unwrap();
+    let mini = &parsed["providers"]["edgeapp"]["models"]["gpt-5-mini"];
+    assert_eq!(mini["model_override"].as_str(), Some("openai/gpt-5-mini"));
+    assert_eq!(
+        mini["protocol_settings"]["anthropic_thinking"]["mode"].as_str(),
+        Some("adaptive")
+    );
+
+    let switched_back: Value = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "upsert_model": {
+                "provider": "edgeapp",
+                "model_id": "gpt-5-mini",
+                "model_override": null,
+                "protocol": "responses"
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let model = switched_back["providers"][0]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == "gpt-5-mini")
+        .unwrap();
+    assert_eq!(model["model_override"], Value::Null);
+    assert_eq!(model["protocol"], "responses");
+    let saved = std::fs::read_to_string(&config_path).unwrap();
+    let parsed: toml::Value = toml::from_str(&saved).unwrap();
+    let mini = &parsed["providers"]["edgeapp"]["models"]["gpt-5-mini"];
+    assert!(mini.get("model_override").is_none());
+    assert!(mini.get("protocol_settings").is_none());
+
     let credential_from_env: Value = client
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
