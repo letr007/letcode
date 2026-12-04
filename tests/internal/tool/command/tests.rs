@@ -367,7 +367,6 @@ fn stream_decode_keeps_multibyte_chars_split_across_reads() {
     let mut pending = Vec::new();
     let bytes = "中文".as_bytes();
 
-    // The first read ends inside the second character.
     pending.extend_from_slice(&bytes[..4]);
     assert_eq!(super::drain_utf8_prefix(&mut pending), "中");
     assert_eq!(pending, vec![bytes[3]]);
