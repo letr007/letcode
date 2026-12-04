@@ -1671,6 +1671,9 @@ impl CompletionsDecoder {
                 if let Some(content) = choice.delta.content.filter(|text| !text.is_empty()) {
                     output.push(ModelEvent::TextDelta { text: content });
                 }
+                if let Some(refusal) = choice.delta.refusal.filter(|text| !text.is_empty()) {
+                    output.push(ModelEvent::TextDelta { text: refusal });
+                }
                 if let Some(reasoning) = [
                     choice.delta.reasoning_content,
                     choice.delta.reasoning,
@@ -1838,13 +1841,36 @@ impl CompletionsDecoder {
                 output.push(ModelEvent::Terminal { status });
             }
             "content_filter" | "refusal" => {
-                return Err(completions_invalid("non-success finish reason"));
+                if self.reasoning_started && !self.reasoning_done {
+                    self.reasoning_done = true;
+                    output.push(ModelEvent::ReasoningDone {
+                        item_id: "reasoning".into(),
+                        text: self.reasoning_text.clone(),
+                        replay: None,
+                    });
+                }
+                let status = if reason == "content_filter" {
+                    TerminalStatus::ContentFilter
+                } else {
+                    TerminalStatus::Refusal
+                };
+                output.push(ModelEvent::Terminal { status });
             }
             _ => return Err(completions_invalid("unknown finish reason")),
         }
         if !self.usage_emitted
             && let Some(usage) = &self.usage
         {
+            let cached_tokens = usage
+                .prompt_tokens_details
+                .as_ref()
+                .and_then(|d| d.cached_tokens)
+                .or(usage.prompt_cache_hit_tokens);
+            let cache_write_tokens = usage
+                .prompt_tokens_details
+                .as_ref()
+                .and_then(|d| d.cache_write_tokens)
+                .unwrap_or(0);
             output.push(ModelEvent::Usage {
                 input_tokens: usage.prompt_tokens,
                 output_tokens: usage.completion_tokens,
@@ -1853,21 +1879,15 @@ impl CompletionsDecoder {
                     .completion_tokens_details
                     .as_ref()
                     .and_then(|d| d.reasoning_tokens),
-                cached_input_tokens: usage
-                    .prompt_tokens_details
-                    .as_ref()
-                    .and_then(|d| d.cached_tokens),
+                cached_input_tokens: cached_tokens,
             });
-            if let Some(details) = &usage.prompt_tokens_details {
-                let read_tokens = details.cached_tokens.unwrap_or(0);
-                let write_tokens = details.cache_write_tokens.unwrap_or(0);
-                if read_tokens > 0 || write_tokens > 0 {
-                    output.push(ModelEvent::Cache {
-                        hit: read_tokens > 0,
-                        read_tokens,
-                        write_tokens,
-                    });
-                }
+            let read_tokens = cached_tokens.unwrap_or(0);
+            if read_tokens > 0 || cache_write_tokens > 0 {
+                output.push(ModelEvent::Cache {
+                    hit: read_tokens > 0,
+                    read_tokens,
+                    write_tokens: cache_write_tokens,
+                });
             }
             self.usage_emitted = true;
         }
@@ -1945,6 +1965,8 @@ struct CompletionsDelta {
     #[serde(default)]
     content: Option<String>,
     #[serde(default)]
+    refusal: Option<String>,
+    #[serde(default)]
     reasoning_content: Option<CompatibleReasoningDelta>,
     #[serde(default)]
     thinking: Option<CompatibleReasoningDelta>,
@@ -2010,6 +2032,8 @@ struct CompletionsUsage {
     total_tokens: u64,
     #[serde(default)]
     prompt_tokens_details: Option<CompletionsTokenDetails>,
+    #[serde(default)]
+    prompt_cache_hit_tokens: Option<u64>,
     #[serde(default)]
     completion_tokens_details: Option<CompletionsCompletionDetails>,
 }
@@ -2155,6 +2179,15 @@ impl ProtocolBinding for CompletionsBinding {
 
     fn new_decoder(&self) -> Box<dyn ModelStreamDecoder> {
         Box::new(CompletionsDecoder::new(self.flavor))
+    }
+
+    fn decode_http_error(
+        &self,
+        status: u16,
+        body: &[u8],
+        retry_hint: RetryHint,
+    ) -> Option<ModelFailure> {
+        decode_openai_http_error(status, body, retry_hint)
     }
 }
 
@@ -2486,24 +2519,26 @@ impl CompletionsRequest {
                     .into_iter()
                     .collect(),
             );
+            let message_content = if content.is_empty() {
+                (message.role == MessageRole::Tool)
+                    .then(|| CompletionsMessageContent::Text(String::new()))
+            } else if content.len() == 1 {
+                match content.into_iter().next().expect("one content item") {
+                    CompletionsContent::Text { text } => {
+                        Some(CompletionsMessageContent::Text(text))
+                    }
+                    item => Some(CompletionsMessageContent::Parts(vec![item])),
+                }
+            } else {
+                Some(CompletionsMessageContent::Parts(content))
+            };
             if binding.flavor == CompletionsFlavor::DeepSeek
                 && message.role == MessageRole::Assistant
                 && (!reasoning.is_empty() || !calls.is_empty())
             {
                 messages.push(CompletionsMessage {
                     role,
-                    content: if content.is_empty() {
-                        None
-                    } else if content.len() == 1 {
-                        match content.into_iter().next().expect("one content item") {
-                            CompletionsContent::Text { text } => {
-                                Some(CompletionsMessageContent::Text(text))
-                            }
-                            item => Some(CompletionsMessageContent::Parts(vec![item])),
-                        }
-                    } else {
-                        Some(CompletionsMessageContent::Parts(content))
-                    },
+                    content: message_content,
                     tool_calls: (!calls.is_empty()).then_some(calls),
                     tool_call_id: tool_id,
                     reasoning_content: Some(reasoning),
@@ -2511,18 +2546,7 @@ impl CompletionsRequest {
             } else {
                 messages.push(CompletionsMessage {
                     role,
-                    content: if content.is_empty() {
-                        None
-                    } else if content.len() == 1 {
-                        match content.into_iter().next().expect("one content item") {
-                            CompletionsContent::Text { text } => {
-                                Some(CompletionsMessageContent::Text(text))
-                            }
-                            item => Some(CompletionsMessageContent::Parts(vec![item])),
-                        }
-                    } else {
-                        Some(CompletionsMessageContent::Parts(content))
-                    },
+                    content: message_content,
                     tool_calls: (!calls.is_empty()).then_some(calls),
                     tool_call_id: tool_id,
                     reasoning_content: None,
@@ -2780,51 +2804,7 @@ impl ProtocolBinding for ResponsesBinding {
         body: &[u8],
         retry_hint: RetryHint,
     ) -> Option<ModelFailure> {
-        let envelope = serde_json::from_slice::<ResponsesHttpErrorEnvelope>(body).ok()?;
-        let ResponsesHttpErrorEnvelope {
-            mut error,
-            status: _,
-            code,
-            message,
-        } = envelope;
-        let effective_status = Some(Value::from(status));
-        if error.is_none() {
-            error = (code.is_some() || message.is_some() || effective_status.is_some()).then_some(
-                ResponsesError {
-                    status: effective_status.clone(),
-                    code,
-                    message,
-                    ..ResponsesError::default()
-                },
-            );
-        } else if let Some(value) = error.as_mut()
-            && value.status.is_none()
-        {
-            value.status = effective_status;
-        }
-        let mut failure = error_failure(FailurePhase::Transport, error);
-        failure.status = Some(status);
-        let misalignment = failure.code.as_deref() == Some("misalignment_policy_violation");
-        failure.kind = if misalignment {
-            FailureKind::InvalidRequest
-        } else {
-            match status {
-                401 | 403 => FailureKind::Authentication,
-                429 => FailureKind::RateLimited,
-                _ => FailureKind::Http,
-            }
-        };
-        failure.retry_hint = if misalignment {
-            RetryHint::Never
-        } else if status == 429 || status >= 500 {
-            retry_hint
-        } else {
-            RetryHint::Never
-        };
-        if !body.is_empty() {
-            failure = failure.with_detail(String::from_utf8_lossy(body).into_owned());
-        }
-        Some(failure)
+        decode_openai_http_error(status, body, retry_hint)
     }
 
     fn prepare_request(
@@ -2890,6 +2870,7 @@ impl ProtocolBinding for ResponsesBinding {
             *input = input[input_start..].to_vec();
         }
         fields.remove("stream");
+        fields.remove("background");
         fields.insert("type".into(), Value::String("response.create".into()));
         if let Some(previous_response_id) = previous_response_id {
             fields.insert(
@@ -3424,7 +3405,7 @@ fn append_message(
             }
         }
     }
-    if !text.is_empty() || !images.is_empty() || !files.is_empty() {
+    let msg_item = if !text.is_empty() || !images.is_empty() || !files.is_empty() {
         let mut content = text
             .into_iter()
             .map(|text| match message.role {
@@ -3448,15 +3429,26 @@ fn append_message(
         } else {
             role
         };
-        items.push(ResponsesInputItem::Message(ResponsesMessage {
+        Some(ResponsesInputItem::Message(ResponsesMessage {
             role,
             content,
-        }));
+        }))
+    } else {
+        None
+    };
+    if message.role == MessageRole::Assistant {
+        items.extend(replays);
+        items.extend(reasoning_items);
+        if let Some(msg) = msg_item {
+            items.push(msg);
+        }
+    } else {
+        if let Some(msg) = msg_item {
+            items.push(msg);
+        }
+        items.extend(replays);
+        items.extend(reasoning_items);
     }
-    // Replay items must precede function calls, including when a provider emits
-    // the reasoning part and call part in separate internal message fragments.
-    items.extend(replays);
-    items.extend(reasoning_items);
     for (id, name, arguments) in tool_calls {
         let arguments = serde_json::to_string(&arguments).map_err(|error| {
             ModelFailure::new(FailurePhase::Prepare, FailureKind::InvalidRequest)
@@ -3699,20 +3691,84 @@ fn cache_key_for_completions(
             .with_detail(error.to_string())
     })?;
     let digest = crate::request_builder::sha256_hex(&wire);
-    Ok(format!(
-        "{namespace}:{}:{}:{digest}",
+    let prefix = format!(
+        "{namespace}:{}:{}",
         binding.identity.profile_identity.as_str(),
         binding.identity.route_identity.as_str()
-    ))
+    );
+    if prefix.len() + 1 + 16 <= 64 {
+        let hash_len = (64 - prefix.len() - 1).min(digest.len());
+        Ok(format!("{prefix}:{}", &digest[..hash_len]))
+    } else {
+        let full = format!("{prefix}:{digest}");
+        Ok(crate::request_builder::sha256_hex(full.as_bytes()))
+    }
 }
 
 fn cache_key(binding: &ResponsesBinding, input: &ModelRequestInput) -> String {
     let namespace = input.cache.namespace.as_deref().unwrap_or("responses");
-    format!(
+    let raw = format!(
         "{namespace}:{}:{}",
         binding.identity.profile_identity.as_str(),
         binding.identity.route_identity.as_str()
-    )
+    );
+    if raw.len() <= 64 {
+        raw
+    } else {
+        crate::request_builder::sha256_hex(raw.as_bytes())
+    }
+}
+
+fn decode_openai_http_error(
+    status: u16,
+    body: &[u8],
+    retry_hint: RetryHint,
+) -> Option<ModelFailure> {
+    let envelope = serde_json::from_slice::<ResponsesHttpErrorEnvelope>(body).ok()?;
+    let ResponsesHttpErrorEnvelope {
+        mut error,
+        status: _,
+        code,
+        message,
+    } = envelope;
+    let effective_status = Some(Value::from(status));
+    if error.is_none() {
+        error = (code.is_some() || message.is_some() || effective_status.is_some()).then_some(
+            ResponsesError {
+                status: effective_status.clone(),
+                code,
+                message,
+                ..ResponsesError::default()
+            },
+        );
+    } else if let Some(value) = error.as_mut()
+        && value.status.is_none()
+    {
+        value.status = effective_status;
+    }
+    let mut failure = error_failure(FailurePhase::Transport, error);
+    failure.status = Some(status);
+    let misalignment = failure.code.as_deref() == Some("misalignment_policy_violation");
+    failure.kind = if misalignment {
+        FailureKind::InvalidRequest
+    } else {
+        match status {
+            401 | 403 => FailureKind::Authentication,
+            429 => FailureKind::RateLimited,
+            _ => FailureKind::Http,
+        }
+    };
+    failure.retry_hint = if misalignment {
+        RetryHint::Never
+    } else if status == 429 || status >= 500 {
+        retry_hint
+    } else {
+        RetryHint::Never
+    };
+    if !body.is_empty() {
+        failure = failure.with_detail(String::from_utf8_lossy(body).into_owned());
+    }
+    Some(failure)
 }
 
 fn base64_encode(data: &[u8]) -> String {
@@ -4936,9 +4992,9 @@ struct ResponsesStreamItem {
     arguments: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     summary: Vec<ResponsesSummaryBlock>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     content: Vec<ResponsesSummaryBlock>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     encrypted_content: Option<String>,
@@ -4963,11 +5019,19 @@ struct ResponsesSummaryBlock {
 }
 
 #[derive(Debug, Deserialize, Serialize, Default)]
+struct ResponsesIncompleteDetails {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Default)]
 struct ResponsesStreamResponse {
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
     status: Option<String>,
+    #[serde(default)]
+    incomplete_details: Option<ResponsesIncompleteDetails>,
     #[serde(default)]
     usage: Option<ResponsesUsage>,
     #[serde(default)]
@@ -5208,11 +5272,12 @@ impl ResponsesDecoder {
                     });
                 }
             }
-            "response.output_text.delta" => {
-                output.push(ModelEvent::TextDelta {
-                    text: event.delta.unwrap_or_default(),
-                });
+            "response.output_text.delta" | "response.refusal.delta" => {
+                if let Some(text) = event.delta.filter(|text| !text.is_empty()) {
+                    output.push(ModelEvent::TextDelta { text });
+                }
             }
+            "response.refusal.done" => {}
             "response.function_call_arguments.delta" => {
                 let id = event
                     .item_id
@@ -5319,9 +5384,16 @@ impl ResponsesDecoder {
                     ));
                 }
                 self.emit_usage(response.usage.as_ref(), output);
-                output.push(ModelEvent::Terminal {
-                    status: TerminalStatus::Incomplete,
-                });
+                let status = match response
+                    .incomplete_details
+                    .as_ref()
+                    .and_then(|details| details.reason.as_deref())
+                {
+                    Some("max_output_tokens") => TerminalStatus::Length,
+                    Some("content_filter") => TerminalStatus::ContentFilter,
+                    _ => TerminalStatus::Incomplete,
+                };
+                output.push(ModelEvent::Terminal { status });
                 self.terminal = true;
             }
             "response.failed" => {
