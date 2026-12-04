@@ -162,7 +162,9 @@ impl ToolHandler for McpTool {
     }
 
     fn permission_class(&self) -> ToolPermissionClass {
-        ToolPermissionClass::Read
+        // Unknown MCP tools must not pass as reads; only names the built-in
+        // classifier recognises keep their class.
+        crate::permission::classify_tool(&self.tool_name)
     }
 
     fn parallelism(&self) -> crate::tool::ToolParallelism {
