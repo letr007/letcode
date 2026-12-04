@@ -1684,6 +1684,24 @@ fn structured_output_maps_to_each_protocol_contract() {
     assert_eq!(body["output_config"]["format"]["type"], "json_schema");
     assert!(body["output_config"]["format"].get("name").is_none());
     assert!(body["output_config"]["format"].get("strict").is_none());
+
+    let google = google_binding_with(capabilities, generation);
+    let body: Value =
+        serde_json::from_slice(&google.prepare_request(&request).unwrap().body).unwrap();
+    assert_eq!(
+        body["generationConfig"]["responseMimeType"],
+        "application/json"
+    );
+    assert_eq!(
+        body["generationConfig"]["responseFormat"]["text"]["schema"],
+        structured_schema().schema
+    );
+    assert_eq!(
+        body["generationConfig"]["responseFormat"]["text"]["mimeType"],
+        "APPLICATION_JSON"
+    );
+    assert!(body["generationConfig"].get("responseJsonSchema").is_none());
+    assert!(body["generationConfig"].get("responseSchema").is_none());
 }
 
 #[test]
@@ -1706,6 +1724,16 @@ fn json_object_maps_to_text_and_response_format_and_anthropic_rejects_it() {
     let body: Value =
         serde_json::from_slice(&completions.prepare_request(&request).unwrap().body).unwrap();
     assert_eq!(body["response_format"]["type"], "json_object");
+
+    let google = google_binding_with(capabilities.clone(), generation.clone());
+    let body: Value =
+        serde_json::from_slice(&google.prepare_request(&request).unwrap().body).unwrap();
+    assert_eq!(
+        body["generationConfig"]["responseMimeType"],
+        "application/json"
+    );
+    assert!(body["generationConfig"].get("responseJsonSchema").is_none());
+    assert!(body["generationConfig"].get("responseSchema").is_none());
 
     let anthropic = anthropic_binding_with("", capabilities, generation).unwrap();
     let error = anthropic.prepare_request(&request).unwrap_err();

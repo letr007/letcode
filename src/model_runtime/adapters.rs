@@ -4094,7 +4094,7 @@ impl ProtocolBinding for GoogleBinding {
             stop_sequences: input.generation.stop_sequences.clone(),
             thinking_config: None,
             response_mime_type: None,
-            response_schema: None,
+            response_format: None,
         };
         match input.generation.structured_output.as_ref() {
             None => {}
@@ -4111,7 +4111,12 @@ impl ProtocolBinding for GoogleBinding {
                     self.generation_support.structured_output,
                 )?;
                 generation_config.response_mime_type = Some("application/json".into());
-                generation_config.response_schema = Some(schema.schema.clone());
+                generation_config.response_format = Some(GoogleResponseFormat {
+                    text: GoogleTextResponseFormat {
+                        mime_type: Some("APPLICATION_JSON".into()),
+                        schema: Some(schema.schema.clone()),
+                    },
+                });
             }
         }
         let thinking_level = input
@@ -4403,8 +4408,21 @@ struct GoogleGenerationConfig {
     thinking_config: Option<GoogleThinkingConfig>,
     #[serde(rename = "responseMimeType", skip_serializing_if = "Option::is_none")]
     response_mime_type: Option<String>,
-    #[serde(rename = "responseSchema", skip_serializing_if = "Option::is_none")]
-    response_schema: Option<Value>,
+    #[serde(rename = "responseFormat", skip_serializing_if = "Option::is_none")]
+    response_format: Option<GoogleResponseFormat>,
+}
+
+#[derive(Debug, Serialize)]
+struct GoogleResponseFormat {
+    text: GoogleTextResponseFormat,
+}
+
+#[derive(Debug, Serialize)]
+struct GoogleTextResponseFormat {
+    #[serde(rename = "mimeType", skip_serializing_if = "Option::is_none")]
+    mime_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schema: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
