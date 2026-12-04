@@ -1769,6 +1769,7 @@ fn json_object_maps_to_text_and_response_format_and_anthropic_rejects_it() {
     );
     assert!(body["generationConfig"].get("responseJsonSchema").is_none());
     assert!(body["generationConfig"].get("responseSchema").is_none());
+    assert!(body["generationConfig"].get("responseFormat").is_none());
 
     let anthropic = anthropic_binding_with("", capabilities, generation).unwrap();
     let error = anthropic.prepare_request(&request).unwrap_err();
