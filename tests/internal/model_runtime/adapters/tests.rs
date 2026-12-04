@@ -1397,13 +1397,17 @@ fn completions_adapter_rejects_done_and_invalid_terminal_contracts() {
     ));
 
     let mut content_filter = binding.new_decoder();
-    assert!(
-        content_filter
-            .push(
-                b"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n",
-            )
-            .is_err()
-    );
+    let filter_events = content_filter
+        .push(
+            b"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n",
+        )
+        .unwrap();
+    assert!(matches!(
+        filter_events.last(),
+        Some(ModelEvent::Terminal {
+            status: TerminalStatus::ContentFilter
+        })
+    ));
 
     let mut post_done = binding.new_decoder();
     post_done
@@ -1736,6 +1740,239 @@ fn responses_websocket_frame_preserves_structured_output() {
         serde_json::from_slice(&binding.websocket_frame(&request, None, None).unwrap()).unwrap();
     assert_eq!(frame["text"]["format"]["type"], "json_schema");
     assert_eq!(frame["text"]["format"]["name"], "demo");
+    assert!(frame.get("background").is_none());
+}
+
+#[test]
+fn openai_cache_keys_never_exceed_64_chars() {
+    let completions = completions_binding("standard");
+    let mut comp_req = ModelRequestInput::new(
+        "chat-model",
+        vec![ModelMessage::text(MessageRole::User, "hi")],
+    );
+    comp_req.cache.enabled = true;
+    comp_req.cache.namespace = Some("x".repeat(64));
+    let comp_body: Value =
+        serde_json::from_slice(&completions.prepare_request(&comp_req).unwrap().body).unwrap();
+    let comp_key = comp_body["prompt_cache_key"].as_str().unwrap();
+    assert!(comp_key.len() <= 64);
+
+    let mut short_req = comp_req.clone();
+    short_req.cache.namespace = Some("chat".into());
+    let short_body: Value =
+        serde_json::from_slice(&completions.prepare_request(&short_req).unwrap().body).unwrap();
+    let short_key = short_body["prompt_cache_key"].as_str().unwrap();
+    assert!(short_key.len() <= 64);
+    assert!(short_key.starts_with("chat:standard:route:"));
+
+    let (capabilities, generation) = all_support();
+    let responses = binding("standard", capabilities, generation);
+    let mut resp_req = ModelRequestInput::new(
+        "gpt-responses",
+        vec![ModelMessage::text(MessageRole::User, "hi")],
+    );
+    resp_req.cache.enabled = true;
+    resp_req.cache.namespace = Some("n".repeat(64));
+    let resp_body: Value =
+        serde_json::from_slice(&responses.prepare_request(&resp_req).unwrap().body).unwrap();
+    let resp_key = resp_body["prompt_cache_key"].as_str().unwrap();
+    assert!(resp_key.len() <= 64);
+}
+
+#[test]
+fn completions_pure_image_tool_result_serializes_empty_string_content() {
+    let binding = completions_binding("standard");
+    let mut request = ModelRequestInput::new(
+        "chat-model",
+        vec![
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: vec![ContentPart::ToolCall {
+                    id: "call-1".into(),
+                    name: "shot".into(),
+                    arguments: serde_json::json!({}),
+                }],
+            },
+            ModelMessage {
+                role: MessageRole::Tool,
+                content: vec![ContentPart::ToolResult {
+                    id: "call-1".into(),
+                    content: vec![ContentPart::Image {
+                        media_type: "image/png".into(),
+                        data: vec![1, 2, 3],
+                    }],
+                }],
+            },
+        ],
+    );
+    request.message_origins = vec!["assistant".into(), "tool".into()];
+    let body: Value =
+        serde_json::from_slice(&binding.prepare_request(&request).unwrap().body).unwrap();
+    assert_eq!(body["messages"][1]["role"], "tool");
+    assert_eq!(body["messages"][1]["content"], "");
+    assert_eq!(body["messages"][2]["role"], "user");
+    assert_eq!(body["messages"][2]["content"][0]["type"], "image_url");
+}
+
+#[test]
+fn completions_decoder_handles_refusal_deepseek_cache_and_http_errors() {
+    let binding = completions_binding("standard");
+    let mut refusal = binding.new_decoder();
+    let mut refusal_events = refusal
+        .push(
+            b"data: {\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"cannot comply\"},\"finish_reason\":\"refusal\"}]}\n\ndata: [DONE]\n\n",
+        )
+        .unwrap();
+    refusal_events.extend(refusal.finish().unwrap());
+    assert!(
+        refusal_events.iter().any(
+            |event| matches!(event, ModelEvent::TextDelta { text } if text == "cannot comply")
+        )
+    );
+    assert!(matches!(
+        refusal_events.last(),
+        Some(ModelEvent::Terminal {
+            status: TerminalStatus::Refusal
+        })
+    ));
+
+    let mut deepseek_cache = completions_binding("deepseek").new_decoder();
+    let mut cache_events = deepseek_cache
+        .push(
+            b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":5,\"total_tokens\":105,\"prompt_cache_hit_tokens\":80}}\n\ndata: [DONE]\n\n",
+        )
+        .unwrap();
+    cache_events.extend(deepseek_cache.finish().unwrap());
+    assert!(cache_events.iter().any(|event| matches!(
+        event,
+        ModelEvent::Usage {
+            cached_input_tokens: Some(80),
+            ..
+        }
+    )));
+    assert!(cache_events.iter().any(|event| matches!(
+        event,
+        ModelEvent::Cache {
+            hit: true,
+            read_tokens: 80,
+            write_tokens: 0
+        }
+    )));
+
+    let auth_err = binding
+        .decode_http_error(
+            401,
+            br#"{"error":{"code":"invalid_api_key","message":"bad key"}}"#,
+            RetryHint::Retryable,
+        )
+        .unwrap();
+    assert_eq!(auth_err.kind, FailureKind::Authentication);
+    assert_eq!(auth_err.retry_hint, RetryHint::Never);
+}
+
+#[test]
+fn responses_preserves_reasoning_before_text_omits_empty_replay_vecs_and_decodes_incomplete_refusal()
+ {
+    let (capabilities, generation) = all_support();
+    let deepseek = binding("deepseek", capabilities.clone(), generation.clone());
+    let mut input = ModelRequestInput::new(
+        "deepseek-reasoner",
+        vec![ModelMessage {
+            role: MessageRole::Assistant,
+            content: vec![
+                ContentPart::Reasoning {
+                    item_id: "r1".into(),
+                    text: "think first".into(),
+                    replay: None,
+                },
+                ContentPart::Text("answer second".into()),
+            ],
+        }],
+    );
+    input.message_origins = vec!["assistant".into()];
+    let body: Value =
+        serde_json::from_slice(&deepseek.prepare_request(&input).unwrap().body).unwrap();
+    assert_eq!(body["input"][0]["type"], "reasoning");
+    assert_eq!(body["input"][1]["role"], "assistant");
+
+    let standard = binding("standard", capabilities, generation);
+    let mut decoder = standard.new_decoder();
+    let mut events = decoder
+        .push(&sse(
+            "response.output_item.added",
+            r#"{"type":"response.output_item.added","item":{"type":"reasoning","id":"r1"}}"#,
+        ))
+        .unwrap();
+    events.extend(
+        decoder
+            .push(&sse(
+                "response.output_item.done",
+                r#"{"type":"response.output_item.done","item":{"type":"reasoning","id":"r1","encrypted_content":"enc"}}"#,
+            ))
+            .unwrap(),
+    );
+    events.extend(
+        decoder
+            .push(&sse(
+                "response.refusal.delta",
+                r#"{"type":"response.refusal.delta","delta":"sorry"}"#,
+            ))
+            .unwrap(),
+    );
+    events.extend(
+        decoder
+            .push(&sse(
+                "response.refusal.done",
+                r#"{"type":"response.refusal.done","refusal":"sorry"}"#,
+            ))
+            .unwrap(),
+    );
+    events.extend(
+        decoder
+            .push(&sse(
+                "response.incomplete",
+                r#"{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}"#,
+            ))
+            .unwrap(),
+    );
+    events.extend(decoder.finish().unwrap());
+    let replay = events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::ReasoningDone {
+                replay: Some(replay),
+                ..
+            } => Some(replay),
+            _ => None,
+        })
+        .unwrap();
+    assert!(replay.payload.get("summary").is_none());
+    assert!(replay.payload.get("content").is_none());
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ModelEvent::TextDelta { text } if text == "sorry"))
+    );
+    assert!(matches!(
+        events.last(),
+        Some(ModelEvent::Terminal {
+            status: TerminalStatus::Length
+        })
+    ));
+
+    let mut filtered = standard.new_decoder();
+    let filtered_events = filtered
+        .push(&sse(
+            "response.incomplete",
+            r#"{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"content_filter"}}}"#,
+        ))
+        .unwrap();
+    assert!(matches!(
+        filtered_events.last(),
+        Some(ModelEvent::Terminal {
+            status: TerminalStatus::ContentFilter
+        })
+    ));
 }
 
 #[test]
