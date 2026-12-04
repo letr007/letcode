@@ -2558,7 +2558,10 @@ impl ProviderTransport {
         }
         let mut builder = reqwest::Client::builder()
             .user_agent(user_agent())
-            .connect_timeout(Duration::from_secs(config.connect_timeout_secs));
+            .connect_timeout(Duration::from_secs(config.connect_timeout_secs))
+            // Without this, a stream that stops sending bytes after its
+            // headers never ends the turn.
+            .read_timeout(Duration::from_secs(300));
         if config.no_proxy_loopback
             && endpoint.is_some_and(|value| {
                 reqwest::Url::parse(value).is_ok_and(|url| {
