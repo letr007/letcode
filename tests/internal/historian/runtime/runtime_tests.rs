@@ -36,6 +36,16 @@ fn pass_limit_only_shrinks_as_oversized_rejections_repeat() {
 }
 
 #[test]
+fn a_published_pass_forgets_the_ceiling() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let runtime = runtime(dir.path());
+    runtime.reduce_pass_limit(600);
+    assert_eq!(runtime.pass_limit(), Some(300));
+    runtime.clear_pass_limit();
+    assert_eq!(runtime.pass_limit(), None);
+}
+
+#[test]
 fn failure_tracking_is_scoped_to_the_failing_region() {
     let dir = tempfile::tempdir().expect("temp dir");
     let runtime = runtime(dir.path());
