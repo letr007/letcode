@@ -1052,7 +1052,7 @@ Usage:
 
 Flags:
   -p, --prompt <PROMPT>   Prompt for one-shot mode
-      --json              Stream JSON events (requires -p)
+      --json              Print the JSON result object (requires -p)
   -V, --version           Print the version
   -h, --help              Print this help
 ";
