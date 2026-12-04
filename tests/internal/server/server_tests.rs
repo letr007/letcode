@@ -2278,6 +2278,7 @@ generation.max_output_tokens = 4096
 [providers.edgeapp.models.budget-model]
 protocol = "anthropic"
 capabilities.reasoning = true
+generation.max_output_tokens = 4096
 protocol_settings.anthropic_thinking = { mode = "budget", budget_tokens = 1024 }
 "#,
     )

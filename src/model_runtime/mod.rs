@@ -2207,6 +2207,15 @@ fn validate_protocol_settings(
                     reason: "must be at least 1024 for budget thinking".into(),
                 });
             }
+            if thinking.mode == "budget" && generation.max_output_tokens.is_none() {
+                return Err(RuntimeConfigError::InvalidValue {
+                    field: format!(
+                        "providers.{provider}.models.{model}.protocol_settings.anthropic_thinking"
+                    ),
+                    reason: "requires generation.max_output_tokens greater than budget_tokens"
+                        .into(),
+                });
+            }
             if thinking.mode != "budget" && thinking.budget_tokens.is_some() {
                 return Err(RuntimeConfigError::InvalidValue {
                     field: format!(

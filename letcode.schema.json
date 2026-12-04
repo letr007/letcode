@@ -586,7 +586,7 @@
         },
         "temperature": { "description": "Sampling temperature.", "type": "number", "minimum": 0, "maximum": 2 },
         "top_p": { "description": "Nucleus sampling probability.", "type": "number", "minimum": 0, "maximum": 1 },
-        "max_output_tokens": { "description": "Maximum output tokens.", "type": "integer", "minimum": 1, "maximum": 4294967295 },
+        "max_output_tokens": { "description": "Maximum output tokens. Anthropic requests use 1024 when omitted, except budget thinking requires an explicit value greater than budget_tokens.", "type": "integer", "minimum": 1, "maximum": 4294967295 },
         "reasoning_effort": {
           "type": "string",
           "description": "none, minimal, low, medium, high, xhigh, max, or a provider specific value. When omitted, Anthropic adaptive thinking uses the provider default."
