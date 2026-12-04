@@ -630,6 +630,22 @@ anthropic_thinking = { mode = "adaptive" }"#,
 }
 
 #[test]
+fn anthropic_omits_strict_for_tools_that_do_not_ask_for_it() {
+    let binding = anthropic_binding("").unwrap();
+    let mut request = ModelRequestInput::new(
+        "claude-model",
+        vec![ModelMessage::text(MessageRole::User, "hi")],
+    );
+    let mut tool = ToolDefinition::new("search", "look", serde_json::json!({"type": "object"}));
+    tool.strict = false;
+    request.tools = vec![tool];
+
+    let body: Value =
+        serde_json::from_slice(&binding.prepare_request(&request).unwrap().body).unwrap();
+    assert!(body["tools"][0].get("strict").is_none());
+}
+
+#[test]
 fn anthropic_adapter_settings_and_capability_guards() {
     assert!(anthropic_binding(r#"anthropic_betas = ["dup", "dup"]"#).is_err());
     assert!(anthropic_binding(r#"anthropic_betas = [" spaced "]"#).is_err());

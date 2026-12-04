@@ -800,6 +800,8 @@ struct AnthropicTool {
     name: String,
     description: String,
     input_schema: Value,
+    // Older Claude models and compatible gateways reject the field outright.
+    #[serde(skip_serializing_if = "is_false")]
     strict: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     cache_control: Option<AnthropicCacheControl>,
