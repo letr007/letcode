@@ -238,8 +238,8 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
       </button>
 
       <Show when={!open() && preview()}>
-        <div class="line-clamp-2 px-3 pb-2 text-[11.5px] leading-snug text-[var(--text-muted)]">
-          {preview()}
+        <div class="px-3 pb-2 text-[11.5px] leading-snug text-[var(--text-muted)]">
+          <div class="line-clamp-2 break-words">{preview()}</div>
         </div>
       </Show>
 
