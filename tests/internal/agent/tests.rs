@@ -5891,3 +5891,24 @@ fn a_masked_frame_stays_masked_across_switches() {
     );
     assert_eq!(second, secret, "a frame created while off stays plaintext");
 }
+
+#[test]
+fn tool_output_images_are_charged_by_area_not_by_payload_length() {
+    let image = crate::user_content::UserImageAttachment::from_bytes(
+        "frame.png",
+        "image/png",
+        &[0u8; 64 * 1024],
+    );
+    let item = HistoryItem::ToolOutput {
+        call_id: "call-1".into(),
+        output_json: "{}".into(),
+        images: vec![image],
+    };
+
+    let by_payload = serde_json::to_string(&item).unwrap().len() as u64 / 4;
+    assert_eq!(
+        estimate_trailing_history_item_tokens(&item),
+        crate::request_builder::estimate_history_item_tokens(&item)
+    );
+    assert!(estimate_trailing_history_item_tokens(&item) < by_payload);
+}

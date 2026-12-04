@@ -5210,6 +5210,12 @@ struct WorkflowAutoContinuePayload {
 }
 
 fn estimate_trailing_history_item_tokens(item: &HistoryItem) -> u64 {
+    if let HistoryItem::ToolOutput { images, .. } = item
+        && !images.is_empty()
+    {
+        return crate::request_builder::estimate_history_item_tokens(item);
+    }
+
     if let HistoryItem::UserMessage { content } = item
         && !content.attachments.is_empty()
     {
