@@ -1367,6 +1367,18 @@ pub struct RuntimeEndpoints {
     pub jev: RuntimeEndpointOverride,
 }
 
+/// Drops a version segment both name so `/v1` and `/v1beta` resolve to one URL.
+fn join_versioned_path(base: &str, path: &str) -> String {
+    let base_last = base.rsplit('/').next().unwrap_or_default();
+    let path_first = path.split('/').next().unwrap_or_default();
+    if !base_last.is_empty() && base_last == path_first {
+        let rest = &path[path_first.len()..];
+        let rest = rest.strip_prefix('/').unwrap_or(rest);
+        return format!("{base}/{rest}");
+    }
+    format!("{base}/{path}")
+}
+
 impl RuntimeEndpoints {
     pub fn endpoint_for(
         &self,
@@ -1412,14 +1424,12 @@ impl RuntimeEndpoints {
         let trimmed_path = path.trim_start_matches('/');
         let value = if path.starts_with("http://") || path.starts_with("https://") {
             path.to_owned()
-        } else if base.ends_with("/v1") && trimmed_path.starts_with("v1/") {
-            format!("{base}/{}", &trimmed_path[3..])
         } else if base.ends_with("/v1") && trimmed_path.starts_with("v1beta/") {
             // A base that names the OpenAI-style version root still serves the
             // Gemini versioned paths at the host root.
             format!("{}/{trimmed_path}", base.trim_end_matches("/v1"))
         } else {
-            format!("{base}/{trimmed_path}")
+            join_versioned_path(base, trimmed_path)
         };
         if value.is_empty() {
             return Err(RuntimeConfigError::InvalidValue {

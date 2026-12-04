@@ -164,6 +164,56 @@ fn google_endpoints_keep_the_host_root_for_versioned_paths() {
 }
 
 #[test]
+fn endpoint_joins_a_version_segment_only_once() {
+    fn endpoints(base: &str) -> RuntimeEndpoints {
+        RuntimeEndpoints {
+            base_url: base.to_string(),
+            responses: RuntimeEndpointOverride::default(),
+            completions: RuntimeEndpointOverride::default(),
+            anthropic: RuntimeEndpointOverride::default(),
+            google: RuntimeEndpointOverride::default(),
+            jev: RuntimeEndpointOverride::default(),
+        }
+    }
+    fn join(base: &str, protocol: &str, path: &str) -> String {
+        endpoints(base)
+            .endpoint_for(&ProtocolId::new(protocol).unwrap(), path)
+            .unwrap()
+            .0
+    }
+
+    assert_eq!(
+        join(
+            "https://generativelanguage.googleapis.com/v1beta",
+            "google",
+            "/v1beta/models"
+        ),
+        "https://generativelanguage.googleapis.com/v1beta/models"
+    );
+    assert_eq!(
+        join(
+            "https://generativelanguage.googleapis.com",
+            "google",
+            "/v1beta/models"
+        ),
+        "https://generativelanguage.googleapis.com/v1beta/models"
+    );
+    assert_eq!(
+        join("https://api.openai.com/v1", "responses", "/v1/responses"),
+        "https://api.openai.com/v1/responses"
+    );
+    // `/v1` must not consume the `v1beta` segment.
+    assert_eq!(
+        join("https://gw.test/v1", "google", "/v1beta/models"),
+        "https://gw.test/v1beta/models"
+    );
+    assert_eq!(
+        join("https://api.anthropic.com/v1/", "anthropic", "/messages"),
+        "https://api.anthropic.com/v1/messages"
+    );
+}
+
+#[test]
 fn registry_rejects_duplicate_protocol_ids_and_returns_adapter() {
     let id = ProtocolId::new("duplicate").expect("id");
     let adapters = [
