@@ -1303,6 +1303,46 @@ fn completions_adapter_rejects_done_and_invalid_terminal_contracts() {
 }
 
 #[test]
+fn completions_length_terminal_does_not_execute_tool_calls() {
+    let binding = completions_binding("standard");
+    let mut decoder = binding.new_decoder();
+    let events = decoder
+        .push(
+            b"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"function\":{\"name\":\"search\",\"arguments\":\"{\\\"q\\\":\\\"rust\\\"}\"}}]},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n",
+        )
+        .unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, ModelEvent::ToolDone { .. }))
+    );
+    assert!(matches!(
+        events.last(),
+        Some(ModelEvent::Terminal {
+            status: TerminalStatus::Length
+        })
+    ));
+}
+
+#[test]
+fn completions_stream_error_frame_fails_the_attempt() {
+    let binding = completions_binding("standard");
+    let mut decoder = binding.new_decoder();
+    let events = decoder
+        .push(
+            b"data: {\"error\":{\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\",\"message\":\"quota exceeded\"}}\n\n",
+        )
+        .unwrap();
+    let Some(ModelEvent::Failure(failure)) = events.last() else {
+        panic!("expected a failure event");
+    };
+    assert_eq!(failure.kind, FailureKind::Http);
+    assert_eq!(failure.retry_hint, RetryHint::Never);
+    assert_eq!(failure.code.as_deref(), Some("insufficient_quota"));
+    assert!(decoder.finish().unwrap().is_empty());
+}
+
+#[test]
 fn completions_accepts_changing_response_ids() {
     let binding = completions_binding("standard");
     let mut decoder = binding.new_decoder();

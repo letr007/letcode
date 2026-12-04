@@ -1587,6 +1587,14 @@ impl CompletionsDecoder {
                         .with_code("malformed_json")
                         .with_detail(error.to_string())
                 })?;
+            if parsed.error.is_some() {
+                output.push(ModelEvent::Failure(error_failure(
+                    FailurePhase::Decode,
+                    parsed.error,
+                )));
+                self.done = true;
+                continue;
+            }
             if let Some(id) = parsed.id.filter(|id| !id.is_empty())
                 && self.response_id.is_none()
             {
@@ -1731,24 +1739,27 @@ impl CompletionsDecoder {
                 });
             }
             "tool_calls" | "function_call" | "length" => {
-                if self.calls.values().any(|call| {
-                    call.id.is_empty()
-                        || call.name.is_empty()
-                        || call.arguments.is_empty()
-                        || serde_json::from_str::<Value>(&call.arguments).is_err()
-                }) {
-                    return Err(completions_invalid("incomplete tool call"));
-                }
-                for call in self.calls.values_mut() {
-                    if !call.done {
-                        let args = serde_json::from_str(&call.arguments)
-                            .map_err(|_| completions_invalid("invalid tool arguments"))?;
-                        call.done = true;
-                        output.push(ModelEvent::ToolDone {
-                            id: call.id.clone(),
-                            name: call.name.clone(),
-                            arguments: args,
-                        });
+                let truncated = reason == "length";
+                if !truncated {
+                    if self.calls.values().any(|call| {
+                        call.id.is_empty()
+                            || call.name.is_empty()
+                            || call.arguments.is_empty()
+                            || serde_json::from_str::<Value>(&call.arguments).is_err()
+                    }) {
+                        return Err(completions_invalid("incomplete tool call"));
+                    }
+                    for call in self.calls.values_mut() {
+                        if !call.done {
+                            let args = serde_json::from_str(&call.arguments)
+                                .map_err(|_| completions_invalid("invalid tool arguments"))?;
+                            call.done = true;
+                            output.push(ModelEvent::ToolDone {
+                                id: call.id.clone(),
+                                name: call.name.clone(),
+                                arguments: args,
+                            });
+                        }
                     }
                 }
                 if self.reasoning_started && !self.reasoning_done {
@@ -1759,7 +1770,7 @@ impl CompletionsDecoder {
                         replay: None,
                     });
                 }
-                let status = if reason == "length" && self.calls.is_empty() {
+                let status = if truncated {
                     TerminalStatus::Length
                 } else {
                     TerminalStatus::ToolUse
@@ -1858,6 +1869,8 @@ struct CompletionsStreamChunk {
     choices: Vec<CompletionsChoice>,
     #[serde(default)]
     usage: Option<CompletionsUsage>,
+    #[serde(default)]
+    error: Option<ResponsesError>,
 }
 #[derive(Debug, Deserialize, Default)]
 struct CompletionsChoice {
