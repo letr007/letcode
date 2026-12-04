@@ -2408,6 +2408,76 @@ fn google_decoder_streams_thought_text_usage_and_terminal() {
 }
 
 #[test]
+fn google_decoder_keeps_the_signature_carried_by_the_call_part() {
+    let binding = google_binding();
+    let mut decoder = binding.new_decoder();
+    let mut events = decoder
+        .push(&google_stream(
+            &serde_json::json!({
+                "candidates": [{"content": {"role": "model", "parts": [
+                    {"functionCall": {"name": "fs__read", "args": {"path": "/tmp/x"}},
+                     "thoughtSignature": "SIG-ON-CALL"}
+                ]}}]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    events.extend(
+        decoder
+            .push(&google_stream(
+                &serde_json::json!({"candidates": [{"finishReason": "STOP"}]}).to_string(),
+            ))
+            .unwrap(),
+    );
+    events.extend(decoder.finish().unwrap());
+
+    let replay = events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::ReasoningDone { replay, .. } => replay.clone(),
+            _ => None,
+        })
+        .expect("call-part signature is retained");
+    assert_eq!(replay.payload["tool_call_id"], "google-call-1");
+    assert_eq!(replay.payload["signature"], "SIG-ON-CALL");
+}
+
+#[test]
+fn google_decoder_keeps_the_signature_carried_by_a_trailing_part() {
+    let binding = google_binding();
+    let mut decoder = binding.new_decoder();
+    let mut events = decoder
+        .push(&google_stream(
+            &serde_json::json!({
+                "candidates": [{"content": {"role": "model", "parts": [
+                    {"functionCall": {"name": "fs__read", "args": {"path": "/tmp/x"}}},
+                    {"text": "", "thoughtSignature": "SIG-TRAILING"}
+                ]}}]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    events.extend(
+        decoder
+            .push(&google_stream(
+                &serde_json::json!({"candidates": [{"finishReason": "STOP"}]}).to_string(),
+            ))
+            .unwrap(),
+    );
+    events.extend(decoder.finish().unwrap());
+
+    let replay = events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::ReasoningDone { replay, .. } => replay.clone(),
+            _ => None,
+        })
+        .expect("trailing signature is retained");
+    assert_eq!(replay.payload["tool_call_id"], "google-call-1");
+    assert_eq!(replay.payload["signature"], "SIG-TRAILING");
+}
+
+#[test]
 fn google_decoder_binds_thought_signature_to_the_function_call() {
     let binding = google_binding();
     let mut decoder = binding.new_decoder();

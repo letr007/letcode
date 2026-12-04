@@ -4351,16 +4351,30 @@ impl GoogleDecoder {
         part: GooglePart,
         output: &mut Vec<ModelEvent>,
     ) -> Result<(), ModelFailure> {
+        let signature = part.thought_signature.filter(|value| !value.is_empty());
         if let Some(call) = part.function_call {
             let id = format!("google-call-{}", self.tool_calls + 1);
             self.tool_calls += 1;
-            self.close_thought(output, Some(&id))?;
+            // A signature on the call part supersedes the one carried by the
+            // thought blocks that led to it.
+            if signature.is_some() {
+                self.close_thought(output, None)?;
+            } else {
+                self.close_thought(output, Some(&id))?;
+            }
             if call.name.trim().is_empty() {
                 return Err(google_invalid("function call without a name"));
             }
             let arguments = call.args.unwrap_or_else(|| serde_json::json!({}));
             if !arguments.is_object() {
                 return Err(google_invalid("function call arguments must be an object"));
+            }
+            if let Some(signature) = signature {
+                output.push(ModelEvent::ReasoningDone {
+                    item_id: format!("google-signature-{id}"),
+                    text: String::new(),
+                    replay: Some(google_replay_state(&id, &signature)),
+                });
             }
             output.push(ModelEvent::ToolStarted {
                 id: id.clone(),
@@ -4380,6 +4394,9 @@ impl GoogleDecoder {
         }
         if let Some(text) = part.text {
             if text.is_empty() {
+                if let Some(signature) = signature {
+                    self.bind_signature(output, signature);
+                }
                 return Ok(());
             }
             if part.thought.unwrap_or(false) {
@@ -4393,7 +4410,7 @@ impl GoogleDecoder {
                     });
                 }
                 self.thought.text.push_str(&text);
-                if let Some(signature) = part.thought_signature.filter(|value| !value.is_empty()) {
+                if let Some(signature) = signature {
                     self.thought.signature = Some(signature);
                 }
                 output.push(ModelEvent::ReasoningDelta {
@@ -4403,21 +4420,28 @@ impl GoogleDecoder {
                 return Ok(());
             }
             self.close_thought(output, None)?;
+            if let Some(signature) = signature {
+                self.bind_signature(output, signature);
+            }
             output.push(ModelEvent::TextDelta { text });
             return Ok(());
         }
-        if let Some(signature) = part.thought_signature.filter(|value| !value.is_empty())
-            && let Some((id, _)) = self.last_tool_call.clone()
-        {
-            // Some models attach the signature to a trailing part instead of
-            // the call it signs. Bind it to the call already emitted.
+        if let Some(signature) = signature {
+            self.bind_signature(output, signature);
+        }
+        Ok(())
+    }
+
+    /// Some models attach the signature to a trailing part instead of the call
+    /// it signs, so bind it to the call already emitted.
+    fn bind_signature(&mut self, output: &mut Vec<ModelEvent>, signature: String) {
+        if let Some((id, _)) = self.last_tool_call.clone() {
             output.push(ModelEvent::ReasoningDone {
-                item_id: format!("google-thought-{}", self.tool_calls.max(1)),
+                item_id: format!("google-signature-{id}"),
                 text: String::new(),
                 replay: Some(google_replay_state(&id, &signature)),
             });
         }
-        Ok(())
     }
 
     /// A thought closes when the model moves on to text or a function call. The
