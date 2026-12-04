@@ -614,6 +614,35 @@ fn killed_result(
     ToolResult::ok("shell__exec", data)
 }
 
+fn drain_utf8_prefix(pending: &mut Vec<u8>) -> String {
+    let mut decoded = String::new();
+    let mut start = 0;
+    loop {
+        match std::str::from_utf8(&pending[start..]) {
+            Ok(text) => {
+                decoded.push_str(text);
+                start = pending.len();
+                break;
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                decoded.push_str(std::str::from_utf8(&pending[start..start + valid]).unwrap_or(""));
+                start += valid;
+                match error.error_len() {
+                    Some(invalid) => {
+                        decoded.push(char::REPLACEMENT_CHARACTER);
+                        start += invalid;
+                    }
+                    // Truncated tail: keep the bytes for the next read.
+                    None => break,
+                }
+            }
+        }
+    }
+    pending.drain(..start);
+    decoded
+}
+
 async fn read_command_stream<R>(
     stream: ToolOutputStream,
     mut reader: R,
@@ -623,19 +652,27 @@ async fn read_command_stream<R>(
     R: AsyncRead + Unpin + Send + 'static,
 {
     let mut buffer = [0u8; 8192];
+    let mut pending: Vec<u8> = Vec::with_capacity(4);
     loop {
         match reader.read(&mut buffer).await {
             Ok(0) => break,
             Ok(read) => {
                 lock_sink(&sink).push(&buffer[..read]);
-                let chunk = String::from_utf8_lossy(&buffer[..read]).to_string();
-                let _ = tx.send((stream, chunk));
+                pending.extend_from_slice(&buffer[..read]);
+                let chunk = drain_utf8_prefix(&mut pending);
+                if !chunk.is_empty() {
+                    let _ = tx.send((stream, chunk));
+                }
             }
             Err(error) => {
                 warn!(stream = stream.as_str(), error = %error, "failed to read command output stream");
                 break;
             }
         }
+    }
+    if !pending.is_empty() {
+        let tail = String::from_utf8_lossy(&pending).into_owned();
+        let _ = tx.send((stream, tail));
     }
 }
 
