@@ -216,6 +216,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     return {
       modelId: model?.id ?? "",
       displayName: model?.display_name ?? "",
+      modelOverride: model?.model_override ?? "",
       contextWindow: model?.context_window != null ? String(model.context_window) : "",
       maxOutputTokens: model?.max_output_tokens != null ? String(model.max_output_tokens) : "",
       supportsTools: model?.supports_tools ?? true,
@@ -260,12 +261,14 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       model_id: draft.modelId.trim(),
     };
     const displayName = draft.displayName.trim();
+    const modelOverride = draft.modelOverride.trim();
     const protocol = draft.protocol.trim();
     const efforts = draft.supportsReasoning ? parseEfforts(draft.reasoningEfforts) : [];
     const effort = draft.supportsReasoning ? draft.reasoningEffort.trim() : "";
 
     if (target.mode === "create") {
       request.display_name = displayName || null;
+      request.model_override = modelOverride || null;
       request.protocol = protocol || null;
       request.context_window = context.value;
       request.max_output_tokens = maxOutput.value;
@@ -284,6 +287,10 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
 
     if (displayName !== (original.display_name ?? "")) {
       request.display_name = displayName || null;
+      changed = true;
+    }
+    if (modelOverride !== (original.model_override ?? "")) {
+      request.model_override = modelOverride || null;
       changed = true;
     }
     if (protocol !== (original.protocol ?? "")) {

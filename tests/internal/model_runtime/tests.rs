@@ -632,6 +632,26 @@ fn provider_and_endpoint_query_conflicts_are_rejected() {
 }
 
 #[test]
+fn query_auth_accepts_api_key_name_while_provider_query_rejects_it() {
+    let accepted = runtime_config(
+        "vendor",
+        "type = \"query\"\nname = \"api_key\"\ncredential = \"secret\"",
+        "",
+        "",
+    );
+    assert!(RuntimeConfig::from_toml(&accepted).is_ok());
+
+    let rejected = runtime_config(
+        "vendor",
+        "type = \"bearer\"\ncredential = \"secret\"",
+        "query = { api_key = \"secret\" }",
+        "",
+    );
+    let error = RuntimeConfig::from_toml(&rejected).unwrap_err();
+    assert!(error.to_string().contains("providers.vendor.query.api_key"));
+}
+
+#[test]
 fn exact_generation_defaults_change_the_runtime_fingerprint() {
     let base = runtime_config(
         "vendor",

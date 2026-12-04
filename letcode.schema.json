@@ -402,7 +402,7 @@
       "description": "One model provider. auth and endpoints are required.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["default_model", "auth", "endpoints"],
+      "required": ["default_model", "auth", "endpoints", "models"],
       "properties": {
         "protocol": { "$ref": "#/definitions/protocol" },
         "default_model": {

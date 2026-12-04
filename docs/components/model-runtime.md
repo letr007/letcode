@@ -31,7 +31,7 @@ flowchart LR
 
 面向标准 Responses 接口规范设计：
 
-- 支持标准 Responses 语义，端点路径默认为 `/v1/responses`；
+- 支持标准 Responses 语义，端点路径默认为 `/responses`（若 `base_url` 不含 `/v1` 则按原根路径拼接，若含 `/v1` 则直接拼为 `/v1/responses`）；
 - 支持 DeepSeek 协议变体与特性；
 - 支持针对高吞吐场景的 Astra 策略与异步工具调用扩展；
 - 支持在端点允许时启用 WebSocket 全双工流式传输，降低网络往返延迟。
@@ -40,13 +40,13 @@ flowchart LR
 
 面向通用 Completions 接口规范设计：
 
-- 兼容各主流大模型平台的 `/v1/chat/completions` 端点；
+- 兼容各主流大模型平台的 `/chat/completions` 默认端点路径；
 - 正确映射 `system`、`developer`、`user`、`assistant` 和 `tool` 角色；
 - 处理并行的模型工具调用流，并在流结束前校验 JSON 参数完整性。
 
 ### 3. Anthropic Messages 协议
 
-面向 Anthropic 原生 `/v1/messages` 接口规范设计：
+面向 Anthropic 原生 `/messages` 默认端点路径设计：
 
 - 将系统全局指令自动提升至顶层 `system` 字段，不混入普通对话历史；
 - 原生支持自适应思考模式（Adaptive Thinking）与专属 Beta 扩展请求头；
@@ -56,7 +56,7 @@ flowchart LR
 
 面向 Gemini 原生 `/v1beta/models/<model>:generateContent` 接口规范设计：
 
-- 端点路径默认为 `/v1beta/models`，协议绑定再追加模型名与 `:streamGenerateContent?alt=sse`，基础地址以 `/v1` 结尾时回落到主机根；
+- 端点路径默认为 `/v1beta/models`，协议绑定再追加模型名与 `:streamGenerateContent?alt=sse`；`base_url` 已含 `/v1beta` 时去重不重复拼接，基础地址以 `/v1` 结尾时回落到主机根；
 - 系统指令合并写入顶层 `systemInstruction`，历史消息映射为 `contents` 的 `user` / `model` 轮次；
 - 工具以 `functionDeclarations` 声明，历史调用与结果映射为 `functionCall` / `functionResponse`，工具名在两侧按调用 id 回填；
 - 思考档位映射为 `generationConfig.thinkingConfig.thinkingLevel`（`MINIMAL` / `LOW` / `MEDIUM` / `HIGH` / `XHIGH`）并开启 `includeThoughts`；
