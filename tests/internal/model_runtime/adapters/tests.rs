@@ -1473,22 +1473,34 @@ fn completions_stream_error_frame_fails_the_attempt() {
     assert_eq!(failure.code.as_deref(), Some("insufficient_quota"));
     assert!(decoder.finish().unwrap().is_empty());
 
-    let binding = completions_binding("standard");
-    for code in ["insufficient_quota", "billing_hard_limit_reached"] {
-        let body = serde_json::json!({"error": {"code": code}}).to_string();
+    for (code, expected_retry) in [
+        ("insufficient_quota", RetryHint::Never),
+        ("billing_hard_limit_reached", RetryHint::Never),
+        ("rate_limit_exceeded", RetryHint::Retryable),
+    ] {
+        let body = serde_json::json!({
+            "error": {"status": 429, "code": code, "message": "request rejected"}
+        })
+        .to_string();
         let failure = binding
             .decode_http_error(429, body.as_bytes(), RetryHint::Retryable)
             .unwrap();
-        assert_eq!(failure.retry_hint, RetryHint::Never);
+        assert_eq!(failure.kind, FailureKind::RateLimited);
+        assert_eq!(failure.status, Some(429));
+        assert_eq!(failure.code.as_deref(), Some(code));
+        assert_eq!(failure.retry_hint, expected_retry, "HTTP {code}");
+
+        let mut decoder = binding.new_decoder();
+        let events = decoder.push(&sse("message", &body)).unwrap();
+        let [ModelEvent::Failure(failure)] = events.as_slice() else {
+            panic!("expected a failure event");
+        };
+        assert_eq!(failure.kind, FailureKind::RateLimited);
+        assert_eq!(failure.status, Some(429));
+        assert_eq!(failure.code.as_deref(), Some(code));
+        assert_eq!(failure.retry_hint, expected_retry, "stream {code}");
+        assert!(decoder.finish().unwrap().is_empty());
     }
-    let rate_limit = binding
-        .decode_http_error(
-            429,
-            br#"{"error":{"code":"rate_limit_exceeded"}}"#,
-            RetryHint::Retryable,
-        )
-        .unwrap();
-    assert_eq!(rate_limit.retry_hint, RetryHint::Retryable);
 }
 
 #[test]
@@ -3166,8 +3178,13 @@ fn google_decoder_reports_provider_errors_and_missing_finish() {
         (Some(402), "RESOURCE_EXHAUSTED", RetryHint::Never),
         (Some(429), "RESOURCE_EXHAUSTED", RetryHint::Retryable),
         (Some(503), "UNAVAILABLE", RetryHint::Retryable),
+        (Some(408), "DEADLINE_EXCEEDED", RetryHint::Retryable),
+        (Some(400), "INTERNAL", RetryHint::Never),
         (None, "NOT_FOUND", RetryHint::Never),
         (None, "UNAVAILABLE", RetryHint::Retryable),
+        (None, "INTERNAL", RetryHint::Retryable),
+        (None, "DEADLINE_EXCEEDED", RetryHint::Retryable),
+        (None, "RESOURCE_EXHAUSTED", RetryHint::Retryable),
     ] {
         let mut decoder = binding.new_decoder();
         let events = decoder
@@ -3182,33 +3199,16 @@ fn google_decoder_reports_provider_errors_and_missing_finish() {
                 .to_string(),
             ))
             .unwrap();
-        let failure = events
-            .into_iter()
-            .find_map(|event| match event {
-                ModelEvent::Failure(failure) => Some(failure),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(failure.retry_hint, expected_retry);
-    }
-
-    let mut decoder = binding.new_decoder();
-    let events = decoder
-        .push(&google_stream(
-            &serde_json::json!({
-                "error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota"}
-            })
-            .to_string(),
-        ))
-        .unwrap();
-    match events.as_slice() {
-        [ModelEvent::Failure(failure)] => {
+        let [ModelEvent::Failure(failure)] = events.as_slice() else {
+            panic!("unexpected events: {events:?}");
+        };
+        assert_eq!(failure.status, code);
+        assert_eq!(failure.retry_hint, expected_retry, "{code:?} {status}");
+        if status == "RESOURCE_EXHAUSTED" {
             assert_eq!(failure.kind, FailureKind::RateLimited);
-            assert_eq!(failure.status, Some(429));
         }
-        other => panic!("unexpected events: {other:?}"),
+        assert!(decoder.finish().unwrap().is_empty());
     }
-    assert!(decoder.finish().unwrap().is_empty());
 
     let mut decoder = binding.new_decoder();
     decoder
