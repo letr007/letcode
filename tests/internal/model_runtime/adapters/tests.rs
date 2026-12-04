@@ -1285,6 +1285,28 @@ fn completions_adapter_rejects_done_and_invalid_terminal_contracts() {
 }
 
 #[test]
+fn completions_decoder_surfaces_an_error_chunk_instead_of_retrying() {
+    let binding = completions_binding("standard");
+    let mut decoder = binding.new_decoder();
+    let events = decoder
+        .push(&sse(
+            "message",
+            r#"{"error":{"message":"Incorrect API key provided","type":"invalid_request_error","code":"invalid_api_key"}}"#,
+        ))
+        .unwrap();
+    let failure = events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::Failure(failure) => Some(failure.clone()),
+            _ => None,
+        })
+        .expect("error chunk becomes a failure");
+    assert_eq!(failure.kind, FailureKind::Authentication);
+    assert_eq!(failure.retry_hint, RetryHint::Never);
+    assert!(failure.detail().contains("Incorrect API key"));
+}
+
+#[test]
 fn completions_accepts_changing_response_ids() {
     let binding = completions_binding("standard");
     let mut decoder = binding.new_decoder();

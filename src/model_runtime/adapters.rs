@@ -1577,6 +1577,11 @@ impl CompletionsDecoder {
                         .with_code("malformed_json")
                         .with_detail(error.to_string())
                 })?;
+            if let Some(error) = parsed.error {
+                output.push(ModelEvent::Failure(completions_provider_error(error)));
+                self.done = true;
+                continue;
+            }
             if let Some(id) = parsed.id.filter(|id| !id.is_empty())
                 && self.response_id.is_none()
             {
@@ -1840,6 +1845,39 @@ fn completions_incomplete(detail: &str) -> ModelFailure {
         .with_detail(detail)
 }
 
+fn completions_provider_error(error: CompletionsError) -> ModelFailure {
+    let code = match error.code {
+        Some(Value::String(code)) => code,
+        Some(Value::Number(code)) => code.to_string(),
+        _ => String::new(),
+    };
+    let normalized = format!("{} {code}", error.kind.unwrap_or_default()).to_ascii_lowercase();
+    let (kind, retry_hint) = if normalized.contains("rate") || normalized.contains("quota") {
+        (FailureKind::RateLimited, RetryHint::Retryable)
+    } else if normalized.contains("auth")
+        || normalized.contains("permission")
+        || normalized.contains("api_key")
+    {
+        (FailureKind::Authentication, RetryHint::Never)
+    } else if normalized.contains("invalid") || normalized.contains("context_length") {
+        (FailureKind::InvalidRequest, RetryHint::Never)
+    } else {
+        (FailureKind::Http, RetryHint::Retryable)
+    };
+    let detail = error
+        .message
+        .filter(|message| !message.trim().is_empty())
+        .unwrap_or_else(|| "provider reported an OpenAI error".into());
+    let failure = ModelFailure::new(FailurePhase::Decode, kind)
+        .with_code("completions_provider_error")
+        .with_retry_hint(retry_hint)
+        .with_detail(detail);
+    match code.parse::<u16>() {
+        Ok(status) if (100..=599).contains(&status) => failure.with_status(status),
+        _ => failure,
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 struct CompletionsStreamChunk {
     #[serde(default)]
@@ -1848,6 +1886,19 @@ struct CompletionsStreamChunk {
     choices: Vec<CompletionsChoice>,
     #[serde(default)]
     usage: Option<CompletionsUsage>,
+    // Gateways report 401/quota/moderation failures inside a 200 event stream.
+    #[serde(default)]
+    error: Option<CompletionsError>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct CompletionsError {
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    code: Option<Value>,
 }
 #[derive(Debug, Deserialize, Default)]
 struct CompletionsChoice {
