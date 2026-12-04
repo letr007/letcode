@@ -5792,22 +5792,19 @@ fn error_failure(phase: FailurePhase, error: Option<ResponsesError>) -> ModelFai
             | "gateway_timeout"
             | "previous_response_not_found"
     );
-    let retry_hint = if matches!(
-        normalized.as_str(),
-        "insufficient_quota" | "billing_hard_limit_reached"
-    ) {
-        RetryHint::Never
-    } else {
-        match kind {
-            FailureKind::InvalidRequest if normalized == "misalignment_policy_violation" => {
-                RetryHint::Never
-            }
-            FailureKind::RateLimited | FailureKind::Timeout => RetryHint::Retryable,
-            FailureKind::Http if status.is_some_and(|value| value >= 500) || transient_code => {
-                RetryHint::Retryable
-            }
-            _ => RetryHint::Never,
+    let retry_hint = match kind {
+        _ if matches!(
+            normalized.as_str(),
+            "misalignment_policy_violation" | "insufficient_quota" | "billing_hard_limit_reached"
+        ) =>
+        {
+            RetryHint::Never
         }
+        FailureKind::RateLimited | FailureKind::Timeout => RetryHint::Retryable,
+        FailureKind::Http if status.is_some_and(|value| value >= 500) || transient_code => {
+            RetryHint::Retryable
+        }
+        _ => RetryHint::Never,
     };
     let detail = error
         .message
