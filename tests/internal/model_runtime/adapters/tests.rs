@@ -1021,6 +1021,129 @@ fn anthropic_adapter_terminal_error_and_order_guards() {
 }
 
 #[test]
+fn anthropic_request_merges_parallel_tool_results_filters_empty_text_and_keeps_origins() {
+    let binding = anthropic_binding("").unwrap();
+    let mut input = ModelRequestInput::new(
+        "claude",
+        vec![
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: vec![
+                    ContentPart::ToolCall {
+                        id: "call-1".into(),
+                        name: "fs__read".into(),
+                        arguments: serde_json::json!({"path": "a.rs"}),
+                    },
+                    ContentPart::ToolCall {
+                        id: "call-2".into(),
+                        name: "fs__read".into(),
+                        arguments: serde_json::json!({"path": "b.rs"}),
+                    },
+                ],
+            },
+            ModelMessage {
+                role: MessageRole::Tool,
+                content: vec![ContentPart::ToolResult {
+                    id: "call-1".into(),
+                    content: vec![
+                        ContentPart::Text("".into()),
+                        ContentPart::Text("first".into()),
+                    ],
+                }],
+            },
+            ModelMessage {
+                role: MessageRole::Tool,
+                content: vec![ContentPart::ToolResult {
+                    id: "call-2".into(),
+                    content: vec![ContentPart::Text("second".into())],
+                }],
+            },
+            ModelMessage::text(MessageRole::User, ""),
+            ModelMessage::text(MessageRole::User, "follow up"),
+        ],
+    );
+    input.segments = vec![ControlSegment::system(""), ControlSegment::system("rules")];
+    input.segment_origins = vec!["empty-sys".into(), "rules".into()];
+    input.message_origins = vec![
+        "assistant".into(),
+        "tool-1".into(),
+        "tool-2".into(),
+        "empty-user".into(),
+        "follow-up".into(),
+    ];
+    input.cache = CacheIntent {
+        enabled: true,
+        namespace: None,
+        retention: None,
+        stable_prefix: Some(StablePrefixMetadata { segment_count: 4 }),
+    };
+
+    let prepared = binding.prepare_request(&input).unwrap();
+    let body: Value = serde_json::from_slice(&prepared.body).unwrap();
+    assert_eq!(body["system"].as_array().unwrap().len(), 1);
+    assert_eq!(body["system"][0]["text"], "rules");
+    assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(body["messages"][1]["role"], "user");
+    let user_blocks = body["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(user_blocks.len(), 3);
+    assert_eq!(user_blocks[0]["type"], "tool_result");
+    assert_eq!(user_blocks[0]["tool_use_id"], "call-1");
+    assert_eq!(user_blocks[0]["content"].as_array().unwrap().len(), 1);
+    assert_eq!(user_blocks[1]["type"], "tool_result");
+    assert_eq!(user_blocks[1]["tool_use_id"], "call-2");
+    assert_eq!(user_blocks[2]["type"], "text");
+    assert_eq!(user_blocks[2]["text"], "follow up");
+    assert!(user_blocks[2].get("cache_control").is_some());
+
+    let inspection = binding.inspect_prepared_request(&prepared, None).unwrap();
+    assert_eq!(inspection.prompt_units.len(), 3);
+    assert_eq!(
+        inspection.prompt_units[2].semantic_segment_ids,
+        vec!["tool-1", "tool-2", "follow-up"]
+    );
+}
+
+#[test]
+fn anthropic_request_omits_false_strict_and_decodes_http_errors() {
+    let binding = anthropic_binding("").unwrap();
+    let mut non_strict = ToolDefinition::new(
+        "mcp__tool",
+        "External",
+        serde_json::json!({"type": "object"}),
+    );
+    non_strict.strict = false;
+    let strict_tool =
+        ToolDefinition::new("fs__read", "Read", serde_json::json!({"type": "object"}));
+    let mut input =
+        ModelRequestInput::new("claude", vec![ModelMessage::text(MessageRole::User, "hi")]);
+    input.tools = vec![non_strict, strict_tool];
+    let prepared = binding.prepare_request(&input).unwrap();
+    let body: Value = serde_json::from_slice(&prepared.body).unwrap();
+    assert!(body["tools"][0].get("strict").is_none());
+    assert_eq!(body["tools"][1]["strict"], true);
+
+    let overloaded = binding
+        .decode_http_error(
+            529,
+            br#"{"type":"error","error":{"type":"overloaded_error","message":"overloaded"}}"#,
+            RetryHint::Retryable,
+        )
+        .unwrap();
+    assert_eq!(overloaded.kind, FailureKind::Http);
+    assert_eq!(overloaded.retry_hint, RetryHint::Retryable);
+
+    let invalid = binding
+        .decode_http_error(
+            400,
+            br#"{"error":{"type":"invalid_request_error","message":"bad field"}}"#,
+            RetryHint::Retryable,
+        )
+        .unwrap();
+    assert_eq!(invalid.kind, FailureKind::InvalidRequest);
+    assert_eq!(invalid.retry_hint, RetryHint::Never);
+}
+
+#[test]
 fn completions_adapter_standard_and_deepseek_request_goldens() {
     let standard = completions_binding("standard");
     let mut request = ModelRequestInput::new(

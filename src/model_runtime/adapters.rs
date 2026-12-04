@@ -409,22 +409,33 @@ impl ProtocolBinding for AnthropicBinding {
         if !input.tools.is_empty() && !self.capabilities.tools {
             return Err(unsupported("tools", "capability disabled"));
         }
-        let mut system = input
-            .segments
-            .iter()
-            .filter(|segment| {
-                matches!(
-                    segment.kind,
-                    ControlSegmentKind::System | ControlSegmentKind::Developer
-                )
-            })
-            .map(|segment| AnthropicBlock::Text {
+        let mut system = Vec::new();
+        let mut system_indices = Vec::new();
+        let mut system_origins = Vec::new();
+        let mut raw_system_count = 0usize;
+        for (index, segment) in input.segments.iter().enumerate() {
+            if !matches!(
+                segment.kind,
+                ControlSegmentKind::System | ControlSegmentKind::Developer
+            ) {
+                continue;
+            }
+            let system_pos = raw_system_count;
+            raw_system_count += 1;
+            if segment.text.is_empty() {
+                continue;
+            }
+            system.push(AnthropicBlock::Text {
                 text: segment.text.clone(),
                 cache_control: None,
-            })
-            .collect::<Vec<_>>();
-        let mut messages = Vec::new();
-        let mut message_indices = Vec::new();
+            });
+            system_indices.push(system_pos);
+            if let Some(origin) = input.segment_origins.get(index) {
+                system_origins.push(vec![origin.clone()]);
+            }
+        }
+        let mut messages: Vec<AnthropicMessage> = Vec::new();
+        let mut message_groups: Vec<Vec<usize>> = Vec::new();
         for (index, message) in input.messages.iter().enumerate() {
             let role = match message.role {
                 MessageRole::User => "user",
@@ -435,10 +446,14 @@ impl ProtocolBinding for AnthropicBinding {
             let mut tool_calls = Vec::new();
             for part in &message.content {
                 match part {
-                    ContentPart::Text(text) => content.push(AnthropicBlock::Text {
-                        text: text.clone(),
-                        cache_control: None,
-                    }),
+                    ContentPart::Text(text) => {
+                        if !text.is_empty() {
+                            content.push(AnthropicBlock::Text {
+                                text: text.clone(),
+                                cache_control: None,
+                            });
+                        }
+                    }
                     ContentPart::Image { media_type, data } => {
                         if !self.capabilities.input_images {
                             return Err(unsupported("input_images", "capability disabled"));
@@ -497,10 +512,12 @@ impl ProtocolBinding for AnthropicBinding {
                         let blocks = result
                             .iter()
                             .filter_map(|part| match part {
-                                ContentPart::Text(text) => Some(AnthropicBlock::Text {
-                                    text: text.clone(),
-                                    cache_control: None,
-                                }),
+                                ContentPart::Text(text) => {
+                                    (!text.is_empty()).then(|| AnthropicBlock::Text {
+                                        text: text.clone(),
+                                        cache_control: None,
+                                    })
+                                }
                                 ContentPart::Image { media_type, data } => {
                                     if !self.capabilities.tool_result_images {
                                         return None;
@@ -534,13 +551,24 @@ impl ProtocolBinding for AnthropicBinding {
                 }
             }
             content.extend(tool_calls);
-            // Foreign reasoning has no Anthropic wire representation. Keep the
-            // canonical history intact, but do not emit an empty assistant turn.
-            if message.role == MessageRole::Assistant && content.is_empty() {
+            if content.is_empty() {
                 continue;
             }
-            message_indices.push(index);
-            messages.push(AnthropicMessage { role, content });
+            if let Some(last) = messages.last_mut()
+                && last.role == role
+                && role == "user"
+            {
+                last.content.extend(content);
+                // Anthropic requires tool_result blocks before user text/image blocks.
+                last.content
+                    .sort_by_key(|block| !matches!(block, AnthropicBlock::ToolResult { .. }));
+                if let Some(group) = message_groups.last_mut() {
+                    group.push(index);
+                }
+            } else {
+                message_groups.push(vec![index]);
+                messages.push(AnthropicMessage { role, content });
+            }
         }
         if input.cache.enabled {
             let prefix_count = input
@@ -549,15 +577,18 @@ impl ProtocolBinding for AnthropicBinding {
                 .as_ref()
                 .map(|prefix| prefix.segment_count)
                 .unwrap_or(0);
-            if prefix_count > 0 && !system.is_empty() {
-                let system_index = prefix_count.min(system.len()) - 1;
+            if prefix_count > 0
+                && let Some(system_index) = system_indices
+                    .iter()
+                    .rposition(|index| *index < prefix_count)
+            {
                 system[system_index].set_cache();
             }
-            if prefix_count > system.len() {
-                let message_index = prefix_count - system.len() - 1;
-                if let Some(retained_index) = message_indices
+            if prefix_count > raw_system_count {
+                let message_index = prefix_count - raw_system_count - 1;
+                if let Some(retained_index) = message_groups
                     .iter()
-                    .rposition(|index| *index <= message_index)
+                    .rposition(|group| group.iter().any(|index| *index <= message_index))
                     && let Some(message) = messages.get_mut(retained_index)
                     && let Some(last) = message.content.last_mut()
                     && !last.set_cache()
@@ -670,15 +701,15 @@ impl ProtocolBinding for AnthropicBinding {
             url: self.endpoint.clone(),
             protocol_headers: headers,
             body,
-            prompt_unit_origins: input
-                .segment_origins
-                .iter()
-                .chain(
-                    message_indices
+            prompt_unit_origins: system_origins
+                .into_iter()
+                .chain(message_groups.iter().map(|group| {
+                    group
                         .iter()
-                        .filter_map(|index| input.message_origins.get(*index)),
-                )
-                .map(|origin| vec![origin.clone()])
+                        .filter_map(|index| input.message_origins.get(*index))
+                        .cloned()
+                        .collect()
+                }))
                 .collect(),
         })
     }
@@ -726,6 +757,25 @@ impl ProtocolBinding for AnthropicBinding {
 
     fn new_decoder(&self) -> Box<dyn ModelStreamDecoder> {
         Box::new(AnthropicDecoder::new())
+    }
+
+    fn decode_http_error(
+        &self,
+        status: u16,
+        body: &[u8],
+        retry_hint: RetryHint,
+    ) -> Option<ModelFailure> {
+        let envelope = serde_json::from_slice::<AnthropicHttpErrorEnvelope>(body).ok()?;
+        let error = envelope.error?;
+        let mut failure = anthropic_provider_error(Some(error));
+        failure.phase = FailurePhase::Transport;
+        failure.status = Some(status);
+        failure.retry_hint = if status == 429 || status == 529 || status >= 500 {
+            retry_hint
+        } else {
+            RetryHint::Never
+        };
+        Some(failure)
     }
 }
 
@@ -800,6 +850,7 @@ struct AnthropicTool {
     name: String,
     description: String,
     input_schema: Value,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     strict: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     cache_control: Option<AnthropicCacheControl>,
@@ -1481,6 +1532,12 @@ impl AnthropicUsage {
         }
     }
 }
+#[derive(Debug, Deserialize)]
+struct AnthropicHttpErrorEnvelope {
+    #[serde(default)]
+    error: Option<AnthropicError>,
+}
+
 #[derive(Debug, Deserialize, Default)]
 struct AnthropicError {
     #[serde(default)]
