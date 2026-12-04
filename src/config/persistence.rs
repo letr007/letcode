@@ -45,7 +45,8 @@ pub fn persist_expert_allowed_models(
         bail!("unknown expert '{agent_name}'");
     }
 
-    persist_config_document(config_path, "expert allowed models", true, |document| {
+    let update_name = "expert allowed models configuration";
+    persist_config_document(config_path, update_name, true, |document| {
         let agents = document["agents"].or_insert(Item::Table(Table::new()));
         let agents = agents
             .as_table_mut()
@@ -359,7 +360,7 @@ fn validate_updated_config_document(
     }
 
     AppConfig::load_from_str_at_path(config_path, config_text)
-        .with_context(|| format!("failed to validate updated {update_name} configuration"))?;
+        .with_context(|| format!("failed to validate updated {update_name}"))?;
     Ok(())
 }
 
@@ -371,7 +372,8 @@ pub fn persist_mcp_server_enabled(
     enabled: bool,
 ) -> Result<McpServerConfig> {
     let mut persisted_server = None;
-    persist_config_document(config_path, "MCP server state", false, |document| {
+    let update_name = "MCP server state configuration";
+    persist_config_document(config_path, update_name, false, |document| {
         let mcp = document
             .get_mut("mcp")
             .and_then(Item::as_table_like_mut)
