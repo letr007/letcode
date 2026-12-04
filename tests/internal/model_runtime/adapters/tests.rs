@@ -628,6 +628,7 @@ anthropic_thinking = { mode = "adaptive" }"#,
     assert_eq!(body["tools"][0]["strict"], true);
     assert_eq!(body["tools"][0]["cache_control"]["type"], "ephemeral");
     assert_eq!(body["thinking"]["type"], "adaptive");
+    assert!(body.get("output_config").is_none());
     assert!(body.get("prompt_cache_key").is_none());
 }
 
@@ -1713,10 +1714,20 @@ fn structured_output_maps_to_each_protocol_contract() {
     assert_eq!(body["response_format"]["json_schema"]["name"], "demo");
     assert_eq!(body["response_format"]["json_schema"]["strict"], true);
 
-    let anthropic = anthropic_binding_with("", capabilities.clone(), generation.clone()).unwrap();
+    let anthropic = anthropic_binding_with(
+        r#"anthropic_thinking = { mode = "adaptive" }"#,
+        capabilities.clone(),
+        generation.clone(),
+    )
+    .unwrap();
     let body: Value =
         serde_json::from_slice(&anthropic.prepare_request(&request).unwrap().body).unwrap();
     assert_eq!(body["output_config"]["format"]["type"], "json_schema");
+    assert!(body["output_config"].get("effort").is_none());
+    assert_eq!(
+        body["output_config"]["format"]["schema"],
+        structured_schema().schema
+    );
     assert!(body["output_config"]["format"].get("name").is_none());
     assert!(body["output_config"]["format"].get("strict").is_none());
 

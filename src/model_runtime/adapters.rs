@@ -650,7 +650,8 @@ impl ProtocolBinding for AnthropicBinding {
         let effort = settings
             .filter(|settings| settings.mode == "adaptive")
             .map(|_| anthropic_reasoning_effort(input.generation.reasoning.effort.as_ref()))
-            .transpose()?;
+            .transpose()?
+            .flatten();
         let format = match input.generation.structured_output.as_ref() {
             None => None,
             Some(super::StructuredOutput::JsonSchema(schema)) => {
@@ -3612,29 +3613,29 @@ fn reasoning_effort(effort: Option<&super::ReasoningEffort>) -> String {
 
 fn anthropic_reasoning_effort(
     effort: Option<&super::ReasoningEffort>,
-) -> Result<String, ModelFailure> {
+) -> Result<Option<String>, ModelFailure> {
     match effort {
         Some(super::ReasoningEffort::None) => Err(unsupported(
             "reasoning_effort",
             "none is not supported by Anthropic adaptive thinking",
         )),
         Some(super::ReasoningEffort::Minimal) | Some(super::ReasoningEffort::Low) => {
-            Ok("low".into())
+            Ok(Some("low".into()))
         }
-        Some(super::ReasoningEffort::Medium) => Ok("medium".into()),
-        Some(super::ReasoningEffort::High) => Ok("high".into()),
-        Some(super::ReasoningEffort::Xhigh) => Ok("xhigh".into()),
-        Some(super::ReasoningEffort::Max) => Ok("max".into()),
+        Some(super::ReasoningEffort::Medium) => Ok(Some("medium".into())),
+        Some(super::ReasoningEffort::High) => Ok(Some("high".into())),
+        Some(super::ReasoningEffort::Xhigh) => Ok(Some("xhigh".into())),
+        Some(super::ReasoningEffort::Max) => Ok(Some("max".into())),
         Some(super::ReasoningEffort::Custom(value))
             if matches!(value.as_str(), "low" | "medium" | "high" | "xhigh" | "max") =>
         {
-            Ok(value.clone())
+            Ok(Some(value.clone()))
         }
         Some(super::ReasoningEffort::Custom(_)) => Err(unsupported(
             "reasoning_effort",
             "custom effort is not supported by Anthropic adaptive thinking",
         )),
-        None => Ok("low".into()),
+        None => Ok(None),
     }
 }
 
