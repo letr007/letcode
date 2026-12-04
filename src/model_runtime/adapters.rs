@@ -3759,7 +3759,11 @@ fn decode_openai_http_error(
             _ => FailureKind::Http,
         }
     };
-    failure.retry_hint = if misalignment {
+    failure.retry_hint = if misalignment
+        || matches!(
+            failure.code.as_deref(),
+            Some("insufficient_quota" | "billing_hard_limit_reached")
+        ) {
         RetryHint::Never
     } else if status == 429 || status >= 500 {
         retry_hint
@@ -4828,17 +4832,25 @@ struct GoogleError {
 
 fn google_provider_error(error: GoogleError) -> ModelFailure {
     let status = error.status.as_deref().unwrap_or_default();
-    let (kind, retry_hint) = match (error.code, status) {
+    let kind = match (error.code, status) {
         (Some(401 | 403), _) | (_, "UNAUTHENTICATED" | "PERMISSION_DENIED") => {
-            (FailureKind::Authentication, RetryHint::Never)
+            FailureKind::Authentication
         }
-        (Some(429), _) | (_, "RESOURCE_EXHAUSTED") => {
-            (FailureKind::RateLimited, RetryHint::Retryable)
+        (Some(429), _) | (_, "RESOURCE_EXHAUSTED") => FailureKind::RateLimited,
+        (_, "INVALID_ARGUMENT" | "FAILED_PRECONDITION") => FailureKind::InvalidRequest,
+        _ => FailureKind::Http,
+    };
+    let retry_hint = match error.code {
+        Some(408 | 429 | 500..=599) => RetryHint::Retryable,
+        Some(_) => RetryHint::Never,
+        None if matches!(
+            status,
+            "UNAVAILABLE" | "INTERNAL" | "DEADLINE_EXCEEDED" | "RESOURCE_EXHAUSTED"
+        ) =>
+        {
+            RetryHint::Retryable
         }
-        (_, "INVALID_ARGUMENT" | "FAILED_PRECONDITION") => {
-            (FailureKind::InvalidRequest, RetryHint::Never)
-        }
-        _ => (FailureKind::Http, RetryHint::Retryable),
+        None => RetryHint::Never,
     };
     let detail = error
         .message
@@ -5780,15 +5792,22 @@ fn error_failure(phase: FailurePhase, error: Option<ResponsesError>) -> ModelFai
             | "gateway_timeout"
             | "previous_response_not_found"
     );
-    let retry_hint = match kind {
-        FailureKind::InvalidRequest if normalized == "misalignment_policy_violation" => {
-            RetryHint::Never
+    let retry_hint = if matches!(
+        normalized.as_str(),
+        "insufficient_quota" | "billing_hard_limit_reached"
+    ) {
+        RetryHint::Never
+    } else {
+        match kind {
+            FailureKind::InvalidRequest if normalized == "misalignment_policy_violation" => {
+                RetryHint::Never
+            }
+            FailureKind::RateLimited | FailureKind::Timeout => RetryHint::Retryable,
+            FailureKind::Http if status.is_some_and(|value| value >= 500) || transient_code => {
+                RetryHint::Retryable
+            }
+            _ => RetryHint::Never,
         }
-        FailureKind::RateLimited | FailureKind::Timeout => RetryHint::Retryable,
-        FailureKind::Http if status.is_some_and(|value| value >= 500) || transient_code => {
-            RetryHint::Retryable
-        }
-        _ => RetryHint::Never,
     };
     let detail = error
         .message
