@@ -2413,24 +2413,28 @@ impl CompletionsRequest {
                     .into_iter()
                     .collect(),
             );
+            // OpenAI rejects `content: null` on tool messages, so an image-only
+            // tool result still needs an empty string in its place.
+            let content = if content.is_empty() {
+                (message.role == MessageRole::Tool)
+                    .then(|| CompletionsMessageContent::Text(String::new()))
+            } else if content.len() == 1 {
+                match content.into_iter().next().expect("one content item") {
+                    CompletionsContent::Text { text } => {
+                        Some(CompletionsMessageContent::Text(text))
+                    }
+                    item => Some(CompletionsMessageContent::Parts(vec![item])),
+                }
+            } else {
+                Some(CompletionsMessageContent::Parts(content))
+            };
             if binding.flavor == CompletionsFlavor::DeepSeek
                 && message.role == MessageRole::Assistant
                 && (!reasoning.is_empty() || !calls.is_empty())
             {
                 messages.push(CompletionsMessage {
                     role,
-                    content: if content.is_empty() {
-                        None
-                    } else if content.len() == 1 {
-                        match content.into_iter().next().expect("one content item") {
-                            CompletionsContent::Text { text } => {
-                                Some(CompletionsMessageContent::Text(text))
-                            }
-                            item => Some(CompletionsMessageContent::Parts(vec![item])),
-                        }
-                    } else {
-                        Some(CompletionsMessageContent::Parts(content))
-                    },
+                    content,
                     tool_calls: (!calls.is_empty()).then_some(calls),
                     tool_call_id: tool_id,
                     reasoning_content: Some(reasoning),
@@ -2438,18 +2442,7 @@ impl CompletionsRequest {
             } else {
                 messages.push(CompletionsMessage {
                     role,
-                    content: if content.is_empty() {
-                        None
-                    } else if content.len() == 1 {
-                        match content.into_iter().next().expect("one content item") {
-                            CompletionsContent::Text { text } => {
-                                Some(CompletionsMessageContent::Text(text))
-                            }
-                            item => Some(CompletionsMessageContent::Parts(vec![item])),
-                        }
-                    } else {
-                        Some(CompletionsMessageContent::Parts(content))
-                    },
+                    content,
                     tool_calls: (!calls.is_empty()).then_some(calls),
                     tool_call_id: tool_id,
                     reasoning_content: None,

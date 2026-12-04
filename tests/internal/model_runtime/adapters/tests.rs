@@ -1718,6 +1718,35 @@ fn completions_translates_tool_result_images_to_user_image_message() {
 }
 
 #[test]
+fn completions_image_only_tool_result_keeps_content_non_null() {
+    let binding = completions_binding("standard");
+    let request = ModelRequestInput {
+        control: super::super::RequestControl::new("chat-model"),
+        segments: vec![],
+        segment_origins: vec![],
+        messages: vec![ModelMessage {
+            role: MessageRole::Tool,
+            content: vec![ContentPart::ToolResult {
+                id: "call-image".into(),
+                content: vec![ContentPart::Image {
+                    media_type: "image/png".into(),
+                    data: vec![1, 2, 3],
+                }],
+            }],
+        }],
+        message_origins: vec!["tool-output".into()],
+        tools: vec![],
+        generation: GenerationSettings::default(),
+        cache: CacheIntent::default(),
+    };
+    let body: Value =
+        serde_json::from_slice(&binding.prepare_request(&request).unwrap().body).unwrap();
+    assert_eq!(body["messages"][0]["role"], "tool");
+    assert_eq!(body["messages"][0]["content"], "");
+    assert_eq!(body["messages"][1]["content"][0]["type"], "image_url");
+}
+
+#[test]
 fn completions_keeps_all_tool_messages_before_translated_images() {
     let binding = completions_binding("deepseek");
     let request = ModelRequestInput {
