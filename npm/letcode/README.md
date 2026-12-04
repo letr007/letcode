@@ -6,7 +6,7 @@ letcode is a terminal coding Agent written in Rust. Powered by Ratatui, it offer
 [![Changelog](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fletr007%2Fletcode%2Fmain%2FCHANGELOG.md&search=%5E%23%23%20%5C%5B%28%5B0-9%5D%2B%5C.%5B0-9%5D%2B%5C.%5B0-9%5D%2B%29%5C%5D&replace=%241&flags=m&label=changelog&color=informational&style=flat-square)](https://github.com/letr007/letcode/blob/main/CHANGELOG.md)
 [![MIT License | Apache-2.0 License](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue?style=flat-square)](https://github.com/letr007/letcode/blob/main/LICENSE-MIT)
 
-[中文文档](https://github.com/letr007/letcode/blob/main/README.zh-CN.md) | [GitHub](https://github.com/letr007/letcode)
+[中文文档](https://github.com/letr007/letcode/blob/main/README.md) | [GitHub](https://github.com/letr007/letcode)
 
 ![letcode demo](https://raw.githubusercontent.com/letr007/letcode/main/docs/letcode-demo.gif)
 
