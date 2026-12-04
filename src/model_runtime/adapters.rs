@@ -423,7 +423,7 @@ impl ProtocolBinding for AnthropicBinding {
                 cache_control: None,
             })
             .collect::<Vec<_>>();
-        let mut messages = Vec::new();
+        let mut messages: Vec<AnthropicMessage> = Vec::new();
         let mut message_indices = Vec::new();
         for (index, message) in input.messages.iter().enumerate() {
             let role = match message.role {
@@ -537,6 +537,19 @@ impl ProtocolBinding for AnthropicBinding {
             // Foreign reasoning has no Anthropic wire representation. Keep the
             // canonical history intact, but do not emit an empty assistant turn.
             if message.role == MessageRole::Assistant && content.is_empty() {
+                continue;
+            }
+            // Parallel tool results must share the single user turn that
+            // answers the assistant call, with `tool_result` blocks first.
+            if let Some(last) = messages.last_mut()
+                && last.role == role
+            {
+                last.content.extend(content);
+                last.content
+                    .sort_by_key(|block| !matches!(block, AnthropicBlock::ToolResult { .. }));
+                if let Some(slot) = message_indices.last_mut() {
+                    *slot = index;
+                }
                 continue;
             }
             message_indices.push(index);

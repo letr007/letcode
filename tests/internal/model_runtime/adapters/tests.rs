@@ -546,6 +546,64 @@ fn deepseek_completions_preserves_reasoning_with_content_and_omits_turnless_assi
 }
 
 #[test]
+fn anthropic_merges_parallel_tool_results_into_one_user_turn() {
+    let binding = anthropic_binding("").unwrap();
+    let mut request = ModelRequestInput::new(
+        "claude-model",
+        vec![
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: vec![
+                    ContentPart::ToolCall {
+                        id: "call-1".into(),
+                        name: "read".into(),
+                        arguments: serde_json::json!({"path": "a"}),
+                    },
+                    ContentPart::ToolCall {
+                        id: "call-2".into(),
+                        name: "read".into(),
+                        arguments: serde_json::json!({"path": "b"}),
+                    },
+                ],
+            },
+            ModelMessage {
+                role: MessageRole::Tool,
+                content: vec![ContentPart::ToolResult {
+                    id: "call-1".into(),
+                    content: vec![ContentPart::Text("a body".into())],
+                }],
+            },
+            ModelMessage {
+                role: MessageRole::Tool,
+                content: vec![ContentPart::ToolResult {
+                    id: "call-2".into(),
+                    content: vec![ContentPart::Text("b body".into())],
+                }],
+            },
+            ModelMessage::text(MessageRole::User, "carry on"),
+        ],
+    );
+    request.message_origins = vec![
+        "assistant".into(),
+        "tool-1".into(),
+        "tool-2".into(),
+        "user".into(),
+    ];
+
+    let body: Value =
+        serde_json::from_slice(&binding.prepare_request(&request).unwrap().body).unwrap();
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    let blocks = messages[1]["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks[0]["type"], "tool_result");
+    assert_eq!(blocks[0]["tool_use_id"], "call-1");
+    assert_eq!(blocks[1]["type"], "tool_result");
+    assert_eq!(blocks[1]["tool_use_id"], "call-2");
+    assert_eq!(blocks[2]["type"], "text");
+}
+
+#[test]
 fn anthropic_adapter_request_headers_replay_cache_and_block_types() {
     let binding = anthropic_binding(
         r#"anthropic_betas = ["beta-a", "beta-b"]
