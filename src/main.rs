@@ -736,6 +736,10 @@ struct CliOptions {
     entry_mode: EntryMode,
 }
 
+fn looks_like_flag(value: &str) -> bool {
+    value.starts_with("--") || matches!(value, "-p" | "-V" | "-h" | "-v")
+}
+
 impl CliOptions {
     fn parse() -> Result<Self> {
         Self::parse_from(env::args().skip(1))
@@ -858,7 +862,7 @@ impl CliOptions {
                         }),
                     });
                 }
-                "--version" | "-V" | "version" => {
+                "--version" | "-V" | "-v" | "version" => {
                     if args.next().is_some() {
                         bail!("version accepts no arguments");
                     }
@@ -895,7 +899,7 @@ impl CliOptions {
                         bail!("{} requires a prompt value", arg.as_ref());
                     };
                     let value = value.as_ref();
-                    if value.is_empty() || value.starts_with('-') {
+                    if value.is_empty() || looks_like_flag(value) {
                         bail!("{} requires a prompt value", arg.as_ref());
                     }
                     prompt = Some(value.to_string());
@@ -1053,7 +1057,7 @@ Usage:
 Flags:
   -p, --prompt <PROMPT>   Prompt for one-shot mode
       --json              Print the JSON result object (requires -p)
-  -V, --version           Print the version
+  -v, -V, --version       Print the version
   -h, --help              Print this help
 ";
 

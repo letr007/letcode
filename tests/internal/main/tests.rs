@@ -301,6 +301,12 @@ fn cli_options_parse_version_and_update_commands() {
         EntryMode::Version
     );
     assert_eq!(
+        CliOptions::parse_from(["-v"])
+            .expect("short version should parse")
+            .entry_mode,
+        EntryMode::Version
+    );
+    assert_eq!(
         CliOptions::parse_from(["update"])
             .expect("update should parse")
             .entry_mode,
@@ -358,4 +364,18 @@ fn cli_options_reject_invalid_args() {
     assert!(CliOptions::parse_from(["version", "extra"]).is_err());
     assert!(CliOptions::parse_from(["update", "latest"]).is_err());
     assert!(CliOptions::parse_from(["update", "check", "extra"]).is_err());
+}
+
+#[test]
+fn cli_options_accept_prompt_that_starts_with_a_single_dash() {
+    assert_eq!(
+        CliOptions::parse_from(["-p", "-1 is wrong"])
+            .expect("a single-dash prompt is a value, not a flag")
+            .entry_mode,
+        EntryMode::Cli {
+            prompt: Some("-1 is wrong".to_string()),
+            json: false,
+        }
+    );
+    assert!(CliOptions::parse_from(["--prompt", "--json"]).is_err());
 }
