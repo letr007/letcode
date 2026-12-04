@@ -1038,3 +1038,96 @@ mod integration_tests {
         let _ = std::fs::remove_dir_all(fixture);
     }
 }
+
+mod lists {
+    use super::*;
+    use std::path::Path;
+
+    fn list_fixture(tag: &str) -> PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let root = PathBuf::from("target").join(format!("letcode-list-{tag}-{unique}"));
+        std::fs::create_dir_all(root.join("sub")).expect("create fixture directory");
+        std::fs::write(root.join("b.txt"), "b").expect("write fixture file");
+        std::fs::write(root.join("a.txt"), "aa").expect("write fixture file");
+        std::fs::write(root.join("c.txt"), "ccc").expect("write fixture file");
+        root
+    }
+
+    async fn list(path: &Path, offset: usize, limit: usize) -> Value {
+        ToolRegistry::default_tools()
+            .call(
+                "fs__list",
+                json!({ "path": path, "offset": offset, "limit": limit }),
+            )
+            .await
+            .data
+            .expect("fs__list returns data")
+    }
+
+    fn names(page: &Value) -> Vec<&str> {
+        page["entries"]
+            .as_array()
+            .expect("entries array")
+            .iter()
+            .map(|entry| entry["name"].as_str().expect("entry name"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn fs_list_sorts_directories_first_and_reports_the_whole_directory() {
+        let root = list_fixture("sort");
+        let page = list(&root, 0, 200).await;
+        assert_eq!(names(&page), vec!["sub", "a.txt", "b.txt", "c.txt"]);
+        assert_eq!(page["total"].as_u64(), Some(4));
+        assert_eq!(page["returned"].as_u64(), Some(4));
+        assert_eq!(page["truncated"].as_bool(), Some(false));
+        assert!(page.get("next_offset").is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn fs_list_paging_walks_one_stable_order() {
+        let root = list_fixture("paging");
+        let first = list(&root, 0, 2).await;
+        assert_eq!(names(&first), vec!["sub", "a.txt"]);
+        assert_eq!(first["truncated"].as_bool(), Some(true));
+        assert_eq!(first["next_offset"].as_u64(), Some(2));
+
+        let second = list(&root, 2, 2).await;
+        assert_eq!(names(&second), vec!["b.txt", "c.txt"]);
+        assert_eq!(second["total"].as_u64(), Some(4));
+        assert_eq!(second["truncated"].as_bool(), Some(false));
+        assert!(second.get("next_offset").is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn fs_list_caps_the_page_even_when_the_caller_asks_for_more() {
+        let root = list_fixture("cap");
+        let page = list(&root, 0, 10_000).await;
+        assert_eq!(page["returned"].as_u64(), Some(4));
+        assert_eq!(page["total"].as_u64(), Some(4));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fs_list_reports_a_symlink_as_itself_rather_than_its_target() {
+        use std::os::unix::fs::symlink;
+
+        let root = list_fixture("symlink");
+        symlink(root.join("a.txt"), root.join("link")).expect("create symlink");
+        let page = list(&root, 0, 200).await;
+        let link = page["entries"]
+            .as_array()
+            .expect("entries array")
+            .iter()
+            .find(|entry| entry["name"] == "link")
+            .expect("symlink entry");
+        assert_eq!(link["kind"].as_str(), Some("symlink"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

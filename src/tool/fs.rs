@@ -16,6 +16,12 @@ use super::{
     secure_write_writable_leaf, writable_leaf_for_execution,
 };
 
+/// Entries per `fs__list` page unless the caller asks for fewer.
+const DEFAULT_LIST_ENTRIES: usize = 200;
+
+/// Ceiling for `limit`: a dependency tree must not drain the context window.
+const MAX_LIST_ENTRIES: usize = 1000;
+
 struct ListDirTool;
 
 #[async_trait]
@@ -25,7 +31,7 @@ impl ToolHandler for ListDirTool {
     }
 
     fn description(&self) -> &'static str {
-        "List files and directories. Use workspace-relative paths by default; external paths require explicit authorization."
+        "List one directory, subdirectories first and then by name. Returns `total` for the whole directory plus one page of entries starting at `offset`; when `truncated` is true, `next_offset` continues the listing. Use workspace-relative paths by default; external paths require explicit authorization."
     }
 
     fn parameters(&self) -> Value {
@@ -35,9 +41,17 @@ impl ToolHandler for ListDirTool {
                 "path": {
                     "type": "string",
                     "description": "Directory path relative to the current workspace, e.g. '.' or 'src'"
+                },
+                "offset": {
+                    "type": "integer",
+                    "description": "Number of entries to skip. Use 0 for the first page and `next_offset` from a truncated result to continue."
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum entries to return. Use 200 for a typical listing. Capped by the application."
                 }
             },
-            "required": ["path"],
+            "required": ["path", "offset", "limit"],
             "additionalProperties": false
         })
     }
@@ -257,32 +271,64 @@ impl ToolHandler for MkdirTool {
 
 async fn list_dir(args: Value, context: ToolExecutionContext) -> Result<Value> {
     let path = existing_workspace_path(required_string(&args, "path")?, &context)?;
+    let offset = optional_usize(&args, "offset").unwrap_or(0);
+    let limit = optional_usize(&args, "limit")
+        .unwrap_or(DEFAULT_LIST_ENTRIES)
+        .clamp(1, MAX_LIST_ENTRIES);
+
     let mut entries = fs::read_dir(&path)
         .await
         .with_context(|| format!("failed to read directory {}", path.display()))?;
 
-    let mut result = Vec::new();
+    // `read_dir` already reports the kind, so only the returned page is stat'ed.
+    let mut listing = Vec::new();
     while let Some(entry) = entries.next_entry().await? {
-        let metadata = entry.metadata().await?;
-        let kind = if metadata.is_dir() {
-            "dir"
-        } else if metadata.is_file() {
-            "file"
-        } else if metadata.is_symlink() {
-            "symlink"
-        } else {
-            "other"
-        };
+        let kind = directory_entry_kind(&entry).await;
+        listing.push((entry.file_name(), entry.path(), kind));
+    }
+    let total = listing.len();
 
+    // Paging needs a stable order, and `read_dir` order varies between runs.
+    listing.sort_by(|left, right| (left.2 != "dir", &left.0).cmp(&(right.2 != "dir", &right.0)));
+
+    let mut result = Vec::new();
+    for (name, entry_path, kind) in listing.into_iter().skip(offset).take(limit) {
+        // `symlink_metadata` keeps a symlink's own size and tolerates a dead target.
+        let bytes = fs::symlink_metadata(&entry_path)
+            .await
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
         result.push(json!({
-            "name": entry.file_name().to_string_lossy(),
-            "path": display_workspace_relative(&entry.path())?,
+            "name": name.to_string_lossy(),
+            "path": display_workspace_relative(&entry_path)?,
             "kind": kind,
-            "bytes": metadata.len(),
+            "bytes": bytes,
         }));
     }
 
-    Ok(json!({ "entries": result }))
+    let returned = result.len();
+    let next_offset = offset.saturating_add(returned);
+    let truncated = next_offset < total;
+    let mut payload = json!({
+        "entries": result,
+        "total": total,
+        "returned": returned,
+        "truncated": truncated,
+    });
+    if truncated {
+        payload["next_offset"] = json!(next_offset);
+    }
+    Ok(payload)
+}
+
+/// `read_dir` already reported the type, so this adds no lookup of its own.
+async fn directory_entry_kind(entry: &fs::DirEntry) -> &'static str {
+    match entry.file_type().await {
+        Ok(file_type) if file_type.is_symlink() => "symlink",
+        Ok(file_type) if file_type.is_dir() => "dir",
+        Ok(file_type) if file_type.is_file() => "file",
+        _ => "other",
+    }
 }
 
 async fn read_file(args: Value, context: ToolExecutionContext) -> Result<ToolResult> {
