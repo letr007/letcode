@@ -948,10 +948,7 @@ fn parse_anthropic_replay(payload: &Value) -> Result<Vec<AnthropicBlock>, ModelF
         }
         match block_type {
             "thinking" => {
-                let thinking = item
-                    .get("thinking")
-                    .and_then(Value::as_str)
-                    .filter(|value| !value.is_empty());
+                let thinking = item.get("thinking").and_then(Value::as_str);
                 let signature = item
                     .get("signature")
                     .and_then(Value::as_str)
@@ -987,6 +984,7 @@ fn parse_anthropic_replay(payload: &Value) -> Result<Vec<AnthropicBlock>, ModelF
 struct AnthropicDecoder {
     framer: IncrementalSseFramer,
     blocks: BTreeMap<usize, AnthropicBlockState>,
+    thinking_blocks: Vec<Value>,
     usage: Option<AnthropicUsage>,
     stop_reason: Option<String>,
     response_id: Option<String>,
@@ -1014,6 +1012,7 @@ impl AnthropicDecoder {
         Self {
             framer: IncrementalSseFramer::new(),
             blocks: BTreeMap::new(),
+            thinking_blocks: Vec::new(),
             usage: None,
             stop_reason: None,
             response_id: None,
@@ -1231,7 +1230,7 @@ impl AnthropicDecoder {
                                 .clone()
                                 .unwrap_or_else(|| format!("thinking-{index}"));
                             let replayable = if state.kind == "thinking" {
-                                !state.text.is_empty()
+                                !state.signature.is_empty()
                             } else {
                                 !state.redacted_data.is_empty()
                             };
@@ -1247,7 +1246,10 @@ impl AnthropicDecoder {
                                     "data": state.redacted_data,
                                 })
                             };
-                            let replay = replayable.then(|| {
+                            if replayable {
+                                self.thinking_blocks.push(block);
+                            }
+                            let replay = (!self.thinking_blocks.is_empty()).then(|| {
                                 OpaqueReplayState::new(
                                     "anthropic.thinking_blocks",
                                     1,
@@ -1258,7 +1260,7 @@ impl AnthropicDecoder {
                                         profile_identity: None,
                                         route_identity: None,
                                     },
-                                    Value::Array(vec![block]),
+                                    Value::Array(self.thinking_blocks.clone()),
                                 )
                             });
                             output.push(ModelEvent::ReasoningDone {
