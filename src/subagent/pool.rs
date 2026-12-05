@@ -1596,10 +1596,10 @@ impl SubagentPool {
                     && let Some(mode) =
                         crate::transcript::restore_latest_permission_mode(&child_records)
                 {
-                    child_agent.set_permission_mode(
-                        crate::permission::PermissionMode::parse(&mode)
-                            .ok_or_else(|| anyhow!("invalid recorded member permission mode"))?,
-                    );
+                    let recorded_mode = crate::permission::PermissionMode::parse(&mode)
+                        .ok_or_else(|| anyhow!("invalid recorded member permission mode"))?;
+                    child_agent
+                        .set_permission_mode(parent.permission_mode().stricter(recorded_mode));
                 }
                 child_agent.set_subagent_path_scope(scope.clone().map(Arc::new));
                 child_agent.set_context_scope_state(child_recorder.context_scope_state());

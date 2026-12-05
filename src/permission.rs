@@ -41,6 +41,20 @@ impl PermissionMode {
     pub fn supports_session_grants(self) -> bool {
         matches!(self, Self::Default)
     }
+
+    pub fn stricter(self, other: Self) -> Self {
+        let rank = |mode: Self| match mode {
+            Self::Safe => 0,
+            Self::Default => 1,
+            Self::Auto => 2,
+            Self::Yolo => 3,
+        };
+        if rank(self) <= rank(other) {
+            self
+        } else {
+            other
+        }
+    }
 }
 
 impl std::fmt::Display for PermissionMode {

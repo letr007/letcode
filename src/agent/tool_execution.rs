@@ -768,6 +768,8 @@ where
         );
         return Ok(SubagentPreflight::Rejected(record));
     }
+    let external_workspace_access = external_workspace_access_for_tool(&call.name, &args);
+    let needs_external_approval = requires_external_approval(external_workspace_access.as_ref());
     let (mode, _generation, decision, grant_allowed) = {
         let state = agent
             .permission_session
@@ -778,7 +780,7 @@ where
             &call.name,
             &args,
             permission_class,
-            false,
+            needs_external_approval,
             crate::permission::is_internal_tool(&call.name),
         )
     };
@@ -798,7 +800,9 @@ where
                 args: args.clone(),
                 class: permission_class,
                 summary: format_tool_call(&call.name, &args),
-                preview: None,
+                preview: external_workspace_access
+                    .as_ref()
+                    .map(|access| access.preview()),
                 can_allow_always: false,
                 grant_summary: None,
             };
@@ -1006,16 +1010,7 @@ where
                 .or_else(|| crate::tool::permission_resource_for_tool(&call.name, &args)),
         )
     };
-    // Reads of letcode's own fold-artifact dirs (folded tool output) are trusted
-    // read-only access: they reach workspace-external temp paths but should not
-    // prompt. Anything else external still needs approval.
-    let needs_external_approval = external_workspace_access.as_ref().is_some_and(|access| {
-        !access.paths.is_empty()
-            && !access
-                .paths
-                .iter()
-                .all(|path| crate::tool::is_trusted_artifact_path(std::path::Path::new(path)))
-    });
+    let needs_external_approval = requires_external_approval(external_workspace_access.as_ref());
     let (mode, permission_generation, permission_decision, grant_allowed) = {
         let state = agent
             .permission_session
@@ -1343,6 +1338,19 @@ where
     );
     emit_finished(agent, on_event, call, &mut record).await?;
     Ok(record)
+}
+
+// Reads of letcode's own fold-artifact dirs (folded tool output) are trusted
+// read-only access: they reach workspace-external temp paths but should not
+// prompt. Anything else external still needs approval.
+fn requires_external_approval(access: Option<&crate::tool::ExternalWorkspaceAccess>) -> bool {
+    access.is_some_and(|access| {
+        !access.paths.is_empty()
+            && !access
+                .paths
+                .iter()
+                .all(|path| crate::tool::is_trusted_artifact_path(std::path::Path::new(path)))
+    })
 }
 
 async fn emit_finished<E, Efut>(

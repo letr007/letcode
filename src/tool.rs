@@ -561,6 +561,25 @@ pub fn external_workspace_access_for_tool(
                 paths.insert(path);
             }
         }
+        tool_names::TOOL_AGENT_EXPLORE
+        | tool_names::TOOL_AGENT_ORACLE
+        | tool_names::TOOL_AGENT_DESIGNER
+        | tool_names::TOOL_AGENT_LIBRARIAN
+        | tool_names::TOOL_AGENT_FIXER
+        | tool_names::TOOL_AGENT_GENERAL => {
+            for field in ["allowed_paths", "owned_paths"] {
+                if let Some(entries) = args.get(field).and_then(Value::as_array) {
+                    for entry in entries {
+                        if let Some(path) = entry.as_str()
+                            && let Some(outside) = outside_existing_workspace_path(path)
+                                .or_else(|| outside_new_workspace_path(path))
+                        {
+                            paths.insert(outside);
+                        }
+                    }
+                }
+            }
+        }
         _ => {}
     }
 
