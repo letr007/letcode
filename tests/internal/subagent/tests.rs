@@ -2788,4 +2788,117 @@ parallel_tool_calls = true
             .expect("second run succeeds after aborted caller");
         assert_eq!(next.status, SubagentStatus::Completed);
     }
+
+    #[tokio::test]
+    async fn swarm_takeover_does_not_escalate_above_parents_current_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut parent_recorder = TranscriptRecorder::create(dir.path()).unwrap();
+        let parent_id = parent_recorder.session_id().to_string();
+        parent_recorder
+            .record_session_started("primary/shared")
+            .unwrap();
+        let swarm_policy = crate::config::SubagentsConfig {
+            mode: crate::config::SubagentMode::Swarm,
+            max_concurrent: 2,
+            ..Default::default()
+        };
+        parent_recorder
+            .record_subagents_policy(&swarm_policy)
+            .unwrap();
+        let parent_recorder = Arc::new(Mutex::new(parent_recorder));
+
+        let mut parent = test_agent();
+        use_resolved_runtime_catalog(&mut parent);
+        parent.set_subagents_policy(swarm_policy);
+        parent.set_permission_mode(crate::permission::PermissionMode::Yolo);
+        let factory = Arc::new(
+            ExpertRouteFactory::new_with_policies(
+                [(
+                    "explorer".into(),
+                    Some(ModelRoute::new("primary", "shared")),
+                    Vec::new(),
+                    None,
+                )],
+                &indexmap::IndexMap::from([(
+                    "primary".into(),
+                    test_provider(
+                        "http://127.0.0.1:1/v1",
+                        "key",
+                        ApiProtocol::Responses,
+                        &["shared"],
+                    ),
+                )]),
+                &RetryConfig::default(),
+            )
+            .unwrap()
+            .with_runtime_catalog(resolved_runtime_catalog()),
+        );
+        parent.set_primary_route_factory(factory.clone());
+        parent.set_subagent_child_factory(factory);
+
+        let runtime = SubagentPool::new();
+        let (control, _controls) = tokio::sync::mpsc::unbounded_channel();
+        crate::session::runner::AgentRunner::silent_with_transcript(parent_recorder.clone())
+            .with_subagent_runtime(
+                runtime.clone(),
+                dir.path().into(),
+                Default::default(),
+                Default::default(),
+                String::new(),
+                Some(control),
+                None,
+            )
+            .install_subagent_delegate_for_test(&mut parent);
+        parent.prepare_subagent_runtime().unwrap();
+        let first = runtime
+            .run_with_executor(
+                &parent,
+                AgentTemplate::explorer(),
+                "initial".into(),
+                test_governance(),
+                dir.path().to_path_buf(),
+                parent_id.clone(),
+                "turn-1".into(),
+                Some(parent_recorder.clone()),
+                None,
+                None,
+                |agent, _, _, _, _, _| {
+                    assert_eq!(
+                        agent.permission_mode(),
+                        crate::permission::PermissionMode::Yolo
+                    );
+                    async { Ok("done".into()) }.boxed()
+                },
+            )
+            .await
+            .unwrap();
+        let child_id = first.child_session_id;
+
+        parent.set_permission_mode(crate::permission::PermissionMode::Safe);
+        let mut governance = test_governance();
+        governance.input.target_child_session_id = Some(child_id.clone());
+        let resumed = runtime
+            .run_with_executor(
+                &parent,
+                AgentTemplate::explorer(),
+                "follow up".into(),
+                governance,
+                dir.path().to_path_buf(),
+                parent_id,
+                "turn-2".into(),
+                Some(parent_recorder),
+                None,
+                Some(child_id),
+                |agent, _, _, _, _, _| {
+                    assert_eq!(
+                        agent.permission_mode(),
+                        crate::permission::PermissionMode::Safe
+                    );
+                    async { Ok("done".into()) }.boxed()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(resumed.status, SubagentStatus::Completed);
+    }
 }

@@ -84,3 +84,58 @@ fn tools_with_their_own_wait_lifecycle_are_exempt_from_global_timeout() {
         Some(60)
     );
 }
+
+#[tokio::test]
+async fn preview_subagent_with_external_paths_requests_approval_with_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_file = outside.path().join("secret.txt");
+    std::fs::write(&outside_file, "secret").unwrap();
+
+    let mut agent = Agent::new("model", 4, 4);
+    agent.set_primary_route(crate::config::ModelRoute::new("test", "model"));
+    let mut recorder = crate::transcript::TranscriptRecorder::create(dir.path()).unwrap();
+    recorder.record_session_started("test/model").unwrap();
+    let recorder = std::sync::Arc::new(std::sync::Mutex::new(recorder));
+    let (control, _controls) = tokio::sync::mpsc::unbounded_channel();
+    crate::session::runner::AgentRunner::silent_with_transcript(recorder)
+        .with_subagent_runtime(
+            crate::subagent::SubagentPool::new(),
+            dir.path().into(),
+            Default::default(),
+            Default::default(),
+            String::new(),
+            Some(control),
+            None,
+        )
+        .install_subagent_delegate_for_test(&mut agent);
+    agent.prepare_subagent_runtime().unwrap();
+
+    let call = HistoryToolCall {
+        call_id: "call-explore".into(),
+        name: tool_names::TOOL_AGENT_EXPLORE.into(),
+        arguments_json: serde_json::json!({
+            "objective": "inspect external file",
+            "allowed_paths": [outside_file],
+        })
+        .to_string(),
+    };
+    let observed_preview = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let preview_slot = std::sync::Arc::clone(&observed_preview);
+    let mut approve = move |request: PermissionRequest| {
+        *preview_slot.lock().unwrap() = request.preview;
+        async { Ok::<PermissionApproval, anyhow::Error>(PermissionApproval::Deny) }
+    };
+
+    let outcome = preflight_subagent_tool_call(&mut agent, &call, &mut approve)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, SubagentPreflight::Rejected(_)));
+    let preview = observed_preview
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("external access preview");
+    assert!(preview.contains("Outside-workspace access requested:"));
+    assert!(preview.contains("secret.txt"));
+}
