@@ -60,18 +60,22 @@ pub(crate) fn scan(text: &str) -> Vec<Span> {
                 Some(group) => group,
                 None => captures.get(0).expect("a match has a whole group"),
             };
-            if super::masker::overlaps_placeholder(&placeholders, matched.start(), matched.end()) {
-                continue;
+            for (start, end) in super::masker::subtract_placeholders(
+                text,
+                &placeholders,
+                matched.start(),
+                matched.end(),
+            ) {
+                if !accepted(rule.kind, &text[start..end]) {
+                    continue;
+                }
+                spans.push(Span {
+                    start,
+                    end,
+                    kind: rule.kind,
+                    score: 1.0,
+                });
             }
-            if !accepted(rule.kind, matched.as_str()) {
-                continue;
-            }
-            spans.push(Span {
-                start: matched.start(),
-                end: matched.end(),
-                kind: rule.kind,
-                score: 1.0,
-            });
         }
     }
     spans.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
@@ -176,6 +180,15 @@ mod tests {
     fn skips_existing_placeholders_without_ignoring_new_secrets() {
         assert!(kinds("{|>COMMON_SECRET:abcd2345<|}").is_empty());
         assert!(kinds("password={|>COMMON_SECRET:abcd2345<|}").is_empty());
+        assert!(kinds(r#"password="{|>COMMON_SECRET:abcd2345<|}""#).is_empty());
+        assert_eq!(
+            kinds(r#"password="fresh-unredacted-value {|>COMMON_SECRET:abcd2345<|}""#),
+            vec![("common_secret", "fresh-unredacted-value")]
+        );
+        assert_eq!(
+            kinds(r#"password="{|>COMMON_SECRET:abcd2345<|} fresh-tail""#),
+            vec![("common_secret", "fresh-tail")]
+        );
         assert_eq!(
             kinds("password={|>COMMON_SECRET:abcd2345<|} token=real-secret-value"),
             vec![("common_secret", "real-secret-value")]

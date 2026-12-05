@@ -67,8 +67,19 @@ impl Model {
 
     pub(crate) fn detect(&self, text: &str, cancel: &AtomicBool) -> Result<Vec<Span>> {
         let placeholders = masker::placeholder_ranges(text);
-        let mut spans = self.classify(text, cancel)?;
-        spans.retain(|span| !masker::overlaps_placeholder(&placeholders, span.start, span.end));
+        let mut spans = Vec::new();
+        for span in self.classify(text, cancel)? {
+            for (start, end) in
+                masker::subtract_placeholders(text, &placeholders, span.start, span.end)
+            {
+                spans.push(Span {
+                    start,
+                    end,
+                    kind: span.kind,
+                    score: span.score,
+                });
+            }
+        }
         spans.extend(rules::scan(text));
         Ok(merge(spans))
     }
