@@ -125,6 +125,91 @@ pub(crate) fn is_placeholder(body: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
 }
 
+pub(crate) fn placeholder_ranges(text: &str) -> Vec<(usize, usize)> {
+    if !text.contains(OPEN) {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    let mut offset = 0;
+    while let Some(rel_open) = text[offset..].find(OPEN) {
+        let start = offset + rel_open;
+        let after_start = start + OPEN.len();
+        let Some(rel_close) = text[after_start..].find(CLOSE) else {
+            break;
+        };
+        let body = &text[after_start..after_start + rel_close];
+        if is_placeholder(body) {
+            let end = after_start + rel_close + CLOSE.len();
+            ranges.push((start, end));
+            offset = end;
+        } else {
+            offset = after_start;
+        }
+    }
+    ranges
+}
+
+pub(crate) fn subtract_placeholders(
+    text: &str,
+    placeholders: &[(usize, usize)],
+    start: usize,
+    end: usize,
+) -> Vec<(usize, usize)> {
+    if start >= end {
+        return Vec::new();
+    }
+    if !placeholders
+        .iter()
+        .any(|&(p_start, p_end)| start < p_end && p_start < end)
+    {
+        return vec![(start, end)];
+    }
+    let mut out = Vec::new();
+    let mut cursor = start;
+    for &(p_start, p_end) in placeholders {
+        if p_end <= cursor {
+            continue;
+        }
+        if p_start >= end {
+            break;
+        }
+        if p_start > cursor
+            && let Some(range) = trim_placeholder_remainder(text, cursor, p_start)
+        {
+            out.push(range);
+        }
+        cursor = cursor.max(p_end.min(end));
+    }
+    if cursor < end
+        && let Some(range) = trim_placeholder_remainder(text, cursor, end)
+    {
+        out.push(range);
+    }
+    out
+}
+
+fn trim_placeholder_remainder(text: &str, start: usize, end: usize) -> Option<(usize, usize)> {
+    let mut slice_start = start;
+    let mut slice_end = end;
+    while slice_start < slice_end {
+        let ch = text[slice_start..slice_end].chars().next()?;
+        if ch.is_whitespace() || ch == '"' || ch == '\'' {
+            slice_start += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    while slice_start < slice_end {
+        let ch = text[slice_start..slice_end].chars().next_back()?;
+        if ch.is_whitespace() || ch == '"' || ch == '\'' {
+            slice_end -= ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (slice_start < slice_end).then_some((slice_start, slice_end))
+}
+
 pub(crate) fn split_placeholder(delta: &str) -> (&str, &str) {
     if let Some(open) = delta.rfind(OPEN)
         && !delta[open..].contains(CLOSE)

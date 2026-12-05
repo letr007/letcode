@@ -52,6 +52,7 @@ fn rules() -> &'static [Rule] {
 }
 
 pub(crate) fn scan(text: &str) -> Vec<Span> {
+    let placeholders = super::masker::placeholder_ranges(text);
     let mut spans = Vec::new();
     for rule in rules() {
         for captures in rule.regex.captures_iter(text) {
@@ -59,15 +60,22 @@ pub(crate) fn scan(text: &str) -> Vec<Span> {
                 Some(group) => group,
                 None => captures.get(0).expect("a match has a whole group"),
             };
-            if !accepted(rule.kind, matched.as_str()) {
-                continue;
+            for (start, end) in super::masker::subtract_placeholders(
+                text,
+                &placeholders,
+                matched.start(),
+                matched.end(),
+            ) {
+                if !accepted(rule.kind, &text[start..end]) {
+                    continue;
+                }
+                spans.push(Span {
+                    start,
+                    end,
+                    kind: rule.kind,
+                    score: 1.0,
+                });
             }
-            spans.push(Span {
-                start: matched.start(),
-                end: matched.end(),
-                kind: rule.kind,
-                score: 1.0,
-            });
         }
     }
     spans.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
@@ -165,6 +173,25 @@ mod tests {
                 ("account", "11010519491231002X"),
                 ("payment_card", "4111111111111111")
             ]
+        );
+    }
+
+    #[test]
+    fn skips_existing_placeholders_without_ignoring_new_secrets() {
+        assert!(kinds("{|>COMMON_SECRET:abcd2345<|}").is_empty());
+        assert!(kinds("password={|>COMMON_SECRET:abcd2345<|}").is_empty());
+        assert!(kinds(r#"password="{|>COMMON_SECRET:abcd2345<|}""#).is_empty());
+        assert_eq!(
+            kinds(r#"password="fresh-unredacted-value {|>COMMON_SECRET:abcd2345<|}""#),
+            vec![("common_secret", "fresh-unredacted-value")]
+        );
+        assert_eq!(
+            kinds(r#"password="{|>COMMON_SECRET:abcd2345<|} fresh-tail""#),
+            vec![("common_secret", "fresh-tail")]
+        );
+        assert_eq!(
+            kinds("password={|>COMMON_SECRET:abcd2345<|} token=real-secret-value"),
+            vec![("common_secret", "real-secret-value")]
         );
     }
 }
