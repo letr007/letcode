@@ -628,6 +628,7 @@ anthropic_thinking = { mode = "adaptive" }"#,
     assert_eq!(body["tools"][0]["strict"], true);
     assert_eq!(body["tools"][0]["cache_control"]["type"], "ephemeral");
     assert_eq!(body["thinking"]["type"], "adaptive");
+    assert!(body.get("output_config").is_none());
     assert!(body.get("prompt_cache_key").is_none());
 }
 
@@ -886,7 +887,90 @@ fn anthropic_max_tokens_finishes_tool_use_as_length() {
 }
 
 #[test]
-fn anthropic_replay_skips_thinking_without_text() {
+fn anthropic_decoder_accepts_repeated_message_delta_and_skips_unknown_events() {
+    let mut decoder = anthropic_binding("").unwrap().new_decoder();
+    let repeated_delta = [
+        sse("message_start", r#"{"type":"message_start","message":{}}"#),
+        sse(
+            "message_delta",
+            r#"{"type":"message_delta","usage":{"output_tokens":4}}"#,
+        ),
+        sse(
+            "message_delta",
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
+        ),
+        sse("message_stop", r#"{"type":"message_stop"}"#),
+    ];
+    let mut output = Vec::new();
+    for event in repeated_delta {
+        output.extend(decoder.push(&event).unwrap());
+    }
+    output.extend(decoder.finish().unwrap());
+    assert!(matches!(
+        output.as_slice(),
+        [
+            ModelEvent::Usage {
+                output_tokens: 4,
+                ..
+            },
+            ModelEvent::Terminal {
+                status: TerminalStatus::Completed
+            }
+        ]
+    ));
+
+    let mut decoder = anthropic_binding("").unwrap().new_decoder();
+    let skipped = [
+        sse("message_start", r#"{"type":"message_start","message":{}}"#),
+        sse("future_event", r#"{"type":"future_event"}"#),
+        sse(
+            "content_block_start",
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"future_block"}}"#,
+        ),
+        sse(
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"future_delta"}}"#,
+        ),
+        sse(
+            "content_block_stop",
+            r#"{"type":"content_block_stop","index":0}"#,
+        ),
+        sse(
+            "content_block_start",
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":"visible"}}"#,
+        ),
+        sse(
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"future_delta"}}"#,
+        ),
+        sse(
+            "content_block_stop",
+            r#"{"type":"content_block_stop","index":1}"#,
+        ),
+        sse(
+            "message_delta",
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
+        ),
+        sse("message_stop", r#"{"type":"message_stop"}"#),
+    ];
+    let mut output = Vec::new();
+    for event in skipped {
+        output.extend(decoder.push(&event).unwrap());
+    }
+    output.extend(decoder.finish().unwrap());
+    assert!(matches!(
+        output.as_slice(),
+        [
+            ModelEvent::TextDelta { text },
+            ModelEvent::Terminal {
+                status: TerminalStatus::Completed
+            }
+        ] if text == "visible"
+    ));
+}
+
+#[test]
+fn anthropic_replay_preserves_signed_thinking_without_text() {
     let replay = OpaqueReplayState::new(
         "anthropic.thinking_blocks",
         1,
@@ -920,18 +1004,21 @@ fn anthropic_replay_skips_thinking_without_text() {
             .body,
     )
     .unwrap();
-    assert_eq!(body["messages"][0]["content"][0]["type"], "text");
+    assert_eq!(
+        body["messages"][0]["content"][0],
+        serde_json::json!({"type": "thinking", "thinking": "", "signature": "encrypted"})
+    );
 }
 
 #[test]
-fn anthropic_decoder_skips_thinking_replay_without_text() {
-    let thinking_stream = |signature: &str| {
+fn anthropic_decoder_replays_thinking_with_signatures() {
+    let thinking_stream = |text: &str, signature: &str| {
         vec![
             sse("message_start", r#"{"type":"message_start","message":{}}"#),
             sse(
                 "content_block_start",
                 &format!(
-                    r#"{{"type":"content_block_start","index":0,"content_block":{{"type":"thinking","thinking":"","signature":"{signature}"}}}}"#
+                    r#"{{"type":"content_block_start","index":0,"content_block":{{"type":"thinking","thinking":"{text}","signature":"{signature}"}}}}"#
                 ),
             ),
             sse(
@@ -945,10 +1032,10 @@ fn anthropic_decoder_skips_thinking_replay_without_text() {
             sse("message_stop", r#"{"type":"message_stop"}"#),
         ]
     };
-    let replay_for = |signature: &str| {
+    let replay_for = |text: &str, signature: &str| {
         let mut decoder = AnthropicDecoder::new();
         let mut output = Vec::new();
-        for event in thinking_stream(signature) {
+        for event in thinking_stream(text, signature) {
             output.extend(decoder.push(&event).unwrap());
         }
         output.extend(decoder.finish().unwrap());
@@ -960,8 +1047,11 @@ fn anthropic_decoder_skips_thinking_replay_without_text() {
             })
             .flatten()
     };
-    assert!(replay_for("encrypted").is_none());
-    assert!(replay_for("").is_none());
+    assert_eq!(
+        replay_for("", "encrypted").unwrap().payload,
+        serde_json::json!([{"type": "thinking", "thinking": "", "signature": "encrypted"}])
+    );
+    assert!(replay_for("unsigned", "").is_none());
 }
 
 #[test]
@@ -987,18 +1077,23 @@ fn anthropic_adapter_terminal_error_and_order_guards() {
 
     let adaptive = anthropic_binding(r#"anthropic_thinking = { mode = "adaptive" }"#).unwrap();
     let mut adaptive_request = ModelRequestInput::new("claude", Vec::new());
-    adaptive_request.generation.reasoning = ReasoningIntent {
-        enabled: true,
-        effort: Some(super::super::ReasoningEffort::High),
-    };
-    let body: Value = serde_json::from_slice(
-        &adaptive
-            .prepare_request(&adaptive_request)
-            .expect("adaptive reasoning request")
-            .body,
-    )
-    .unwrap();
-    assert_eq!(body["output_config"]["effort"], "high");
+    adaptive_request.generation.reasoning.enabled = true;
+    for (effort, expected) in [
+        (super::super::ReasoningEffort::Minimal, "low"),
+        (super::super::ReasoningEffort::High, "high"),
+    ] {
+        adaptive_request.generation.reasoning.effort = Some(effort);
+        let body: Value = serde_json::from_slice(
+            &adaptive
+                .prepare_request(&adaptive_request)
+                .expect("adaptive reasoning request")
+                .body,
+        )
+        .unwrap();
+        assert_eq!(body["output_config"]["effort"], expected);
+    }
+    adaptive_request.generation.reasoning.effort = Some(super::super::ReasoningEffort::None);
+    assert!(adaptive.prepare_request(&adaptive_request).is_err());
 
     let mut usage_before_stop = binding.new_decoder();
     usage_before_stop
@@ -1555,6 +1650,35 @@ fn completions_stream_error_frame_fails_the_attempt() {
     assert_eq!(failure.retry_hint, RetryHint::Never);
     assert_eq!(failure.code.as_deref(), Some("insufficient_quota"));
     assert!(decoder.finish().unwrap().is_empty());
+
+    for (code, expected_retry) in [
+        ("insufficient_quota", RetryHint::Never),
+        ("billing_hard_limit_reached", RetryHint::Never),
+        ("rate_limit_exceeded", RetryHint::Retryable),
+    ] {
+        let body = serde_json::json!({
+            "error": {"status": 429, "code": code, "message": "request rejected"}
+        })
+        .to_string();
+        let failure = binding
+            .decode_http_error(429, body.as_bytes(), RetryHint::Retryable)
+            .unwrap();
+        assert_eq!(failure.kind, FailureKind::RateLimited);
+        assert_eq!(failure.status, Some(429));
+        assert_eq!(failure.code.as_deref(), Some(code));
+        assert_eq!(failure.retry_hint, expected_retry, "HTTP {code}");
+
+        let mut decoder = binding.new_decoder();
+        let events = decoder.push(&sse("message", &body)).unwrap();
+        let [ModelEvent::Failure(failure)] = events.as_slice() else {
+            panic!("expected a failure event");
+        };
+        assert_eq!(failure.kind, FailureKind::RateLimited);
+        assert_eq!(failure.status, Some(429));
+        assert_eq!(failure.code.as_deref(), Some(code));
+        assert_eq!(failure.retry_hint, expected_retry, "stream {code}");
+        assert!(decoder.finish().unwrap().is_empty());
+    }
 }
 
 #[test]
@@ -1761,12 +1885,40 @@ fn structured_output_maps_to_each_protocol_contract() {
     assert_eq!(body["response_format"]["json_schema"]["name"], "demo");
     assert_eq!(body["response_format"]["json_schema"]["strict"], true);
 
-    let anthropic = anthropic_binding_with("", capabilities.clone(), generation.clone()).unwrap();
+    let anthropic = anthropic_binding_with(
+        r#"anthropic_thinking = { mode = "adaptive" }"#,
+        capabilities.clone(),
+        generation.clone(),
+    )
+    .unwrap();
     let body: Value =
         serde_json::from_slice(&anthropic.prepare_request(&request).unwrap().body).unwrap();
     assert_eq!(body["output_config"]["format"]["type"], "json_schema");
+    assert!(body["output_config"].get("effort").is_none());
+    assert_eq!(
+        body["output_config"]["format"]["schema"],
+        structured_schema().schema
+    );
     assert!(body["output_config"]["format"].get("name").is_none());
     assert!(body["output_config"]["format"].get("strict").is_none());
+
+    let google = google_binding_with(capabilities, generation);
+    let body: Value =
+        serde_json::from_slice(&google.prepare_request(&request).unwrap().body).unwrap();
+    assert_eq!(
+        body["generationConfig"]["responseMimeType"],
+        "application/json"
+    );
+    assert_eq!(
+        body["generationConfig"]["responseFormat"]["text"]["schema"],
+        structured_schema().schema
+    );
+    assert_eq!(
+        body["generationConfig"]["responseFormat"]["text"]["mimeType"],
+        "APPLICATION_JSON"
+    );
+    assert!(body["generationConfig"].get("responseJsonSchema").is_none());
+    assert!(body["generationConfig"].get("responseSchema").is_none());
 }
 
 #[test]
@@ -1789,6 +1941,17 @@ fn json_object_maps_to_text_and_response_format_and_anthropic_rejects_it() {
     let body: Value =
         serde_json::from_slice(&completions.prepare_request(&request).unwrap().body).unwrap();
     assert_eq!(body["response_format"]["type"], "json_object");
+
+    let google = google_binding_with(capabilities.clone(), generation.clone());
+    let body: Value =
+        serde_json::from_slice(&google.prepare_request(&request).unwrap().body).unwrap();
+    assert_eq!(
+        body["generationConfig"]["responseMimeType"],
+        "application/json"
+    );
+    assert!(body["generationConfig"].get("responseJsonSchema").is_none());
+    assert!(body["generationConfig"].get("responseSchema").is_none());
+    assert!(body["generationConfig"].get("responseFormat").is_none());
 
     let anthropic = anthropic_binding_with("", capabilities, generation).unwrap();
     let error = anthropic.prepare_request(&request).unwrap_err();
@@ -1954,8 +2117,7 @@ fn completions_decoder_handles_refusal_deepseek_cache_and_http_errors() {
 }
 
 #[test]
-fn responses_preserves_reasoning_before_text_omits_empty_replay_vecs_and_decodes_incomplete_refusal()
- {
+fn responses_replays_reasoning_with_summary_and_decodes_incomplete_refusal() {
     let (capabilities, generation) = all_support();
     let deepseek = binding("deepseek", capabilities.clone(), generation.clone());
     let mut input = ModelRequestInput::new(
@@ -2029,8 +2191,16 @@ fn responses_preserves_reasoning_before_text_omits_empty_replay_vecs_and_decodes
             _ => None,
         })
         .unwrap();
-    assert!(replay.payload.get("summary").is_none());
+    assert_eq!(replay.payload["summary"], serde_json::json!([]));
     assert!(replay.payload.get("content").is_none());
+    input.messages[0].content[0] = ContentPart::Reasoning {
+        item_id: "r1".into(),
+        text: String::new(),
+        replay: Some(replay.clone()),
+    };
+    let body: Value =
+        serde_json::from_slice(&standard.prepare_request(&input).unwrap().body).unwrap();
+    assert_eq!(body["input"][0], replay.payload);
     assert!(
         events
             .iter()
@@ -3227,23 +3397,42 @@ fn google_adapter_decodes_http_errors_and_emits_cache_event() {
 #[test]
 fn google_decoder_reports_provider_errors_and_missing_finish() {
     let binding = google_binding();
-    let mut decoder = binding.new_decoder();
-    let events = decoder
-        .push(&google_stream(
-            &serde_json::json!({
-                "error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota"}
-            })
-            .to_string(),
-        ))
-        .unwrap();
-    match events.as_slice() {
-        [ModelEvent::Failure(failure)] => {
+    for (code, status, expected_retry) in [
+        (Some(404), "NOT_FOUND", RetryHint::Never),
+        (Some(402), "RESOURCE_EXHAUSTED", RetryHint::Never),
+        (Some(429), "RESOURCE_EXHAUSTED", RetryHint::Retryable),
+        (Some(503), "UNAVAILABLE", RetryHint::Retryable),
+        (Some(408), "DEADLINE_EXCEEDED", RetryHint::Retryable),
+        (Some(400), "INTERNAL", RetryHint::Never),
+        (None, "NOT_FOUND", RetryHint::Never),
+        (None, "UNAVAILABLE", RetryHint::Retryable),
+        (None, "INTERNAL", RetryHint::Retryable),
+        (None, "DEADLINE_EXCEEDED", RetryHint::Retryable),
+        (None, "RESOURCE_EXHAUSTED", RetryHint::Retryable),
+    ] {
+        let mut decoder = binding.new_decoder();
+        let events = decoder
+            .push(&google_stream(
+                &serde_json::json!({
+                    "error": {
+                        "code": code,
+                        "status": status,
+                        "message": "provider error"
+                    }
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let [ModelEvent::Failure(failure)] = events.as_slice() else {
+            panic!("unexpected events: {events:?}");
+        };
+        assert_eq!(failure.status, code);
+        assert_eq!(failure.retry_hint, expected_retry, "{code:?} {status}");
+        if status == "RESOURCE_EXHAUSTED" {
             assert_eq!(failure.kind, FailureKind::RateLimited);
-            assert_eq!(failure.status, Some(429));
         }
-        other => panic!("unexpected events: {other:?}"),
+        assert!(decoder.finish().unwrap().is_empty());
     }
-    assert!(decoder.finish().unwrap().is_empty());
 
     let mut decoder = binding.new_decoder();
     decoder
@@ -3265,10 +3454,15 @@ fn anthropic_replay_drops_thinking_blocks_without_signatures() {
         {"type": "redacted_thinking", "data": ""}
     ]))
     .unwrap();
-    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks.len(), 2);
     assert!(matches!(
         &blocks[0],
         AnthropicBlock::Thinking { thinking, signature, .. }
             if thinking == "two" && signature == "sig"
+    ));
+    assert!(matches!(
+        &blocks[1],
+        AnthropicBlock::Thinking { thinking, signature, .. }
+            if thinking.is_empty() && signature == "sig"
     ));
 }

@@ -650,7 +650,8 @@ impl ProtocolBinding for AnthropicBinding {
         let effort = settings
             .filter(|settings| settings.mode == "adaptive")
             .map(|_| anthropic_reasoning_effort(input.generation.reasoning.effort.as_ref()))
-            .transpose()?;
+            .transpose()?
+            .flatten();
         let format = match input.generation.structured_output.as_ref() {
             None => None,
             Some(super::StructuredOutput::JsonSchema(schema)) => {
@@ -948,10 +949,7 @@ fn parse_anthropic_replay(payload: &Value) -> Result<Vec<AnthropicBlock>, ModelF
         }
         match block_type {
             "thinking" => {
-                let thinking = item
-                    .get("thinking")
-                    .and_then(Value::as_str)
-                    .filter(|value| !value.is_empty());
+                let thinking = item.get("thinking").and_then(Value::as_str);
                 let signature = item
                     .get("signature")
                     .and_then(Value::as_str)
@@ -987,6 +985,7 @@ fn parse_anthropic_replay(payload: &Value) -> Result<Vec<AnthropicBlock>, ModelF
 struct AnthropicDecoder {
     framer: IncrementalSseFramer,
     blocks: BTreeMap<usize, AnthropicBlockState>,
+    thinking_blocks: Vec<Value>,
     usage: Option<AnthropicUsage>,
     stop_reason: Option<String>,
     response_id: Option<String>,
@@ -1015,6 +1014,7 @@ impl AnthropicDecoder {
         Self {
             framer: IncrementalSseFramer::new(),
             blocks: BTreeMap::new(),
+            thinking_blocks: Vec::new(),
             usage: None,
             stop_reason: None,
             response_id: None,
@@ -1142,7 +1142,7 @@ impl AnthropicDecoder {
                                 });
                             }
                         }
-                        _ => return Err(anthropic_invalid("unknown content block type")),
+                        _ => {}
                     }
                 }
                 "content_block_delta" => {
@@ -1158,6 +1158,12 @@ impl AnthropicDecoder {
                         .ok_or_else(|| anthropic_invalid("content block was not started"))?;
                     if state.done {
                         return Err(anthropic_invalid("content block is already complete"));
+                    }
+                    if !matches!(
+                        state.kind.as_str(),
+                        "text" | "thinking" | "redacted_thinking" | "tool_use"
+                    ) {
+                        continue;
                     }
                     let delta = parsed
                         .delta
@@ -1215,7 +1221,7 @@ impl AnthropicDecoder {
                                 delta: text,
                             });
                         }
-                        _ => return Err(anthropic_invalid("unknown content delta")),
+                        _ => {}
                     }
                 }
                 "content_block_stop" => {
@@ -1233,7 +1239,7 @@ impl AnthropicDecoder {
                                 .clone()
                                 .unwrap_or_else(|| format!("thinking-{index}"));
                             let replayable = if state.kind == "thinking" {
-                                !state.text.is_empty()
+                                !state.signature.is_empty()
                             } else {
                                 !state.redacted_data.is_empty()
                             };
@@ -1249,7 +1255,10 @@ impl AnthropicDecoder {
                                     "data": state.redacted_data,
                                 })
                             };
-                            let replay = replayable.then(|| {
+                            if replayable {
+                                self.thinking_blocks.push(block);
+                            }
+                            let replay = (!self.thinking_blocks.is_empty()).then(|| {
                                 OpaqueReplayState::new(
                                     "anthropic.thinking_blocks",
                                     1,
@@ -1260,7 +1269,7 @@ impl AnthropicDecoder {
                                         profile_identity: None,
                                         route_identity: None,
                                     },
-                                    Value::Array(vec![block]),
+                                    Value::Array(self.thinking_blocks.clone()),
                                 )
                             });
                             output.push(ModelEvent::ReasoningDone {
@@ -1296,7 +1305,7 @@ impl AnthropicDecoder {
                     }
                 }
                 "message_delta" => {
-                    if !self.message_started || self.message_stopped || self.stop_announced {
+                    if !self.message_started || self.message_stopped {
                         return Err(anthropic_invalid("message_delta out of order"));
                     }
                     if self.blocks.values().any(|block| !block.done) {
@@ -1312,7 +1321,8 @@ impl AnthropicDecoder {
                     }
                     let stop_reason = parsed
                         .stop_reason
-                        .or_else(|| parsed.delta.and_then(|delta| delta.stop_reason));
+                        .or_else(|| parsed.delta.and_then(|delta| delta.stop_reason))
+                        .filter(|reason| !reason.is_empty());
                     if let Some(reason) = stop_reason {
                         if self.blocks.values().any(|block| !block.done) {
                             return Err(anthropic_invalid(
@@ -1338,7 +1348,7 @@ impl AnthropicDecoder {
                     output.push(ModelEvent::Failure(anthropic_provider_error(parsed.error)));
                     self.finished = true;
                 }
-                _ => return Err(anthropic_invalid("unknown Anthropic lifecycle event")),
+                _ => {}
             }
         }
         Ok(output)
@@ -3642,29 +3652,29 @@ fn reasoning_effort(effort: Option<&super::ReasoningEffort>) -> String {
 
 fn anthropic_reasoning_effort(
     effort: Option<&super::ReasoningEffort>,
-) -> Result<String, ModelFailure> {
+) -> Result<Option<String>, ModelFailure> {
     match effort {
         Some(super::ReasoningEffort::None) => Err(unsupported(
             "reasoning_effort",
             "none is not supported by Anthropic adaptive thinking",
         )),
         Some(super::ReasoningEffort::Minimal) | Some(super::ReasoningEffort::Low) => {
-            Ok("low".into())
+            Ok(Some("low".into()))
         }
-        Some(super::ReasoningEffort::Medium) => Ok("medium".into()),
-        Some(super::ReasoningEffort::High) => Ok("high".into()),
-        Some(super::ReasoningEffort::Xhigh) => Ok("xhigh".into()),
-        Some(super::ReasoningEffort::Max) => Ok("max".into()),
+        Some(super::ReasoningEffort::Medium) => Ok(Some("medium".into())),
+        Some(super::ReasoningEffort::High) => Ok(Some("high".into())),
+        Some(super::ReasoningEffort::Xhigh) => Ok(Some("xhigh".into())),
+        Some(super::ReasoningEffort::Max) => Ok(Some("max".into())),
         Some(super::ReasoningEffort::Custom(value))
             if matches!(value.as_str(), "low" | "medium" | "high" | "xhigh" | "max") =>
         {
-            Ok(value.clone())
+            Ok(Some(value.clone()))
         }
         Some(super::ReasoningEffort::Custom(_)) => Err(unsupported(
             "reasoning_effort",
             "custom effort is not supported by Anthropic adaptive thinking",
         )),
-        None => Ok("low".into()),
+        None => Ok(None),
     }
 }
 
@@ -3789,7 +3799,11 @@ fn decode_openai_http_error(
             _ => FailureKind::Http,
         }
     };
-    failure.retry_hint = if misalignment {
+    failure.retry_hint = if misalignment
+        || matches!(
+            failure.code.as_deref(),
+            Some("insufficient_quota" | "billing_hard_limit_reached")
+        ) {
         RetryHint::Never
     } else if status == 429 || status >= 500 {
         retry_hint
@@ -4129,7 +4143,7 @@ impl ProtocolBinding for GoogleBinding {
             stop_sequences: input.generation.stop_sequences.clone(),
             thinking_config: None,
             response_mime_type: None,
-            response_schema: None,
+            response_format: None,
         };
         match input.generation.structured_output.as_ref() {
             None => {}
@@ -4146,7 +4160,12 @@ impl ProtocolBinding for GoogleBinding {
                     self.generation_support.structured_output,
                 )?;
                 generation_config.response_mime_type = Some("application/json".into());
-                generation_config.response_schema = Some(schema.schema.clone());
+                generation_config.response_format = Some(GoogleResponseFormat {
+                    text: GoogleTextResponseFormat {
+                        mime_type: "APPLICATION_JSON",
+                        schema: schema.schema.clone(),
+                    },
+                });
             }
         }
         let thinking_level = input
@@ -4438,8 +4457,20 @@ struct GoogleGenerationConfig {
     thinking_config: Option<GoogleThinkingConfig>,
     #[serde(rename = "responseMimeType", skip_serializing_if = "Option::is_none")]
     response_mime_type: Option<String>,
-    #[serde(rename = "responseSchema", skip_serializing_if = "Option::is_none")]
-    response_schema: Option<Value>,
+    #[serde(rename = "responseFormat", skip_serializing_if = "Option::is_none")]
+    response_format: Option<GoogleResponseFormat>,
+}
+
+#[derive(Debug, Serialize)]
+struct GoogleResponseFormat {
+    text: GoogleTextResponseFormat,
+}
+
+#[derive(Debug, Serialize)]
+struct GoogleTextResponseFormat {
+    #[serde(rename = "mimeType")]
+    mime_type: &'static str,
+    schema: Value,
 }
 
 #[derive(Debug, Serialize)]
@@ -4858,17 +4889,25 @@ struct GoogleError {
 
 fn google_provider_error(error: GoogleError) -> ModelFailure {
     let status = error.status.as_deref().unwrap_or_default();
-    let (kind, retry_hint) = match (error.code, status) {
+    let kind = match (error.code, status) {
         (Some(401 | 403), _) | (_, "UNAUTHENTICATED" | "PERMISSION_DENIED") => {
-            (FailureKind::Authentication, RetryHint::Never)
+            FailureKind::Authentication
         }
-        (Some(429), _) | (_, "RESOURCE_EXHAUSTED") => {
-            (FailureKind::RateLimited, RetryHint::Retryable)
+        (Some(429), _) | (_, "RESOURCE_EXHAUSTED") => FailureKind::RateLimited,
+        (_, "INVALID_ARGUMENT" | "FAILED_PRECONDITION") => FailureKind::InvalidRequest,
+        _ => FailureKind::Http,
+    };
+    let retry_hint = match error.code {
+        Some(408 | 429 | 500..=599) => RetryHint::Retryable,
+        Some(_) => RetryHint::Never,
+        None if matches!(
+            status,
+            "UNAVAILABLE" | "INTERNAL" | "DEADLINE_EXCEEDED" | "RESOURCE_EXHAUSTED"
+        ) =>
+        {
+            RetryHint::Retryable
         }
-        (_, "INVALID_ARGUMENT" | "FAILED_PRECONDITION") => {
-            (FailureKind::InvalidRequest, RetryHint::Never)
-        }
-        _ => (FailureKind::Http, RetryHint::Retryable),
+        None => RetryHint::Never,
     };
     let detail = error
         .message
@@ -5026,7 +5065,7 @@ struct ResponsesStreamItem {
     arguments: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     summary: Vec<ResponsesSummaryBlock>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     content: Vec<ResponsesSummaryBlock>,
@@ -5811,7 +5850,11 @@ fn error_failure(phase: FailurePhase, error: Option<ResponsesError>) -> ModelFai
             | "previous_response_not_found"
     );
     let retry_hint = match kind {
-        FailureKind::InvalidRequest if normalized == "misalignment_policy_violation" => {
+        _ if matches!(
+            normalized.as_str(),
+            "misalignment_policy_violation" | "insufficient_quota" | "billing_hard_limit_reached"
+        ) =>
+        {
             RetryHint::Never
         }
         FailureKind::RateLimited | FailureKind::Timeout => RetryHint::Retryable,
