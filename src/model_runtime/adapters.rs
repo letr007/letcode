@@ -638,7 +638,6 @@ impl ProtocolBinding for AnthropicBinding {
                     &tool.parameters,
                     super::tool_schema::ToolSchemaDialect::Anthropic,
                 ),
-                strict: tool.strict,
                 cache_control: None,
             })
             .collect::<Vec<_>>();
@@ -853,8 +852,6 @@ struct AnthropicTool {
     name: String,
     description: String,
     input_schema: Value,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    strict: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     cache_control: Option<AnthropicCacheControl>,
 }
