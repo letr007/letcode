@@ -863,7 +863,7 @@ pub async fn run_repl(
                         "cli.config_redact",
                         &[(
                             "state",
-                            if crate::redact::active().is_none() {
+                            if crate::redact::active().is_some() {
                                 "on"
                             } else {
                                 "off"

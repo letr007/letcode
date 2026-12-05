@@ -125,6 +125,40 @@ pub(crate) fn is_placeholder(body: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
 }
 
+pub(crate) fn placeholder_ranges(text: &str) -> Vec<(usize, usize)> {
+    if !text.contains(OPEN) {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    let mut offset = 0;
+    while let Some(rel_open) = text[offset..].find(OPEN) {
+        let start = offset + rel_open;
+        let after_start = start + OPEN.len();
+        let Some(rel_close) = text[after_start..].find(CLOSE) else {
+            break;
+        };
+        let body = &text[after_start..after_start + rel_close];
+        if is_placeholder(body) {
+            let end = after_start + rel_close + CLOSE.len();
+            ranges.push((start, end));
+            offset = end;
+        } else {
+            offset = after_start;
+        }
+    }
+    ranges
+}
+
+pub(crate) fn overlaps_placeholder(
+    placeholders: &[(usize, usize)],
+    start: usize,
+    end: usize,
+) -> bool {
+    placeholders
+        .iter()
+        .any(|&(p_start, p_end)| start < p_end && p_start < end)
+}
+
 pub(crate) fn split_placeholder(delta: &str) -> (&str, &str) {
     if let Some(open) = delta.rfind(OPEN)
         && !delta[open..].contains(CLOSE)

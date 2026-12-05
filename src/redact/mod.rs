@@ -66,7 +66,9 @@ impl Model {
     }
 
     pub(crate) fn detect(&self, text: &str, cancel: &AtomicBool) -> Result<Vec<Span>> {
+        let placeholders = masker::placeholder_ranges(text);
         let mut spans = self.classify(text, cancel)?;
+        spans.retain(|span| !masker::overlaps_placeholder(&placeholders, span.start, span.end));
         spans.extend(rules::scan(text));
         Ok(merge(spans))
     }
@@ -153,7 +155,13 @@ fn merge(mut spans: Vec<Span>) -> Vec<Span> {
     spans.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
     let mut out: Vec<Span> = Vec::with_capacity(spans.len());
     for span in spans {
-        if out.last().is_some_and(|last| span.start < last.end) {
+        if let Some(last) = out.last_mut()
+            && span.start < last.end
+        {
+            if span.end > last.end {
+                last.end = span.end;
+                last.score = last.score.max(span.score);
+            }
             continue;
         }
         out.push(span);
@@ -629,5 +637,34 @@ mod tests {
         kind: String,
         text: String,
         score: f32,
+    }
+
+    #[test]
+    fn merge_extends_partially_overlapping_secret_spans() {
+        let text = r#"token="Authorization: Bearer "REAL_SUPER_SECRET_TOKEN_123456"#;
+        let merged = merge(rules::scan(text));
+        assert_eq!(merged.len(), 1);
+        assert_eq!(
+            &text[merged[0].start..merged[0].end],
+            r#""Authorization: Bearer "REAL_SUPER_SECRET_TOKEN_123456"#
+        );
+
+        let extended = merge(vec![
+            Span {
+                start: 6,
+                end: 30,
+                kind: "common_secret",
+                score: 0.7,
+            },
+            Span {
+                start: 29,
+                end: 60,
+                kind: "common_secret",
+                score: 1.0,
+            },
+        ]);
+        assert_eq!(extended.len(), 1);
+        assert_eq!((extended[0].start, extended[0].end), (6, 60));
+        assert_eq!(extended[0].score, 1.0);
     }
 }
