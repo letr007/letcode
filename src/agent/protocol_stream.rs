@@ -305,6 +305,7 @@ where
         count_recovered_tool_calls: false,
         reconciled_async_tool_ids: BTreeSet::new(),
         attempt_assistant_persisted: false,
+        length_limited: false,
         user_handoff: false,
     };
     TurnOrchestrator::new(runtime, limits)
@@ -367,6 +368,7 @@ struct ResolvedTurnDriver<'a, F, E, A> {
     count_recovered_tool_calls: bool,
     reconciled_async_tool_ids: BTreeSet<String>,
     attempt_assistant_persisted: bool,
+    length_limited: bool,
 }
 
 impl<'a, F, E, A, Dfut, Efut, Afut> ResolvedTurnDriver<'a, F, E, A>
@@ -917,6 +919,7 @@ where
         self.pending_tool_done.clear();
         self.attempt_tool_ids.clear();
         self.attempt_assistant_persisted = false;
+        self.length_limited = false;
         let mut telemetry = prepared.telemetry.clone();
         telemetry.attempt = attempt;
         if attempt > 1 {
@@ -1117,6 +1120,9 @@ where
             } => {
                 self.observe_async_tool_done(id, name, arguments).await?;
             }
+            ModelEvent::Terminal { status } => {
+                self.length_limited = *status == TerminalStatus::Length;
+            }
             ModelEvent::Usage {
                 input_tokens,
                 output_tokens,
@@ -1235,7 +1241,10 @@ where
         &mut self,
         assistant: &ModelMessage,
     ) -> std::result::Result<(), ModelFailure> {
-        let recorded = self.record_assistant_turn(assistant, None).await?;
+        let allowed_calls = self.length_limited.then(|| self.async_call_ids());
+        let recorded = self
+            .record_assistant_turn(assistant, allowed_calls.as_ref())
+            .await?;
         if let Some(ws_transport) = &self.ws_transport {
             // Resuming from an earlier turn's frontier would replay the wrong chain.
             let frontier = if recorded {
@@ -1320,6 +1329,12 @@ where
         }
         if let Some(usage) = self.usage {
             self.agent.install_provider_usage_anchor(usage);
+        }
+        if self.length_limited {
+            self.count_recovered_tool_calls = true;
+            let reconciled = self.reconcile_pending_async_tools().await;
+            self.count_recovered_tool_calls = false;
+            reconciled?;
         }
         Ok(())
     }
@@ -1491,6 +1506,19 @@ where
         result: &ModelAttemptResult,
     ) -> std::result::Result<TurnContinuationDecision, ModelFailure> {
         if result.terminal == TerminalStatus::Length {
+            let pending_ordered =
+                self.unexecuted_tool_calls(&result.snapshot, &self.async_call_ids());
+            if !pending_ordered.is_empty()
+                && let Some(ws_transport) = &self.ws_transport
+            {
+                self.ws_previous = None;
+                ws_transport.reset_chain().await;
+            }
+            emit_pending_tool_call_cancellations(&pending_ordered, self.on_event)
+                .await
+                .map_err(|error| {
+                    runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
+                })?;
             (self.on_event)(AgentEvent::ModelStreamIssue {
                 kind: ModelStreamIssueKind::LengthLimit,
                 message: "Model output reached the length limit".into(),

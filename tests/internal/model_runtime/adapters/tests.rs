@@ -804,6 +804,89 @@ fn anthropic_adapter_chunked_signed_tool_usage_ping_and_terminal() {
 }
 
 #[test]
+fn anthropic_max_tokens_finishes_tool_use_as_length() {
+    let decode = |partial_json: &str| {
+        let mut decoder = anthropic_binding("").unwrap().new_decoder();
+        let mut output = decoder
+            .push(&sse(
+                "message_start",
+                r#"{"type":"message_start","message":{}}"#,
+            ))
+            .unwrap();
+        output.extend(
+            decoder
+                .push(&sse(
+                    "content_block_start",
+                    r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-1","name":"search","input":{}}}"#,
+                ))
+                .unwrap(),
+        );
+        output.extend(
+            decoder
+                .push(&sse(
+                    "content_block_delta",
+                    &serde_json::json!({
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {"type": "input_json_delta", "partial_json": partial_json}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        );
+        output.extend(
+            decoder
+                .push(&sse(
+                    "content_block_stop",
+                    r#"{"type":"content_block_stop","index":0}"#,
+                ))
+                .unwrap(),
+        );
+        output.extend(
+            decoder
+                .push(&sse(
+                    "message_delta",
+                    r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#,
+                ))
+                .unwrap(),
+        );
+        output.extend(
+            decoder
+                .push(&sse("message_stop", r#"{"type":"message_stop"}"#))
+                .unwrap(),
+        );
+        output.extend(decoder.finish().unwrap());
+        output
+    };
+
+    let incomplete = decode(r#"{"q":"rust""#);
+    assert!(matches!(
+        incomplete.last(),
+        Some(ModelEvent::Terminal {
+            status: TerminalStatus::Length
+        })
+    ));
+    assert!(
+        !incomplete
+            .iter()
+            .any(|event| matches!(event, ModelEvent::ToolDone { id, .. } if id == "call-1"))
+    );
+
+    let complete = decode(r#"{"q":"rust"}"#);
+    assert!(matches!(
+        complete.last(),
+        Some(ModelEvent::Terminal {
+            status: TerminalStatus::Length
+        })
+    ));
+    assert!(
+        complete
+            .iter()
+            .any(|event| matches!(event, ModelEvent::ToolDone { id, .. } if id == "call-1"))
+    );
+}
+
+#[test]
 fn anthropic_decoder_accepts_repeated_message_delta_and_skips_unknown_events() {
     let mut decoder = anthropic_binding("").unwrap().new_decoder();
     let repeated_delta = [
