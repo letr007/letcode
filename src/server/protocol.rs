@@ -120,6 +120,14 @@ pub(crate) struct SubmitPromptRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub(crate) struct SubmitShellRequest {
+    pub id: String,
+    pub command: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub(crate) struct RetryMessageRequest {
     pub submission_id: String,
     #[serde(default)]
@@ -380,6 +388,38 @@ pub(crate) struct RunningTaskView {
     pub child_session_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ShellStatus {
+    Running,
+    Finished,
+    Cancelled,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ShellView {
+    pub id: String,
+    pub session_id: String,
+    pub command: String,
+    pub status: ShellStatus,
+    pub stdout: String,
+    pub stderr: String,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    pub cancelled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ShellListResponse {
+    pub session_id: String,
+    pub shells: Vec<ShellView>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ServerSnapshot {
     pub protocol_version: u32,
@@ -396,6 +436,7 @@ pub(crate) struct ServerSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_turn: Option<ActiveTurnView>,
     pub queued_prompts: Vec<QueuedPromptView>,
+    pub shells: Vec<ShellView>,
     pub todos: Vec<TodoItemView>,
     pub tasks: Vec<RunningTaskView>,
     #[serde(skip_serializing_if = "Option::is_none")]

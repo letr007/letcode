@@ -63,6 +63,7 @@ pub(crate) fn history_input(
             ProtocolItem::InternalContinuation { text } => {
                 json!({"kind":"internal_continuation","text":text})
             }
+            ProtocolItem::UserShell { text } => json!({"kind":"user_shell","text":text}),
         };
         new_messages.push(json!({"index":index,"content":content}));
     }

@@ -64,6 +64,12 @@ REPL 支持与 TUI 相同的会话命令：`/model`、`/permission`、`/reasonin
 
 仍只在 TUI 中提供：`/thoughts`、`/scrollbar`、`/panel`、`/theme`、`/context`，以及 `/child first|next|prev|<id>`。
 
+输入 `!git status` 执行单条命令。
+单独输入 `!` 进入 `shell>` 模式，之后每行执行一条命令。
+空行退出 shell 模式，`Ctrl+C` 取消正在执行的命令。
+
+执行环境和结果用途见 [shell 命令说明](../help/zh-CN.md#执行-shell-命令)。
+
 ### 2. 单次批处理执行
 
 使用 `-p` 或 `--prompt` 可以直接发起单次非交互调用。执行完毕后系统自动退出，适合与 Shell 管道或自动化脚本集成：

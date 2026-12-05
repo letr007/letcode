@@ -361,6 +361,8 @@ impl SessionCoordinator {
                 Ok(IdleDispatch::Handled)
             }
             SessionCommand::SubmitPrompt(_)
+            | SessionCommand::RunShell { .. }
+            | SessionCommand::CancelShell { .. }
             | SessionCommand::SubmitPromptFromHistory { .. }
             | SessionCommand::CancelQueuedPrompt(_)
             | SessionCommand::Compact
@@ -877,6 +879,8 @@ impl SessionCoordinator {
             | SessionCommand::ViewChild { .. }
             | SessionCommand::RenameSession(_) => CommandOwnership::IdleCoordinator,
             SessionCommand::SubmitPrompt(_)
+            | SessionCommand::RunShell { .. }
+            | SessionCommand::CancelShell { .. }
             | SessionCommand::SubmitPromptFromHistory { .. }
             | SessionCommand::CancelQueuedPrompt(_)
             | SessionCommand::Compact

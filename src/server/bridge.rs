@@ -29,7 +29,7 @@ use super::protocol::{
     McpToolView, ModelOptionView, PROTOCOL_VERSION, PendingPermissionView, PendingQuestionView,
     PermissionDecisionKind, PromptCompositionView, QueuedPromptView, ServerEventEnvelope,
     ServerSnapshot, SessionMetaView, SessionRunStatus, SessionStatusChange, SettingsSnapshotView,
-    SkillCardView, TodoItemView, TokenUsageView, UpdateSettingsRequest,
+    ShellStatus, ShellView, SkillCardView, TodoItemView, TokenUsageView, UpdateSettingsRequest,
 };
 use super::push::{PushManager, PushNotificationPayload};
 use super::running_tasks::RunningTasks;
@@ -38,6 +38,20 @@ const MAX_BUFFER_EVENTS: usize = 3_000;
 const MAX_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 const COALESCE_WINDOW: Duration = Duration::from_millis(40);
 const BROADCAST_CAPACITY: usize = 512;
+
+fn duplicate_shell_result(
+    id: &str,
+    existing_command: &str,
+    command: &str,
+) -> Result<bool, ApiError> {
+    if existing_command == command {
+        Ok(false)
+    } else {
+        Err(ApiError::conflict(format!(
+            "shell request {id} was already submitted with a different command"
+        )))
+    }
+}
 
 fn prompt_composition_views(
     entries: &[crate::agent::PromptCompositionEntry],
@@ -112,6 +126,8 @@ struct BridgeState {
     active_turn: Option<ActiveTurnView>,
     child_turns: HashMap<String, ChildLiveState>,
     queued_prompts: Vec<QueuedPromptView>,
+    shells: Vec<ShellView>,
+    pending_shells: HashSet<String>,
     projected_user_submissions: HashSet<String>,
     todos: Vec<TodoItemView>,
     tasks: RunningTasks,
@@ -164,6 +180,8 @@ impl BridgeState {
             active_turn: None,
             child_turns: HashMap::new(),
             queued_prompts: Vec::new(),
+            shells: Vec::new(),
+            pending_shells: HashSet::new(),
             projected_user_submissions: HashSet::new(),
             todos: Vec::new(),
             tasks: RunningTasks::default(),
@@ -188,6 +206,7 @@ impl BridgeState {
             settings: self.settings.clone(),
             active_turn: self.active_turn.clone(),
             queued_prompts: self.queued_prompts.clone(),
+            shells: self.shells.clone(),
             todos: self.todos.clone(),
             tasks: self.tasks.snapshot(),
             token_usage: self.token_usage.clone(),
@@ -266,6 +285,7 @@ pub(crate) struct ServerBridge {
     shutdown_tx: watch::Sender<bool>,
     active_sse_clients: Arc<AtomicUsize>,
     seen_submissions: Mutex<(VecDeque<String>, HashSet<String>)>,
+    seen_shells: Mutex<(VecDeque<String>, HashMap<String, String>)>,
     push: Arc<PushManager>,
     next_request_id: Arc<AtomicU64>,
     task: Mutex<Option<JoinHandle<()>>>,
@@ -309,6 +329,7 @@ impl ServerBridge {
             shutdown_tx,
             active_sse_clients: Arc::new(AtomicUsize::new(0)),
             seen_submissions: Mutex::new((VecDeque::new(), HashSet::new())),
+            seen_shells: Mutex::new((VecDeque::new(), HashMap::new())),
             push,
             next_request_id,
             task: Mutex::new(None),
@@ -360,8 +381,12 @@ impl ServerBridge {
         context_branch: Option<String>,
         todos: Vec<TodoItemView>,
         token_usage: Option<TokenUsageView>,
+        mut records: Vec<crate::transcript::TranscriptRecord>,
     ) {
+        super::routes::restore_transcript_records(&mut records);
+        let shells = super::routes::project_shell_views(&records);
         let mut state = self.state.write().expect("bridge state lock poisoned");
+        state.shells = shells;
         state.context_branch = context_branch;
         state.todos = todos;
         state.token_usage = token_usage;
@@ -408,12 +433,8 @@ impl ServerBridge {
     }
 
     pub(crate) fn has_unconfirmed_submission(&self) -> bool {
-        !self
-            .state
-            .read()
-            .expect("bridge state lock poisoned")
-            .projected_user_submissions
-            .is_empty()
+        let state = self.state.read().expect("bridge state lock poisoned");
+        !state.projected_user_submissions.is_empty() || !state.pending_shells.is_empty()
     }
 
     pub(crate) fn child_active_turn(&self, child_session_id: &str) -> Option<ActiveTurnView> {
@@ -590,6 +611,102 @@ impl ServerBridge {
         self.ingress
             .cancel_prompt(submission_id)
             .map_err(|error| ApiError::internal(error.to_string()))
+    }
+
+    pub(crate) fn shells(&self) -> Vec<ShellView> {
+        self.state
+            .read()
+            .expect("bridge state lock poisoned")
+            .shells
+            .clone()
+    }
+
+    pub(crate) fn submit_shell(&self, id: String, command: String) -> Result<bool, ApiError> {
+        let id = id.trim().to_string();
+        if id.is_empty() {
+            return Err(ApiError::bad_request("shell id must not be empty"));
+        }
+        if command.trim().is_empty() {
+            return Err(ApiError::bad_request("shell command must not be empty"));
+        }
+        let mut seen = self.seen_shells.lock().expect("seen_shells lock poisoned");
+        if let Some(existing) = self.shell_command(&id) {
+            return duplicate_shell_result(&id, &existing, &command);
+        }
+        if let Some(existing) = seen.1.get(&id) {
+            return duplicate_shell_result(&id, existing, &command);
+        }
+        seen.1.insert(id.clone(), command.clone());
+        seen.0.push_back(id.clone());
+        while seen.0.len() > MAX_SEEN_SUBMISSIONS {
+            if let Some(evicted) = seen.0.pop_front() {
+                seen.1.remove(&evicted);
+            }
+        }
+        {
+            let mut state = self.state.write().expect("bridge state lock poisoned");
+            if let Some(existing) = state.shells.iter().find(|shell| shell.id == id) {
+                let existing = existing.command.clone();
+                drop(state);
+                return duplicate_shell_result(&id, &existing, &command);
+            }
+            state.pending_shells.insert(id.clone());
+        }
+        if let Err(error) = self.submit_command(SessionCommand::RunShell {
+            id: id.clone(),
+            command,
+        }) {
+            seen.1.remove(&id);
+            seen.0.retain(|entry| entry != &id);
+            self.state
+                .write()
+                .expect("bridge state lock poisoned")
+                .pending_shells
+                .remove(&id);
+            return Err(error);
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn cancel_shell(&self, id: String) -> Result<(), ApiError> {
+        let id = id.trim().to_string();
+        if id.is_empty() {
+            return Err(ApiError::bad_request("shell id must not be empty"));
+        }
+        let state = self.state.read().expect("bridge state lock poisoned");
+        let running = state.pending_shells.contains(&id)
+            || state
+                .shells
+                .iter()
+                .find(|shell| shell.id == id)
+                .is_some_and(|shell| shell.status == ShellStatus::Running);
+        drop(state);
+        if !running {
+            return Err(ApiError::not_found(format!(
+                "shell request {id} is not running"
+            )));
+        }
+        self.submit_command(SessionCommand::CancelShell { id })?;
+        Ok(())
+    }
+
+    fn seen_shell_command(&self, id: &str) -> Option<String> {
+        self.seen_shells
+            .lock()
+            .expect("seen_shells lock poisoned")
+            .1
+            .get(id)
+            .cloned()
+    }
+
+    fn shell_command(&self, id: &str) -> Option<String> {
+        self.state
+            .read()
+            .expect("bridge state lock poisoned")
+            .shells
+            .iter()
+            .find(|shell| shell.id == id)
+            .map(|shell| shell.command.clone())
     }
 
     pub(crate) fn interrupt(&self) -> Result<(), ApiError> {
@@ -1072,6 +1189,163 @@ impl ServerBridge {
                 if let Some(envelope) = envelope {
                     let _ = self.broadcast_tx.send(envelope);
                 }
+            }
+            SessionTransportEvent::UserShellStarted {
+                id,
+                session_id,
+                command,
+            } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.pending_shells.remove(&id);
+                    if let Some(shell) = state.shells.iter_mut().find(|shell| shell.id == id) {
+                        shell.command = command.clone();
+                        shell.status = ShellStatus::Running;
+                        shell.error = None;
+                    } else {
+                        state.shells.push(ShellView {
+                            id: id.clone(),
+                            session_id: session_id.clone(),
+                            command: command.clone(),
+                            status: ShellStatus::Running,
+                            stdout: String::new(),
+                            stderr: String::new(),
+                            stdout_truncated: false,
+                            stderr_truncated: false,
+                            exit_code: None,
+                            cancelled: false,
+                            error: None,
+                        });
+                    }
+                    state.push_event(
+                        "user_shell_started",
+                        json!({
+                            "id": id,
+                            "session_id": session_id,
+                            "command": command,
+                        }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::UserShellOutput {
+                id,
+                session_id,
+                stream,
+                chunk,
+            } => {
+                let stream_name = match stream {
+                    crate::tool::ToolOutputStream::Stdout => "stdout",
+                    crate::tool::ToolOutputStream::Stderr => "stderr",
+                };
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    if let Some(shell) = state.shells.iter_mut().find(|shell| shell.id == id) {
+                        let output = match stream {
+                            crate::tool::ToolOutputStream::Stdout => &mut shell.stdout,
+                            crate::tool::ToolOutputStream::Stderr => &mut shell.stderr,
+                        };
+                        if output.len() < MAX_TOOL_OUTPUT_SNAPSHOT_BYTES {
+                            let remain = MAX_TOOL_OUTPUT_SNAPSHOT_BYTES - output.len();
+                            output.push_str(truncate_utf8(&chunk, remain));
+                        }
+                    }
+                    state.push_event(
+                        "user_shell_output",
+                        json!({
+                            "id": id,
+                            "session_id": session_id,
+                            "stream": stream_name,
+                            "chunk": chunk,
+                        }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::UserShellFinished {
+                id,
+                session_id,
+                result,
+            } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.pending_shells.remove(&id);
+                    let (
+                        status,
+                        stdout,
+                        stderr,
+                        stdout_truncated,
+                        stderr_truncated,
+                        exit_code,
+                        cancelled,
+                        error,
+                    ) = match &result {
+                        Ok(shell) => (
+                            if shell.cancelled {
+                                ShellStatus::Cancelled
+                            } else {
+                                ShellStatus::Finished
+                            },
+                            shell.stdout.text.clone(),
+                            shell.stderr.text.clone(),
+                            shell.stdout.truncated,
+                            shell.stderr.truncated,
+                            shell.exit_code,
+                            shell.cancelled,
+                            None,
+                        ),
+                        Err(message) => (
+                            ShellStatus::Error,
+                            String::new(),
+                            String::new(),
+                            false,
+                            false,
+                            None,
+                            false,
+                            Some(message.clone()),
+                        ),
+                    };
+                    if let Some(shell) = state.shells.iter_mut().find(|shell| shell.id == id) {
+                        shell.status = status;
+                        shell.stdout = stdout.clone();
+                        shell.stderr = stderr.clone();
+                        shell.stdout_truncated = stdout_truncated;
+                        shell.stderr_truncated = stderr_truncated;
+                        shell.exit_code = exit_code;
+                        shell.cancelled = cancelled;
+                        shell.error = error.clone();
+                    } else {
+                        state.shells.push(ShellView {
+                            id: id.clone(),
+                            session_id: session_id.clone(),
+                            command: String::new(),
+                            status,
+                            stdout: stdout.clone(),
+                            stderr: stderr.clone(),
+                            stdout_truncated,
+                            stderr_truncated,
+                            exit_code,
+                            cancelled,
+                            error: error.clone(),
+                        });
+                    }
+                    state.push_event(
+                        "user_shell_finished",
+                        json!({
+                            "id": id,
+                            "session_id": session_id,
+                            "status": status,
+                            "stdout": stdout,
+                            "stderr": stderr,
+                            "stdout_truncated": stdout_truncated,
+                            "stderr_truncated": stderr_truncated,
+                            "exit_code": exit_code,
+                            "cancelled": cancelled,
+                            "error": error,
+                        }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
             }
             SessionTransportEvent::ReasoningDone(ev) => {
                 let envelope = {
@@ -1692,6 +1966,8 @@ impl ServerBridge {
                     state.active_turn = None;
                     state.child_turns.clear();
                     state.queued_prompts.clear();
+                    state.shells.clear();
+                    state.pending_shells.clear();
                     state.projected_user_submissions.clear();
                     state.todos.clear();
                     state.token_usage = None;
@@ -1734,6 +2010,7 @@ impl ServerBridge {
                 let mut history_records = records;
                 super::routes::restore_transcript_records(&mut history_records);
                 let mut messages = super::routes::project_history_messages(&history_records);
+                let projected_shells = super::routes::project_shell_views(&history_records);
                 let start = messages
                     .len()
                     .saturating_sub(super::routes::DEFAULT_MESSAGES_LIMIT);
@@ -1769,6 +2046,23 @@ impl ServerBridge {
                     state.active_turn = None;
                     state.child_turns.clear();
                     state.queued_prompts.clear();
+                    let live_shells = state
+                        .shells
+                        .iter()
+                        .filter(|shell| shell.status == ShellStatus::Running)
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    state.shells = projected_shells;
+                    state.pending_shells.clear();
+                    for live in live_shells {
+                        if let Some(existing) =
+                            state.shells.iter_mut().find(|shell| shell.id == live.id)
+                        {
+                            *existing = live;
+                        } else {
+                            state.shells.push(live);
+                        }
+                    }
                     state.projected_user_submissions.clear();
                     state.pending_permissions.clear();
                     state.pending_questions.clear();
@@ -2069,6 +2363,42 @@ impl ServerBridge {
                         json!({
                             "message": ev.message,
                             "code": "process_issue",
+                        }),
+                    )
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
+            SessionTransportEvent::UserShellRejected {
+                id,
+                session_id,
+                error,
+            } => {
+                let command = self.seen_shell_command(&id).unwrap_or_default();
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.pending_shells.remove(&id);
+                    if !state.shells.iter().any(|shell| shell.id == id) {
+                        state.shells.push(ShellView {
+                            id: id.clone(),
+                            session_id: session_id.clone(),
+                            command: command.clone(),
+                            status: ShellStatus::Error,
+                            stdout: String::new(),
+                            stderr: String::new(),
+                            stdout_truncated: false,
+                            stderr_truncated: false,
+                            exit_code: None,
+                            cancelled: false,
+                            error: Some(error.clone()),
+                        });
+                    }
+                    state.push_event(
+                        "user_shell_rejected",
+                        json!({
+                            "id": id,
+                            "session_id": session_id,
+                            "command": command,
+                            "error": error,
                         }),
                     )
                 };

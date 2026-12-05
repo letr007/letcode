@@ -1469,3 +1469,43 @@ fn pending_permission_blocks_child_navigation_shortcuts() {
         InputAction::NoOp
     );
 }
+
+#[test]
+fn shell_paste_enters_shell_mode() {
+    let mut state = TuiState::default();
+
+    assert!(apply_edit_action(
+        &mut state,
+        &InputAction::Paste("!ls -la".into())
+    ));
+    assert!(state.shell_mode);
+    assert_eq!(state.input_buffer, "!ls -la");
+}
+
+#[test]
+fn escape_and_backspace_on_bang_exit_shell_mode() {
+    let mut state = TuiState::default();
+    state.enter_shell_mode();
+    state.input_buffer = "!".into();
+    state.input_cursor = 1;
+
+    assert_eq!(
+        map_key_event(&state, key(KeyCode::Esc)),
+        InputAction::ExitShellMode
+    );
+    assert_eq!(
+        map_key_event(&state, key(KeyCode::Backspace)),
+        InputAction::ExitShellMode
+    );
+}
+
+#[test]
+fn ctrl_x_k_cancels_user_shell() {
+    let mut state = TuiState::default();
+    state.child_navigation_prefix = true;
+
+    assert_eq!(
+        map_key_event(&state, key(KeyCode::Char('k'))),
+        InputAction::CancelUserShell
+    );
+}

@@ -122,6 +122,8 @@ La TUI prend en charge l'anglais (`en`) et le chinois simplifié (`zh-CN`). Chan
 
 Pour les options détaillées en ligne de commande, consultez le [Guide CLI et traitement par lots](../components/cli.md).
 
+Saisissez `!git status` dans la zone de saisie de la TUI, du REPL ou du Web pour exécuter directement une commande shell. Le résultat est inclus dans le contexte des messages suivants. Voir [commandes shell](../help/en.md#run-shell-commands-directly).
+
 ## Documentation technique
 
 La documentation complète de l'architecture et des composants est disponible dans l'[Index de la documentation technique](../index.md). Pour les procédures de test destinées aux contributeurs et mainteneurs, consultez le [Guide de test](../test/README.md) (en chinois).

@@ -309,7 +309,7 @@ reasoning_efforts = ["none", "low", "medium", "high", "max"]
 
 - `temperature`：采样温度。
 - `top_p`：核采样阈值。
-- `max_output_tokens`：最大单次输出 Token 上限。
+- `max_output_tokens`：最大单次输出 Token 上限。Anthropic 路由在非 budget 思考模式下省略时使用 1024。budget 模式必须显式配置该值，且大于 `budget_tokens`。
 - `reasoning_effort`：默认推理强度，可选 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` 或服务商自定义名称。要求 `capabilities.reasoning = true`。Anthropic adaptive 模式未配置推理强度时使用服务端模型默认值。
 - `reasoning_efforts`：提供给当前会话选择的推理强度档位列表。
 - `reasoning_summary`：推理摘要模式，可选 `auto`、`concise` 或 `detailed`。

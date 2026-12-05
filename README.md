@@ -122,6 +122,9 @@ TUI 界面支持 English（`en`）与简体中文（`zh-CN`）。进入界面后
 
 详尽的命令行选项与参数说明参见 [CLI 命令行与批处理指南](docs/components/cli.md)。
 
+在 TUI、REPL 或 Web 输入框中输入 `!git status` 可直接执行 shell 命令。
+执行结果会进入后续对话的上下文。详见 [shell 命令说明](docs/help/zh-CN.md#执行-shell-命令)。
+
 ## 技术文档
 
 项目提供完备的组件设计与架构技术文档。参见 [技术文档总览](docs/index.md)。维护者的测试与验证指南参见 [测试指南](docs/test/README.md)。

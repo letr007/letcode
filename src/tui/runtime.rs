@@ -193,6 +193,7 @@ const SESSION_DELETE_CANCEL_ID: &str = "cancel";
 struct ComposerDraft {
     input_buffer: String,
     input_cursor: usize,
+    shell_mode: bool,
     tokens: Vec<crate::tui::state::ComposerToken>,
 }
 
@@ -217,7 +218,9 @@ pub struct TuiRuntime {
     pending_question_child_session_id: Option<String>,
     interrupt_confirmation_pending: bool,
     submitted_prompts: Vec<String>,
+    submitted_history_kinds: Vec<crate::tui::state::ComposerHistoryKind>,
     submitted_prompt_drafts: Vec<ComposerDraft>,
+    active_user_shells: Vec<String>,
     queued_prompts: VecDeque<UserMessageSubmission>,
     queued_prompt_lifecycle: QueuedPromptLifecycle,
     session_turn_active: bool,
@@ -273,7 +276,9 @@ impl TuiRuntime {
             pending_question_child_session_id: None,
             interrupt_confirmation_pending: false,
             submitted_prompts: Vec::new(),
+            submitted_history_kinds: Vec::new(),
             submitted_prompt_drafts: Vec::new(),
+            active_user_shells: Vec::new(),
             queued_prompts: VecDeque::new(),
             queued_prompt_lifecycle: QueuedPromptLifecycle::default(),
             session_turn_active: false,
@@ -1145,6 +1150,71 @@ impl TuiRuntime {
                 self.state
                     .update_background_subagent_result(parent_tool_call_id.as_deref(), result);
             }
+            SessionTransportEvent::UserShellRejected {
+                session_id, error, ..
+            } => {
+                if self
+                    .state
+                    .session_id
+                    .as_deref()
+                    .is_none_or(|current| current == session_id)
+                {
+                    self.state.show_toast(error.clone(), ToastKind::Error);
+                }
+                suppress_session_event = true;
+            }
+            SessionTransportEvent::UserShellStarted {
+                id,
+                session_id,
+                command,
+            } => {
+                if self
+                    .state
+                    .session_id
+                    .as_deref()
+                    .is_none_or(|current| current == session_id)
+                {
+                    self.state
+                        .timeline
+                        .push_user_shell_started(id.clone(), command.clone());
+                    self.active_user_shells.push(id.clone());
+                }
+                suppress_session_event = true;
+            }
+            SessionTransportEvent::UserShellOutput {
+                id,
+                session_id,
+                stream,
+                chunk,
+            } => {
+                if self
+                    .state
+                    .session_id
+                    .as_deref()
+                    .is_none_or(|current| current == session_id)
+                {
+                    self.state
+                        .timeline
+                        .append_user_shell_output(id, *stream, chunk);
+                }
+                suppress_session_event = true;
+            }
+            SessionTransportEvent::UserShellFinished {
+                id,
+                session_id,
+                result,
+            } => {
+                if self
+                    .state
+                    .session_id
+                    .as_deref()
+                    .is_none_or(|current| current == session_id)
+                {
+                    self.active_user_shells.retain(|shell| shell != id);
+                    self.state.timeline.finish_user_shell(id, result.clone());
+                }
+                suppress_session_event = true;
+            }
             SessionTransportEvent::BackgroundShellStarted {
                 task_id,
                 session_id,
@@ -1303,6 +1373,7 @@ impl TuiRuntime {
                 self.state.clear_pending_composer_settings();
                 self.state.session_id = Some(session_id.clone());
                 self.session_title = session_title_from_records(records);
+                self.active_user_shells.clear();
                 self.permission_lifecycle.clear_if_parent();
                 self.queued_prompts.clear();
                 self.queued_prompt_lifecycle.reset();
@@ -1354,7 +1425,8 @@ impl TuiRuntime {
                 let parent_output_token_rate = self.state.output_token_rate;
                 let preserve_live_parent = self.session_turn_active
                     || self.state.phase == super::state::AppPhase::Running
-                    || self.state.active_tool_call_id.is_some();
+                    || self.state.active_tool_call_id.is_some()
+                    || !self.active_user_shells.is_empty();
                 let result = if preserve_live_parent {
                     self.state
                         .try_restore_parent_timeline_view_with_runtime_context(
@@ -1477,6 +1549,7 @@ impl TuiRuntime {
                 self.state.clear_pending_composer_settings();
                 self.state.session_id = Some(session_id.clone());
                 self.session_title = session_title_from_records(records);
+                self.active_user_shells.clear();
                 self.permission_lifecycle.clear();
                 self.queued_prompts.clear();
                 self.queued_prompt_lifecycle.reset();
@@ -2269,6 +2342,12 @@ impl TuiRuntime {
                 Ok(None)
             }
             InputAction::Interrupt => self.handle_interrupt(),
+            InputAction::CancelUserShell => self.handle_cancel_user_shell(),
+            InputAction::ExitShellMode => {
+                self.state.clear_input();
+                self.state.exit_shell_mode();
+                Ok(None)
+            }
             InputAction::MouseSelectionStart(col, row) => {
                 self.handle_selection_start(col, row);
                 Ok(None)
@@ -2395,6 +2474,8 @@ impl TuiRuntime {
             | crate::session::SessionCommand::SetFastMode(_)
             | crate::session::SessionCommand::ToggleMcpServer(_)
             | crate::session::SessionCommand::SubmitPrompt(_)
+            | crate::session::SessionCommand::RunShell { .. }
+            | crate::session::SessionCommand::CancelShell { .. }
             | crate::session::SessionCommand::SubmitPromptFromHistory { .. }
             | crate::session::SessionCommand::Compact
             | crate::session::SessionCommand::ShowHistoryTree
@@ -2444,6 +2525,8 @@ impl TuiRuntime {
             | crate::session::SessionCommand::SetFastMode(_)
             | crate::session::SessionCommand::ToggleMcpServer(_)
             | crate::session::SessionCommand::SubmitPrompt(_)
+            | crate::session::SessionCommand::RunShell { .. }
+            | crate::session::SessionCommand::CancelShell { .. }
             | crate::session::SessionCommand::SubmitPromptFromHistory { .. }
             | crate::session::SessionCommand::Compact
             | crate::session::SessionCommand::ShowHistoryTree
@@ -2506,6 +2589,10 @@ impl TuiRuntime {
     fn handle_submit(&mut self) -> Result<Option<RuntimeCommand>> {
         if self.state.pending_permission.is_some() || self.state.pending_question.is_some() {
             return Ok(None);
+        }
+
+        if self.state.shell_mode {
+            return self.handle_shell_submit();
         }
 
         if self.state.slash_panel_is_open()
@@ -2656,6 +2743,7 @@ impl TuiRuntime {
                 self.history_draft = Some(ComposerDraft {
                     input_buffer: self.state.input_buffer.clone(),
                     input_cursor: self.state.input_cursor,
+                    shell_mode: self.state.shell_mode,
                     tokens: self.state.composer_tokens.clone(),
                 });
                 self.submitted_prompts.len().saturating_sub(1)
@@ -2681,11 +2769,13 @@ impl TuiRuntime {
         let draft = self.history_draft.take().unwrap_or(ComposerDraft {
             input_buffer: String::new(),
             input_cursor: 0,
+            shell_mode: false,
             tokens: Vec::new(),
         });
         self.history_selection = None;
         self.state.input_buffer = draft.input_buffer;
         self.state.input_cursor = draft.input_cursor.min(self.state.input_buffer.len());
+        self.state.shell_mode = draft.shell_mode;
         self.state.composer_tokens = draft.tokens;
         self.state.assert_composer_token_invariant();
         self.state.sync_input_phase();
@@ -2693,6 +2783,14 @@ impl TuiRuntime {
     }
 
     fn restore_submitted_prompt_draft(&mut self, index: usize) {
+        if self.submitted_history_kinds.get(index)
+            == Some(&crate::tui::state::ComposerHistoryKind::Shell)
+        {
+            self.state.enter_shell_mode();
+            self.state.set_input(self.submitted_prompts[index].clone());
+            return;
+        }
+        self.state.exit_shell_mode();
         let Some(draft) = self.submitted_prompt_drafts.get(index).cloned() else {
             self.state.set_input(self.submitted_prompts[index].clone());
             return;
@@ -2710,12 +2808,62 @@ impl TuiRuntime {
         self.history_draft = None;
     }
 
+    fn handle_shell_submit(&mut self) -> Result<Option<RuntimeCommand>> {
+        let command = self
+            .state
+            .input_buffer
+            .strip_prefix('!')
+            .unwrap_or(&self.state.input_buffer)
+            .trim()
+            .to_string();
+        if command.is_empty() {
+            self.state.clear_input();
+            self.state.exit_shell_mode();
+            return Ok(None);
+        }
+        if !self.state.composer_tokens.is_empty() {
+            self.state
+                .show_toast(self.state.t("runtime.remove_attachments"), ToastKind::Info);
+            return Ok(None);
+        }
+        if self.state.is_read_only_child_view() {
+            return Ok(None);
+        }
+        self.reset_history_navigation();
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let id = format!(
+            "shell-{timestamp}-{}-{}",
+            std::process::id(),
+            next_submission_id()
+        );
+        self.record_shell_submission(&command);
+        Ok(Some(RuntimeCommand::RunShell { id, command }))
+    }
+
+    fn record_shell_submission(&mut self, command: &str) {
+        let submitted_draft = composer_draft_for_submission(&self.state);
+        self.state.clear_input();
+        self.state.clear_composer_tokens();
+        self.state.exit_shell_mode();
+        self.state.mark_session_active();
+        self.submitted_prompts.push(format!("!{command}"));
+        self.submitted_history_kinds
+            .push(crate::tui::state::ComposerHistoryKind::Shell);
+        self.submitted_prompt_drafts.push(submitted_draft);
+        self.state.toast = None;
+    }
+
     fn record_prompt_submission(&mut self, prompt: UserMessageSubmission, queued: bool) {
         let submitted_draft = composer_draft_for_submission(&self.state);
         self.state.clear_input();
         self.state.clear_composer_tokens();
         self.state.mark_session_active();
         self.submitted_prompts.push(prompt.content.text.clone());
+        self.submitted_history_kinds
+            .push(crate::tui::state::ComposerHistoryKind::Prompt);
         self.submitted_prompt_drafts.push(submitted_draft);
         if queued {
             self.queued_prompts.push_back(prompt.clone());
@@ -2741,6 +2889,15 @@ impl TuiRuntime {
             .timeline
             .remove_first_queued_user_message_preview(&submission_id);
         Some(RuntimeCommand::CancelQueuedPrompt(submission_id))
+    }
+
+    fn handle_cancel_user_shell(&mut self) -> Result<Option<RuntimeCommand>> {
+        let Some(id) = self.active_user_shells.last().cloned() else {
+            return Ok(None);
+        };
+        self.state
+            .show_toast(self.state.t("runtime.cancelling_shell"), ToastKind::Info);
+        Ok(Some(RuntimeCommand::CancelShell { id }))
     }
 
     fn handle_interrupt(&mut self) -> Result<Option<RuntimeCommand>> {
@@ -2863,6 +3020,9 @@ impl TuiRuntime {
         match command {
             SessionCommand::SubmitPrompt(_) | SessionCommand::SubmitPromptFromHistory { .. } => {
                 Ok(None)
+            }
+            command @ (SessionCommand::RunShell { .. } | SessionCommand::CancelShell { .. }) => {
+                Ok(Some(SubmittedCommand::Runtime(command)))
             }
             SessionCommand::SetModel(model_id) => self.handle_model_selection(model_id),
             SessionCommand::SetExpertAllowedModels {
@@ -4114,6 +4274,7 @@ fn composer_draft_for_submission(state: &TuiState) -> ComposerDraft {
     ComposerDraft {
         input_buffer: std::mem::take(&mut input_buffer),
         input_cursor,
+        shell_mode: state.shell_mode,
         tokens,
     }
 }

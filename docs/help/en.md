@@ -158,3 +158,16 @@ Changing the mode clears those grants. A new session does not inherit them.
 
 Model, permission and reasoning changes made during a turn take effect after it ends.
 `Ctrl+S` in the configuration editor saves only configuration.
+
+## Run shell commands directly
+
+Type `!` in an empty input box to enter shell mode, for example `!git status`.
+Press `Enter` to run the command and return to normal input.
+Press `Esc` to leave shell mode, or `Backspace` when the command is empty.
+
+Commands can run alongside a model turn.
+Press `Ctrl+X`, then `k`, to cancel the most recently started command that is still running.
+
+Each command starts in the current workspace and uses a separate shell.
+Changes made with `cd` or to environment variables apply within that command.
+Results are saved to the session and included in the context of later model requests.

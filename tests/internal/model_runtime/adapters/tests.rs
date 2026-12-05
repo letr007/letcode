@@ -625,7 +625,7 @@ anthropic_thinking = { mode = "adaptive" }"#,
     assert_eq!(body["messages"][0]["content"][3]["type"], "tool_use");
     assert_eq!(body["messages"][1]["content"][0]["type"], "image");
     assert_eq!(body["tools"][0]["name"], "search");
-    assert_eq!(body["tools"][0]["strict"], true);
+    assert!(body["tools"][0].get("strict").is_none());
     assert_eq!(body["tools"][0]["cache_control"]["type"], "ephemeral");
     assert_eq!(body["thinking"]["type"], "adaptive");
     assert!(body.get("output_config").is_none());
@@ -1287,24 +1287,70 @@ fn anthropic_request_merges_parallel_tool_results_filters_empty_text_and_keeps_o
 }
 
 #[test]
-fn anthropic_request_omits_false_strict_and_decodes_http_errors() {
-    let binding = anthropic_binding("").unwrap();
-    let mut non_strict = ToolDefinition::new(
+fn tool_definitions_follow_protocol_contracts() {
+    let mut input =
+        ModelRequestInput::new("model", vec![ModelMessage::text(MessageRole::User, "hi")]);
+    input.tools = crate::tool::ToolRegistry::default_tools()
+        .specs()
+        .into_iter()
+        .map(|tool| ToolDefinition {
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters,
+            strict: tool.strict,
+            async_call: false,
+        })
+        .collect();
+    assert!(input.tools.iter().filter(|tool| tool.strict).count() > 20);
+    let mut external = ToolDefinition::new(
         "mcp__tool",
         "External",
         serde_json::json!({"type": "object"}),
     );
-    non_strict.strict = false;
-    let strict_tool =
-        ToolDefinition::new("fs__read", "Read", serde_json::json!({"type": "object"}));
-    let mut input =
-        ModelRequestInput::new("claude", vec![ModelMessage::text(MessageRole::User, "hi")]);
-    input.tools = vec![non_strict, strict_tool];
-    let prepared = binding.prepare_request(&input).unwrap();
-    let body: Value = serde_json::from_slice(&prepared.body).unwrap();
-    assert!(body["tools"][0].get("strict").is_none());
-    assert_eq!(body["tools"][1]["strict"], true);
+    external.strict = false;
+    input.tools.push(external);
+    input.cache.enabled = true;
 
+    let (capabilities, generation) = all_support();
+    for (protocol, adapter) in [
+        ("anthropic", anthropic_binding("").unwrap()),
+        ("completions", completions_binding("standard")),
+        ("responses", binding("standard", capabilities, generation)),
+    ] {
+        let prepared = adapter.prepare_request(&input).unwrap();
+        let body: Value = serde_json::from_slice(&prepared.body).unwrap();
+        let tools = body["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), input.tools.len());
+        for (index, (wire, tool)) in tools.iter().zip(&input.tools).enumerate() {
+            if protocol == "anthropic" {
+                let mut expected = serde_json::json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "input_schema": super::super::tool_schema::project(
+                        &tool.parameters,
+                        super::super::tool_schema::ToolSchemaDialect::Anthropic,
+                    ),
+                });
+                if index + 1 == tools.len() {
+                    expected["cache_control"] = serde_json::json!({"type": "ephemeral"});
+                }
+                assert_eq!(*wire, expected);
+            } else {
+                let function = if protocol == "completions" {
+                    &wire["function"]
+                } else {
+                    wire
+                };
+                assert_eq!(function["name"], tool.name);
+                assert_eq!(function["strict"], tool.strict);
+            }
+        }
+    }
+}
+
+#[test]
+fn anthropic_adapter_decodes_http_errors() {
+    let binding = anthropic_binding("").unwrap();
     let overloaded = binding
         .decode_http_error(
             529,

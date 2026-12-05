@@ -705,6 +705,21 @@ fn capabilities_default_with_tools_enabled_and_typed_cache_settings_validate() {
 }
 
 #[test]
+fn anthropic_budget_requires_explicit_max_output_tokens() {
+    let error = AppConfig::load_from_path(write_temp_config(config(
+        "openai",
+        "model",
+        "protocol = \"anthropic\"\n[protocol_settings]\nanthropic_thinking = { mode = \"budget\", budget_tokens = 1024 }\n",
+    )))
+    .expect_err("budget thinking needs an explicit max_output_tokens");
+    assert!(
+        error
+            .to_string()
+            .contains("generation.max_output_tokens greater than budget_tokens")
+    );
+}
+
+#[test]
 fn protocol_settings_are_typed_and_fingerprints_redact_and_detect_credentials() {
     let first = write_temp_config(config(
         "openai",

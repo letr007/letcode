@@ -115,6 +115,7 @@ pub(crate) enum ProtocolFrameKind {
     ContextSummary,
     User,
     InternalContinuation,
+    UserShell,
     Assistant,
     Tool,
 }
@@ -153,6 +154,9 @@ pub enum ProtocolItem {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<crate::user_content::UserImageAttachment>,
     },
+    UserShell {
+        text: String,
+    },
 }
 
 pub(crate) fn protocol_frame_item_from_history_item(item: &ProtocolItem) -> ProtocolFrameItem {
@@ -186,6 +190,7 @@ pub(crate) fn protocol_frame_item_from_history_item(item: &ProtocolItem) -> Prot
             output_json: output_json.clone(),
             images: images.clone(),
         },
+        ProtocolItem::UserShell { text } => ProtocolFrameItem::UserShell { text: text.clone() },
     }
 }
 
@@ -258,6 +263,7 @@ impl ProtocolFrame {
             ProtocolFrameItem::InternalContinuation { .. } => {
                 ProtocolFrameKind::InternalContinuation
             }
+            ProtocolFrameItem::UserShell { .. } => ProtocolFrameKind::UserShell,
             ProtocolFrameItem::AssistantTurn { .. } => ProtocolFrameKind::Assistant,
             ProtocolFrameItem::ToolOutput { .. } => ProtocolFrameKind::Tool,
         }
@@ -273,6 +279,9 @@ impl ProtocolFrame {
             }
             ProtocolFrameItem::InternalContinuation { text } => {
                 format!("internal_continuation:{}:{}", self.history_index, text)
+            }
+            ProtocolFrameItem::UserShell { text } => {
+                format!("user_shell:{}:{}", self.history_index, text)
             }
             ProtocolFrameItem::AssistantTurn {
                 text,
@@ -317,6 +326,7 @@ impl ProtocolFrame {
             ProtocolFrameKind::ContextSummary => "context_summary",
             ProtocolFrameKind::User => "user",
             ProtocolFrameKind::InternalContinuation => "internal_continuation",
+            ProtocolFrameKind::UserShell => "user_shell",
             ProtocolFrameKind::Assistant => "assistant",
             ProtocolFrameKind::Tool => "tool",
         }
@@ -952,6 +962,10 @@ impl ProtocolItem {
                 out.push(0x02);
                 field!(0x01, text);
             }
+            ProtocolItem::UserShell { text } => {
+                out.push(0x03);
+                field!(0x01, text);
+            }
             ProtocolItem::AssistantTurn {
                 text,
                 reasoning_content,
@@ -1087,6 +1101,10 @@ impl PendingToolCallGroup {
 #[cfg(test)]
 #[path = "../tests/internal/protocol_frames/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/internal/protocol_frames/user_shell_tests.rs"]
+mod user_shell_tests;
 
 const MAX_IDENTIFIER_BYTES: usize = 128;
 

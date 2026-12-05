@@ -5,6 +5,22 @@ use crate::tui::timeline::{TimelineItem, ToolExecutionStatus};
 use crate::user_content::{UserImageAttachment, UserMessageContent};
 use serde_json::json;
 
+#[test]
+fn unfinished_user_shell_restore_is_not_running() {
+    let timeline = timeline_from_transcript_records(&[record(
+        1,
+        TranscriptEvent::UserShellStarted {
+            id: "shell-1".into(),
+            command: "sleep 1".into(),
+        },
+    )]);
+
+    assert!(matches!(
+        timeline.items(),
+        [TimelineItem::UserShell(shell)] if !shell.running()
+    ));
+}
+
 fn record(sequence: u64, event: TranscriptEvent) -> TranscriptRecord {
     TranscriptRecord {
         session_id: "s".into(),

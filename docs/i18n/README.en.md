@@ -122,6 +122,8 @@ The TUI supports English (`en`) and Simplified Chinese (`zh-CN`). Switch languag
 
 For detailed command-line options, see the [CLI & Batch Processing Guide](../components/cli.md).
 
+Enter `!git status` in the TUI, REPL, or Web input box to run a shell command directly. Results become part of the context for later messages. See [shell commands](../help/en.md#run-shell-commands-directly).
+
 ## Technical Documentation
 
 Comprehensive architectural and component documentation is available in the [Technical Documentation Index](../index.md). For contributor and maintenance test workflows, see the [Testing Guide](../test/README.md) (in Chinese).

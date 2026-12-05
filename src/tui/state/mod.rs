@@ -49,6 +49,12 @@ impl PendingComposerSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComposerHistoryKind {
+    Prompt,
+    Shell,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComposerToken {
     Image(UserImageAttachment),
@@ -1391,6 +1397,7 @@ pub struct BackgroundShellTask {
 pub struct TuiState {
     pub input_buffer: String,
     pub input_cursor: usize,
+    pub shell_mode: bool,
     pub composer_tokens: Vec<ComposerToken>,
     pub timeline: Timeline,
     context: ContextPaneState,
@@ -1507,6 +1514,7 @@ impl Default for TuiState {
         Self {
             input_buffer: String::new(),
             input_cursor: 0,
+            shell_mode: false,
             composer_tokens: Vec::new(),
             background_shells: Vec::new(),
             timeline: Timeline::default(),
@@ -2402,6 +2410,17 @@ impl TuiState {
         self.sync_slash_panel();
     }
 
+    pub fn enter_shell_mode(&mut self) {
+        self.shell_mode = true;
+        self.sync_slash_panel();
+    }
+
+    pub fn exit_shell_mode(&mut self) {
+        self.shell_mode = false;
+        self.sync_input_phase();
+        self.sync_slash_panel();
+    }
+
     pub fn composer_content(&self) -> UserMessageContent {
         self.assert_composer_token_invariant();
         let mut tokens = self.composer_tokens.iter();
@@ -2566,7 +2585,8 @@ impl TuiState {
     }
 
     pub fn slash_panel_is_open(&self) -> bool {
-        !self.is_read_only_child_view()
+        !self.shell_mode
+            && !self.is_read_only_child_view()
             && self.dialog.is_none()
             && self.pending_permission.is_none()
             && self.pending_question.is_none()
@@ -2585,6 +2605,10 @@ impl TuiState {
     }
 
     pub fn sync_slash_panel(&mut self) {
+        if self.shell_mode {
+            self.reset_slash_panel();
+            return;
+        }
         if self.pending_permission.is_some() || self.pending_question.is_some() {
             return;
         }

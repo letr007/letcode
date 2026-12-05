@@ -9972,3 +9972,103 @@ fn interrupted_turn_preserves_unconsumed_local_prompts() {
     ));
     assert!(runtime.queued_prompts.is_empty());
 }
+
+#[test]
+fn shell_prefix_submits_shell_command_and_history_restores_shell_mode() {
+    let mut runtime = runtime();
+    for ch in "!echo hi".chars() {
+        runtime
+            .handle_input_action(InputAction::Insert(ch))
+            .expect("type shell command");
+    }
+    assert!(runtime.state().shell_mode);
+
+    let command = runtime
+        .handle_input_action(InputAction::Submit)
+        .expect("submit succeeds")
+        .expect("shell command");
+    assert!(matches!(
+        command,
+        RuntimeCommand::RunShell { ref command, .. } if command == "echo hi"
+    ));
+    assert!(!runtime.state().shell_mode);
+    assert_eq!(runtime.state().input_buffer, "");
+
+    runtime
+        .handle_input_action(InputAction::HistoryPrev)
+        .expect("history navigation succeeds");
+    assert!(runtime.state().shell_mode);
+    assert_eq!(runtime.state().input_buffer, "!echo hi");
+}
+
+#[test]
+fn empty_shell_submission_exits_shell_mode_without_command() {
+    let mut runtime = runtime();
+    runtime
+        .handle_input_action(InputAction::Insert('!'))
+        .expect("enter shell mode");
+    assert!(runtime.state().shell_mode);
+
+    assert!(
+        runtime
+            .handle_input_action(InputAction::Submit)
+            .expect("submit succeeds")
+            .is_none()
+    );
+    assert!(!runtime.state().shell_mode);
+    assert_eq!(runtime.state().input_buffer, "");
+}
+
+#[test]
+fn cancel_user_shell_targets_latest_shell_without_interrupting_the_model() {
+    let mut runtime = runtime();
+    for id in ["shell-1", "shell-2"] {
+        runtime.apply_session_transport_event(SessionTransportEvent::UserShellStarted {
+            id: id.into(),
+            session_id: "s".into(),
+            command: "sleep 1".into(),
+        });
+    }
+
+    let command = runtime
+        .handle_input_action(InputAction::CancelUserShell)
+        .expect("cancel succeeds")
+        .expect("cancel command");
+    assert!(matches!(command, RuntimeCommand::CancelShell { ref id } if id == "shell-2"));
+    assert!(
+        runtime
+            .handle_input_action(InputAction::Interrupt)
+            .expect("interrupt succeeds")
+            .is_none()
+    );
+}
+
+#[test]
+fn user_shell_transport_events_drive_timeline_lifecycle() {
+    let mut runtime = runtime();
+    runtime.apply_session_transport_event(SessionTransportEvent::UserShellStarted {
+        id: "shell-1".into(),
+        session_id: "s".into(),
+        command: "cargo test".into(),
+    });
+    runtime.apply_session_transport_event(SessionTransportEvent::UserShellOutput {
+        id: "shell-1".into(),
+        session_id: "s".into(),
+        stream: crate::tool::ToolOutputStream::Stdout,
+        chunk: "ok\n".into(),
+    });
+    assert!(matches!(
+        runtime.state().timeline.items().last(),
+        Some(TimelineItem::UserShell(shell)) if shell.running() && shell.stdout == "ok\n"
+    ));
+
+    runtime.apply_session_transport_event(SessionTransportEvent::UserShellFinished {
+        id: "shell-1".into(),
+        session_id: "s".into(),
+        result: Err("cancelled".into()),
+    });
+    assert!(matches!(
+        runtime.state().timeline.items().last(),
+        Some(TimelineItem::UserShell(shell)) if !shell.running()
+    ));
+}

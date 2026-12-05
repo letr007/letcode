@@ -51,6 +51,8 @@ flowchart LR
 - **60 秒一次性扫码配对**。`letcode web` 启动时生成有效期 60 秒的单次兑换码，在终端打印配对链接（`<base_url>/pair?code=<code>`）和二维码。客户端调用 `POST /v1/auth/pair` 换取会话 Cookie 后，兑换码立即作废。
 - **限流与跨源保护**。登录与兑换接口按来源 IP 限流，60 秒内失败满 10 次返回 `429 Too Many Requests`。所有 `POST`、`PUT`、`PATCH`、`DELETE` 请求校验 `Origin` 头，未在 `[server].cors_origins` 中显式放行的跨源写请求返回 `403 Forbidden`。
 
+登录用户可直接执行 shell 命令，执行权限与服务进程一致。
+
 ## 事件同步与人机交互
 
 - **定序缓冲与合批**。每个 `ServerBridge` 为本会话外发事件分配单调递增序号 `seq`，环形缓冲保留最近 3,000 条（序列化体积上限 8 MB）。流式增量（`assistant_delta`、`reasoning_delta`、`tool_output_delta`）按 40 ms 窗口合批；遇到控制或交互事件时立即冲刷，保持事件严格有序。
@@ -65,12 +67,17 @@ flowchart LR
 | 健康与鉴权 | `GET /v1/health`、`POST /v1/auth/pair`、`POST /v1/auth/login`、`POST /v1/auth/logout` | 服务探测、扫码配对、Token 登录与登出 |
 | 状态与事件流 | `GET /v1/state`、`GET /v1/events` | 拉取当前会话快照；建立 SSE 实时事件流（支持 `session_id` 与 `after_seq`） |
 | 提示词与控制 | `POST /v1/prompts`、`DELETE /v1/prompts/{submission_id}`、`POST /v1/interrupt` | 提交提示词（支持附件与技能）、撤回排队提示词、中断当前回合 |
+| Shell 命令 | `GET/POST /v1/shells`、`DELETE /v1/shells/{id}` | 查询、执行和取消用户输入的命令 |
 | 人机交互 | `POST /v1/permissions/{request_id}`、`POST /v1/questions/{request_id}` | 响应权限审批或回答模型提问 |
 | 附件上传 | `POST /v1/attachments`、`GET /v1/sessions/{id}/attachments/{attachment_id}` | 上传图片、音频、视频或 PDF（单文件上限 20 MB，暂存 30 分钟，最多 32 份）；读取历史附件 |
 | 会话管理 | `GET/POST /v1/sessions`、`POST /v1/sessions/{id}/resume`、`PATCH/DELETE /v1/sessions/{id}`、`GET /v1/sessions/{id}/messages` | 列举、新建、恢复、重命名、删除会话与分页拉取消息（默认 50 条，上限 200 条） |
 | 子会话与历史 | `GET /v1/sessions/{id}/children`、`GET /v1/sessions/{id}/children/{child_id}/messages`、`GET /v1/sessions/{id}/history`、`POST /v1/sessions/{id}/navigate\|undo\|redo\|compact` | 查看子代理成员与对话、浏览历史树、分支导航、撤销、重做与上下文压缩 |
 | 设置与配置 | `PATCH /v1/settings`、`GET /v1/agents`、`PATCH /v1/agents/{name}/models`、`GET/PATCH /v1/config` | 调整当前会话设置、编辑专家可用模型列表、读写 `letcode.toml` 配置 |
 | Web Push | `GET /v1/push/vapid-public-key`、`POST/DELETE /v1/push/subscriptions` | 获取 VAPID 公钥、注册与注销浏览器推送订阅 |
+
+`POST /v1/shells` 接收 `id`、`command` 和可选的 `session_id`。
+接受请求后返回 `202 Accepted`，输出和状态经 SSE 推送。
+`GET /v1/shells` 查询记录，`DELETE /v1/shells/{id}` 取消命令。
 
 ## Web / PWA 前端功能
 
@@ -80,6 +87,12 @@ flowchart LR
 - **多会话与子代理视图**。侧边栏（移动端为会话抽屉）展示当前工作区所有会话的运行状态、未决审批提醒与空白草稿复用；提供任务托盘、待办清单、排队提示词管理、子代理活动卡片与子会话抽屉。
 - **历史导航与快捷命令**。提供可视化历史树、撤销、重做与上下文压缩。输入框支持 `/new`、`/compact`、`/undo`、`/redo`、`/tree`、`/todo`、`/fake`、`/redact`、`/skills`、`/agents`、`/subagents`、`/thoughts`、`/tools`、`/diff`、`/help` 与 `/settings` 斜杠命令。
 - **在线设置与配置管理**。设置弹窗包含六个分页（模型与推理、提供商、代理与策略、安全与隐私、工具与 MCP、外观与通用）。运行时支持切换当前会话路由、权限模式、快速模式、请求伪装、本地脱敏、MCP 开关、深浅色主题、中英文界面与 Web Push 通知，并可直接编辑 `letcode.toml` 中的服务商、模型与全局策略配置。
+
+在空输入框输入 `!` 进入 shell 模式，按 `Enter` 执行命令。
+提交后回到普通输入。按 `Esc` 退出 shell 模式，空输入时也可按 `Backspace` 退出。
+点击命令旁的“取消”按钮可取消命令。
+
+命令在服务器的工作区执行。执行环境和结果用途见 [shell 命令说明](../help/zh-CN.md#执行-shell-命令)。
 
 ## Web Push 离线通知
 

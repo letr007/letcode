@@ -22,7 +22,7 @@ use super::protocol::ModelOptionView;
 use super::push::{PushManager, PushNotificationPayload};
 use super::routes::{
     AppState, AttachmentStore, GlobalState, build_global_router, build_router, build_worker_router,
-    project_history_messages,
+    project_history_messages, project_shell_views,
 };
 use crate::fast_mode::FastModeTier;
 use crate::permission::PermissionMode;
@@ -2278,6 +2278,7 @@ generation.max_output_tokens = 4096
 [providers.edgeapp.models.budget-model]
 protocol = "anthropic"
 capabilities.reasoning = true
+generation.max_output_tokens = 4096
 protocol_settings.anthropic_thinking = { mode = "budget", budget_tokens = 1024 }
 "#,
     )
@@ -2661,6 +2662,7 @@ async fn multi_session_concurrency_and_cross_session_routing() {
             context_branch: None,
             todos: Vec::new(),
             token_usage: None,
+            records: Vec::new(),
             models: vec![ModelOptionView {
                 id: "openai/gpt-5-mini".to_string(),
                 label: "GPT-5 mini".to_string(),
@@ -2978,6 +2980,7 @@ async fn session_list_scopes_empty_drafts_to_viewer() {
             context_branch: None,
             todos: Vec::new(),
             token_usage: None,
+            records: Vec::new(),
             models: Vec::new(),
         })
     });
@@ -3379,4 +3382,216 @@ async fn push_relay_posts_bearer_payload_with_workspace_query() {
     );
 
     task.abort();
+}
+
+#[tokio::test]
+async fn shell_api_runs_cancels_and_rejects_duplicate_ids() {
+    let mut harness = TestHarness::start(Vec::new(), false, 5).await;
+    let client = harness.client();
+    let shell_url = format!("{}/v1/shells", harness.base_url);
+
+    let unauthorized = client
+        .post(&shell_url)
+        .json(&json!({ "id": "shell-1", "command": "echo hi" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+    let empty_id = client
+        .post(&shell_url)
+        .bearer_auth(&harness.token)
+        .json(&json!({ "id": "  ", "command": "echo hi" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty_id.status(), StatusCode::BAD_REQUEST);
+
+    let empty_command = client
+        .post(&shell_url)
+        .bearer_auth(&harness.token)
+        .json(&json!({ "id": "shell-1", "command": "  " }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty_command.status(), StatusCode::BAD_REQUEST);
+
+    let run = client
+        .post(&shell_url)
+        .bearer_auth(&harness.token)
+        .json(&json!({ "id": "shell-1", "command": "echo hi" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(run.status(), StatusCode::ACCEPTED);
+    assert!(matches!(
+        harness.engine.recv_control().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::RunShell { id, command })
+            if id == "shell-1" && command == "echo hi"
+    ));
+
+    let duplicate = client
+        .post(&shell_url)
+        .bearer_auth(&harness.token)
+        .json(&json!({ "id": "shell-1", "command": "echo hi" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), StatusCode::ACCEPTED);
+    assert!(harness.engine.try_recv_control().is_err());
+
+    let conflict = client
+        .post(&shell_url)
+        .bearer_auth(&harness.token)
+        .json(&json!({ "id": "shell-1", "command": "rm -rf tmp" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert!(harness.engine.try_recv_control().is_err());
+
+    let _ = harness
+        .event_tx
+        .send(SessionTransportEvent::UserShellStarted {
+            id: "shell-1".to_string(),
+            session_id: "sess-test-1".to_string(),
+            command: "echo hi".to_string(),
+        });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let state: Value = client
+        .get(format!("{}/v1/state", harness.base_url))
+        .bearer_auth(&harness.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state["shells"][0]["id"], "shell-1");
+    assert_eq!(state["shells"][0]["status"], "running");
+    assert_eq!(state["session"]["status"], "idle");
+    let cancel = client
+        .delete(format!("{}/v1/shells/shell-1", harness.base_url))
+        .bearer_auth(&harness.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancel.status(), StatusCode::ACCEPTED);
+    assert!(matches!(
+        harness.engine.recv_control().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::CancelShell { id }) if id == "shell-1"
+    ));
+
+    let _ = harness
+        .event_tx
+        .send(SessionTransportEvent::UserShellFinished {
+            id: "shell-1".to_string(),
+            session_id: "sess-test-1".to_string(),
+            result: Ok(crate::tool::command::ShellResult {
+                shell: "/bin/sh".to_string(),
+                exit_code: Some(0),
+                cancelled: true,
+                stdout: crate::tool::command::ShellOutput {
+                    text: "hi\n".to_string(),
+                    truncated: false,
+                    local_path: None,
+                },
+                stderr: crate::tool::command::ShellOutput {
+                    text: String::new(),
+                    truncated: false,
+                    local_path: None,
+                },
+            }),
+        });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let state: Value = client
+        .get(format!("{}/v1/state", harness.base_url))
+        .bearer_auth(&harness.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state["shells"][0]["status"], "cancelled");
+    assert_eq!(state["shells"][0]["stdout"], "hi\n");
+    assert_eq!(state["shells"][0]["exit_code"], 0);
+    assert_eq!(state["session"]["status"], "idle");
+    assert!(state["active_turn"].is_null());
+
+    let cancel_again = client
+        .delete(format!("{}/v1/shells/shell-1", harness.base_url))
+        .bearer_auth(&harness.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancel_again.status(), StatusCode::NOT_FOUND);
+    assert!(harness.engine.try_recv_control().is_err());
+}
+
+#[test]
+fn shell_history_projection_marks_unfinished_commands_as_interrupted() {
+    let records = vec![
+        TranscriptRecord {
+            session_id: "s1".to_string(),
+            sequence: 1,
+            timestamp_ms: 100,
+            context_branch_id: None,
+            event: TranscriptEvent::UserShellStarted {
+                id: "shell-1".to_string(),
+                command: "sleep 10".to_string(),
+            },
+        },
+        TranscriptRecord {
+            session_id: "s1".to_string(),
+            sequence: 2,
+            timestamp_ms: 200,
+            context_branch_id: None,
+            event: TranscriptEvent::UserShellStarted {
+                id: "shell-2".to_string(),
+                command: "echo ok".to_string(),
+            },
+        },
+        TranscriptRecord {
+            session_id: "s1".to_string(),
+            sequence: 3,
+            timestamp_ms: 300,
+            context_branch_id: None,
+            event: TranscriptEvent::UserShellFinished {
+                id: "shell-2".to_string(),
+                command: "echo ok".to_string(),
+                result: Ok(crate::tool::command::ShellResult {
+                    shell: "/bin/sh".to_string(),
+                    exit_code: Some(0),
+                    cancelled: false,
+                    stdout: crate::tool::command::ShellOutput {
+                        text: "ok\n".to_string(),
+                        truncated: false,
+                        local_path: None,
+                    },
+                    stderr: crate::tool::command::ShellOutput {
+                        text: String::new(),
+                        truncated: false,
+                        local_path: None,
+                    },
+                }),
+            },
+        },
+    ];
+
+    let shells = project_shell_views(&records);
+    assert_eq!(shells.len(), 2);
+    assert_eq!(shells[0].id, "shell-1");
+    assert_eq!(shells[0].status, super::protocol::ShellStatus::Error);
+    assert!(
+        shells[0]
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("interrupted"))
+    );
+    assert_eq!(shells[1].id, "shell-2");
+    assert_eq!(shells[1].status, super::protocol::ShellStatus::Finished);
+    assert_eq!(shells[1].stdout, "ok\n");
 }

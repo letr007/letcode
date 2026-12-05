@@ -429,6 +429,7 @@ pub fn source_entries(
                 | TranscriptEvent::ToolCallFinished { .. }
                 | TranscriptEvent::ToolCallStarted { .. }
                 | TranscriptEvent::ToolCallCancelled { .. }
+                | TranscriptEvent::UserShellFinished { .. }
         );
         if included {
             let id = format!("raw:{}", record.sequence);

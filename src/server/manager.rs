@@ -27,6 +27,7 @@ pub struct SpawnedServerSession {
     pub context_branch: Option<String>,
     pub todos: Vec<TodoItemView>,
     pub token_usage: Option<TokenUsageView>,
+    pub records: Vec<crate::transcript::TranscriptRecord>,
 }
 
 pub type ServerSessionFactory =
@@ -319,11 +320,13 @@ impl SessionManager {
         if spawned.context_branch.is_some()
             || !spawned.todos.is_empty()
             || spawned.token_usage.is_some()
+            || !spawned.records.is_empty()
         {
             bridge.apply_resumed_metadata(
                 spawned.context_branch,
                 spawned.todos,
                 spawned.token_usage,
+                spawned.records,
             );
         }
 
@@ -471,6 +474,7 @@ impl SessionManager {
                 let is_empty_draft = snapshot.session.title.is_none()
                     && snapshot.session.status == SessionRunStatus::Idle
                     && snapshot.active_turn.is_none()
+                    && snapshot.shells.is_empty()
                     && snapshot.queued_prompts.is_empty()
                     && snapshot.pending_permissions.is_empty()
                     && snapshot.pending_questions.is_empty()

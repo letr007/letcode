@@ -75,6 +75,21 @@ fn restore_event(values: &crate::redact::RestoreMap, event: &mut TranscriptEvent
         TranscriptEvent::ContextCompaction(event) => {
             event.summary = restore_text(values, &event.summary);
         }
+        TranscriptEvent::UserShellStarted { command, .. } => {
+            *command = restore_text(values, command);
+        }
+        TranscriptEvent::UserShellFinished {
+            command, result, ..
+        } => {
+            *command = restore_text(values, command);
+            match result {
+                Ok(result) => {
+                    result.stdout.text = restore_text(values, &result.stdout.text);
+                    result.stderr.text = restore_text(values, &result.stderr.text);
+                }
+                Err(error) => *error = restore_text(values, error),
+            }
+        }
         TranscriptEvent::ToolCallStarted { args, .. } => {
             crate::redact::restore_value(values, args);
         }
@@ -118,6 +133,20 @@ impl TranscriptTimelineProjection {
                     ))
             }
             TranscriptEvent::SessionRedaction { .. } => {}
+            TranscriptEvent::UserShellStarted { id, command } => self
+                .timeline
+                .push_user_shell_started(id.clone(), command.clone()),
+            TranscriptEvent::UserShellFinished {
+                id,
+                command,
+                result,
+            } => {
+                if !self.timeline.finish_user_shell(id, result.clone()) {
+                    self.timeline
+                        .push_user_shell_started(id.clone(), command.clone());
+                    self.timeline.finish_user_shell(id, result.clone());
+                }
+            }
             TranscriptEvent::AssistantTurn(turn) => {
                 if let Some(content) = turn.text.clone() {
                     self.timeline

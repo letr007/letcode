@@ -1,0 +1,708 @@
+use super::*;
+
+use crate::agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory};
+use crate::config::{AppConfig, ModelRoute};
+use crate::request_builder::HistoryItem;
+use crate::session::engine::SessionEngineCommand;
+use crate::session::{
+    SessionCommand, SessionEngine, SessionEngineIngress, SessionTransportEvent, TurnOutcome,
+};
+use crate::transcript::{TranscriptEvent, TranscriptRecorder, read_records};
+use crate::user_content::{UserMessageContent, UserMessageSubmission};
+use std::fs;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+struct StubHarness {
+    _directory: tempfile::TempDir,
+    stub: tokio::task::JoinHandle<()>,
+    requests: Arc<StdMutex<Vec<serde_json::Value>>>,
+    transcript: Arc<StdMutex<TranscriptRecorder>>,
+    engine: SessionEngine,
+    ingress: SessionEngineIngress,
+    events: tokio::sync::mpsc::UnboundedReceiver<SessionTransportEvent>,
+    workspace: PathBuf,
+}
+
+enum FirstResponse {
+    Text,
+    ToolCall,
+    HeldClientError {
+        arrived: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    },
+}
+
+async fn serve_recorded_responses(
+    listener: tokio::net::TcpListener,
+    requests: Arc<StdMutex<Vec<serde_json::Value>>>,
+    first_response: FirstResponse,
+) {
+    let mut served = 0usize;
+    while let Ok((mut stream, _)) = listener.accept().await {
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let (header_end, content_length) = loop {
+            let read = stream.read(&mut chunk).await.expect("stub request read");
+            assert!(read > 0, "stub request closed before headers");
+            request.extend_from_slice(&chunk[..read]);
+            let Some(at) = request.windows(4).position(|part| part == b"\r\n\r\n") else {
+                continue;
+            };
+            let header_end = at + 4;
+            let headers = std::str::from_utf8(&request[..header_end]).unwrap();
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().unwrap())
+                })
+                .expect("responses request has content length");
+            break (header_end, content_length);
+        };
+        while request.len() < header_end + content_length {
+            let read = stream.read(&mut chunk).await.expect("stub body read");
+            assert!(read > 0, "stub request closed before body");
+            request.extend_from_slice(&chunk[..read]);
+        }
+        requests.lock().expect("record requests").push(
+            serde_json::from_slice(&request[header_end..header_end + content_length])
+                .expect("request json"),
+        );
+
+        let body = if served == 0 {
+            match &first_response {
+                FirstResponse::Text => Some(stub_text_sse()),
+                FirstResponse::ToolCall => Some(stub_tool_call_sse()),
+                FirstResponse::HeldClientError { arrived, release } => {
+                    arrived.notify_one();
+                    release.notified().await;
+                    None
+                }
+            }
+        } else {
+            Some(stub_text_sse())
+        };
+        served += 1;
+        let response = match body {
+            Some(body) => format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+            None => {
+                let body = r#"{"error":{"code":"server_error","message":"held request rejected"}}"#;
+                format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            }
+        };
+        stream
+            .write_all(response.as_bytes())
+            .await
+            .expect("stub response write");
+    }
+}
+
+async fn harness(
+    first_response: FirstResponse,
+    hold: Option<Arc<tokio::sync::Notify>>,
+) -> StubHarness {
+    let directory = tempfile::tempdir().expect("temp directory");
+    let workspace = directory.path().join("workspace");
+    fs::create_dir_all(&workspace).expect("create workspace");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("stub listener");
+    let address: SocketAddr = listener.local_addr().expect("stub address");
+    let requests = Arc::new(StdMutex::new(Vec::new()));
+    let stub = tokio::spawn(serve_recorded_responses(
+        listener,
+        Arc::clone(&requests),
+        first_response,
+    ));
+
+    let sessions_dir = directory.path().join("sessions");
+    fs::create_dir_all(&sessions_dir).expect("create sessions directory");
+    let config_path = directory.path().join("letcode.toml");
+    fs::write(
+        &config_path,
+        format!(
+            r#"
+active_provider = "test"
+
+[global]
+redact = false
+sessions_dir = "{}"
+
+[providers.test]
+protocol = "responses"
+default_model = "model"
+[providers.test.auth]
+type = "bearer"
+credential = "test-key"
+[providers.test.endpoints]
+base_url = "http://{address}"
+[providers.test.models.model]
+context_window = 128000
+effective_input_limit_tokens = 64000
+[providers.test.models.model.capabilities]
+tools = true
+[providers.test.models.model.generation]
+max_output_tokens = 4096
+"#,
+            toml_path(&sessions_dir)
+        ),
+    )
+    .expect("write config");
+    let config = AppConfig::load_from_path(&config_path).expect("load config");
+
+    let mut recorder = TranscriptRecorder::create(&sessions_dir).expect("create transcript");
+    recorder
+        .record_session_started("test/model")
+        .expect("record session start");
+    recorder
+        .record_user_message("earlier prompt")
+        .expect("record earlier prompt");
+    recorder
+        .record_assistant_message("earlier answer")
+        .expect("record earlier answer");
+    let transcript = Arc::new(StdMutex::new(recorder));
+
+    let factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
+        config.providers.clone(),
+        config.global.retry.clone(),
+        config.runtime_catalog.clone(),
+    ));
+    let mut agent = Agent::new("model", None, None);
+    agent.apply_prepared_route(
+        factory
+            .prepare_route(ModelRoute::new("test", "model"))
+            .expect("prepare route"),
+    );
+    agent.set_primary_route_factory(factory);
+    if let Some(release) = hold {
+        agent
+            .try_register_tool(HoldingTool {
+                release: Some(release),
+            })
+            .expect("register holding tool");
+    }
+    crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
+
+    let settings = crate::session_engine_config(
+        &config,
+        Default::default(),
+        String::new(),
+        Some(workspace.clone()),
+    );
+    let (mut engine, _) =
+        SessionEngine::start(agent, Arc::clone(&transcript), "model".into(), settings)
+            .expect("start engine");
+    let ingress = engine.take_ingress();
+    let events = engine.take_event_egress().into_receiver();
+
+    StubHarness {
+        _directory: directory,
+        stub,
+        requests,
+        transcript,
+        engine,
+        ingress,
+        events,
+        workspace,
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn idle_user_shell_runs_in_the_workspace_without_waking_the_model() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut harness = harness(FirstResponse::Text, None).await;
+        let marker = "user-shell-idle-evidence-7421";
+        let command =
+            format!("printf '{marker}\\n' > user_shell_cwd.txt; printf '{marker}\\n'; exit 7");
+        harness
+            .ingress
+            .submit(SessionCommand::RunShell {
+                id: "shell-idle".into(),
+                command,
+            })
+            .expect("submit user shell");
+
+        let result = loop {
+            match harness.events.recv().await.expect("engine event stream") {
+                SessionTransportEvent::UserShellFinished { id, result, .. }
+                    if id == "shell-idle" =>
+                {
+                    break result;
+                }
+                SessionTransportEvent::TurnStarted => {
+                    panic!("an idle user shell must not start a model turn")
+                }
+                SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                _ => {}
+            }
+        };
+        let shell = result.expect("the shell process reports a result");
+        assert_eq!(shell.exit_code, Some(7));
+        assert!(!shell.cancelled);
+        assert!(shell.stdout.text.contains(marker), "{shell:?}");
+        assert_eq!(
+            fs::read_to_string(harness.workspace.join("user_shell_cwd.txt"))
+                .expect("the shell wrote in the workspace"),
+            format!("{marker}\n")
+        );
+
+        let (reply, reply_rx) = tokio::sync::oneshot::channel();
+        harness
+            .ingress
+            .submit_transitional(SessionEngineCommand::InspectHistory(reply))
+            .expect("inspect history");
+        let history = reply_rx.await.expect("engine answers history inspection");
+        let recorded = history
+            .iter()
+            .find_map(|item| match item {
+                HistoryItem::UserShell { text } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("the finished shell is history");
+        assert!(recorded.contains(marker), "{recorded}");
+        assert!(recorded.contains("exit code: 7"), "{recorded}");
+        assert!(
+            harness.requests.lock().expect("record requests").is_empty(),
+            "an idle user shell must not call the model"
+        );
+
+        harness
+            .ingress
+            .submit(SessionCommand::SubmitPrompt(UserMessageSubmission::new(
+                "prompt-after-shell",
+                UserMessageContent::new("report the shell output", Vec::new()),
+            )))
+            .expect("submit prompt");
+        let mut turn_starts = 0;
+        loop {
+            match harness.events.recv().await.expect("engine event stream") {
+                SessionTransportEvent::TurnStarted => turn_starts += 1,
+                SessionTransportEvent::TurnFinished { outcome } => {
+                    assert_eq!(outcome, TurnOutcome::Completed);
+                    break;
+                }
+                SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                _ => {}
+            }
+        }
+        assert_eq!(turn_starts, 1, "the prompt is the only turn");
+        {
+            let requests = harness.requests.lock().expect("record requests");
+            assert_eq!(requests.len(), 1, "only the prompt calls the model");
+            assert!(
+                requests[0]["input"].to_string().contains(marker),
+                "the shell output must reach the next model request"
+            );
+        }
+
+        harness.ingress.shutdown().expect("shutdown engine");
+        harness.engine.join().await.expect("join engine");
+        harness.stub.abort();
+    })
+    .await
+    .expect("idle user shell flow timed out");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn user_shell_during_a_held_turn_does_not_create_an_extra_request() {
+    tokio::time::timeout(Duration::from_secs(45), async {
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut harness = harness(FirstResponse::ToolCall, Some(Arc::clone(&release))).await;
+        harness
+            .ingress
+            .submit(SessionCommand::SubmitPrompt(UserMessageSubmission::new(
+                "prompt-held",
+                UserMessageContent::new("first prompt", Vec::new()),
+            )))
+            .expect("submit prompt");
+
+        let barrier = Instant::now() + Duration::from_secs(10);
+        while !open_tool_call_batch_recorded(&harness.transcript).expect("read transcript") {
+            assert!(
+                Instant::now() < barrier,
+                "the held tool call never reached the transcript"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        while let Ok(event) = harness.events.try_recv() {
+            match event {
+                SessionTransportEvent::TurnStarted => {}
+                SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            harness.requests.lock().expect("record requests").len(),
+            1,
+            "the held turn made its first request"
+        );
+
+        let marker = "user-shell-active-evidence-8832";
+        harness
+            .ingress
+            .submit(SessionCommand::RunShell {
+                id: "shell-active".into(),
+                command: format!("printf '{marker}\\n'"),
+            })
+            .expect("submit user shell");
+        let result = loop {
+            match harness.events.recv().await.expect("engine event stream") {
+                SessionTransportEvent::UserShellFinished { id, result, .. }
+                    if id == "shell-active" =>
+                {
+                    break result;
+                }
+                SessionTransportEvent::TurnStarted => {
+                    panic!("a user shell must not start another turn")
+                }
+                SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                _ => {}
+            }
+        };
+        let shell = result.expect("the shell process reports a result");
+        assert_eq!(shell.exit_code, Some(0));
+        assert!(shell.stdout.text.contains(marker), "{shell:?}");
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            harness.requests.lock().expect("record requests").len(),
+            1,
+            "shell completion must not wake the model while a turn is held"
+        );
+
+        release.notify_one();
+        loop {
+            match harness.events.recv().await.expect("engine event stream") {
+                SessionTransportEvent::TurnFinished { outcome } => {
+                    assert_eq!(outcome, TurnOutcome::Completed);
+                    break;
+                }
+                SessionTransportEvent::TurnStarted => {
+                    panic!("the user shell must not start another turn")
+                }
+                SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                _ => {}
+            }
+        }
+
+        {
+            let requests = harness.requests.lock().expect("record requests");
+            assert_eq!(
+                requests.len(),
+                2,
+                "only the natural tool-result continuation calls the model"
+            );
+            assert!(!requests[0]["input"].to_string().contains(marker));
+            assert!(
+                requests[1]["input"].to_string().contains(marker),
+                "the shell output must reach the continuation request"
+            );
+        }
+
+        harness.ingress.shutdown().expect("shutdown engine");
+        harness.engine.join().await.expect("join engine");
+        harness.stub.abort();
+    })
+    .await
+    .expect("held-turn user shell flow timed out");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn new_session_cancels_a_running_shell_and_records_it_in_the_old_session() {
+    tokio::time::timeout(Duration::from_secs(25), async {
+        let mut harness = harness(FirstResponse::Text, None).await;
+        let old_session_id = harness
+            .transcript
+            .lock()
+            .expect("transcript")
+            .session_id()
+            .to_string();
+        let old_path = harness
+            .transcript
+            .lock()
+            .expect("transcript")
+            .path()
+            .to_path_buf();
+
+        harness
+            .ingress
+            .submit(SessionCommand::RunShell {
+                id: "shell-long".into(),
+                command: "sleep 60".into(),
+            })
+            .expect("submit long shell");
+        loop {
+            match harness.events.recv().await.expect("engine event stream") {
+                SessionTransportEvent::UserShellStarted { id, session_id, .. }
+                    if id == "shell-long" =>
+                {
+                    assert_eq!(session_id, old_session_id);
+                    break;
+                }
+                SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                _ => {}
+            }
+        }
+
+        harness
+            .ingress
+            .submit(SessionCommand::RunShell {
+                id: "shell-long".into(),
+                command: "echo duplicate".into(),
+            })
+            .expect("submit duplicate request");
+        loop {
+            match harness.events.recv().await.expect("engine event stream") {
+                SessionTransportEvent::UserShellRejected {
+                    id,
+                    session_id,
+                    error,
+                } => {
+                    assert_eq!(id, "shell-long");
+                    assert_eq!(session_id, old_session_id);
+                    assert!(error.contains("already exists"));
+                    break;
+                }
+                SessionTransportEvent::UserShellStarted { .. }
+                | SessionTransportEvent::UserShellFinished { .. } => {
+                    panic!("rejection must not start or finish the running command")
+                }
+                SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                _ => {}
+            }
+        }
+
+        harness
+            .ingress
+            .submit(SessionCommand::NewSession)
+            .expect("start new session");
+        let new_session_id = loop {
+            match harness.events.recv().await.expect("engine event stream") {
+                SessionTransportEvent::UserShellFinished {
+                    id,
+                    session_id,
+                    result,
+                } if id == "shell-long" => {
+                    assert_eq!(session_id, old_session_id);
+                    let shell = result.expect("the cancelled shell reports a result");
+                    assert!(
+                        shell.cancelled,
+                        "switching sessions must cancel the running shell: {shell:?}"
+                    );
+                }
+                SessionTransportEvent::SessionStarted { session_id, .. } => break session_id,
+                SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                _ => {}
+            }
+        };
+        assert_ne!(new_session_id, old_session_id);
+        assert!(
+            harness.requests.lock().expect("record requests").is_empty(),
+            "session lifecycle must not call the model"
+        );
+
+        let old_records = read_records(&old_path).expect("read old transcript");
+        let finished = old_records
+            .iter()
+            .find_map(|record| match &record.event {
+                TranscriptEvent::UserShellFinished { id, result, .. } if id == "shell-long" => {
+                    Some(result.clone())
+                }
+                _ => None,
+            })
+            .expect("the old session records the shell completion")
+            .expect("the cancelled shell is recorded as a result");
+        assert!(finished.cancelled);
+        assert!(
+            finished.stdout.text.is_empty() && finished.stderr.text.is_empty(),
+            "the cancelled sleep produced no output: {finished:?}"
+        );
+
+        let new_path = harness
+            .transcript
+            .lock()
+            .expect("transcript")
+            .path()
+            .to_path_buf();
+        assert_ne!(new_path, old_path);
+        let new_records = read_records(&new_path).expect("read new transcript");
+        assert!(
+            !new_records
+                .iter()
+                .any(|record| matches!(record.event, TranscriptEvent::UserShellFinished { .. })),
+            "the cancelled shell must not leak into the new session"
+        );
+
+        harness.ingress.shutdown().expect("shutdown engine");
+        harness.engine.join().await.expect("join engine");
+        harness.stub.abort();
+    })
+    .await
+    .expect("new-session shell cancellation timed out");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_turn_keeps_user_shell_output_for_the_next_prompt() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut harness = harness(
+            FirstResponse::HeldClientError {
+                arrived: Arc::clone(&arrived),
+                release: Arc::clone(&release),
+            },
+            None,
+        )
+        .await;
+
+        harness
+            .ingress
+            .submit(SessionCommand::SubmitPrompt(UserMessageSubmission::new(
+                "failed-prompt",
+                UserMessageContent::new("first prompt", Vec::new()),
+            )))
+            .expect("submit first prompt");
+        arrived.notified().await;
+        assert_eq!(
+            harness.requests.lock().expect("record requests").len(),
+            1,
+            "the first prompt is in flight"
+        );
+
+        let mut turn_starts = 0;
+        while let Ok(event) = harness.events.try_recv() {
+            match event {
+                SessionTransportEvent::TurnStarted => turn_starts += 1,
+                SessionTransportEvent::Error(error) => {
+                    panic!(
+                        "unexpected error before releasing the request: {}",
+                        observed_error(&error)
+                    )
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(turn_starts, 1, "the first prompt starts one turn");
+
+        let marker = "user-shell-after-failed-request-5517";
+        harness
+            .ingress
+            .submit(SessionCommand::RunShell {
+                id: "shell-during-held-request".into(),
+                command: format!("printf '{marker}\\n'"),
+            })
+            .expect("submit user shell");
+        loop {
+            match harness.events.recv().await.expect("engine event stream") {
+                SessionTransportEvent::UserShellFinished { id, result, .. }
+                    if id == "shell-during-held-request" =>
+                {
+                    let shell = result.expect("the shell process reports a result");
+                    assert_eq!(shell.exit_code, Some(0));
+                    assert!(shell.stdout.text.contains(marker), "{shell:?}");
+                    break;
+                }
+                SessionTransportEvent::TurnStarted => turn_starts += 1,
+                SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                _ => {}
+            }
+        }
+        assert_eq!(turn_starts, 1, "the user shell must not start another turn");
+        assert_eq!(
+            harness.requests.lock().expect("record requests").len(),
+            1,
+            "the held request stays the only model call"
+        );
+
+        release.notify_one();
+        let mut failure_reported = false;
+        loop {
+            match harness.events.recv().await.expect("engine event stream") {
+                SessionTransportEvent::TurnFinished { outcome } => {
+                    assert_eq!(outcome, TurnOutcome::Failed);
+                    break;
+                }
+                SessionTransportEvent::TurnStarted => turn_starts += 1,
+                SessionTransportEvent::Error(_) => failure_reported = true,
+                _ => {}
+            }
+        }
+        assert!(failure_reported, "the model failure is reported");
+        assert_eq!(
+            turn_starts, 1,
+            "the failed turn must not restart automatically"
+        );
+        assert_eq!(
+            harness.requests.lock().expect("record requests").len(),
+            1,
+            "a non-retryable 400 must not be retried"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            harness.requests.lock().expect("record requests").len(),
+            1,
+            "a failed turn must not trigger an automatic request"
+        );
+
+        harness
+            .ingress
+            .submit(SessionCommand::SubmitPrompt(UserMessageSubmission::new(
+                "recovery-prompt",
+                UserMessageContent::new("report the shell output", Vec::new()),
+            )))
+            .expect("submit recovery prompt");
+        loop {
+            match harness.events.recv().await.expect("engine event stream") {
+                SessionTransportEvent::TurnFinished { outcome } => {
+                    assert_eq!(outcome, TurnOutcome::Completed);
+                    break;
+                }
+                SessionTransportEvent::TurnStarted => turn_starts += 1,
+                SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                _ => {}
+            }
+        }
+        assert_eq!(turn_starts, 2, "the recovery prompt is the only new turn");
+        {
+            let requests = harness.requests.lock().expect("record requests");
+            assert_eq!(
+                requests.len(),
+                2,
+                "the recovery prompt makes the only new request"
+            );
+            assert!(!requests[0]["input"].to_string().contains(marker));
+            assert!(
+                requests[1]["input"].to_string().contains(marker),
+                "the recovery request must include the shell output recorded during the failed turn"
+            );
+        }
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            harness.requests.lock().expect("record requests").len(),
+            2,
+            "the completed recovery turn must not add a request"
+        );
+
+        harness.ingress.shutdown().expect("shutdown engine");
+        harness.engine.join().await.expect("join engine");
+        harness.stub.abort();
+    })
+    .await
+    .expect("failed-turn shell recovery flow timed out");
+}

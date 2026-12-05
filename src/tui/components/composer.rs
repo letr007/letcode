@@ -188,7 +188,7 @@ pub fn render_composer(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, 
 }
 
 fn render_composer_tiny(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
-    let prompt_emphasis = if state.child_navigation_prefix {
+    let prompt_emphasis = if state.child_navigation_prefix || state.shell_mode {
         surface::SurfaceEmphasis::Notice
     } else {
         surface::SurfaceEmphasis::User
@@ -223,7 +223,7 @@ fn render_composer_panel(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect
     let top_pad = surface::PROMPT_INNER_PAD_TOP;
 
     // Accent bar at the left edge.
-    let prompt_emphasis = if state.child_navigation_prefix {
+    let prompt_emphasis = if state.child_navigation_prefix || state.shell_mode {
         surface::SurfaceEmphasis::Notice
     } else {
         surface::SurfaceEmphasis::User
@@ -920,6 +920,8 @@ fn render_prompt_metadata(frame: &mut Frame<'_>, state: &TuiState, area: Rect, t
 
     let mode = if state.pending_permission.is_some() {
         state.t("permission.pending")
+    } else if state.shell_mode {
+        state.t("ui.shell")
     } else if crate::redact::active().is_some() {
         state.t("ui.redact")
     } else {

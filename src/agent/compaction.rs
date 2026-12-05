@@ -789,6 +789,7 @@ pub(super) fn describe_history_item(item: &HistoryItem) -> String {
         HistoryItem::ContextSummary { text } => format!("摘要: {text}"),
         HistoryItem::UserMessage { content } => format!("用户: {}", content.display_text()),
         HistoryItem::InternalContinuation { text } => format!("继续执行指令: {text}"),
+        HistoryItem::UserShell { text } => format!("用户 shell: {text}"),
         HistoryItem::AssistantTurn {
             text,
             reasoning_content,

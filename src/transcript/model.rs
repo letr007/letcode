@@ -758,6 +758,15 @@ pub enum TranscriptEvent {
         call_id: String,
         name: String,
     },
+    UserShellStarted {
+        id: String,
+        command: String,
+    },
+    UserShellFinished {
+        id: String,
+        command: String,
+        result: std::result::Result<crate::tool::command::ShellResult, String>,
+    },
     PermissionDecision {
         #[serde(skip_serializing_if = "Option::is_none")]
         call_id: Option<String>,

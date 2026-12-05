@@ -918,6 +918,27 @@ pub async fn run_repl(
             ReplCommand::Unsupported(message) => {
                 println!("{}", t.t(&message));
             }
+            ReplCommand::Shell(command) => {
+                run_user_shell(
+                    &ingress,
+                    &mut events,
+                    &mut renderer,
+                    &mut view,
+                    &command,
+                    &input_reader,
+                )
+                .await?;
+            }
+            ReplCommand::ShellPrompt => {
+                run_shell_mode(
+                    &ingress,
+                    &mut events,
+                    &mut renderer,
+                    &mut view,
+                    &input_reader,
+                )
+                .await?;
+            }
             ReplCommand::Prompt(input) => {
                 let submission = UserMessageSubmission::new(
                     next_submission_id(),
@@ -1243,6 +1264,8 @@ struct EventMarker {
     mcp_server_changed: bool,
     permission_mode_changed: bool,
     reasoning_effort_changed: bool,
+    shell_rejected: Option<String>,
+    shell_finished: Option<String>,
 }
 
 fn present_transport_event(
@@ -1285,6 +1308,32 @@ fn present_transport_event(
         }
         SessionTransportEvent::ToolCancelled(tool) if streaming => {
             renderer.tool_cancelled(&tool.call_id, &tool.name)?;
+        }
+        SessionTransportEvent::UserShellRejected { id, error, .. } => {
+            marker.shell_rejected = Some(id);
+            if streaming {
+                renderer.error(&error)?;
+            }
+        }
+        SessionTransportEvent::UserShellOutput { chunk, .. } if streaming => {
+            renderer.write_assistant(&chunk)?;
+        }
+        SessionTransportEvent::UserShellFinished { id, result, .. } => {
+            marker.shell_finished = Some(id);
+            if streaming {
+                renderer.finish_assistant()?;
+                let t = renderer.translator();
+                match result {
+                    Ok(output) if output.cancelled => {
+                        renderer.warning(&t.t("status.cancelled"))?;
+                    }
+                    Ok(output) => match output.exit_code {
+                        Some(code) => renderer.line(&format!("exit {code}"))?,
+                        None => renderer.warning("terminated by signal")?,
+                    },
+                    Err(error) => renderer.error(&error)?,
+                }
+            }
         }
         SessionTransportEvent::CompactionStarted if streaming => {
             renderer.mark_turn_active();
@@ -1659,6 +1708,91 @@ fn next_submission_id() -> String {
     format!("cli-{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
+fn next_shell_id() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!(
+        "cli-shell-{timestamp}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+async fn run_user_shell(
+    ingress: &SessionEngineIngress,
+    events: &mut mpsc::UnboundedReceiver<SessionTransportEvent>,
+    renderer: &mut CliRenderer,
+    view: &mut CliView,
+    command: &str,
+    input: &TerminalInput,
+) -> Result<()> {
+    let id = next_shell_id();
+    ingress
+        .submit(SessionCommand::RunShell {
+            id: id.clone(),
+            command: command.to_string(),
+        })
+        .map_err(|_| anyhow!("session engine command ingress closed"))?;
+    let mut cancel_sent = false;
+    let mut compaction_pending = false;
+    loop {
+        tokio::select! {
+            event = events.recv() => {
+                let Some(event) = event else {
+                    bail!("session engine event stream closed");
+                };
+                let marker = present_transport_event(
+                    event,
+                    OutputMode::Streaming,
+                    true,
+                    renderer,
+                    &mut compaction_pending,
+                    view,
+                    &mut String::new(),
+                    &mut None,
+                    &mut Vec::new(),
+                    Some(input),
+                )?;
+                if marker.shell_rejected.as_deref() == Some(id.as_str()) {
+                    return Ok(());
+                }
+                if marker.shell_finished.as_deref() == Some(id.as_str()) {
+                    return Ok(());
+                }
+            }
+            result = tokio::signal::ctrl_c(), if !cancel_sent => {
+                result?;
+                ingress
+                    .submit(SessionCommand::CancelShell { id: id.clone() })
+                    .map_err(|_| anyhow!("session engine command ingress closed"))?;
+                cancel_sent = true;
+            }
+        }
+    }
+}
+
+async fn run_shell_mode(
+    ingress: &SessionEngineIngress,
+    events: &mut mpsc::UnboundedReceiver<SessionTransportEvent>,
+    renderer: &mut CliRenderer,
+    view: &mut CliView,
+    input: &TerminalInput,
+) -> Result<()> {
+    loop {
+        print!("shell> ");
+        io::stdout().flush()?;
+        let line = input.read_line()?;
+        let command = line.trim();
+        if command.is_empty() {
+            return Ok(());
+        }
+        run_user_shell(ingress, events, renderer, view, command, input).await?;
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ReplCommand {
     Empty,
@@ -1694,6 +1828,8 @@ enum ReplCommand {
     ToggleRedact,
     ConfigShow,
     ChildList,
+    Shell(String),
+    ShellPrompt,
     Unsupported(String),
     Prompt(String),
 }
@@ -1703,6 +1839,15 @@ fn parse_repl_command(input: &str) -> ReplCommand {
 
     if trimmed.is_empty() {
         return ReplCommand::Empty;
+    }
+
+    if let Some(command) = trimmed.strip_prefix('!') {
+        let command = command.trim();
+        return if command.is_empty() {
+            ReplCommand::ShellPrompt
+        } else {
+            ReplCommand::Shell(command.to_string())
+        };
     }
 
     if trimmed == "/sessions" {
@@ -1800,6 +1945,8 @@ fn repl_command_from_session_command(command: SessionCommand) -> ReplCommand {
             ReplCommand::Unsupported("cli.unsupported_child".into())
         }
         SessionCommand::ToggleMcpServer(_)
+        | SessionCommand::RunShell { .. }
+        | SessionCommand::CancelShell { .. }
         | SessionCommand::CancelQueuedPrompt(_)
         | SessionCommand::Interrupt => ReplCommand::Unsupported("cli.unsupported_command".into()),
     }

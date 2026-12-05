@@ -301,6 +301,112 @@ fn title_fake_expert_and_mcp_events_update_cli_state() {
 }
 
 #[test]
+fn shell_input_bypasses_prompt_routing() {
+    assert_eq!(
+        parse_repl_command("! ls -la"),
+        ReplCommand::Shell("ls -la".into())
+    );
+    assert_eq!(
+        parse_repl_command("!exit"),
+        ReplCommand::Shell("exit".into())
+    );
+    assert_eq!(parse_repl_command("!"), ReplCommand::ShellPrompt);
+    assert_eq!(parse_repl_command("!   "), ReplCommand::ShellPrompt);
+    assert_eq!(
+        parse_repl_command("plain prompt"),
+        ReplCommand::Prompt("plain prompt".into())
+    );
+}
+
+#[tokio::test]
+async fn shell_events_stream_and_finish_outside_model_turns() {
+    let mut view = cli_view();
+    let mut renderer = CliRenderer::new();
+    let mut assistant = String::new();
+    let mut error = None;
+    let mut notices = Vec::new();
+    let mut compaction_pending = false;
+    let streamed = present_transport_event(
+        SessionTransportEvent::UserShellOutput {
+            id: "shell-1".into(),
+            session_id: "session".into(),
+            stream: crate::tool::ToolOutputStream::Stdout,
+            chunk: "hello\n".into(),
+        },
+        OutputMode::Streaming,
+        false,
+        &mut renderer,
+        &mut compaction_pending,
+        &mut view,
+        &mut assistant,
+        &mut error,
+        &mut notices,
+        None,
+    )
+    .expect("shell output");
+    assert!(streamed.shell_finished.is_none());
+    assert!(assistant.is_empty());
+
+    let rejected = present_transport_event(
+        SessionTransportEvent::UserShellRejected {
+            id: "shell-2".into(),
+            session_id: "session".into(),
+            error: "duplicate request".into(),
+        },
+        OutputMode::Streaming,
+        false,
+        &mut renderer,
+        &mut compaction_pending,
+        &mut view,
+        &mut assistant,
+        &mut error,
+        &mut notices,
+        None,
+    )
+    .expect("shell rejected");
+    assert_eq!(rejected.shell_rejected.as_deref(), Some("shell-2"));
+    assert!(rejected.shell_finished.is_none());
+
+    for cancelled in [false, true] {
+        let finished = present_transport_event(
+            SessionTransportEvent::UserShellFinished {
+                id: "shell-1".into(),
+                session_id: "session".into(),
+                result: Ok(crate::tool::command::ShellResult {
+                    shell: "bash".into(),
+                    exit_code: Some(if cancelled { 143 } else { 0 }),
+                    cancelled,
+                    stdout: crate::tool::command::ShellOutput {
+                        text: "hello\n".into(),
+                        truncated: false,
+                        local_path: None,
+                    },
+                    stderr: crate::tool::command::ShellOutput {
+                        text: String::new(),
+                        truncated: false,
+                        local_path: None,
+                    },
+                }),
+            },
+            OutputMode::Streaming,
+            false,
+            &mut renderer,
+            &mut compaction_pending,
+            &mut view,
+            &mut assistant,
+            &mut error,
+            &mut notices,
+            None,
+        )
+        .expect("shell finished");
+        assert_eq!(finished.shell_finished.as_deref(), Some("shell-1"));
+        assert!(!finished.done);
+        assert!(!finished.error);
+        assert!(assistant.is_empty());
+    }
+}
+
+#[test]
 fn repl_routes_line_capable_commands_to_cli_handlers() {
     assert_eq!(parse_repl_command("/undo"), ReplCommand::Undo);
     assert_eq!(parse_repl_command("/redo"), ReplCommand::Redo);
