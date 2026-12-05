@@ -122,6 +122,8 @@ TUI는 English(`en`)와 중국어 간체(`zh-CN`)를 지원합니다. `/language
 
 자세한 CLI 옵션은 [CLI 및 배치 처리 가이드](../components/cli.md)를 참고하세요.
 
+TUI, REPL, Web 입력란에 `!git status`를 입력하면 셸 명령을 직접 실행합니다. 실행 결과는 이후 대화 컨텍스트에 포함됩니다. 자세한 내용은 [셸 명령](../help/en.md#run-shell-commands-directly)을 참고하세요.
+
 ## 기술 문서
 
 전체 아키텍처와 컴포넌트 문서는 [기술 문서 색인](../index.md)에서 확인할 수 있습니다. 기여자 및 유지관리자용 테스트 절차는 [테스트 가이드](../test/README.md)(중국어)를 참고하세요.

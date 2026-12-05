@@ -122,6 +122,8 @@ Die TUI unterstützt Englisch (`en`) und vereinfachtes Chinesisch (`zh-CN`). Wec
 
 Ausführliche Kommandozeilenoptionen findest du im [CLI- & Stapelverarbeitungs-Leitfaden](../components/cli.md).
 
+Gib im Eingabefeld von TUI, REPL oder Web `!git status` ein, um direkt einen Shell-Befehl auszuführen. Das Ergebnis geht in den Kontext der folgenden Unterhaltung ein. Siehe [Shell-Befehle](../help/en.md#run-shell-commands-directly).
+
 ## Technische Dokumentation
 
 Umfassende Architektur- und Komponentendokumentation findest du im [Technischen Dokumentationsindex](../index.md). Test-Workflows für Mitwirkende und Maintainer stehen im [Testleitfaden](../test/README.md) (auf Chinesisch).
