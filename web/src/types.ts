@@ -413,6 +413,7 @@ export interface ConfigEntryView {
   section: string;
   label: string;
   display: string;
+  edit_value?: string | null;
   kind: string;
   sensitive: boolean;
 }

@@ -656,6 +656,8 @@ pub(crate) struct ConfigEntryView {
     pub section: String,
     pub label: String,
     pub display: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit_value: Option<String>,
     pub kind: String,
     pub sensitive: bool,
 }

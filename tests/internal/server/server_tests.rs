@@ -3811,3 +3811,187 @@ async fn provider_credentials_and_generation_choices_round_trip_independently() 
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn server_rejects_session_traversal_hardens_svg_isolates_shells_and_exposes_array_edit_value()
+{
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let sessions_dir = h._tmp.path().join("sessions");
+    let children_dir = sessions_dir.join("children");
+    std::fs::create_dir_all(&children_dir).unwrap();
+
+    let outside_jsonl = h._tmp.path().join("victim.jsonl");
+    std::fs::write(&outside_jsonl, "").unwrap();
+    let traversal_del = client
+        .delete(format!("{}/v1/sessions/..%2Fvictim", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(traversal_del.status(), StatusCode::BAD_REQUEST);
+    assert!(outside_jsonl.is_file());
+
+    let svg_att = crate::user_content::UserImageAttachment::from_bytes(
+        "evil.svg",
+        "image/svg+xml",
+        b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>",
+    );
+    let svg_id = svg_att.id.clone();
+    let sess_rec = serde_json::to_string(&TranscriptRecord {
+        session_id: "sess-test-1".into(),
+        sequence: 1,
+        timestamp_ms: 100,
+        context_branch_id: None,
+        event: TranscriptEvent::UserMessage {
+            content: UserMessageContent::new("hi", vec![svg_att]),
+        },
+    })
+    .unwrap();
+    std::fs::write(
+        sessions_dir.join("sess-test-1.jsonl"),
+        format!("{sess_rec}\n"),
+    )
+    .unwrap();
+
+    let svg_resp = client
+        .get(format!(
+            "{}/v1/sessions/sess-test-1/attachments/{svg_id}",
+            h.base_url
+        ))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(svg_resp.status(), StatusCode::OK);
+    assert_eq!(
+        svg_resp
+            .headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        svg_resp
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("default-src 'none'; sandbox")
+    );
+    assert_eq!(
+        svg_resp
+            .headers()
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok()),
+        Some("attachment")
+    );
+
+    let other_ws = serde_json::to_string(&TranscriptRecord {
+        session_id: "other-ws-sess".into(),
+        sequence: 1,
+        timestamp_ms: 100,
+        context_branch_id: None,
+        event: TranscriptEvent::SessionWorkspace {
+            root: "/other/workspace".into(),
+        },
+    })
+    .unwrap();
+    std::fs::write(
+        sessions_dir.join("other-ws-sess.jsonl"),
+        format!("{other_ws}\n"),
+    )
+    .unwrap();
+
+    let other_shells = client
+        .get(format!("{}/v1/shells?session_id=other-ws-sess", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other_shells.status(), StatusCode::NOT_FOUND);
+
+    let other_child_rec = serde_json::to_string(&TranscriptRecord {
+        session_id: "other-child".into(),
+        sequence: 1,
+        timestamp_ms: 100,
+        context_branch_id: None,
+        event: TranscriptEvent::UserMessage {
+            content: UserMessageContent::new("secret child", Vec::new()),
+        },
+    })
+    .unwrap();
+    std::fs::write(
+        children_dir.join("other-child.jsonl"),
+        format!("{other_child_rec}\n"),
+    )
+    .unwrap();
+    let child_msgs = client
+        .get(format!(
+            "{}/v1/sessions/current/children/other-child/messages",
+            h.base_url
+        ))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(child_msgs.status(), StatusCode::NOT_FOUND);
+
+    let cancel_shell = client
+        .delete(format!("{}/v1/shells/other-ws-sess", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    let cancel_status = cancel_shell.status();
+    let cancel_body: Value = cancel_shell.json().await.unwrap();
+    assert_eq!(cancel_status, StatusCode::NOT_FOUND);
+    assert_ne!(cancel_body["error"], "session not found in this workspace");
+
+    std::fs::write(
+        h._tmp.path().join("letcode.toml"),
+        r#"config_version = 1
+active_provider = "openai"
+
+[server]
+cors_origins = ["https://a.example", "https://b.example"]
+
+[providers.openai]
+protocol = "responses"
+model = "gpt-5"
+
+[providers.openai.endpoints]
+base_url = "https://api.openai.com/v1"
+
+[providers.openai.auth]
+type = "bearer"
+credential = "sk-initial"
+
+[providers.openai.models.gpt-5]
+"#,
+    )
+    .unwrap();
+    let cfg: Value = client
+        .get(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let cors_entry = cfg["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == json!(["server", "cors_origins"]))
+        .expect("cors_origins entry");
+    assert_eq!(cors_entry["kind"], "array");
+    assert_eq!(
+        cors_entry["edit_value"],
+        "https://a.example, https://b.example"
+    );
+    assert_eq!(
+        cors_entry["display"],
+        "https://a.example, https://b.example"
+    );
+}

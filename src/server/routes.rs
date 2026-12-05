@@ -202,7 +202,7 @@ fn worker_routes(settings: MethodRouter<AppState>) -> Router<AppState> {
         .route("/v1/prompts", post(submit_prompt))
         .route("/v1/prompts/{submission_id}", delete(cancel_prompt))
         .route("/v1/shells", get(list_shells).post(submit_shell))
-        .route("/v1/shells/{id}", delete(cancel_shell))
+        .route("/v1/shells/{shell_id}", delete(cancel_shell))
         .route("/v1/interrupt", post(interrupt_turn))
         .route("/v1/permissions/{request_id}", post(respond_permission))
         .route("/v1/questions/{request_id}", post(respond_question))
@@ -389,43 +389,48 @@ async fn ensure_session_workspace(
         Ok(AxumPath(params)) => session_ids_from_params(&params),
         Err(_) => Vec::new(),
     };
-    if ids.is_empty() {
-        return next.run(request).await;
-    }
-    let expected = crate::transcript::workspace_root(&state.workspace_dir);
     for session_id in ids {
-        if session_id == "current" {
-            continue;
-        }
-        if let Some(workspace) = state.sessions.loaded_workspace(&session_id) {
-            if crate::transcript::workspace_root(&workspace) != expected {
-                return ApiError::not_found("session not found in this workspace").into_response();
-            }
-            continue;
-        }
-        let sessions_dir = state.sessions_dir.clone();
-        let query = session_id.clone();
-        let workspace =
-            tokio::task::spawn_blocking(move || session_record_workspace(&sessions_dir, &query))
-                .await;
-        match workspace {
-            Ok(Ok(Some(workspace))) if workspace != expected => {
-                return ApiError::not_found("session not found in this workspace").into_response();
-            }
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => {
-                return ApiError::internal(format!(
-                    "failed to resolve session workspace: {error:#}"
-                ))
-                .into_response();
-            }
-            Err(error) => {
-                return ApiError::internal(format!("session workspace check join failed: {error}"))
-                    .into_response();
-            }
+        if let Err(error) = ensure_session_id_in_workspace(&state, &session_id).await {
+            return error.into_response();
         }
     }
     next.run(request).await
+}
+
+async fn ensure_session_id_in_workspace(
+    state: &AppState,
+    session_id: &str,
+) -> Result<(), ApiError> {
+    if session_id == "current" {
+        return Ok(());
+    }
+    if !crate::session::lifecycle::is_valid_session_id(session_id) {
+        return Err(ApiError::bad_request("invalid session_id"));
+    }
+    let expected = crate::transcript::workspace_root(&state.workspace_dir);
+    if let Some(workspace) = state.sessions.loaded_workspace(session_id) {
+        if crate::transcript::workspace_root(&workspace) != expected {
+            return Err(ApiError::not_found("session not found in this workspace"));
+        }
+        return Ok(());
+    }
+    let sessions_dir = state.sessions_dir.clone();
+    let query = session_id.to_string();
+    let workspace =
+        tokio::task::spawn_blocking(move || session_record_workspace(&sessions_dir, &query))
+            .await
+            .map_err(|error| {
+                ApiError::internal(format!("session workspace check join failed: {error}"))
+            })?
+            .map_err(|error| {
+                ApiError::internal(format!("failed to resolve session workspace: {error:#}"))
+            })?;
+    if let Some(workspace) = workspace
+        && workspace != expected
+    {
+        return Err(ApiError::not_found("session not found in this workspace"));
+    }
+    Ok(())
 }
 
 fn session_ids_from_params(params: &HashMap<String, String>) -> Vec<String> {
@@ -440,6 +445,9 @@ fn session_ids_from_params(params: &HashMap<String, String>) -> Vec<String> {
 }
 
 fn session_record_workspace(sessions_dir: &Path, query: &str) -> anyhow::Result<Option<String>> {
+    if !crate::session::lifecycle::is_valid_session_id(query) {
+        return Ok(None);
+    }
     let resolved = if sessions_dir.join(format!("{query}.jsonl")).is_file() {
         query.to_string()
     } else {
@@ -911,6 +919,14 @@ async fn list_shells(
     State(state): State<AppState>,
     Query(query): Query<SessionQuery>,
 ) -> Result<Json<ShellListResponse>, ApiError> {
+    if let Some(session_id) = query
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        ensure_session_id_in_workspace(&state, session_id).await?;
+    }
     let resolved_id = state
         .sessions
         .resolve_session_id(query.session_id.as_deref());
@@ -1072,8 +1088,8 @@ async fn delete_session(
     AxumPath(session_id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
     let session_id = session_id.trim().to_string();
-    if session_id.is_empty() {
-        return Err(ApiError::bad_request("session_id must not be empty"));
+    if !crate::session::lifecycle::is_valid_session_id(&session_id) {
+        return Err(ApiError::bad_request("invalid session_id"));
     }
     let removed = state.sessions.prepare_delete_session(&session_id)?;
     let removed_live = removed.is_some();
@@ -1211,17 +1227,36 @@ async fn get_child_session_messages(
 ) -> Result<Json<ChildSessionMessagesResponse>, ApiError> {
     let resolved_parent = state.sessions.resolve_session_id(Some(&session_id));
     let child_id_clean = child_id.trim().to_string();
-    if child_id_clean.is_empty()
-        || child_id_clean.contains('/')
-        || child_id_clean.contains('\\')
-        || child_id_clean.contains("..")
-    {
+    if !crate::session::lifecycle::is_valid_session_id(&child_id_clean) {
         return Err(ApiError::bad_request("invalid child_id"));
     }
+    let live_belongs = state
+        .sessions
+        .bridge_for(Some(&resolved_parent))
+        .ok()
+        .is_some_and(|bridge| {
+            bridge
+                .live_children()
+                .iter()
+                .any(|child| child.child_session_id == child_id_clean)
+        });
     let sessions_dir = state.sessions_dir.clone();
     let parent_for_task = resolved_parent.clone();
     let child_for_task = child_id_clean.clone();
     let messages = tokio::task::spawn_blocking(move || {
+        if !live_belongs {
+            let parent_path = sessions_dir.join(format!("{parent_for_task}.jsonl"));
+            let belongs = parent_path.is_file()
+                && project_session_members(&sessions_dir, &parent_for_task)?
+                    .iter()
+                    .any(|child| child.child_session_id == child_for_task);
+            if !belongs {
+                return Err(anyhow::Error::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("child session {child_for_task} not found"),
+                )));
+            }
+        }
         let mut records =
             read_child_session_records_allow_partial_tail(&sessions_dir, &child_for_task)?;
         restore_transcript_records_for_session(&mut records, &child_for_task);
@@ -1608,6 +1643,33 @@ fn config_entry_kind_str(kind: crate::config::ConfigEntryKind) -> &'static str {
     }
 }
 
+fn config_array_edit_value(
+    document: &toml_edit::DocumentMut,
+    path: &[String],
+) -> Option<Option<String>> {
+    let mut table: &dyn toml_edit::TableLike = document.as_table();
+    for (index, segment) in path.iter().enumerate() {
+        let item = table.get(segment)?;
+        if index + 1 == path.len() {
+            let array = item.as_value().and_then(toml_edit::Value::as_array)?;
+            let mut items = Vec::with_capacity(array.len());
+            for value in array {
+                let text = match value {
+                    toml_edit::Value::String(s) => s.value().clone(),
+                    toml_edit::Value::Integer(n) => n.value().to_string(),
+                    toml_edit::Value::Float(f) => f.value().to_string(),
+                    toml_edit::Value::Boolean(b) => b.value().to_string(),
+                    _ => return Some(None),
+                };
+                items.push(text);
+            }
+            return Some(Some(items.join(", ")));
+        }
+        table = item.as_table_like()?;
+    }
+    None
+}
+
 fn config_table_string(item: Option<&toml_edit::Item>, key: &str) -> Option<String> {
     item.and_then(|item| item.get(key))
         .and_then(|item| item.as_str())
@@ -1804,13 +1866,33 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
                 Some("global" | "permissions" | "subagents" | "tools" | "fake" | "server")
             )
         })
-        .map(|entry| ConfigEntryView {
-            path: entry.path,
-            section: entry.section,
-            label: entry.label,
-            display: entry.display,
-            kind: config_entry_kind_str(entry.kind).to_string(),
-            sensitive: entry.sensitive,
+        .map(|entry| {
+            let mut display = entry.display;
+            let mut kind = config_entry_kind_str(entry.kind).to_string();
+            let mut edit_value = None;
+            if entry.kind == crate::config::ConfigEntryKind::Array {
+                match config_array_edit_value(&document, &entry.path) {
+                    Some(Some(joined)) => {
+                        if !joined.is_empty() {
+                            display = joined.clone();
+                        }
+                        edit_value = Some(joined);
+                    }
+                    Some(None) => {
+                        kind = "readonly".to_string();
+                    }
+                    None => {}
+                }
+            }
+            ConfigEntryView {
+                path: entry.path,
+                section: entry.section,
+                label: entry.label,
+                display,
+                edit_value,
+                kind,
+                sensitive: entry.sensitive,
+            }
         })
         .collect();
 
@@ -2687,6 +2769,25 @@ async fn get_session_attachment(
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, content_type);
     headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    if attachment
+        .mime
+        .split(';')
+        .next()
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("image/svg+xml"))
+    {
+        headers.insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment"),
+        );
+    }
+    headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=3600"),
     );
@@ -2697,6 +2798,12 @@ fn load_session_records(
     sessions_dir: &Path,
     session_id: &str,
 ) -> anyhow::Result<Vec<TranscriptRecord>> {
+    if !crate::session::lifecycle::is_valid_session_id(session_id) {
+        return Err(anyhow::Error::new(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("session {session_id} not found"),
+        )));
+    }
     let direct = sessions_dir.join(format!("{session_id}.jsonl"));
     let path = if direct.is_file() {
         direct

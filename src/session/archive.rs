@@ -776,6 +776,10 @@ fn remove_file_if_present(path: &Path) {
 
 /// Every member must be free of a writer, so a live or in-flight family is left untouched.
 pub(crate) fn delete_session_family(sessions_dir: &Path, session_id: &str) -> Result<usize> {
+    anyhow::ensure!(
+        crate::session::lifecycle::is_valid_session_id(session_id),
+        "invalid session id: {session_id}"
+    );
     let family = collect_family_ids(sessions_dir, session_id)?;
     if family.is_empty() {
         return Err(anyhow!("session {session_id} not found"));
@@ -837,6 +841,10 @@ fn collect_family_ids_with_staging(
     let mut staging_ready = false;
 
     while let Some(id) = queue.pop_front() {
+        anyhow::ensure!(
+            crate::session::lifecycle::is_valid_session_id(&id),
+            "invalid session id: {id}"
+        );
         if !seen.insert(id.clone()) {
             continue;
         }
@@ -1117,6 +1125,7 @@ fn child_session_ids(transcript: &Path) -> Result<Vec<String>> {
             continue;
         }
         if let Some(child_id) = parsed.child_session_id
+            && crate::session::lifecycle::is_valid_session_id(&child_id)
             && !ids.contains(&child_id)
         {
             ids.push(child_id);
@@ -1131,6 +1140,7 @@ fn child_session_ids_from_records(records: &[TranscriptRecord]) -> Vec<String> {
         if let TranscriptEvent::SubagentStarted {
             child_session_id, ..
         } = &record.event
+            && crate::session::lifecycle::is_valid_session_id(child_session_id)
             && !ids.contains(child_session_id)
         {
             ids.push(child_session_id.clone());
