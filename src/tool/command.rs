@@ -882,10 +882,11 @@ impl StreamAccumulator {
         self.output.text.push_str(chunk);
         if self.output.text.len() > MAX_COMMAND_OUTPUT_BYTES {
             self.output.truncated = true;
-            self.output.text.truncate(MAX_COMMAND_OUTPUT_BYTES);
-            while !self.output.text.is_char_boundary(self.output.text.len()) {
-                self.output.text.pop();
+            let mut end = MAX_COMMAND_OUTPUT_BYTES;
+            while !self.output.text.is_char_boundary(end) {
+                end -= 1;
             }
+            self.output.text.truncate(end);
         }
     }
 

@@ -382,3 +382,16 @@ fn stream_decode_marks_invalid_bytes_without_stalling() {
     assert_eq!(super::drain_utf8_prefix(&mut pending), "a\u{FFFD}b");
     assert!(pending.is_empty());
 }
+
+#[test]
+fn push_truncating_backs_up_to_utf8_char_boundary() {
+    let mut acc = StreamAccumulator::new();
+    acc.sink = StreamSink::Truncating;
+    let prefix = "a".repeat(MAX_COMMAND_OUTPUT_BYTES - 1);
+    acc.push(&prefix);
+    acc.push("中tail");
+
+    let output = acc.output;
+    assert!(output.truncated);
+    assert_eq!(output.text.len(), MAX_COMMAND_OUTPUT_BYTES - 1);
+}
