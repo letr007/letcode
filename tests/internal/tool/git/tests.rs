@@ -49,3 +49,12 @@ async fn unknown_action_is_rejected() {
         .unwrap_err();
     assert!(error.to_string().contains("unsupported git action"));
 }
+
+#[tokio::test]
+async fn blame_runs_on_tracked_file() {
+    let result = GitTool
+        .execute(json!({ "action": "blame", "path": "Cargo.toml" }))
+        .await
+        .unwrap();
+    assert_eq!(result["success"], json!(true), "{result:?}");
+}

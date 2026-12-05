@@ -103,7 +103,6 @@ impl ToolHandler for GitTool {
                     bail!("blame requires a path");
                 };
                 git_args.push("blame".into());
-                git_args.push("--no-color".into());
                 push_ref(&mut git_args, reference)?;
                 push_path(&mut git_args, Some(path))?;
             }
