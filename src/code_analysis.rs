@@ -116,15 +116,7 @@ impl CodeAnalysisBackend for AstGrepCliBackend {
         let root = workspace_root()?;
         let path = analysis_path(&root, &request.path, request.allow_outside_workspace)?;
         let max_results = request.max_results.clamp(1, 1000);
-
-        let mut args = vec![
-            "run".to_string(),
-            "--pattern".to_string(),
-            request.pattern.clone(),
-            "--json=stream".to_string(),
-        ];
-        push_lang_args(&mut args, request.language.as_deref());
-        args.push(path.clone());
+        let args = ast_search_args(&request, &path);
 
         let output = run_ast_grep(&root, &args).await?;
         let mut matches = Vec::new();
@@ -165,16 +157,7 @@ impl CodeAnalysisBackend for AstGrepCliBackend {
     async fn ast_replace_preview(&self, request: AstReplacePreviewRequest) -> Result<Value> {
         let root = workspace_root()?;
         let path = analysis_path(&root, &request.path, request.allow_outside_workspace)?;
-
-        let mut args = vec![
-            "run".to_string(),
-            "--pattern".to_string(),
-            request.pattern.clone(),
-            "--rewrite".to_string(),
-            request.rewrite.clone(),
-        ];
-        push_lang_args(&mut args, request.language.as_deref());
-        args.push(path.clone());
+        let args = ast_replace_preview_args(&request, &path);
 
         let output = run_ast_grep(&root, &args).await?;
 
@@ -237,6 +220,33 @@ async fn run_ast_grep(root: &Path, args: &[String]) -> Result<CommandOutput> {
     })
 }
 
+fn ast_search_args(request: &AstSearchRequest, path: &str) -> Vec<String> {
+    let mut args = vec![
+        "run".to_string(),
+        "--pattern".to_string(),
+        request.pattern.clone(),
+        "--json=stream".to_string(),
+    ];
+    push_lang_args(&mut args, request.language.as_deref());
+    args.push("--".to_string());
+    args.push(path.to_string());
+    args
+}
+
+fn ast_replace_preview_args(request: &AstReplacePreviewRequest, path: &str) -> Vec<String> {
+    let mut args = vec![
+        "run".to_string(),
+        "--pattern".to_string(),
+        request.pattern.clone(),
+        "--rewrite".to_string(),
+        request.rewrite.clone(),
+    ];
+    push_lang_args(&mut args, request.language.as_deref());
+    args.push("--".to_string());
+    args.push(path.to_string());
+    args
+}
+
 fn push_lang_args(args: &mut Vec<String>, language: Option<&str>) {
     let Some(language) = language else {
         return;
@@ -267,11 +277,11 @@ fn workspace_root() -> Result<PathBuf> {
 fn workspace_relative_path(root: &Path, path: &str) -> Result<String> {
     let path = safe_relative_path(path)?;
     let absolute = root.join(&path);
-    if absolute.exists() {
-        let canonical = absolute.canonicalize()?;
-        if !canonical.starts_with(root) {
-            bail!("path is outside workspace: {}", canonical.display());
-        }
+    let canonical = absolute
+        .canonicalize()
+        .with_context(|| format!("path does not exist: {}", path.display()))?;
+    if !canonical.starts_with(root) {
+        bail!("path is outside workspace: {}", canonical.display());
     }
     Ok(path.to_string_lossy().to_string())
 }
@@ -340,5 +350,47 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> TruncatedText {
     TruncatedText {
         text: text[..end].to_string(),
         truncated: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ast_grep_args_separate_path_with_double_dash_and_reject_missing_flags() {
+        let search = ast_search_args(
+            &AstSearchRequest {
+                path: "--follow".into(),
+                language: Some("rust".into()),
+                pattern: "fn $NAME()".into(),
+                max_results: 10,
+                allow_outside_workspace: true,
+            },
+            "--follow",
+        );
+        assert_eq!(
+            search.windows(2).last(),
+            Some(["--", "--follow"].map(String::from).as_slice())
+        );
+
+        let preview = ast_replace_preview_args(
+            &AstReplacePreviewRequest {
+                path: "--update-all".into(),
+                language: None,
+                pattern: "a".into(),
+                rewrite: "b".into(),
+                allow_outside_workspace: true,
+            },
+            "--update-all",
+        );
+        assert_eq!(
+            preview.windows(2).last(),
+            Some(["--", "--update-all"].map(String::from).as_slice())
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        assert!(workspace_relative_path(&root, "--update-all").is_err());
     }
 }
