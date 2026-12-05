@@ -1075,7 +1075,9 @@ export function AdvancedConfigSection(props: {
                               disabled={!editable}
                               onClick={() => {
                                 setEditingKey(fullKey);
-                                setDraftValue(entry.sensitive ? "" : entry.display);
+                                setDraftValue(
+                                  entry.sensitive ? "" : (entry.edit_value ?? entry.display),
+                                );
                                 setError(null);
                               }}
                               class="press-scale max-w-[50%] truncate rounded px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:cursor-default disabled:opacity-60"
