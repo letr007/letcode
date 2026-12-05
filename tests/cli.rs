@@ -870,7 +870,8 @@ async fn one_shot_tool_result_is_persisted_and_resumed_by_another_process() {
     assert!(
         records
             .iter()
-            .any(|record| record["kind"] == "assistant_turn" && record["text"] == ANSWER)
+            .any(|record| record["kind"] == "assistant_turn"
+                && record["parts"] == json!([{"kind":"text", "text":ANSWER}]))
     );
 
     let input = format!("/resume {session_id}\n{FOLLOWUP}\n/exit\n");
@@ -902,7 +903,8 @@ async fn one_shot_tool_result_is_persisted_and_resumed_by_another_process() {
     assert!(
         records
             .iter()
-            .any(|record| record["kind"] == "assistant_turn" && record["text"] == RESUMED_ANSWER)
+            .any(|record| record["kind"] == "assistant_turn"
+                && record["parts"] == json!([{"kind":"text", "text":RESUMED_ANSWER}]))
     );
 }
 
@@ -974,7 +976,8 @@ async fn write_and_patch_flow_lands_on_disk_and_in_the_journal() {
     assert!(
         records
             .iter()
-            .any(|record| record["kind"] == "assistant_turn" && record["text"] == WRITE_ANSWER)
+            .any(|record| record["kind"] == "assistant_turn"
+                && record["parts"] == json!([{"kind":"text", "text":WRITE_ANSWER}]))
     );
 }
 
@@ -1112,7 +1115,8 @@ async fn repl_peers_exchange_messages_and_remove_registrations_on_exit() {
             );
             assert!(
                 records.iter().any(|record| {
-                    record["kind"] == "assistant_turn" && record["text"] == answer
+                    record["kind"] == "assistant_turn"
+                        && record["parts"] == json!([{"kind":"text", "text":answer}])
                 }),
                 "{records:#?}"
             );

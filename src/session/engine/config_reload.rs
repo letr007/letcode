@@ -378,8 +378,7 @@ pub(crate) fn route_runtime_fingerprint_eq(
     let (Some(left_provider), Some(right_provider)) = (left_provider, right_provider) else {
         return false;
     };
-    left_provider.flavor == right_provider.flavor
-        && left_provider.auth_mode == right_provider.auth_mode
+    left_provider.auth_mode == right_provider.auth_mode
         && left_provider.auth_name == right_provider.auth_name
         && left_provider.credential_fingerprint == right_provider.credential_fingerprint
         && left_provider.retry == right_provider.retry

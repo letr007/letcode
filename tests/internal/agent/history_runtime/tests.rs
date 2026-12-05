@@ -105,7 +105,17 @@ max_output_tokens=4096
                 crate::user_content::UserImageAttachment::from_bytes("user image", "image/png", b"user-image")
             ])).unwrap();
             let replay = r#"[{"type":"redacted_thinking","data":"OPAQUE-REPLAY"}]"#.to_string();
-            recorder.record_assistant_tool_call_batch(None,Some("READABLE-REASONING".into()),Some(replay),vec![HistoryToolCall { call_id:"read-1".into(),name:"fs__read".into(),arguments_json:r#"{"path":"parser.rs"}"#.into() }]).unwrap();
+            recorder.record_assistant_parts(vec![
+                crate::protocol_frames::AssistantPart::Reasoning {
+                    item_id: None,
+                    text: "READABLE-REASONING".into(),
+                    replay: Some(
+                        crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(&replay)
+                            .expect("replay state"),
+                    ),
+                },
+                crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall { call_id:"read-1".into(),name:"fs__read".into(),arguments_json:r#"{"path":"parser.rs"}"#.into() }),
+            ]).unwrap();
             recorder.record_tool_call_finished("read-1","fs__read",true,crate::tool::ToolResult::ok("fs__read",serde_json::json!({"content":format!("{} EXACT-TAIL-CONSTRAINT","detail ".repeat(500))})).with_images(vec![
                 crate::user_content::UserImageAttachment::from_bytes("tool image", "image/png", b"tool-image")
             ])).unwrap();
@@ -169,7 +179,9 @@ max_output_tokens=4096
                 }
             }
             let report = crate::transcript::restore_session_history(&child_records).unwrap().into_iter().find_map(|item| {
-                if let HistoryItem::AssistantTurn { text: Some(content), .. } = item { serde_json::from_str::<crate::historian::HistorianReport>(&content).ok() } else { None }
+                let HistoryItem::AssistantTurn { parts, .. } = item else { return None };
+                let content = crate::protocol_frames::assistant_parts_text(&parts)?;
+                serde_json::from_str::<crate::historian::HistorianReport>(&content).ok()
             }).expect("persisted structured Historian report");
             assert_eq!(report.publication.compartments.len(), 1);
             assert_eq!(report.source_session_id, recorder.lock().unwrap().session_id());

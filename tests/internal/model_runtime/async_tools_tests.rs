@@ -131,7 +131,7 @@ fn responses_wire_marks_only_declared_tools_and_keeps_replay_canonical() {
 #[test]
 fn responses_decoder_accepts_async_function_call_field_without_changing_events() {
     let binding = responses_binding();
-    let mut decoder = binding.new_decoder();
+    let mut decoder = binding.new_decoder(crate::model_runtime::ResponseMode::Sse);
     let chunk = concat!(
         "event: response.output_item.added\n",
         "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"item-1\",\"call_id\":\"call-1\",\"name\":\"lookup\",\"async\":true}}\n\n",

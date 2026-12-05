@@ -67,16 +67,22 @@ fn append_live_group(
         .collect();
     agent
         .append_history_item(HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: calls.clone(),
+            parts: calls
+                .iter()
+                .map(|call| crate::protocol_frames::AssistantPart::ToolCall(call.clone()))
+                .collect(),
         })
         .unwrap();
     recorder
         .lock()
         .unwrap()
-        .record_assistant_tool_call_batch(None, None, None, calls.clone())
+        .record_assistant_parts(
+            calls
+                .clone()
+                .into_iter()
+                .map(crate::protocol_frames::AssistantPart::ToolCall)
+                .collect(),
+        )
         .unwrap();
     for call in &calls {
         recorder
@@ -225,16 +231,18 @@ max_output_tokens=4096
                 .record_user_message_content(UserMessageContent::new("Fix parser", vec![]))
                 .unwrap();
             recorder
-                .record_assistant_tool_call_batch(
-                    None,
-                    Some("READABLE-REASONING".into()),
-                    None,
-                    vec![HistoryToolCall {
+                .record_assistant_parts(vec![
+                    crate::protocol_frames::AssistantPart::Reasoning {
+                        item_id: None,
+                        text: "READABLE-REASONING".into(),
+                        replay: None,
+                    },
+                    crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
                         call_id: "read-1".into(),
                         name: "fs__read".into(),
                         arguments_json: r#"{"path":"parser.rs"}"#.into(),
-                    }],
-                )
+                    }),
+                ])
                 .unwrap();
             recorder
                 .record_tool_call_finished(
@@ -367,16 +375,13 @@ max_output_tokens=4096
             for index in 0..40 {
                 let call_id = format!("read-{index}");
                 recorder
-                    .record_assistant_tool_call_batch(
-                        None,
-                        None,
-                        None,
-                        vec![HistoryToolCall {
+                    .record_assistant_parts(vec![crate::protocol_frames::AssistantPart::ToolCall(
+                        HistoryToolCall {
                             call_id: call_id.clone(),
                             name: "fs__read".into(),
                             arguments_json: r#"{"path":"source.rs"}"#.into(),
-                        }],
-                    )
+                        },
+                    )])
                     .unwrap();
                 recorder
                     .record_tool_call_finished(

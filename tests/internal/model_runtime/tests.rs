@@ -707,8 +707,11 @@ fn malformed_and_unknown_protocol_settings_are_rejected() {
         "",
         "[protocol_settings]\nunknown = true",
     );
-    let error = RuntimeConfig::from_toml(&unknown).unwrap_err();
-    assert!(error.to_string().contains("unknown protocol setting"));
+    let error = RuntimeConfig::from_toml(&unknown)
+        .unwrap()
+        .resolve(&ProtocolRegistry::builtins())
+        .unwrap_err();
+    assert!(error.to_string().contains("invalid_responses_settings"));
 }
 
 #[test]

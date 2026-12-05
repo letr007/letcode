@@ -630,7 +630,8 @@ fn explicit_leaf_truncates_future_records() {
     );
     assert!(matches!(
         snapshot.history.as_slice(),
-        [HistoryItem::UserMessage { .. }, HistoryItem::AssistantTurn { text: Some(text), .. }] if text == "visible"
+        [HistoryItem::UserMessage { .. }, HistoryItem::AssistantTurn { parts, .. }]
+            if crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("visible")
     ));
 }
 
@@ -1107,13 +1108,15 @@ fn legacy_tool_start_does_not_merge_into_preceding_text_assistant_turn() {
     assert!(matches!(
         restored.as_slice(),
         [
-            HistoryItem::AssistantTurn { text: Some(text), calls: text_calls, .. },
-            HistoryItem::AssistantTurn { calls, .. },
+            HistoryItem::AssistantTurn { parts, .. },
+            HistoryItem::AssistantTurn { parts: call_parts, .. },
             HistoryItem::ToolOutput { call_id, .. },
-        ] if text == "answer"
-            && text_calls.is_empty()
-            && calls.len() == 1
-            && calls[0].call_id == "call-1"
+        ] if crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("answer")
+            && crate::protocol_frames::assistant_parts_calls(parts).next().is_none()
+            && crate::protocol_frames::assistant_parts_calls(call_parts)
+                .map(|call| call.call_id.as_str())
+                .collect::<Vec<_>>()
+                == ["call-1"]
             && call_id == "call-1"
     ));
     crate::protocol_frames::validate_history_items_complete(&restored, None)
@@ -1221,7 +1224,8 @@ fn early_tool_start_and_committed_batch_restore_one_call_group() {
         restored
             .iter()
             .filter(|item| matches!(item,
-                HistoryItem::AssistantTurn { calls, .. } if !calls.is_empty()
+                HistoryItem::AssistantTurn { parts, .. }
+                    if crate::protocol_frames::assistant_parts_calls(parts).next().is_some()
             ))
             .count(),
         1,
@@ -1267,7 +1271,8 @@ fn cancelled_durable_multi_call_batch_restores_every_terminal_output() {
 
     let restored = restore_session_history_projection(&records);
     assert!(
-        matches!(restored.first(), Some(HistoryItem::AssistantTurn { calls, .. }) if calls.len() == 2)
+        matches!(restored.first(), Some(HistoryItem::AssistantTurn { parts, .. })
+            if crate::protocol_frames::assistant_parts_calls(parts).count() == 2)
     );
     assert_eq!(
         restored
@@ -2288,7 +2293,7 @@ fn checkpoint_and_compaction_preserve_active_frames_and_retire_closed_artifacts(
         .map(|frame| frame.runtime_frame_id)
         .collect::<Vec<_>>();
     assert!(before.snapshot.active_history_items().iter().any(
-        |item| matches!(item, HistoryItem::AssistantTurn { text: Some(text), .. } if text == "active segment")
+        |item| matches!(item, HistoryItem::AssistantTurn { parts, .. } if crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("active segment"))
     ));
     assert_eq!(
         active_ids,

@@ -50,14 +50,21 @@ fn v2_assistant_turn_without_started_audit_is_unfinished() {
         record(
             2,
             TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-                text: Some("working".into()),
-                reasoning_content: Some("inspect".into()),
-                replay: None,
-                calls: vec![HistoryToolCall {
-                    call_id: "v2-call".into(),
-                    name: "agent__oracle".into(),
-                    arguments_json: "{}".into(),
-                }],
+                parts: vec![
+                    crate::protocol_frames::AssistantPart::Reasoning {
+                        item_id: None,
+                        text: "inspect".into(),
+                        replay: None,
+                    },
+                    crate::protocol_frames::AssistantPart::Text {
+                        text: "working".into(),
+                    },
+                    crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
+                        call_id: "v2-call".into(),
+                        name: "agent__oracle".into(),
+                        arguments_json: "{}".into(),
+                    }),
+                ],
             }),
         ),
     ];

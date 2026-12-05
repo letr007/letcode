@@ -275,6 +275,8 @@ fn persist_config_document(
     edit(&mut document)?;
 
     let updated_config = document.to_string();
+    let updated_config =
+        super::migration::migrate_legacy_flavors(&updated_config)?.unwrap_or(updated_config);
     validate_updated_config_document(
         &config_target,
         &updated_config,
@@ -323,6 +325,37 @@ pub fn remove_config_table(document: &mut DocumentMut, path: &[&str]) -> Result<
     Ok(())
 }
 
+pub(super) fn replace_config_contents(
+    config_path: &Path,
+    expected_contents: &str,
+    contents: &str,
+) -> Result<()> {
+    let config_target = resolve_config_target(config_path)?;
+    let _lock = acquire_config_lock(&config_target)?;
+    let mut config_file = fs::File::open(&config_target)
+        .with_context(|| format!("failed to open config file {}", config_target.display()))?;
+    let original_metadata = config_file
+        .metadata()
+        .with_context(|| format!("failed to stat config file {}", config_target.display()))?;
+    let mut original_contents = String::new();
+    config_file
+        .read_to_string(&mut original_contents)
+        .with_context(|| format!("failed to read config file {}", config_target.display()))?;
+    if original_contents != expected_contents {
+        bail!(
+            "config file {} changed while migrating it; leaving it untouched",
+            config_target.display()
+        );
+    }
+    atomic_write_config_with_source(
+        &config_target,
+        &original_contents,
+        &original_metadata,
+        contents.as_bytes(),
+        Some(config_file),
+    )
+}
+
 pub fn save_config_document(config_path: &Path, document: &DocumentMut) -> Result<()> {
     let config_target = resolve_config_target(config_path)?;
     let _lock = acquire_config_lock(&config_target)?;
@@ -336,6 +369,8 @@ pub fn save_config_document(config_path: &Path, document: &DocumentMut) -> Resul
         .read_to_string(&mut config_text)
         .with_context(|| format!("failed to read config file {}", config_target.display()))?;
     let updated_config = document.to_string();
+    let updated_config =
+        super::migration::migrate_legacy_flavors(&updated_config)?.unwrap_or(updated_config);
     validate_updated_config_document(&config_target, &updated_config, "configuration", true)?;
     atomic_write_config_with_source(
         &config_target,

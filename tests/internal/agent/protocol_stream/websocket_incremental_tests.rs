@@ -80,14 +80,18 @@ fn plan_with_assistant_and_tool(
                 assistant_span,
                 None,
                 PromptSegmentContent::AssistantToolCalls {
-                    text: Some("calling lookup".into()),
-                    reasoning_content: None,
-                    replay: None,
-                    calls: vec![crate::request_builder::HistoryToolCall {
-                        call_id: "call".into(),
-                        name: "lookup".into(),
-                        arguments_json: "{}".into(),
-                    }],
+                    parts: vec![
+                        crate::protocol_frames::AssistantPart::Text {
+                            text: "calling lookup".into(),
+                        },
+                        crate::protocol_frames::AssistantPart::ToolCall(
+                            crate::request_builder::HistoryToolCall {
+                                call_id: "call".into(),
+                                name: "lookup".into(),
+                                arguments_json: "{}".into(),
+                            },
+                        ),
+                    ],
                 },
             ),
             segment(

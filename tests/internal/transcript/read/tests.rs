@@ -50,10 +50,7 @@ fn assistant_line(session_id: &str, sequence: u64, text: &str) -> String {
         session_id,
         sequence,
         TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-            text: Some(text.into()),
-            reasoning_content: None,
-            replay: None,
-            calls: Vec::new(),
+            parts: vec![crate::protocol_frames::AssistantPart::Text { text: text.into() }],
         }),
     )
 }

@@ -1,103 +1,81 @@
 # 模型运行时
 
-模型运行时（Model Runtime）负责与大语言模型服务商的底层网络通信与协议适配。它将上层规划好的语义请求转换为网络数据流，接收并解码服务端响应，归一化模型事件，并处理网络重试与错误恢复。
+模型运行时将内部请求转换为目标接口的请求，接收响应并输出统一事件。协议转换、网络传输和回合执行分别负责自己的状态。
 
-## 架构职责
-
-模型运行时在整个系统中的分工如下：
+## 调用边界
 
 ```mermaid
 flowchart LR
-    Plan[Prompt 计划] --> Projection[语义输入 ModelRequestInput]
-    Projection --> Route[权威路由 ResolvedModelRoute]
-    Route --> Binding[协议绑定 ProtocolBinding]
-    Binding --> Prepare[PreparedHttpRequest]
-    Prepare --> Transport[网络传输 Transport / WebSocket]
-    Transport --> Decoder[流式解码器 ModelStreamDecoder]
-    Decoder --> Events[归一化事件 ModelEvent]
-    Events --> Orchestrator[回合编排器 TurnOrchestrator]
+    Plan[Prompt 计划] --> Input[ModelRequestInput]
+    Input --> Binding[ProtocolBinding]
+    Binding --> Request[PreparedHttpRequest]
+    Request --> Transport[HTTP 或 WebSocket]
+    Transport --> Decoder[ModelStreamDecoder]
+    Decoder --> Events[ModelEvent]
+    Events --> Runtime[回合执行与历史保存]
 ```
 
-- **权威路由 `ResolvedModelRoute`**：打包了已通过认证的服务商端点、网络凭据、请求头、协议配置、模型能力开关、生成参数、缓存设置与不可变的 `ProtocolBinding`；
-- **协议绑定 `ProtocolBinding`**：各协议专属的数据格式转换器，负责构造网络请求体与创建匹配的流式解码器；
-- **传输层 `ResolvedProviderTransport`**：管理底层 HTTP 连接池、超时控制与可选的 WebSocket 全双工通道；
-- **编排器 `TurnOrchestrator`**：消费归一化事件，驱动工具执行与重试恢复循环。
+`ResolvedModelRoute` 保存端点、认证、有效协议设置和绑定。`ProtocolBinding` 编码控制指令、消息、工具定义、生成参数及缓存提示，并给出该接口的有效参数支持信息。
 
-## 协议适配器
+`PreparedHttpRequest` 同时记录请求数据和 `ResponseMode`。HTTP 请求按准备时确定的 JSON 或 SSE 模式解码；WebSocket 传输返回事件消息。解码器不通过失败重试猜测响应格式。
 
-系统内置针对不同服务商协议的原生适配器：
+网络层负责连接、超时和取消。运行时负责重试预算、输出通知及工具执行。协议实现解释 HTTP 错误和流内错误，不自行重发请求。
 
-### 1. OpenAI Responses 协议
+## 协议实现
 
-面向标准 Responses 接口规范设计：
+| 接口 | 请求与响应 |
+| --- | --- |
+| Chat Completions | `messages`、嵌套函数定义、按索引组装工具参数；包含标准、DeepSeek、Qwen、Kimi、GLM、豆包和 MiniMax 的接口映射 |
+| Responses | `input` 内容项、扁平函数定义、reasoning 原生状态；支持 HTTP 和 WebSocket |
+| Anthropic Messages | 顶层 `system`、有序内容块、`tool_use` 与 `tool_result`、签名 thinking |
+| Gemini generateContent | `contents` 与有序 `parts`、`functionCall` 与 `functionResponse`、thought signature |
 
-- 支持标准 Responses 语义，端点路径默认为 `/responses`（若 `base_url` 不含 `/v1` 则按原根路径拼接，若含 `/v1` 则直接拼为 `/v1/responses`）；
-- 支持 DeepSeek 协议变体与特性；
-- 支持针对高吞吐场景的 Astra 策略与异步工具调用扩展；
-- 支持在端点允许时启用 WebSocket 全双工流式传输，降低网络往返延迟。
+各接口拥有请求类型、编码逻辑、响应状态和原生数据回传规则。字段差异使用协议内的局部设置；消息结构和事件语义不同的部分分别实现。公共代码只处理共享的分帧、请求检查等操作。
 
-### 2. OpenAI Chat Completions 协议
+协议行为以官方文档为依据，SDK 用于辅助理解实现。自定义端点按照所选协议处理，不能仅凭端点地址或模型名保证识别未声明的接口差异。
 
-面向通用 Completions 接口规范设计：
+## 配置
 
-- 兼容各主流大模型平台的 `/chat/completions` 默认端点路径；
-- 正确映射 `system`、`developer`、`user`、`assistant` 和 `tool` 角色；
-- 处理并行的模型工具调用流，并在流结束前校验 JSON 参数完整性。
+`protocol` 的选择方式保持不变。Provider 和模型的 `protocol_settings` 都可省略；模型设置覆盖 Provider 的同名设置。
 
-### 3. Anthropic Messages 协议
+Completions 按已知官方端点选择接口变体；未知端点默认 `standard`。`protocol_settings.variant` 可显式覆盖为 `standard`、`deepseek`、`qwen`、`kimi`、`glm`、`doubao` 或 `minimax`。Responses 接受 `standard` 和 `deepseek`。其余设置由对应协议解释。旧 `flavor` 配置在读取时迁移，文件配置通过现有原子写入机制保存迁移结果。迁移不增加必填项。
 
-面向 Anthropic 原生 `/messages` 默认端点路径设计：
+模型策略负责提示词与交互偏好，不决定接口字段的含义。有效生成参数支持信息由协议绑定提供，路由和请求准备使用同一个结果。
 
-- 将系统全局指令自动提升至顶层 `system` 字段，不混入普通对话历史；
-- 原生支持自适应思考模式（Adaptive Thinking）与专属 Beta 扩展请求头；
-- 原生支持显式断点缓存控制（`cache_control`），降低重复 Prompt 的调用开销。
+## 消息与原生状态
 
-### 4. Google Gemini generateContent 协议
+助手历史使用有序内容项保存消息边界、文本、推理和工具调用。Responses 的消息边界携带 `phase`，历史恢复后按边界分别回传；其他接口只省略边界元数据，保留文本。`OpaqueReplayState` 附在对应内容项上，保留协议来源和回传所需数据；展示文本可以汇总，模型历史保留内容项和关联。
 
-面向 Gemini 原生 `/v1beta/models/<model>:generateContent` 接口规范设计：
+切换接口时，编码器转换目标接口能够表达的历史，省略无法表达的内容。不兼容的签名和加密数据不回传，也不转换成普通文本。省略请求内容不会删除历史原件。
 
-- 端点路径默认为 `/v1beta/models`，协议绑定再追加模型名与 `:streamGenerateContent?alt=sse`；`base_url` 已含 `/v1beta` 时去重不重复拼接，基础地址以 `/v1` 结尾时回落到主机根；
-- 系统指令合并写入顶层 `systemInstruction`，历史消息映射为 `contents` 的 `user` / `model` 轮次；
-- 工具以 `functionDeclarations` 声明，历史调用与结果映射为 `functionCall` / `functionResponse`，工具名在两侧按调用 id 回填；
-- 思考档位映射为 `generationConfig.thinkingConfig.thinkingLevel`（`MINIMAL` / `LOW` / `MEDIUM` / `HIGH` / `XHIGH`）并开启 `includeThoughts`；
-- 工具调用携带的 `thoughtSignature` 作为不透明重放状态保存在路由上，下一轮重新附着到对应 `functionCall`。
+旧会话记录在读取边界转换为当前内容结构，保留阅读能力。旧格式已经丢失的信息无法恢复，不保证旧会话能够继续原生续接。
 
-## 响应流式解码
+## 事件与错误
 
-各服务商返回的原始流格式不同，例如 Server-Sent Events、JSON 块与 WebSocket 数据帧。
+解码器输出 `TextDelta`、`ReasoningStarted`、`ReasoningDelta`、`ReasoningDone`、`ToolStarted`、`ToolArgumentsDelta`、`ToolDone`、`Usage`、`Cache` 和 `Terminal` 等事件。工具参数片段在协议确认完整后解析为 JSON，运行时再调度工具。
 
-各协议的 `ModelStreamDecoder` 负责消除协议差异，将网络数据块统一解码为标准的 `ModelEvent`：
+终态由具体接口解释。HTTP 断流与模型声明的正常结束分别处理。确定的协议格式错误不会仅因发生在解码阶段就自动重试；服务端瞬态错误和连接中断沿用运行时的重试与恢复边界。
 
-- `ReasoningDelta` 与 `ReasoningFinished`：模型的逐步思考过程与耗时；
-- `TextDelta`：可见助手的增量文本回复；
-- `ToolCallStarted`、`ToolCallArgumentsDelta` 与 `ToolCallFinished`：工具调用标识、增量参数流与调用完成标记；
-- `UsageUpdate`：实时上报输入、输出与上下文缓存的 Token 消耗；
-- `CacheUpdate`：上报服务商侧命中缓存与写入缓存的详细统计；
-- `Terminal`：终结事件，记录正常停止、工具触发、异常截断或内容审查错误。
+## 官方接口依据
 
-公共回合驱动层只消费这些标准事件，无需了解具体服务商的底层数据结构。
+- [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+- [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create)
+- [DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion)
+- [DeepSeek thinking 与工具回传](https://api-docs.deepseek.com/guides/thinking_mode)
+- [Anthropic 流式消息](https://platform.claude.com/docs/en/build-with-claude/streaming)
+- [Anthropic 结构化输出](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+- [Gemini generateContent](https://ai.google.dev/api/generate-content)
+- [通义千问兼容接口](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions)
+- [Kimi Chat Completions](https://platform.kimi.com/docs/api/chat)
+- [GLM 对话补全](https://docs.bigmodel.cn/api-reference/%E6%A8%A1%E5%9E%8B-api/%E5%AF%B9%E8%AF%9D%E8%A1%A5%E5%85%A8)
+- [豆包 Chat API](https://docs.volcengine.com/docs/ark/chat-api?lang=zh)
+- [MiniMax Chat Completions](https://platform.minimax.io/docs/api-reference/text-chat-openai)
 
-## 不透明重放状态
+## 源码归属
 
-在连续多轮对话或会话恢复场景下，部分服务商要求客户端回传前次回合的会话锚点或私有状态标识。
-
-系统将此类私有数据抽象为带有命名空间与版本号的 `OpaqueReplayState`：
-
-- 仅在相同协议绑定的路由之间允许复用重放状态；
-- 会话切换到其他协议的服务商时，系统主动剥离不兼容的重放标记，防止协议串线导致请求失败。
-
-## 物理重试与恢复策略
-
-网络请求遇到异常时，系统执行细粒度的错误分类与恢复：
-
-- **物理重试**：在尚未向用户展示文本、未派发思考片段且未执行任何工具时发生网络超时、连接重置或 5xx 状态码，系统直接发起物理重试。重试间隔支持退避倍数与抖动补偿；
-- **受控恢复**：模型已经输出部分文本或触发工具调用后，网络意外中断属于带副作用的失败。系统开启新的恢复迭代，不重发已产生副作用的数据，防止重复执行或状态损坏。
-
-## 源码索引
-
-- `src/model_runtime/mod.rs`：定义模型运行时基础特征、已解析路由结构、事件枚举与协议绑定契约。
-- `src/model_runtime/adapters.rs`：实现 Responses、Completions、Anthropic 与 Google Gemini 适配器与流解码器。
-- `src/model_runtime/runtime.rs`：提供统一运行时执行器、单次纯文本调用与物理重试机制。
-- `src/model_runtime/websocket.rs`：提供 Responses 协议的 WebSocket 双向流式通信实现。
-- `src/model_runtime/strategy.rs`：实现 Astra 等特定服务商优化策略。
-- `src/model_runtime/projection.rs`：将 Prompt 计划映射为语义请求模型。
+- `src/model_runtime/mod.rs` 定义内部请求、事件、绑定和路由契约。
+- `src/model_runtime/adapters.rs` 注册内置协议，具体实现位于同名目录。
+- `src/model_runtime/projection.rs` 将 Prompt 计划转换为内部请求。
+- `src/model_runtime/runtime.rs` 执行请求、组装有序输出并协调重试。
+- `src/model_runtime/websocket.rs` 管理 WebSocket 连接。
+- `src/protocol_frames.rs` 定义历史内容与原生状态。

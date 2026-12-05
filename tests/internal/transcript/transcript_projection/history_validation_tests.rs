@@ -252,7 +252,7 @@ fn history_snapshot_normalization_preserves_pending_tool_state() {
     );
     state.apply_record(&completed);
     let (_, complete) = state.snapshot();
-    assert!(complete.iter().any(|entry| matches!(&entry.item, HistoryItem::AssistantTurn { calls, .. } if calls.iter().any(|call| call.call_id == "read"))));
+    assert!(complete.iter().any(|entry| matches!(&entry.item, HistoryItem::AssistantTurn { parts, .. } if crate::protocol_frames::assistant_parts_calls(parts).any(|call| call.call_id == "read"))));
     assert!(complete.iter().any(
         |entry| matches!(&entry.item, HistoryItem::ToolOutput { call_id, .. } if call_id == "read")
     ));
@@ -371,10 +371,9 @@ fn history_application_retires_published_sources_recorded_inside_a_tool_group() 
         entry(
             1,
             TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-                text: None,
-                reasoning_content: None,
-                replay: None,
-                calls: vec![call.clone()],
+                parts: vec![crate::protocol_frames::AssistantPart::ToolCall(
+                    call.clone(),
+                )],
             }),
         ),
         entry(
@@ -403,10 +402,9 @@ fn history_application_retires_published_sources_recorded_inside_a_tool_group() 
         entry(
             5,
             TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-                text: Some("continue".into()),
-                reasoning_content: None,
-                replay: None,
-                calls: vec![],
+                parts: vec![crate::protocol_frames::AssistantPart::Text {
+                    text: "continue".into(),
+                }],
             }),
         ),
         entry(
@@ -467,14 +465,13 @@ fn history_application_retires_a_prefix_containing_a_synthesized_source() {
         entry(
             1,
             TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-                text: None,
-                reasoning_content: None,
-                replay: None,
-                calls: vec![HistoryToolCall {
-                    call_id: "call-1".into(),
-                    name: "shell__exec".into(),
-                    arguments_json: "{}".into(),
-                }],
+                parts: vec![crate::protocol_frames::AssistantPart::ToolCall(
+                    HistoryToolCall {
+                        call_id: "call-1".into(),
+                        name: "shell__exec".into(),
+                        arguments_json: "{}".into(),
+                    },
+                )],
             }),
         ),
         entry(

@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use super::{AdjacentRequestObservation, AutoContinueState, TodoItem};
 use crate::config::ApiProtocol;
-use crate::request_builder::HistoryToolCall;
+use crate::protocol_frames::AssistantPart;
 use crate::tool::{ToolOutputStream, ToolResult};
 
 pub use crate::transcript::{
@@ -266,13 +266,10 @@ pub enum AgentEvent {
         action: String,
     },
     AssistantMessage {
-        content: String,
+        parts: Vec<AssistantPart>,
     },
     AssistantToolCallBatch {
-        text: Option<String>,
-        reasoning_content: Option<String>,
-        reasoning_wire: Option<String>,
-        calls: Vec<HistoryToolCall>,
+        parts: Vec<AssistantPart>,
     },
     InternalContinuation {
         text: String,

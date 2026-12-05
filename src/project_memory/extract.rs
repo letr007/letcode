@@ -312,10 +312,9 @@ fn readable_entry(record: &TranscriptRecord, field_limit: usize) -> Option<Value
         }),
         TranscriptEvent::AssistantTurn(turn) => json!({
             "kind": "assistant",
-            "text": turn.text.as_deref().map(|text| truncate(text, field_limit)),
+            "text": turn.text().as_deref().map(|text| truncate(text, field_limit)),
             "tool_calls": turn
-                .calls
-                .iter()
+                .calls()
                 .take((field_limit / 32).max(1))
                 .map(|call| truncate(&call.name, field_limit / 4))
                 .collect::<Vec<_>>(),

@@ -14,7 +14,6 @@ fn config(provider: &str, model: &str, extra: &str) -> String {
 [providers.{provider}]
 protocol = "responses"
 default_model = "{model}"
-flavor = "standard"
 
 [providers.{provider}.auth]
 type = "bearer"
@@ -406,7 +405,7 @@ namespace = "standard-cache"
         .route("standard", "standard-model")
         .expect("standard route");
     assert_eq!(standard.model_override, "wire-standard");
-    assert_eq!(standard.flavor, ProviderFlavor::Standard);
+    assert_eq!(standard.binding_flavor.as_str(), "standard");
     assert!(standard.capabilities.tools);
     assert!(standard.generation.max_output_tokens);
     assert!(loaded.providers["standard"].models["standard-model"].supports_tools);
@@ -432,7 +431,7 @@ reasoning = true
         crate::model_runtime::strategy::ModelStrategyId::Astra
     );
     assert_eq!(inferred_route.protocol_id.as_str(), "responses");
-    assert_eq!(inferred_route.flavor, ProviderFlavor::Standard);
+    assert_eq!(inferred_route.binding_flavor.as_str(), "standard");
     let metadata = inferred.providers["openai"].models["gpt-6-astra"].request_metadata();
     assert_eq!(metadata.reasoning_effort, Some(ModelReasoningEffort::Low));
     assert_eq!(
@@ -479,7 +478,7 @@ reasoning_efforts = ["high"]
 }
 
 #[test]
-fn astra_strategy_uses_the_protocol_default_and_rejects_other_flavors() {
+fn astra_strategy_uses_the_protocol_default() {
     let inferred = r#"active_provider = "openai"
 [providers.openai]
 default_model = "gpt-6-astra"
@@ -491,13 +490,13 @@ base_url = "https://example.invalid/v1"
 [providers.openai.models.gpt-6-astra]
 "#;
     let loaded = AppConfig::load_from_path(write_temp_config(inferred))
-        .expect("strategy defaults should supply protocol and flavor");
+        .expect("strategy defaults should supply the protocol");
     let route = loaded
         .runtime_catalog
         .route("openai", "gpt-6-astra")
         .unwrap();
     assert_eq!(route.protocol_id.as_str(), "completions");
-    assert_eq!(route.flavor, ProviderFlavor::Standard);
+    assert_eq!(route.binding_flavor.as_str(), "standard");
 
     let explicit_responses = config(
         "openai",
@@ -515,15 +514,6 @@ base_url = "https://example.invalid/v1"
             .as_str(),
         "responses"
     );
-
-    let incompatible_flavor = config(
-        "openai",
-        "alias",
-        "strategy = \"astra\"\nflavor = \"deepseek\"\n",
-    );
-    let error = AppConfig::load_from_path(write_temp_config(incompatible_flavor))
-        .expect_err("incompatible astra flavor must fail");
-    assert!(format!("{error:#}").contains("requires flavor 'standard'"));
 
     let astra_reasoning = config(
         "openai",
@@ -585,7 +575,7 @@ websocket = false
 }
 
 #[test]
-fn provider_and_model_flavor_protocol_and_endpoint_overrides_are_deterministic() {
+fn provider_and_model_variant_inheritance_migrates_legacy_flavors() {
     let path = write_temp_config(
         r#"active_provider = "deepseek"
 
@@ -615,7 +605,7 @@ model_override = "wire-model"
     );
     let loaded = AppConfig::load_from_path(&path).expect("config should load");
     let chat = loaded.runtime_catalog.route("deepseek", "chat").unwrap();
-    assert_eq!(chat.flavor, ProviderFlavor::Deepseek);
+    assert_eq!(chat.binding_flavor.as_str(), "deepseek");
     assert_eq!(chat.endpoint, "https://deep.example/v1/custom/responses");
     assert_eq!(chat.query["version"], "2");
     assert_eq!(chat.auth.name.as_deref(), Some("x-vendor-key"));
@@ -623,9 +613,36 @@ model_override = "wire-model"
         .runtime_catalog
         .route("deepseek", "override")
         .unwrap();
-    assert_eq!(override_route.flavor, ProviderFlavor::Standard);
+    assert_eq!(override_route.binding_flavor.as_str(), "standard");
     assert_eq!(override_route.protocol_id.as_str(), "completions");
     assert_eq!(override_route.model_override, "wire-model");
+
+    let migrated = fs::read_to_string(&path).unwrap();
+    assert!(!migrated.contains("flavor"));
+    assert!(migrated.contains("variant = \"deepseek\""));
+    assert!(migrated.contains("variant = \"standard\""));
+    AppConfig::load_from_path(&path).expect("migrated config reloads");
+    assert_eq!(fs::read_to_string(&path).unwrap(), migrated);
+}
+
+#[test]
+fn invalid_legacy_flavor_leaves_the_config_untouched() {
+    let text = r#"active_provider = "openai"
+[providers.openai]
+protocol = "responses"
+default_model = "model"
+flavor = "vendor"
+[providers.openai.auth]
+type = "bearer"
+credential = "key"
+[providers.openai.endpoints]
+base_url = "https://example.invalid/v1"
+[providers.openai.models.model]
+"#;
+    let path = write_temp_config(text);
+    let error = AppConfig::load_from_path(&path).expect_err("unknown legacy flavor must fail");
+    assert!(format!("{error:#}").contains("flavor must be"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
 }
 
 #[test]
@@ -706,17 +723,24 @@ fn capabilities_default_with_tools_enabled_and_typed_cache_settings_validate() {
 
 #[test]
 fn anthropic_budget_requires_explicit_max_output_tokens() {
-    let error = AppConfig::load_from_path(write_temp_config(config(
+    let loaded = AppConfig::load_from_path(write_temp_config(config(
         "openai",
         "model",
-        "protocol = \"anthropic\"\n[protocol_settings]\nanthropic_thinking = { mode = \"budget\", budget_tokens = 1024 }\n",
+        "protocol = \"anthropic\"\n[capabilities]\nreasoning = true\n[protocol_settings]\nanthropic_thinking = { mode = \"budget\", budget_tokens = 1024 }\n",
     )))
-    .expect_err("budget thinking needs an explicit max_output_tokens");
-    assert!(
-        error
-            .to_string()
-            .contains("generation.max_output_tokens greater than budget_tokens")
-    );
+    .expect("budget settings load");
+    let binding = loaded
+        .runtime_catalog
+        .route("openai", "model")
+        .unwrap()
+        .binding();
+    let mut input = crate::model_runtime::ModelRequestInput::new("model", Vec::new());
+    let error = binding
+        .prepare_request(&input)
+        .expect_err("budget must be below output limit");
+    assert!(error.detail().contains("must be less than max_tokens"));
+    input.generation.max_output_tokens = Some(2048);
+    assert!(binding.prepare_request(&input).is_ok());
 }
 
 #[test]
@@ -1256,14 +1280,32 @@ fn model_parallel_tool_calls_default_to_disabled_and_can_be_enabled() {
             .expect("default config should load");
     assert!(!default_config.providers["openai"].models["model"].parallel_tool_calls);
 
-    let enabled = config(
-        "openai",
-        "model",
-        "[capabilities]\nparallel_tool_calls = true\n\n[generation]\nparallel_tool_calls = true",
-    );
-    let enabled_config =
-        AppConfig::load_from_path(write_temp_config(enabled)).expect("enabled config should load");
-    assert!(enabled_config.providers["openai"].models["model"].parallel_tool_calls);
+    for (protocol, wire_supported) in [
+        ("responses", true),
+        ("completions", true),
+        ("anthropic", false),
+        ("google", false),
+    ] {
+        let enabled = config(
+            "openai",
+            "model",
+            &format!(
+                "protocol = \"{protocol}\"\n[capabilities]\nparallel_tool_calls = true\n\n[generation]\nparallel_tool_calls = true"
+            ),
+        );
+        let enabled_config = AppConfig::load_from_path(write_temp_config(enabled))
+            .unwrap_or_else(|error| panic!("{protocol} enabled config should load: {error:#}"));
+        assert!(enabled_config.providers["openai"].models["model"].parallel_tool_calls);
+        assert_eq!(
+            enabled_config
+                .runtime_catalog
+                .route("openai", "model")
+                .unwrap()
+                .generation
+                .parallel_tool_calls,
+            wire_supported
+        );
+    }
 }
 
 #[test]
@@ -1287,7 +1329,7 @@ fn anthropic_betas_are_explicit_and_protocol_scoped() {
     );
     let error = AppConfig::load_from_path(write_temp_config(invalid))
         .expect_err("non-anthropic beta config should be rejected");
-    assert!(format!("{error:#}").contains("protocol"));
+    assert!(format!("{error:#}").contains("invalid_responses_settings"));
 }
 
 #[test]
@@ -1564,7 +1606,7 @@ fn rejects_reasoning_parameters_when_reasoning_is_disabled() {
 }
 
 #[test]
-fn anthropic_reasoning_defaults_require_adaptive_thinking() {
+fn anthropic_reasoning_defaults_use_adaptive_thinking() {
     let route = |extra: &str| {
         config(
             "vendor",
@@ -1573,11 +1615,11 @@ fn anthropic_reasoning_defaults_require_adaptive_thinking() {
         )
     };
 
-    let error = AppConfig::load_from_path(write_temp_config(route(
+    let default = AppConfig::load_from_path(write_temp_config(route(
         "[capabilities]\nreasoning = true\n\n[generation]\nreasoning_effort = \"high\"",
     )))
-    .expect_err("reasoning without thinking settings should fail");
-    assert!(format!("{error:#}").contains("anthropic_thinking"));
+    .expect("reasoning uses adaptive thinking by default");
+    assert!(default.providers["vendor"].models["model"].supports_reasoning);
 
     let loaded = AppConfig::load_from_path(write_temp_config(route(
             "[capabilities]\nreasoning = true\n\n[generation]\nreasoning_effort = \"high\"\n[protocol_settings]\nanthropic_thinking = { mode = \"adaptive\" }",
@@ -1601,10 +1643,81 @@ fn reasoning_effort_is_not_offered_when_the_route_cannot_express_it() {
             .selectable_reasoning_efforts()
     };
 
-    // Anthropic reasons only through thinking settings; without them no effort can be sent.
-    assert!(efforts("protocol = \"anthropic\"\n[capabilities]\nreasoning = true").is_empty());
-    // Other protocols need only the model reasoning capability.
+    assert!(!efforts("protocol = \"anthropic\"\n[capabilities]\nreasoning = true").is_empty());
+    assert!(efforts("protocol = \"anthropic\"\n[capabilities]\nreasoning = true\n[protocol_settings]\nanthropic_thinking = { mode = \"disabled\" }").is_empty());
     assert!(!efforts("[capabilities]\nreasoning = true").is_empty());
+    for effort in ["max", "provider-ultra"] {
+        let choices = efforts(&format!(
+            "protocol = \"completions\"\n[capabilities]\nreasoning = true\n[generation]\nreasoning_effort = \"{effort}\""
+        ));
+        assert!(choices.iter().any(|choice| choice.as_str() == effort));
+    }
+
+    for (protocol, variant, model, expected) in [
+        (
+            "anthropic",
+            "standard",
+            "claude-opus-5-5",
+            vec!["low", "medium", "high", "xhigh", "max"],
+        ),
+        ("anthropic", "standard", "claude-sonnet-4-5", vec![]),
+        ("completions", "kimi", "kimi-k3", vec!["low", "high", "max"]),
+        ("completions", "glm", "glm-5.4", vec!["low", "high", "max"]),
+        (
+            "completions",
+            "minimax",
+            "MiniMax-M4",
+            vec!["low", "medium", "high", "xhigh", "max"],
+        ),
+        (
+            "google",
+            "standard",
+            "gemini-3.8-flash",
+            vec!["low", "medium", "high"],
+        ),
+    ] {
+        let loaded = AppConfig::load_from_path(write_temp_config(config("vendor", "alias", &format!(
+            "protocol = \"{protocol}\"\nmodel_override = \"{model}\"\n[capabilities]\nreasoning = true\n[protocol_settings]\nvariant = \"{variant}\""
+        )))).unwrap();
+        let metadata = loaded.providers["vendor"].models["alias"].request_metadata();
+        let choices = metadata.selectable_reasoning_efforts();
+        assert_eq!(
+            choices
+                .iter()
+                .map(ModelReasoningEffort::as_str)
+                .collect::<Vec<_>>(),
+            expected,
+            "{model}"
+        );
+        let route = &loaded.runtime_catalog.providers["vendor"].models["alias"];
+        let mut input = crate::model_runtime::ModelRequestInput::new(
+            model,
+            vec![crate::model_runtime::ModelMessage::text(
+                crate::model_runtime::MessageRole::User,
+                "hello",
+            )],
+        );
+        for choice in choices {
+            use crate::model_runtime::ReasoningEffort;
+            input.generation.reasoning = crate::model_runtime::ReasoningIntent {
+                enabled: true,
+                effort: Some(match choice {
+                    ModelReasoningEffort::None => ReasoningEffort::None,
+                    ModelReasoningEffort::Minimal => ReasoningEffort::Minimal,
+                    ModelReasoningEffort::Low => ReasoningEffort::Low,
+                    ModelReasoningEffort::Medium => ReasoningEffort::Medium,
+                    ModelReasoningEffort::High => ReasoningEffort::High,
+                    ModelReasoningEffort::Xhigh => ReasoningEffort::Xhigh,
+                    ModelReasoningEffort::Max => ReasoningEffort::Max,
+                    ModelReasoningEffort::Custom(value) => ReasoningEffort::Custom(value),
+                }),
+            };
+            route
+                .binding
+                .prepare_request(&input)
+                .unwrap_or_else(|error| panic!("{model}: {error}"));
+        }
+    }
 }
 
 #[test]

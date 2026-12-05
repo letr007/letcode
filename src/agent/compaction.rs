@@ -790,27 +790,21 @@ pub(super) fn describe_history_item(item: &HistoryItem) -> String {
         HistoryItem::UserMessage { content } => format!("用户: {}", content.display_text()),
         HistoryItem::InternalContinuation { text } => format!("继续执行指令: {text}"),
         HistoryItem::UserShell { text } => format!("用户 shell: {text}"),
-        HistoryItem::AssistantTurn {
-            text,
-            reasoning_content,
-            calls,
-            ..
-        } if calls.is_empty() => {
-            let text = text.as_deref().unwrap_or_default();
-            match reasoning_content {
-                Some(reasoning) if !reasoning.is_empty() => {
-                    format!("助手推理: {reasoning}\n助手: {text}")
-                }
-                _ => format!("助手: {text}"),
+        item @ HistoryItem::AssistantTurn { .. } if !item.assistant_has_calls() => {
+            let text = item.assistant_text().unwrap_or_default();
+            let reasoning = item.assistant_reasoning();
+            if reasoning.is_empty() {
+                format!("助手: {text}")
+            } else {
+                format!("助手推理: {reasoning}\n助手: {text}")
             }
         }
-        HistoryItem::AssistantTurn { text, calls, .. } => format!(
+        item @ HistoryItem::AssistantTurn { .. } => format!(
             "助手工具调用{}: {}",
-            text.as_deref()
+            item.assistant_text()
                 .map(|value| format!("（附言: {value}）"))
                 .unwrap_or_default(),
-            calls
-                .iter()
+            item.assistant_calls()
                 .map(|call| format!("{}({})", call.name, call.arguments_json))
                 .collect::<Vec<_>>()
                 .join(", ")

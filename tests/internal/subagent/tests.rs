@@ -1672,16 +1672,15 @@ parallel_tool_calls = true
                         let mut transcript = transcript.lock().expect("lock child transcript");
                         transcript.record_user_message("initial prompt")?;
                         transcript.record_model_changed("gpt-test", "test/child-resume-model")?;
-                        transcript.record_assistant_tool_call_batch(
-                            None,
-                            None,
-                            None,
-                            vec![crate::request_builder::HistoryToolCall {
-                                call_id: "call-1".into(),
-                                name: "fs__read".into(),
-                                arguments_json: r#"{"path":"src/subagent.rs"}"#.into(),
-                            }],
-                        )?;
+                        transcript.record_assistant_parts(vec![
+                            crate::protocol_frames::AssistantPart::ToolCall(
+                                crate::request_builder::HistoryToolCall {
+                                    call_id: "call-1".into(),
+                                    name: "fs__read".into(),
+                                    arguments_json: r#"{"path":"src/subagent.rs"}"#.into(),
+                                },
+                            ),
+                        ])?;
                         transcript.record_tool_call_finished(
                             "call-1",
                             "fs__read",

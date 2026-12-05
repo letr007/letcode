@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol_frames::AssistantPart;
 use crate::request_builder::HistoryToolCall;
 
 fn tool_call(id: &str, name: &str) -> HistoryToolCall {
@@ -16,10 +17,7 @@ fn plan_turn_cut_keeps_recent_complete_tool_group() {
         HistoryItem::assistant("old answer"),
         HistoryItem::user("current"),
         HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![tool_call("c1", "fs__read")],
+            parts: vec![AssistantPart::ToolCall(tool_call("c1", "fs__read"))],
         },
         HistoryItem::ToolOutput {
             call_id: "c1".into(),
@@ -54,10 +52,7 @@ fn plan_turn_cut_retires_completed_prefix_inside_long_current_turn() {
     let history = vec![
         HistoryItem::user("current"),
         HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![tool_call("c1", "fs__read")],
+            parts: vec![AssistantPart::ToolCall(tool_call("c1", "fs__read"))],
         },
         HistoryItem::ToolOutput {
             call_id: "c1".into(),
@@ -93,10 +88,7 @@ fn plan_turn_cut_stops_before_incomplete_tool_group() {
     let history = vec![
         HistoryItem::user("old"),
         HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![tool_call("pending", "lookup")],
+            parts: vec![AssistantPart::ToolCall(tool_call("pending", "lookup"))],
         },
         HistoryItem::assistant("recent tail"),
     ];
@@ -128,10 +120,7 @@ fn zero_budget_compaction_replaces_the_full_safe_history() {
         HistoryItem::assistant("old-b"),
         HistoryItem::user("current"),
         HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![tool_call("c1", "fs__read")],
+            parts: vec![AssistantPart::ToolCall(tool_call("c1", "fs__read"))],
         },
         HistoryItem::ToolOutput {
             call_id: "c1".into(),
@@ -152,10 +141,7 @@ fn split_turn_compaction_retires_user_and_does_not_insert_continuation() {
     let history = vec![
         HistoryItem::user("current"),
         HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![tool_call("c1", "fs__read")],
+            parts: vec![AssistantPart::ToolCall(tool_call("c1", "fs__read"))],
         },
         HistoryItem::ToolOutput {
             call_id: "c1".into(),

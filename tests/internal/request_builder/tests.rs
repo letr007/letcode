@@ -3,6 +3,7 @@ use super::*;
 use crate::agent::{ToolExecutionSummaryEvent, ValidationAdvisory};
 use crate::context_tree::ContextNodeStatus;
 use crate::context_view::{ContextBlockId, ContextViewStatus};
+use crate::protocol_frames::AssistantPart;
 use crate::runtime_context::RuntimeChildSession;
 use crate::tool::ToolResult;
 use crate::transcript::transcript_projection::{
@@ -51,14 +52,11 @@ fn image_history(payload_len: usize) -> Vec<HistoryItem> {
             .with_selected_skills(vec!["skill-a".into()]),
         ),
         HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![HistoryToolCall {
+            parts: vec![AssistantPart::ToolCall(HistoryToolCall {
                 call_id: "call-image".into(),
                 name: "read".into(),
                 arguments_json: "{}".into(),
-            }],
+            })],
         },
         HistoryItem::ToolOutput {
             call_id: "call-image".into(),
@@ -521,14 +519,11 @@ fn planner_is_pure_deterministic_and_preserves_protected_tool_groups() {
         RuntimeFrameKind::ToolCall,
         0,
         ProtocolFrameItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![HistoryToolCall {
+            parts: vec![AssistantPart::ToolCall(HistoryToolCall {
                 call_id: "call-1".into(),
                 name: "read".into(),
                 arguments_json: "{}".into(),
-            }],
+            })],
         },
     );
     let tool_output = frame(
@@ -556,10 +551,9 @@ fn planner_is_pure_deterministic_and_preserves_protected_tool_groups() {
         RuntimeFrameKind::Assistant,
         3,
         ProtocolFrameItem::AssistantTurn {
-            text: Some("RETIRED-PLANNER-FRAME".into()),
-            reasoning_content: None,
-            replay: None,
-            calls: Vec::new(),
+            parts: vec![AssistantPart::Text {
+                text: "RETIRED-PLANNER-FRAME".into(),
+            }],
         },
     );
     retired.visibility = FrameVisibility::Retired;
@@ -587,8 +581,9 @@ fn planner_is_pure_deterministic_and_preserves_protected_tool_groups() {
     assert!(first.prompt_plan.segments.iter().any(|segment| {
         matches!(
             segment.content,
-            PromptSegmentContent::AssistantToolCalls { ref calls, .. }
-                if calls.iter().any(|call| call.call_id == "call-1")
+            PromptSegmentContent::AssistantToolCalls { ref parts, .. }
+                if crate::protocol_frames::assistant_parts_calls(parts)
+                    .any(|call| call.call_id == "call-1")
         )
     }));
     assert!(first.prompt_plan.segments.iter().any(|segment| {

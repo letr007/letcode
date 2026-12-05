@@ -113,10 +113,7 @@ pub(crate) fn append_history_item_from_transcript_record(
             Some(HistoryItem::user_content(content.clone()))
         }
         TranscriptEvent::AssistantTurn(turn) => Some(HistoryItem::AssistantTurn {
-            text: turn.text.clone(),
-            reasoning_content: turn.reasoning_content.clone(),
-            replay: turn.replay.clone(),
-            calls: turn.calls.clone(),
+            parts: turn.parts.clone(),
         }),
         TranscriptEvent::AssistantMessage { content } => {
             Some(HistoryItem::assistant(content.clone()))
@@ -129,27 +126,41 @@ pub(crate) fn append_history_item_from_transcript_record(
             reasoning_content,
             reasoning_wire,
             calls,
-        } => Some(HistoryItem::AssistantTurn {
-            text: text.clone(),
-            reasoning_content: reasoning_content.clone(),
-            replay: reasoning_wire.as_deref().and_then(
+        } => {
+            let mut parts = Vec::new();
+            if let Some(text) = text {
+                parts.push(crate::protocol_frames::AssistantPart::Text { text: text.clone() });
+            }
+            let replay = reasoning_wire.as_deref().and_then(
                 crate::protocol_frames::OpaqueReplayState::from_anthropic_thinking_blocks_json,
-            ),
-            calls: calls.clone(),
-        }),
+            );
+            if reasoning_content.is_some() || replay.is_some() {
+                parts.push(crate::protocol_frames::AssistantPart::Reasoning {
+                    item_id: None,
+                    text: reasoning_content.clone().unwrap_or_default(),
+                    replay,
+                });
+            }
+            parts.extend(
+                calls
+                    .iter()
+                    .cloned()
+                    .map(crate::protocol_frames::AssistantPart::ToolCall),
+            );
+            Some(HistoryItem::AssistantTurn { parts })
+        }
         TranscriptEvent::ToolCallStarted {
             call_id,
             name,
             args,
         } => Some(HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![HistoryToolCall {
-                call_id: call_id.clone(),
-                name: name.clone(),
-                arguments_json: args.to_string(),
-            }],
+            parts: vec![crate::protocol_frames::AssistantPart::ToolCall(
+                HistoryToolCall {
+                    call_id: call_id.clone(),
+                    name: name.clone(),
+                    arguments_json: args.to_string(),
+                },
+            )],
         }),
         TranscriptEvent::ToolCallFinished {
             call_id, output, ..
@@ -308,14 +319,12 @@ pub(crate) fn history_item_to_conversation_message(
             role: ConversationRole::User,
             content: text,
         }),
-        HistoryItem::AssistantTurn {
-            text: Some(text),
-            calls,
-            ..
-        } if calls.is_empty() => Some(ConversationMessage {
-            role: ConversationRole::Assistant,
-            content: text,
-        }),
+        item @ HistoryItem::AssistantTurn { .. } if !item.assistant_has_calls() => {
+            item.assistant_text().map(|text| ConversationMessage {
+                role: ConversationRole::Assistant,
+                content: text,
+            })
+        }
         HistoryItem::AssistantTurn { .. } | HistoryItem::ToolOutput { .. } => None,
     }
 }

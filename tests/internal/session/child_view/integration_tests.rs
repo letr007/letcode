@@ -46,10 +46,7 @@ fn assistant_line(session_id: &str, sequence: u64, text: &str) -> String {
         session_id,
         sequence,
         TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-            text: Some(text.into()),
-            reasoning_content: None,
-            replay: None,
-            calls: Vec::new(),
+            parts: vec![crate::protocol_frames::AssistantPart::Text { text: text.into() }],
         }),
     )
 }
@@ -141,7 +138,7 @@ fn an_undelimited_complete_assistant_tail_reads_as_finished() {
     assert!(
         view.records.iter().any(|record| matches!(
             &record.event,
-            TranscriptEvent::AssistantTurn(turn) if turn.text.as_deref() == Some("answer")
+            TranscriptEvent::AssistantTurn(turn) if turn.text().as_deref() == Some("answer")
         )),
         "the complete assistant record is present"
     );

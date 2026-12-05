@@ -150,14 +150,17 @@ fn tool_history_preserves_json_types_and_the_prepared_output() {
             .unwrap();
         agent
             .append_history_item(HistoryItem::AssistantTurn {
-                text: None,
-                reasoning_content: None,
-                replay: None,
-                calls: vec![call.clone()],
+                parts: vec![crate::protocol_frames::AssistantPart::ToolCall(
+                    call.clone(),
+                )],
             })
             .unwrap();
         let calls = match &agent.active_history_items()[1] {
-            HistoryItem::AssistantTurn { calls, .. } => calls.clone(),
+            HistoryItem::AssistantTurn { parts, .. } => {
+                crate::protocol_frames::assistant_parts_calls(parts)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            }
             _ => panic!("assistant turn"),
         };
         let mut stored: Value = serde_json::from_str(&calls[0].arguments_json).unwrap();

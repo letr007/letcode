@@ -2527,8 +2527,8 @@ impl Agent {
             .into_iter()
             .rev()
             .find_map(|item| match item {
-                HistoryItem::AssistantTurn { text, .. } => {
-                    let text = text?;
+                item @ HistoryItem::AssistantTurn { .. } => {
+                    let text = item.assistant_text()?;
                     (!text.trim().is_empty()).then_some(text)
                 }
                 _ => None,
@@ -3620,15 +3620,32 @@ impl Agent {
         replay: Option<&str>,
         tool_calls: &[HistoryToolCall],
     ) -> Result<()> {
-        self.append_history_item(HistoryItem::AssistantTurn {
-            text: (!turn_text.is_empty()).then(|| turn_text.to_string()),
-            reasoning_content: reasoning_content.map(ToString::to_string),
-            replay: replay.and_then(
-                crate::protocol_frames::OpaqueReplayState::from_anthropic_thinking_blocks_json,
-            ),
-            calls: tool_calls.to_vec(),
-        })
-        .map_err(|error| anyhow!("assistant tool calls should remain protocol-compatible: {error}"))
+        let mut parts = Vec::new();
+        if !turn_text.is_empty() {
+            parts.push(crate::protocol_frames::AssistantPart::Text {
+                text: turn_text.to_string(),
+            });
+        }
+        let replay = replay.and_then(
+            crate::protocol_frames::OpaqueReplayState::from_anthropic_thinking_blocks_json,
+        );
+        if reasoning_content.is_some() || replay.is_some() {
+            parts.push(crate::protocol_frames::AssistantPart::Reasoning {
+                item_id: None,
+                text: reasoning_content.unwrap_or_default().to_string(),
+                replay,
+            });
+        }
+        parts.extend(
+            tool_calls
+                .iter()
+                .cloned()
+                .map(crate::protocol_frames::AssistantPart::ToolCall),
+        );
+        self.append_history_item(HistoryItem::AssistantTurn { parts })
+            .map_err(|error| {
+                anyhow!("assistant tool calls should remain protocol-compatible: {error}")
+            })
     }
 
     async fn execute_tool_call_and_record<E, A, Efut, Afut>(
@@ -4912,29 +4929,32 @@ fn runtime_frame_from_protocol_frame(
             format!("internal-continuation:{}", frame.history_index),
             Some(text.clone()),
         ),
-        crate::protocol_frames::ProtocolFrameItem::AssistantTurn { text, calls, .. } => (
-            if calls.is_empty() {
-                RuntimeFrameKind::Assistant
-            } else {
-                RuntimeFrameKind::ToolCall
-            },
-            format!(
-                "assistant:{}:{}",
-                frame.history_index,
-                calls
-                    .iter()
-                    .map(|call| call.call_id.as_str())
-                    .collect::<Vec<_>>()
-                    .join("|")
-            ),
-            Some(text.clone().unwrap_or_else(|| {
-                calls
-                    .iter()
-                    .map(|call| format!("{}({})", call.name, call.call_id))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })),
-        ),
+        item @ crate::protocol_frames::ProtocolFrameItem::AssistantTurn { parts } => {
+            let calls = crate::protocol_frames::assistant_parts_calls(parts).collect::<Vec<_>>();
+            (
+                if calls.is_empty() {
+                    RuntimeFrameKind::Assistant
+                } else {
+                    RuntimeFrameKind::ToolCall
+                },
+                format!(
+                    "assistant:{}:{}",
+                    frame.history_index,
+                    calls
+                        .iter()
+                        .map(|call| call.call_id.as_str())
+                        .collect::<Vec<_>>()
+                        .join("|")
+                ),
+                Some(item.assistant_text().unwrap_or_else(|| {
+                    calls
+                        .iter()
+                        .map(|call| format!("{}({})", call.name, call.call_id))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })),
+            )
+        }
         crate::protocol_frames::ProtocolFrameItem::ToolOutput {
             call_id,
             output_json,

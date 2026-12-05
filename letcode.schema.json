@@ -410,7 +410,7 @@
           "description": "Default model for new sessions using this provider. Must be a key under this provider's [models]. Changing it does not switch an existing session."
         },
         "retry": { "$ref": "#/definitions/retry" },
-        "flavor": { "$ref": "#/definitions/flavor" },
+        "protocol_settings": { "$ref": "#/definitions/protocolSettings" },
         "reviewer": {
           "enum": ["jev"],
           "deprecated": true,
@@ -437,14 +437,38 @@
         }
       }
     },
+    "protocolSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional settings interpreted by the selected protocol. Model keys override provider keys. Each protocol accepts only its own fields.",
+      "properties": {
+        "variant": { "type": "string", "description": "Optional interface override. Completions recognizes known official endpoints, otherwise uses standard. Variants: standard, deepseek, qwen, kimi, glm, doubao, minimax. Responses accepts standard and deepseek." },
+        "include_usage": { "type": "boolean", "default": true, "description": "Completions: request streaming usage with the selected interface's stream_options field." },
+        "max_tokens_field": { "enum": ["max_tokens", "max_completion_tokens"], "description": "Completions: override the token-limit field. The selected interface supplies its default." },
+        "developer_role": { "enum": ["developer", "system"], "description": "Completions: role for developer instructions. Standard uses developer; vendor variants use system." },
+        "store": { "type": "boolean", "default": false, "description": "Responses: whether the server stores the response." },
+        "include": { "type": "array", "items": { "type": "string" }, "description": "Responses: additional response fields. Merged with fields required for reasoning replay." },
+        "anthropic_version": { "type": "string", "default": "2023-06-01", "description": "Anthropic: API version request header." },
+        "anthropic_betas": { "type": "array", "items": { "type": "string" }, "description": "Anthropic: beta request headers." },
+        "anthropic_thinking": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "mode": { "enum": ["disabled", "adaptive", "budget"] },
+            "budget_tokens": { "type": "integer", "minimum": 1024 }
+          },
+          "description": "Anthropic: optional thinking override. Omitted thinking preserves the provider default unless reasoning is requested. Claude 4.5 uses budget mode; modern models use adaptive. Explicit disabled sends thinking.type=disabled."
+        },
+        "cached_content": { "type": "string", "description": "Gemini: existing cachedContents resource name." },
+        "thinking_budget": { "type": "integer", "minimum": -1, "description": "Gemini thinkingBudget (minimum -1) or Qwen thinking budget (nonnegative; qwen4-max requires a positive value). Mutually exclusive with reasoning_effort on both protocols." },
+        "preserve_thinking": { "type": "boolean", "description": "Qwen: retain reasoning_content from previous turns. Defaults to true." },
+        "clear_thinking": { "type": "boolean", "description": "GLM: control thinking.clear_thinking for previous turns. Defaults to false." },
+        "include_thoughts": { "type": "boolean", "description": "Gemini: override includeThoughts." }
+      }
+    },
     "protocol": {
       "enum": ["responses", "completions", "anthropic", "google"],
       "default": "completions",
       "description": "Wire protocol. Adapter defaults apply when omitted."
-    },
-    "flavor": {
-      "enum": ["standard", "deepseek"],
-      "description": "Explicit provider profile. Never inferred from the provider or model name."
     },
     "auth": {
       "description": "Request authentication for this provider.",
@@ -530,7 +554,6 @@
           "type": "string",
           "description": "Wire model id sent upstream when it differs from the configuration key."
         },
-        "flavor": { "$ref": "#/definitions/flavor" },
         "transport": {
           "description": "Per-model transport overrides.",
           "type": "object",
@@ -546,10 +569,7 @@
         "capabilities": { "$ref": "#/definitions/capabilities" },
         "generation": { "$ref": "#/definitions/generation" },
         "cache": { "$ref": "#/definitions/cache" },
-        "protocol_settings": {
-          "type": "object",
-          "description": "Adapter-owned settings. Anthropic reads anthropic_thinking = { mode, budget_tokens } and anthropic_betas, and needs protocol = \"anthropic\"."
-        }
+        "protocol_settings": { "$ref": "#/definitions/protocolSettings" }
       }
     },
     "strategy": {
@@ -594,7 +614,7 @@
         "reasoning_efforts": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Reasoning levels the session may switch between for this model."
+          "description": "Reasoning levels the session may switch between for this model. When omitted, the protocol binding supplies defaults for the model_override/model and protocol settings, retaining any configured default effort. Explicit lists remain user overrides."
         },
         "reasoning_summary": { "description": "Reasoning summary style. Requires responses protocol and reasoning capability.", "enum": ["auto", "concise", "detailed"] },
         "text_verbosity": { "description": "Output verbosity. Requires responses or completions protocol.", "enum": ["low", "medium", "high"] },

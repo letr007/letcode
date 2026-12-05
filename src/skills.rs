@@ -80,10 +80,13 @@ fn is_compaction_pruned_tool_output(output_json: &str) -> bool {
 pub(crate) fn reconcile_loaded_skill_material(snapshot: &mut RuntimeSnapshot) -> Result<()> {
     let mut skill_calls = BTreeSet::new();
     for frame in &snapshot.frames {
-        if let Some(ProtocolFrameItem::AssistantTurn { calls, .. }) = &frame.protocol {
+        if let Some(ProtocolFrameItem::AssistantTurn { .. }) = &frame.protocol {
             skill_calls.extend(
-                calls
-                    .iter()
+                frame
+                    .protocol
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|item| item.assistant_calls())
                     .filter(|call| call.name == "skill")
                     .map(|call| call.call_id.clone()),
             );

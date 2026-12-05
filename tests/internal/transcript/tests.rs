@@ -285,8 +285,8 @@ mod resume {
             assert!(matches!(
                 &records[0].event,
                 TranscriptEvent::AssistantTurn(turn)
-                    if turn.text.as_deref() == Some("legacy answer")
-                        && turn.calls.is_empty()
+                    if turn.text().as_deref() == Some("legacy answer")
+                        && turn.calls().next().is_none()
             ));
 
             let mut recorder = TranscriptRecorder::open_existing(&base_dir, "legacy-session")
@@ -390,16 +390,26 @@ mod resume {
             }])
             .to_string();
             recorder
-                .record_assistant_tool_call_batch(
-                    Some("working".into()),
-                    Some("inspect".into()),
-                    Some(reasoning_wire),
-                    vec![HistoryToolCall {
+                .record_assistant_parts(vec![
+                    crate::protocol_frames::AssistantPart::Text {
+                        text: "working".into(),
+                    },
+                    crate::protocol_frames::AssistantPart::Reasoning {
+                        item_id: None,
+                        text: "inspect".into(),
+                        replay: Some(
+                            crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
+                                &reasoning_wire,
+                            )
+                            .expect("replay state"),
+                        ),
+                    },
+                    crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
                         call_id: "call-1".into(),
                         name: "fs__read".into(),
                         arguments_json: "{}".into(),
-                    }],
-                )
+                    }),
+                ])
                 .unwrap();
             let path = base_dir.join(format!("{}.jsonl", recorder.session_id()));
             let raw = fs::read_to_string(&path).unwrap();
@@ -413,14 +423,18 @@ mod resume {
             assert!(matches!(
                 &records[0].event,
                 TranscriptEvent::AssistantTurn(turn)
-                    if turn.text.as_deref() == Some("working")
-                        && turn.reasoning_content.as_deref() == Some("inspect")
-                        && turn.calls.len() == 1
-                        && turn.replay.as_ref().is_some_and(|state| {
-                            state.namespace == "anthropic.thinking_blocks"
+                    if turn.text().as_deref() == Some("working")
+                        && turn.reasoning() == "inspect"
+                        && turn.calls().count() == 1
+                        && turn.parts.iter().any(|part| matches!(
+                            part,
+                            crate::protocol_frames::AssistantPart::Reasoning {
+                                replay: Some(state),
+                                ..
+                            } if state.namespace == "anthropic.thinking_blocks"
                                 && state.version == 1
                                 && state.producer.protocol_id.as_str() == "anthropic"
-                        })
+                        ))
             ));
         }
 
@@ -459,13 +473,17 @@ mod resume {
             assert!(matches!(
                 &records[0].event,
                 TranscriptEvent::AssistantTurn(turn)
-                    if turn.text.as_deref() == Some("working")
-                        && turn.reasoning_content.as_deref() == Some("inspect")
-                        && turn.calls.len() == 1
-                        && turn.replay.as_ref().is_some_and(|state| {
-                            state.namespace == "anthropic.thinking_blocks"
+                    if turn.text().as_deref() == Some("working")
+                        && turn.reasoning() == "inspect"
+                        && turn.calls().count() == 1
+                        && turn.parts.iter().any(|part| matches!(
+                            part,
+                            crate::protocol_frames::AssistantPart::Reasoning {
+                                replay: Some(state),
+                                ..
+                            } if state.namespace == "anthropic.thinking_blocks"
                                 && state.producer.protocol_id.as_str() == "anthropic"
-                        })
+                        ))
             ));
         }
 
@@ -1006,8 +1024,11 @@ mod restoration {
             let history = restore_session_history(&records).expect("restore history");
             assert!(matches!(
                 history.first(),
-                Some(HistoryItem::AssistantTurn { calls, .. })
-                    if calls.len() == 1 && calls[0].call_id == "call-1"
+                Some(HistoryItem::AssistantTurn { parts, .. })
+                    if crate::protocol_frames::assistant_parts_calls(parts)
+                        .map(|call| call.call_id.as_str())
+                        .collect::<Vec<_>>()
+                        == ["call-1"]
             ));
             assert!(matches!(
                 history.get(1),
@@ -1484,8 +1505,9 @@ mod restoration {
             let history = restore_session_history(&records).expect("restore history");
             assert!(matches!(
                 history.as_slice(),
-                [HistoryItem::UserMessage { content }, HistoryItem::AssistantTurn { text: Some(assistant_text), .. }]
-                    if content.text == "unfinished" && assistant_text.is_empty()
+                [HistoryItem::UserMessage { content }, HistoryItem::AssistantTurn { parts, .. }]
+                    if content.text == "unfinished"
+                        && crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("")
             ));
 
             let messages = restore_conversation_messages(&records).expect("restore messages");
@@ -1696,7 +1718,7 @@ mod restoration {
             assert!(matches!(
                 &records[0].event,
                 TranscriptEvent::AssistantTurn(turn)
-                    if turn.text.as_deref() == Some("soft note that may be hidden from derived view")
+                    if turn.text().as_deref() == Some("soft note that may be hidden from derived view")
             ));
             assert!(matches!(
                 &records[1].event,
@@ -1729,7 +1751,7 @@ mod restoration {
             assert!(matches!(
                 &reopened_records[0].event,
                 TranscriptEvent::AssistantTurn(turn)
-                    if turn.text.as_deref() == Some("soft note that may be hidden from derived view")
+                    if turn.text().as_deref() == Some("soft note that may be hidden from derived view")
             ));
             assert!(matches!(
                 &reopened_records[1].event,
@@ -2812,16 +2834,13 @@ mod compaction_legacy_schema_tests {
             recorder.record_session_started("test").expect("session");
             recorder.record_user_message("request").expect("user");
             recorder
-                .record_assistant_tool_call_batch(
-                    None,
-                    None,
-                    None,
-                    vec![HistoryToolCall {
+                .record_assistant_parts(vec![crate::protocol_frames::AssistantPart::ToolCall(
+                    HistoryToolCall {
                         call_id: "call-1".into(),
                         name: "read".into(),
                         arguments_json: "{}".into(),
-                    }],
-                )
+                    },
+                )])
                 .expect("tool call");
             recorder
                 .append(TranscriptEvent::ToolCallFinished {
@@ -2882,8 +2901,9 @@ mod compaction_legacy_schema_tests {
             let restored = restore_session_history(&records).expect("modern compaction replays");
             assert!(matches!(
                 restored.as_slice(),
-                [HistoryItem::ContextSummary { text }, HistoryItem::AssistantTurn { text: Some(kept), .. }]
-                    if text == "summary" && kept == "kept"
+                [HistoryItem::ContextSummary { text }, HistoryItem::AssistantTurn { parts, .. }]
+                    if text == "summary"
+                        && crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("kept")
             ));
         }
 
@@ -2924,8 +2944,9 @@ mod compaction_legacy_schema_tests {
             let restored = restore_session_history(&records).expect("legacy compaction replays");
             assert!(matches!(
                 restored.as_slice(),
-                [HistoryItem::ContextSummary { text }, HistoryItem::AssistantTurn { text: Some(reply), .. }]
-                    if text == "legacy summary" && reply == "reply"
+                [HistoryItem::ContextSummary { text }, HistoryItem::AssistantTurn { parts, .. }]
+                    if text == "legacy summary"
+                        && crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("reply")
             ));
         }
     }

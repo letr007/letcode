@@ -62,10 +62,7 @@ fn assistant_line(session_id: &str, sequence: u64, text: &str) -> String {
         timestamp_ms: sequence as u128,
         context_branch_id: None,
         event: TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-            text: Some(text.into()),
-            reasoning_content: None,
-            replay: None,
-            calls: Vec::new(),
+            parts: vec![crate::protocol_frames::AssistantPart::Text { text: text.into() }],
         }),
     };
     let envelope = JournalRecordEnvelope {
@@ -468,16 +465,13 @@ fn prepare_resume_interrupts_orphaned_active_turn() {
         .record_turn_started(crate::agent::TurnStartedEvent { turn_id: 7 })
         .expect("record turn start");
     recorder
-        .record_assistant_tool_call_batch(
-            None,
-            None,
-            None,
-            vec![crate::request_builder::HistoryToolCall {
+        .record_assistant_parts(vec![crate::protocol_frames::AssistantPart::ToolCall(
+            crate::request_builder::HistoryToolCall {
                 call_id: "call-orphan".into(),
                 name: "agent__oracle".into(),
                 arguments_json: "{}".into(),
-            }],
-        )
+            },
+        )])
         .expect("record tool batch");
     recorder
         .record_tool_call_started("call-orphan", "agent__oracle", serde_json::json!({}))
@@ -572,16 +566,13 @@ fn prepare_resume_reads_a_completion_recorded_while_a_tool_call_was_open() {
         .record_user_message("wait for the child")
         .expect("record user message");
     recorder
-        .record_assistant_tool_call_batch(
-            None,
-            None,
-            None,
-            vec![crate::request_builder::HistoryToolCall {
+        .record_assistant_parts(vec![crate::protocol_frames::AssistantPart::ToolCall(
+            crate::request_builder::HistoryToolCall {
                 call_id: "call-wait".into(),
                 name: "agent__wait".into(),
                 arguments_json: "{}".into(),
-            }],
-        )
+            },
+        )])
         .expect("record tool batch");
     recorder
         .record_internal_continuation(
@@ -650,16 +641,13 @@ fn prepare_resume_repairs_orphaned_turn_on_selected_branch() {
         .record_turn_started(crate::agent::TurnStartedEvent { turn_id: 8 })
         .expect("record turn start");
     recorder
-        .record_assistant_tool_call_batch(
-            None,
-            None,
-            None,
-            vec![crate::request_builder::HistoryToolCall {
+        .record_assistant_parts(vec![crate::protocol_frames::AssistantPart::ToolCall(
+            crate::request_builder::HistoryToolCall {
                 call_id: "call-branch-orphan".into(),
                 name: "agent__oracle".into(),
                 arguments_json: "{}".into(),
-            }],
-        )
+            },
+        )])
         .expect("record tool batch");
     let session_id = recorder.session_id().to_string();
     drop(recorder);

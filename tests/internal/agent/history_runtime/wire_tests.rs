@@ -13,10 +13,16 @@ fn historian_preflight_uses_native_images_and_readable_text_in_all_protocols() {
     let history = vec![
         HistoryItem::user_content(UserMessageContent::new("USER-TEXT", vec![image.clone()])),
         HistoryItem::AssistantTurn {
-            text: Some("ASSISTANT-TEXT".into()),
-            reasoning_content: Some("READABLE-REASONING".into()),
-            replay: Some(replay),
-            calls: vec![],
+            parts: vec![
+                crate::protocol_frames::AssistantPart::Reasoning {
+                    item_id: None,
+                    text: "READABLE-REASONING".into(),
+                    replay: Some(replay),
+                },
+                crate::protocol_frames::AssistantPart::Text {
+                    text: "ASSISTANT-TEXT".into(),
+                },
+            ],
         },
         HistoryItem::ToolOutput {
             call_id: "image-call".into(),

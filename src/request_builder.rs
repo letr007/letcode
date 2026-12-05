@@ -532,7 +532,11 @@ pub(crate) fn prompt_segment_category(
         PromptContributorKind::TranscriptFrame
         | PromptContributorKind::CurrentTurn
         | PromptContributorKind::Other => match &segment.content {
-            PromptSegmentContent::AssistantToolCalls { calls, .. } if !calls.is_empty() => {
+            PromptSegmentContent::AssistantToolCalls { parts }
+                if crate::protocol_frames::assistant_parts_calls(parts)
+                    .next()
+                    .is_some() =>
+            {
                 LogicalRequestUnitCategory::ToolCall
             }
             PromptSegmentContent::ToolOutput { .. } => LogicalRequestUnitCategory::ToolOutput,
@@ -660,7 +664,7 @@ fn runtime_frame_kind(item: &ProtocolFrameItem) -> RuntimeFrameKind {
             RuntimeFrameKind::User
         }
         ProtocolFrameItem::InternalContinuation { .. } => RuntimeFrameKind::Reasoning,
-        ProtocolFrameItem::AssistantTurn { calls, .. } if calls.is_empty() => {
+        ProtocolFrameItem::AssistantTurn { .. } if !item.assistant_has_calls() => {
             RuntimeFrameKind::Assistant
         }
         ProtocolFrameItem::AssistantTurn { .. } => RuntimeFrameKind::ToolCall,

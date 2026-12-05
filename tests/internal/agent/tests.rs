@@ -2,6 +2,7 @@ use super::*;
 use crate::agent::event_journal::persist_agent_event;
 use crate::context_tree::{ContextNodeStatus, ContextTreeState};
 use crate::context_view::{ContextBlockId, ContextViewProjection};
+use crate::protocol_frames::AssistantPart;
 use crate::protocol_frames::ProtocolFrameItem;
 use crate::request_builder::{ModelRequestMetadata, TestRequestBuilderInput, build_test_request};
 use crate::runtime_context::{
@@ -596,20 +597,20 @@ fn active_epoch_history_with_complete_tool_group() -> Vec<HistoryItem> {
     vec![
         HistoryItem::user("seed"),
         HistoryItem::AssistantTurn {
-            text: Some("calling tools".into()),
-            reasoning_content: None,
-            replay: None,
-            calls: vec![
-                crate::protocol_frames::ProtocolToolCall {
+            parts: vec![
+                AssistantPart::Text {
+                    text: "calling tools".into(),
+                },
+                AssistantPart::ToolCall(crate::protocol_frames::ProtocolToolCall {
                     call_id: "call-1".into(),
                     name: "lookup".into(),
                     arguments_json: r#"{"key":"one"}"#.into(),
-                },
-                crate::protocol_frames::ProtocolToolCall {
+                }),
+                AssistantPart::ToolCall(crate::protocol_frames::ProtocolToolCall {
                     call_id: "call-2".into(),
                     name: "lookup".into(),
                     arguments_json: r#"{"key":"two"}"#.into(),
-                },
+                }),
             ],
         },
         HistoryItem::ToolOutput {
@@ -631,19 +632,20 @@ fn protocol_switch_rebuilds_request_observation_without_rewriting_history() {
 
     let mut history = active_epoch_history_with_complete_tool_group();
     history.insert(1, HistoryItem::AssistantTurn {
-        text: None,
-        reasoning_content: None,
-        replay: Some(OpaqueReplayState::new(
-            "responses.reasoning", 1,
-            ReplayProducer {
-                scope: ReplayScope::Profile,
-                protocol_id: crate::model_runtime::ProtocolId::new("responses").unwrap(),
-                profile_identity: Some(ProfileIdentity::new("test").unwrap()),
-                route_identity: None,
-            },
-            json!({"type":"reasoning", "id":"rs_history", "encrypted_content":"opaque", "summary":[]}),
-        )),
-        calls: vec![],
+        parts: vec![AssistantPart::Reasoning {
+            item_id: None,
+            text: String::new(),
+            replay: Some(OpaqueReplayState::new(
+                "responses.reasoning", 1,
+                ReplayProducer {
+                    scope: ReplayScope::Profile,
+                    protocol_id: crate::model_runtime::ProtocolId::new("responses").unwrap(),
+                    profile_identity: Some(ProfileIdentity::new("test").unwrap()),
+                    route_identity: None,
+                },
+                json!({"type":"reasoning", "id":"rs_history", "encrypted_content":"opaque", "summary":[]}),
+            )),
+        }],
     });
     let mut agent = active_epoch_agent(history.clone());
     let tools = active_epoch_tools();
@@ -864,14 +866,13 @@ fn active_epoch_rejects_non_append_changes_without_advancing() {
     agent.commit_active_epoch(preview);
     agent
         .append_history_item(HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![crate::protocol_frames::ProtocolToolCall {
-                call_id: "call-1".into(),
-                name: "lookup".into(),
-                arguments_json: "{}".into(),
-            }],
+            parts: vec![AssistantPart::ToolCall(
+                crate::protocol_frames::ProtocolToolCall {
+                    call_id: "call-1".into(),
+                    name: "lookup".into(),
+                    arguments_json: "{}".into(),
+                },
+            )],
         })
         .expect("assistant tool call opens a valid group");
     assert!(matches!(
@@ -1131,14 +1132,11 @@ fn skill_tool_output_invalidates_warm_projection_and_cold_plan_includes_detached
     let skill_content = "detached skill material must reach the provider";
     agent
         .append_history_item(HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![HistoryToolCall {
+            parts: vec![AssistantPart::ToolCall(HistoryToolCall {
                 call_id: "skill-call-1".into(),
                 name: "skill".into(),
                 arguments_json: r#"{\"name\":\"rust-audit\"}"#.into(),
-            }],
+            })],
         })
         .expect("skill call frame appends");
     agent
@@ -1311,14 +1309,11 @@ async fn phase2_pressure_rejects_incomplete_tool_group_before_summary_callback()
         .expect("current message appends");
     agent
         .append_history_item(HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![HistoryToolCall {
+            parts: vec![AssistantPart::ToolCall(HistoryToolCall {
                 call_id: "pending".into(),
                 name: "fs__read".into(),
                 arguments_json: "{}".into(),
-            }],
+            })],
         })
         .expect("incomplete current tool group is representable");
     let history = agent.history_for_test();
@@ -1912,10 +1907,12 @@ fn live_append_preserves_history_content() {
         .expect("user append");
     agent
         .append_history_item(HistoryItem::AssistantTurn {
-            text: Some("working".into()),
-            reasoning_content: None,
-            replay: None,
-            calls: vec![test_tool_call("fs__read", r#"{"path":"src/main.rs"}"#)],
+            parts: vec![
+                AssistantPart::Text {
+                    text: "working".into(),
+                },
+                AssistantPart::ToolCall(test_tool_call("fs__read", r#"{"path":"src/main.rs"}"#)),
+            ],
         })
         .expect("tool call append");
     agent
@@ -1931,14 +1928,16 @@ fn live_append_preserves_history_content() {
     let expected = vec![
         HistoryItem::user("hello"),
         HistoryItem::AssistantTurn {
-            text: Some("working".into()),
-            reasoning_content: None,
-            replay: None,
-            calls: vec![HistoryToolCall {
-                call_id: "call-fs__read".into(),
-                name: "fs__read".into(),
-                arguments_json: r#"{"path":"src/main.rs"}"#.into(),
-            }],
+            parts: vec![
+                AssistantPart::Text {
+                    text: "working".into(),
+                },
+                AssistantPart::ToolCall(HistoryToolCall {
+                    call_id: "call-fs__read".into(),
+                    name: "fs__read".into(),
+                    arguments_json: r#"{"path":"src/main.rs"}"#.into(),
+                }),
+            ],
         },
         HistoryItem::ToolOutput {
             call_id: "call-fs__read".into(),
@@ -2884,8 +2883,11 @@ mod integration_tests {
             .position(|item| {
                 matches!(
                     item,
-                    HistoryItem::AssistantTurn { calls, .. }
-                        if calls.iter().any(|item| item.call_id == call.call_id)
+                    HistoryItem::AssistantTurn { parts, .. }
+                        if parts.iter().any(|part| matches!(
+                            part,
+                            AssistantPart::ToolCall(item) if item.call_id == call.call_id
+                        ))
                 )
             })
             .expect("assistant call should be present");
@@ -3666,16 +3668,16 @@ mod integration_tests {
         rec.record_user_message("hello").expect("user message");
         rec.record_turn_started(TurnStartedEvent { turn_id: 1 })
             .expect("turn started");
-        rec.record_assistant_tool_call_batch(
-            Some("working".into()),
-            None,
-            None,
-            vec![HistoryToolCall {
+        rec.record_assistant_parts(vec![
+            crate::protocol_frames::AssistantPart::Text {
+                text: "working".into(),
+            },
+            crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
                 call_id: "call-1".into(),
                 name: "fs__read".into(),
                 arguments_json: r#"{"path":"src/main.rs"}"#.into(),
-            }],
-        )
+            }),
+        ])
         .expect("tool call batch");
         rec.record_tool_call_finished(
             "call-1",
@@ -3718,14 +3720,16 @@ mod integration_tests {
         let expected = vec![
             HistoryItem::user("hello"),
             HistoryItem::AssistantTurn {
-                text: Some("working".into()),
-                reasoning_content: None,
-                replay: None,
-                calls: vec![HistoryToolCall {
-                    call_id: "call-1".into(),
-                    name: "fs__read".into(),
-                    arguments_json: r#"{"path":"src/main.rs"}"#.into(),
-                }],
+                parts: vec![
+                    AssistantPart::Text {
+                        text: "working".into(),
+                    },
+                    AssistantPart::ToolCall(HistoryToolCall {
+                        call_id: "call-1".into(),
+                        name: "fs__read".into(),
+                        arguments_json: r#"{"path":"src/main.rs"}"#.into(),
+                    }),
+                ],
             },
             HistoryItem::ToolOutput {
                 call_id: "call-1".into(),
@@ -3764,7 +3768,9 @@ mod integration_tests {
                 .record_user_message("run it")
                 .expect("user message");
             recorder
-                .record_assistant_tool_call_batch(None, None, None, vec![call.clone()])
+                .record_assistant_parts(vec![crate::protocol_frames::AssistantPart::ToolCall(
+                    call.clone(),
+                )])
                 .expect("assistant tool call batch");
             recorder
                 .record_tool_call_cancelled("call-failed", "fs__read")

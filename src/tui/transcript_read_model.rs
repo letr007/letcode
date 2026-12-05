@@ -102,14 +102,19 @@ fn restore_event(values: &crate::redact::RestoreMap, event: &mut TranscriptEvent
             }
         }
         TranscriptEvent::AssistantTurn(turn) => {
-            if let Some(text) = turn.text.as_mut() {
-                *text = restore_text(values, text);
-            }
-            if let Some(reasoning) = turn.reasoning_content.as_mut() {
-                *reasoning = restore_text(values, reasoning);
-            }
-            for call in &mut turn.calls {
-                call.arguments_json = restore_text(values, &call.arguments_json);
+            for part in &mut turn.parts {
+                match part {
+                    crate::protocol_frames::AssistantPart::MessageBoundary { .. } => {}
+                    crate::protocol_frames::AssistantPart::Text { text } => {
+                        *text = restore_text(values, text);
+                    }
+                    crate::protocol_frames::AssistantPart::Reasoning { text, .. } => {
+                        *text = restore_text(values, text);
+                    }
+                    crate::protocol_frames::AssistantPart::ToolCall(call) => {
+                        call.arguments_json = restore_text(values, &call.arguments_json);
+                    }
+                }
             }
         }
         _ => {}
@@ -148,7 +153,7 @@ impl TranscriptTimelineProjection {
                 }
             }
             TranscriptEvent::AssistantTurn(turn) => {
-                if let Some(content) = turn.text.clone() {
+                if let Some(content) = turn.text() {
                     self.timeline
                         .push_restored_message(MessageRole::Assistant, content);
                 }

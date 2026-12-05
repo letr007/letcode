@@ -61,22 +61,12 @@ pub fn persist_agent_event(
             recorder.record_reasoning_message(item_id, text.clone())?;
             JournalEffect::persisted(ContextProjection::Advance)
         }
-        AgentEvent::AssistantMessage { content } => {
-            recorder.record_assistant_message(content.clone())?;
+        AgentEvent::AssistantMessage { parts, .. } => {
+            recorder.record_assistant_parts(parts.clone())?;
             JournalEffect::persisted(ContextProjection::None)
         }
-        AgentEvent::AssistantToolCallBatch {
-            text,
-            reasoning_content,
-            reasoning_wire,
-            calls,
-        } => {
-            recorder.record_assistant_tool_call_batch(
-                text.clone(),
-                reasoning_content.clone(),
-                reasoning_wire.clone(),
-                calls.clone(),
-            )?;
+        AgentEvent::AssistantToolCallBatch { parts, .. } => {
+            recorder.record_assistant_parts(parts.clone())?;
             JournalEffect::persisted(ContextProjection::None)
         }
         AgentEvent::InternalContinuation { text, source } => {

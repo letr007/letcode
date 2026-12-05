@@ -763,14 +763,21 @@ fn history_projection_combines_assistant_turns_and_tools() {
             timestamp_ms: 200,
             context_branch_id: None,
             event: TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-                text: Some("checking".to_string()),
-                reasoning_content: Some("thinking".to_string()),
-                replay: None,
-                calls: vec![HistoryToolCall {
-                    call_id: "c1".to_string(),
-                    name: "fs__read".to_string(),
-                    arguments_json: r#"{"path":"Cargo.toml"}"#.to_string(),
-                }],
+                parts: vec![
+                    crate::protocol_frames::AssistantPart::Reasoning {
+                        item_id: None,
+                        text: "thinking".to_string(),
+                        replay: None,
+                    },
+                    crate::protocol_frames::AssistantPart::Text {
+                        text: "checking".to_string(),
+                    },
+                    crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
+                        call_id: "c1".to_string(),
+                        name: "fs__read".to_string(),
+                        arguments_json: r#"{"path":"Cargo.toml"}"#.to_string(),
+                    }),
+                ],
             }),
         },
         TranscriptRecord {

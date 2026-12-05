@@ -227,10 +227,18 @@ fn early_tool_execution_restores_after_completion_or_interruption() {
         persist_agent_event(
             &mut recorder,
             &AgentEvent::AssistantToolCallBatch {
-                text: Some("Inspecting".into()),
-                reasoning_content: Some("Read both inputs".into()),
-                reasoning_wire: None,
-                calls: calls.to_vec(),
+                parts: vec![
+                    crate::protocol_frames::AssistantPart::Reasoning {
+                        item_id: None,
+                        text: "Read both inputs".into(),
+                        replay: None,
+                    },
+                    crate::protocol_frames::AssistantPart::Text {
+                        text: "Inspecting".into(),
+                    },
+                    crate::protocol_frames::AssistantPart::ToolCall(calls[0].clone()),
+                    crate::protocol_frames::AssistantPart::ToolCall(calls[1].clone()),
+                ],
             },
         )
         .unwrap();
@@ -255,12 +263,21 @@ fn early_tool_execution_restores_after_completion_or_interruption() {
         }
         let records = read_records(recorder.path()).unwrap();
         let mut history = restore_session_history(&records).unwrap();
-        assert_eq!(history.iter().filter(|item| matches!(item,
-                crate::request_builder::HistoryItem::AssistantTurn { calls, .. } if !calls.is_empty()
-            )).count(), 1);
+        assert_eq!(
+            history
+                .iter()
+                .filter(|item| matches!(item,
+                    crate::request_builder::HistoryItem::AssistantTurn { parts, .. }
+                        if crate::protocol_frames::assistant_parts_calls(parts).next().is_some()
+                ))
+                .count(),
+            1
+        );
         assert!(history.iter().any(|item| matches!(item,
-                crate::request_builder::HistoryItem::AssistantTurn { text: Some(text), reasoning_content: Some(reasoning), calls, .. }
-                    if text == "Inspecting" && reasoning == "Read both inputs" && calls.len() == 2
+                crate::request_builder::HistoryItem::AssistantTurn { parts, .. }
+                    if crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("Inspecting")
+                        && crate::protocol_frames::assistant_parts_reasoning(parts) == "Read both inputs"
+                        && crate::protocol_frames::assistant_parts_calls(parts).count() == 2
             )));
         assert_eq!(
             history
@@ -280,19 +297,48 @@ fn early_tool_execution_restores_after_completion_or_interruption() {
 #[test]
 fn assistant_tool_call_reasoning_content_persists_and_restores() {
     let mut recorder = recorder("assistant-tool-reasoning");
-    let event = AgentEvent::AssistantToolCallBatch {
-        text: None,
-        reasoning_content: Some("inspect the requested file".into()),
-        reasoning_wire: Some(
-            r#"[{"type":"thinking","thinking":"inspect","signature":"signed"}]"#.into(),
-        ),
-        calls: vec![crate::request_builder::HistoryToolCall {
-            call_id: "call-1".into(),
-            name: "fs__read".into(),
-            arguments_json: r#"{"path":"src/main.rs"}"#.into(),
-        }],
+    let mut event = AgentEvent::AssistantToolCallBatch {
+        parts: vec![
+            crate::protocol_frames::AssistantPart::Reasoning {
+                item_id: None,
+                text: "inspect the requested file".into(),
+                replay: Some(
+                    crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
+                        r#"[{"type":"thinking","thinking":"inspect","signature":"signed"}]"#,
+                    )
+                    .expect("replay state"),
+                ),
+            },
+            crate::protocol_frames::AssistantPart::ToolCall(
+                crate::request_builder::HistoryToolCall {
+                    call_id: "call-1".into(),
+                    name: "fs__read".into(),
+                    arguments_json: r#"{"path":"src/main.rs"}"#.into(),
+                },
+            ),
+        ],
     };
 
+    let AgentEvent::AssistantToolCallBatch { parts } = &mut event else {
+        unreachable!()
+    };
+    parts.insert(
+        1,
+        crate::protocol_frames::AssistantPart::Text {
+            text: "checking".into(),
+        },
+    );
+    parts.insert(
+        2,
+        crate::protocol_frames::AssistantPart::Reasoning {
+            item_id: Some("r2".into()),
+            text: String::new(),
+            replay: crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
+                r#"[{"type":"thinking","thinking":"verify","signature":"signed-2"}]"#,
+            ),
+        },
+    );
+    let expected_parts = parts.clone();
     let effect = persist_agent_event(&mut recorder, &event).expect("persist tool call batch");
     assert!(effect.persisted);
     persist_agent_event(
@@ -309,12 +355,16 @@ fn assistant_tool_call_reasoning_content_persists_and_restores() {
     assert!(matches!(
         &records[0].event,
         TranscriptEvent::AssistantTurn(turn)
-            if turn.reasoning_content.as_deref() == Some("inspect the requested file")
-                && turn
-                    .replay
-                    .as_ref()
-                    .and_then(crate::model_runtime::OpaqueReplayState::payload_json)
-                    .is_some_and(|wire| wire.contains("\"signature\":\"signed\""))
+            if turn.reasoning() == "inspect the requested file"
+                && turn.parts.iter().any(|part| matches!(
+                    part,
+                    crate::protocol_frames::AssistantPart::Reasoning {
+                        replay: Some(state),
+                        ..
+                    } if state
+                        .payload_json()
+                        .is_some_and(|wire| wire.contains("\"signature\":\"signed\""))
+                ))
     ));
     let old: TranscriptEvent =
         serde_json::from_str(r#"{"kind":"assistant_tool_call_batch","text":null,"calls":[]}"#)
@@ -330,16 +380,9 @@ fn assistant_tool_call_reasoning_content_persists_and_restores() {
     assert!(matches!(
         restore_session_history(&records).expect("restore history").as_slice(),
         [
-            crate::request_builder::HistoryItem::AssistantTurn {
-                reasoning_content: Some(reasoning_content),
-                replay: Some(replay),
-                ..
-            },
+            crate::request_builder::HistoryItem::AssistantTurn { parts, .. },
             crate::request_builder::HistoryItem::ToolOutput { .. }
-        ] if reasoning_content == "inspect the requested file"
-            && replay
-                .payload_json()
-                .is_some_and(|wire| wire.contains("\"signature\":\"signed\""))
+        ] if parts == &expected_parts
     ));
 }
 

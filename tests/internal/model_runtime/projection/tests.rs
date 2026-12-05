@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol_frames::{ProtocolFrame, ProtocolToolCall};
+use crate::protocol_frames::{AssistantPart, ProtocolFrame, ProtocolToolCall};
 use crate::request_builder::prompt_plan::{PromptPlanBuildInput, build_prompt_plan};
 use crate::request_builder::{HistoryItem, PromptMessage};
 use crate::runtime_context::RuntimeSnapshot;
@@ -64,29 +64,35 @@ fn history_replay_preserves_native_state_and_converts_foreign_messages() {
                 ),
             },
             HistoryItem::AssistantTurn {
-                text: None,
-                reasoning_content: None,
-                replay: Some(replay),
-                calls: vec![],
+                parts: vec![AssistantPart::Reasoning {
+                    item_id: None,
+                    text: String::new(),
+                    replay: Some(replay),
+                }],
             },
             HistoryItem::AssistantTurn {
-                text: None,
-                reasoning_content: Some("private reasoning".into()),
-                replay: None,
-                calls: vec![],
+                parts: vec![AssistantPart::Reasoning {
+                    item_id: None,
+                    text: "private reasoning".into(),
+                    replay: None,
+                }],
             },
             HistoryItem::AssistantTurn {
-                text: Some("checking".into()),
-                reasoning_content: None,
-                replay: None,
-                calls: ["call_a", "call_b"]
-                    .into_iter()
-                    .map(|id| ProtocolToolCall {
-                        call_id: id.into(),
+                parts: vec![
+                    AssistantPart::Text {
+                        text: "checking".into(),
+                    },
+                    AssistantPart::ToolCall(ProtocolToolCall {
+                        call_id: "call_a".into(),
                         name: "search".into(),
                         arguments_json: "{}".into(),
-                    })
-                    .collect(),
+                    }),
+                    AssistantPart::ToolCall(ProtocolToolCall {
+                        call_id: "call_b".into(),
+                        name: "search".into(),
+                        arguments_json: "{}".into(),
+                    }),
+                ],
             },
             HistoryItem::ToolOutput {
                 call_id: "call_a".into(),
@@ -229,14 +235,11 @@ fn image_budget_and_wire_content_follow_route_capabilities() {
     let history = vec![
         HistoryItem::user_content(UserMessageContent::new("look", vec![image.clone()])),
         HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![ProtocolToolCall {
+            parts: vec![AssistantPart::ToolCall(ProtocolToolCall {
                 call_id: "read-1".into(),
                 name: "read".into(),
                 arguments_json: "{}".into(),
-            }],
+            })],
         },
         HistoryItem::ToolOutput {
             call_id: "read-1".into(),
@@ -372,14 +375,21 @@ fn projection_preserves_replay_tools_images_and_cache_boundary() {
             content: crate::user_content::UserMessageContent::new("hello", vec![image]),
         },
         HistoryItem::AssistantTurn {
-            text: Some("working".into()),
-            reasoning_content: Some("plan".into()),
-            replay: Some(replay.clone()),
-            calls: vec![ProtocolToolCall {
-                call_id: "call-1".into(),
-                name: "search".into(),
-                arguments_json: "{}".into(),
-            }],
+            parts: vec![
+                AssistantPart::Reasoning {
+                    item_id: None,
+                    text: "plan".into(),
+                    replay: Some(replay.clone()),
+                },
+                AssistantPart::Text {
+                    text: "working".into(),
+                },
+                AssistantPart::ToolCall(ProtocolToolCall {
+                    call_id: "call-1".into(),
+                    name: "search".into(),
+                    arguments_json: "{}".into(),
+                }),
+            ],
         },
         HistoryItem::ToolOutput {
             call_id: "call-1".into(),

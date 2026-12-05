@@ -166,7 +166,7 @@ impl TuiRuntime {
 
     pub(super) fn config_provider_field_rank(id: &str) -> (&'static str, u8) {
         match id.rsplit('/').next().unwrap_or_default() {
-            "protocol" | "default_model" | "flavor" => ("config.section_basic", 0),
+            "protocol" | "default_model" => ("config.section_basic", 0),
             "auth" => ("config.section_auth", 1),
             "endpoints" | "transport" | "headers" | "query" => ("config.section_connection", 2),
             "models" => ("config.section_models", 3),

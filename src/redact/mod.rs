@@ -503,22 +503,22 @@ pub(crate) fn mask_item(
             *content = crate::user_content::UserMessageContent::from_parts(parts)
                 .with_selected_skills(skills);
         }
-        HistoryItem::AssistantTurn {
-            text,
-            reasoning_content,
-            calls,
-            ..
-        } => {
-            if let Some(text) = text {
-                *text = masker.mask_tracked(text, &cancel)?;
-            }
-            if let Some(reasoning) = reasoning_content {
-                *reasoning = masker.mask_tracked(reasoning, &cancel)?;
-            }
-            for call in calls {
-                let mut arguments = serde_json::from_str(&call.arguments_json)?;
-                masker.mask_value(&mut arguments, &cancel)?;
-                call.arguments_json = serde_json::to_string(&arguments)?;
+        HistoryItem::AssistantTurn { parts } => {
+            for part in parts {
+                match part {
+                    crate::protocol_frames::AssistantPart::MessageBoundary { .. } => {}
+                    crate::protocol_frames::AssistantPart::Text { text } => {
+                        *text = masker.mask_tracked(text, &cancel)?;
+                    }
+                    crate::protocol_frames::AssistantPart::Reasoning { text, .. } => {
+                        *text = masker.mask_tracked(text, &cancel)?;
+                    }
+                    crate::protocol_frames::AssistantPart::ToolCall(call) => {
+                        let mut arguments = serde_json::from_str(&call.arguments_json)?;
+                        masker.mask_value(&mut arguments, &cancel)?;
+                        call.arguments_json = serde_json::to_string(&arguments)?;
+                    }
+                }
             }
         }
         HistoryItem::ToolOutput { output_json, .. } => {

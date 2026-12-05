@@ -2744,14 +2744,19 @@ fn restore_transcript_event(values: &crate::redact::RestoreMap, event: &mut Tran
             }
         }
         TranscriptEvent::AssistantTurn(turn) => {
-            if let Some(text) = turn.text.as_mut() {
-                *text = restore_text(values, text);
-            }
-            if let Some(reasoning) = turn.reasoning_content.as_mut() {
-                *reasoning = restore_text(values, reasoning);
-            }
-            for call in &mut turn.calls {
-                call.arguments_json = restore_text(values, &call.arguments_json);
+            for part in &mut turn.parts {
+                match part {
+                    crate::protocol_frames::AssistantPart::MessageBoundary { .. } => {}
+                    crate::protocol_frames::AssistantPart::Text { text } => {
+                        *text = restore_text(values, text);
+                    }
+                    crate::protocol_frames::AssistantPart::Reasoning { text, .. } => {
+                        *text = restore_text(values, text);
+                    }
+                    crate::protocol_frames::AssistantPart::ToolCall(call) => {
+                        call.arguments_json = restore_text(values, &call.arguments_json);
+                    }
+                }
             }
         }
         TranscriptEvent::AssistantToolCallBatch {
@@ -2846,11 +2851,14 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
             },
             TranscriptEvent::AssistantTurn(turn) => {
                 let fallback_reasoning = pending_reasoning.take();
-                let reasoning = turn.reasoning_content.clone().or(fallback_reasoning);
-                let text = turn.text.clone().unwrap_or_default();
+                let reasoning_text = turn.reasoning();
+                let reasoning = (!reasoning_text.is_empty())
+                    .then_some(reasoning_text)
+                    .or(fallback_reasoning);
+                let text = turn.text().unwrap_or_default();
                 let mut tools = Vec::new();
                 let msg_idx = messages.len();
-                for call in &turn.calls {
+                for call in turn.calls() {
                     let tool_idx = tools.len();
                     tool_index.insert(call.call_id.clone(), (msg_idx, tool_idx));
                     tools.push(HistoryToolView {

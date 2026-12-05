@@ -1,4 +1,4 @@
-use super::{ProviderFlavor, RuntimeGenerationDefaults};
+use super::RuntimeGenerationDefaults;
 #[cfg(test)]
 use crate::request_builder::PromptMessageOrigin;
 use crate::request_builder::{ModelReasoningEffort, ModelRequestMetadata, PromptMessage};
@@ -53,20 +53,6 @@ impl ModelStrategyId {
 
     pub const fn default_protocol(self) -> &'static str {
         "completions"
-    }
-
-    pub const fn default_flavor(self) -> ProviderFlavor {
-        ProviderFlavor::Standard
-    }
-
-    pub fn validate_binding(self, flavor: ProviderFlavor) -> Result<(), String> {
-        if self == Self::Astra && flavor != self.default_flavor() {
-            return Err(format!(
-                "strategy 'astra' requires flavor '{}'",
-                self.default_flavor().as_str()
-            ));
-        }
-        Ok(())
     }
 
     pub fn validate_generation(self, generation: &RuntimeGenerationDefaults) -> Result<(), String> {

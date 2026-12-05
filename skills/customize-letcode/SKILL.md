@@ -134,8 +134,11 @@ url = "https://example.com/mcp"
 
 [providers.openai]
 protocol = "responses" # responses | completions | anthropic | google
-flavor = "standard"    # standard | deepseek
 default_model = "gpt-5.5" # 当前必需，且必须引用已配置的 model
+
+# 可选：provider 级协议设置，被所有 model 继承。
+# [providers.openai.protocol_settings]
+# variant = "standard"            # 可选覆盖，通常无需填写
 
 [providers.openai.auth]
 type = "bearer" # bearer | header | query | none
@@ -171,7 +174,6 @@ base_url = "https://api.openai.com/v1"
 [providers.openai.models."gpt-5.5"]
 display = "GPT-5.5"
 # protocol = "completions"        # 可选：覆盖 provider protocol
-# flavor = "standard"             # 可选：覆盖 provider flavor
 # strategy = "astra"              # default | astra | deepseek；省略时按模型名自动识别
 # model_override = "wire-model-id"
 # context_window = 400000
@@ -209,11 +211,11 @@ enabled = true
 retention = "in_memory"           # in_memory | 24h；仅 responses 支持 retention
 namespace = "my-cache"
 
-# 协议专属设置由所选 binding 严格校验。Responses/Completions 当前留空；
-# Anthropic 可配置 anthropic_thinking 和 anthropic_betas。
+# 协议专属设置全部可选，模型覆盖 Provider 的同名设置。
 [providers.openai.models."gpt-5.5".protocol_settings]
-# anthropic_thinking = { mode = "adaptive" }
-# anthropic_betas = ["context-1m-2025-08-07"]
+# variant = "standard"           # 可选覆盖，通常无需填写
+# store = false                  # Responses
+# include = []                   # Responses 额外响应字段
 
 # 请求兼容模式；是否启用由会话内 /fake 决定。
 # [fake.identity]
@@ -274,10 +276,12 @@ namespace = "my-cache"
 - `run_timeout_secs` 是 swarm run 在请求与模板均未指定超时时的默认秒数，取值须在运行时截止期限范围内。
 - Provider 认证配置在 `[providers.<name>.auth]`。设置 `credential_env` 后只读取指定环境变量；未指定时先读取按 provider 名生成的 `<PROVIDER>_API_KEY`，非空值优先于 `credential`。endpoint 不再通过 `<PROVIDER>_BASE_URL` 覆盖，必须配置在 `[providers.<name>.endpoints]`。
 - `type = "bearer"` 使用 `Authorization: Bearer ...`；`header` / `query` 必须配置合法的 `name`；`none` 不能携带 credential。
-- Provider 和 model 都可配置 `protocol` / `flavor`。`protocol` 支持 `responses`、`completions`、`anthropic`、`google`（Gemini `generateContent`，端点子表为 `[providers.<name>.endpoints.google]`，默认路径 `/v1beta/models`，不接受 `protocol_settings` 键）；`flavor = "deepseek"` 是显式 DeepSeek profile，不根据 provider/model 名猜测，且不与 `anthropic`/`google` 组合。
+- Provider 和 model 都可配置 `protocol`。`protocol` 支持 `responses`、`completions`、`anthropic`、`google`（Gemini `generateContent`，端点子表为 `[providers.<name>.endpoints.google]`，默认路径 `/v1beta/models`）。`protocol_settings` 可在 provider 级声明并由所有 model 继承，model 级同名键覆盖 provider 级键。Completions 按已知官方端点选择 `deepseek`、`qwen`、`kimi`、`glm`、`doubao` 或 `minimax`，未知端点默认 `standard`。`variant` 可覆盖这个选择，适用于自定义网关。Responses 接受 `standard` 和 `deepseek`。接口变体不按 provider/model 名猜测。旧配置的 `flavor` 键在首次加载时迁移为对应层级的 `protocol_settings.variant`。
 - capability 中 `tools` 默认 true，其他开关默认 false。`.generation` 中出现某个参数时，由协议和模型能力校验；Anthropic 非 budget 思考模式未配置 `.generation.max_output_tokens` 时请求使用 1024；reasoning 参数要求 `.capabilities.reasoning = true`，并行工具调用要求 `.capabilities.parallel_tool_calls = true`。
+- `generation.reasoning_efforts` 省略时由协议适配器按实际模型和协议设置提供选项，实际模型取 `model_override` 或配置模型名。派生列表保留已配置的默认强度。显式列表覆盖默认选项，仍须符合服务端约束；未提供档位的路由不显示推理强度选择。
 - `.cache.enabled = true` 是缓存的唯一开关：它同时声明该路由支持 provider-native prompt cache hint 并发送它。`.cache.retention` 仅适用于 Responses，并要求 `enabled = true`。
-- `anthropic_betas` 和 `anthropic_thinking` 位于模型的 `.protocol_settings` table，仅适用于 `protocol = "anthropic"`。beta 会按配置顺序合并为 `anthropic-beta` header；thinking 支持 `disabled`、`adaptive`、`budget`，budget 模式的 `budget_tokens` 至少为 1024，且必须显式配置 `.generation.max_output_tokens`，其值须大于 `budget_tokens`；配置 `reasoning_effort` 或 `reasoning_efforts` 时必须为 `adaptive`。adaptive 模式未配置推理强度时使用服务端模型默认值。
+- `anthropic_betas` 和 `anthropic_thinking` 位于模型的 `.protocol_settings` table，仅适用于 `protocol = "anthropic"`。beta 会按配置顺序合并为 `anthropic-beta` header；thinking 支持 `disabled`、`adaptive`、`budget`，budget 模式的 `budget_tokens` 至少为 1024，且必须显式配置 `.generation.max_output_tokens`，其值须大于 `budget_tokens`。未配置 thinking 且未请求推理时保留服务端默认值。现代型号的推理请求按 adaptive 编码，Claude 4.5 使用显式 budget，不提供 effort 选项。disabled 会发送关闭指令，型号是否允许关闭以服务端契约为准。
+- 可选协议设置由各协议校验。Completions 接受 `include_usage`（默认 true）、`max_tokens_field`（`max_tokens` 或 `max_completion_tokens`）、`developer_role`（`developer` 或 `system`），未设置后两项时按变体编码。Qwen 还接受 `thinking_budget`（非负，qwen4-max 须大于 0，与 reasoning_effort 互斥）和 `preserve_thinking`（默认 true），GLM 接受 `clear_thinking`（默认 false）。Responses 接受 `store`（默认 false）和 `include`（额外响应字段列表）。Anthropic 还接受 `anthropic_version`（默认 `2023-06-01`）。Google 接受 `cached_content`（已有缓存资源）、`thinking_budget`（最低 -1，与 reasoning_effort 互斥）和 `include_thoughts`。这些字段均可省略，不需要先填写才能调用模型。
 - `[tools.parallelism]` 只能**收窄**已声明 `Parallel` 的工具（例如强制
   `exclusive`）。把 exclusive 工具提成 `parallel` 会被拒绝。
 - MCP 使用 `local` 或 `remote` 子表，二者只能选一个。本地 `local.command` 必须是字符串数组，不能是单个字符串。旧式顶层 `type`/`command`/`url` 等字段仍可读取，但新配置应使用子表。

@@ -552,18 +552,12 @@ pub fn restored_messages_from_protocol_frames(
                     content: text,
                 })
             }
-            crate::request_builder::HistoryItem::AssistantTurn {
-                text: Some(text), ..
-            } => Some(crate::agent::ConversationMessage {
-                role: crate::agent::ConversationRole::Assistant,
-                content: text,
-            }),
-            crate::request_builder::HistoryItem::AssistantTurn { text, .. } => {
-                text.map(|content| crate::agent::ConversationMessage {
+            item @ crate::request_builder::HistoryItem::AssistantTurn { .. } => item
+                .assistant_text()
+                .map(|content| crate::agent::ConversationMessage {
                     role: crate::agent::ConversationRole::Assistant,
                     content,
-                })
-            }
+                }),
             _ => None,
         })
         .collect()

@@ -321,7 +321,7 @@ base_url = "http://127.0.0.1:1"
                 .iter()
                 .find_map(|record| match &record.event {
                     TranscriptEvent::AssistantTurn(turn) => turn
-                        .text
+                        .text()
                         .as_deref()
                         .and_then(reviewer_cards::parse_review_decision),
                     _ => None,

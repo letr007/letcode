@@ -30,56 +30,52 @@ fn reasoning_done_presentation_text<'a>(
     }
 }
 
-fn assistant_history_parts(
-    assistant: &ModelMessage,
-) -> (
-    String,
-    String,
-    Option<crate::protocol_frames::OpaqueReplayState>,
-    Vec<HistoryToolCall>,
-) {
+fn assistant_history_parts(assistant: &ModelMessage) -> Vec<crate::protocol_frames::AssistantPart> {
     assistant_history_parts_filtered(assistant, None)
 }
 
 fn assistant_history_parts_filtered(
     assistant: &ModelMessage,
     allowed_call_ids: Option<&BTreeSet<String>>,
-) -> (
-    String,
-    String,
-    Option<crate::protocol_frames::OpaqueReplayState>,
-    Vec<HistoryToolCall>,
-) {
-    let mut text = String::new();
-    let mut reasoning = String::new();
-    let mut replay = None;
-    let mut calls = Vec::new();
+) -> Vec<crate::protocol_frames::AssistantPart> {
+    let mut parts = Vec::new();
     for part in &assistant.content {
         match part {
-            crate::model_runtime::ContentPart::Text(value) => text.push_str(value),
+            crate::model_runtime::ContentPart::MessageBoundary { item_id, phase } => {
+                parts.push(crate::protocol_frames::AssistantPart::MessageBoundary {
+                    item_id: item_id.clone(),
+                    phase: phase.clone(),
+                });
+            }
+            crate::model_runtime::ContentPart::Text(text) => {
+                parts.push(crate::protocol_frames::AssistantPart::Text { text: text.clone() });
+            }
             crate::model_runtime::ContentPart::Reasoning {
-                text: value,
-                replay: value_replay,
-                ..
+                item_id,
+                text,
+                replay,
             } => {
-                reasoning.push_str(value);
-                replay = value_replay.clone();
+                parts.push(crate::protocol_frames::AssistantPart::Reasoning {
+                    item_id: Some(item_id.clone()),
+                    text: text.clone(),
+                    replay: replay.clone(),
+                });
             }
             crate::model_runtime::ContentPart::ToolCall {
                 id,
                 name,
                 arguments,
-            } if allowed_call_ids.is_none_or(|allowed| allowed.contains(id)) => {
-                calls.push(HistoryToolCall {
+            } if allowed_call_ids.is_none_or(|allowed| allowed.contains(id)) => parts.push(
+                crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
                     call_id: id.clone(),
                     name: name.clone(),
                     arguments_json: arguments.to_string(),
-                })
-            }
+                }),
+            ),
             _ => {}
         }
     }
-    (text, reasoning, replay, calls)
+    parts
 }
 
 fn llm_request_telemetry(
@@ -269,7 +265,7 @@ where
     };
     let runtime = ws_transport
         .as_ref()
-        .map(|transport| ModelRuntime::new_responses_websocket(transport.clone()))
+        .map(|transport| ModelRuntime::new(transport.clone()))
         .unwrap_or_default();
     let mut driver = ResolvedTurnDriver {
         agent,
@@ -610,50 +606,42 @@ where
         if self.attempt_assistant_persisted {
             return Ok(true);
         }
-        let (text, reasoning, replay, calls) =
-            assistant_history_parts_filtered(assistant, allowed_call_ids);
+        let parts = assistant_history_parts_filtered(assistant, allowed_call_ids);
+        let has_text = parts.iter().any(
+            |part| matches!(part, crate::protocol_frames::AssistantPart::Text { text } if !text.is_empty()),
+        );
+        let has_calls = parts
+            .iter()
+            .any(|part| matches!(part, crate::protocol_frames::AssistantPart::ToolCall(_)));
         // The flag tracks that this attempt's assistant output was handled, not that
         // a turn exists.
         self.attempt_assistant_persisted = true;
-        if text.is_empty() && calls.is_empty() {
+        if !has_text && !has_calls {
             return Ok(false);
         }
-        let mut item = HistoryItem::AssistantTurn {
-            text: (!text.is_empty()).then_some(text),
-            reasoning_content: (!reasoning.is_empty()).then_some(reasoning),
-            replay,
-            calls,
-        };
+        let mut item = HistoryItem::AssistantTurn { parts };
         self.agent
             .mask_history_item_at_creation(&mut item)
             .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
-        self.agent
-            .append_prepared_history_item(item.clone())
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
-        let HistoryItem::AssistantTurn {
-            text,
-            reasoning_content,
-            replay,
-            calls,
-        } = item
-        else {
+        let HistoryItem::AssistantTurn { parts } = &item else {
             unreachable!()
         };
-        if calls.is_empty() {
-            (self.on_event)(AgentEvent::AssistantMessage {
-                content: text.unwrap_or_default(),
-            })
-            .await
+        let parts = parts.clone();
+        self.agent
+            .append_prepared_history_item(item)
             .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
+        if !has_calls {
+            (self.on_event)(AgentEvent::AssistantMessage { parts })
+                .await
+                .map_err(|error| {
+                    runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
+                })?;
         } else {
-            (self.on_event)(AgentEvent::AssistantToolCallBatch {
-                text,
-                reasoning_content,
-                reasoning_wire: replay.and_then(|value| value.payload_json()),
-                calls,
-            })
-            .await
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
+            (self.on_event)(AgentEvent::AssistantToolCallBatch { parts })
+                .await
+                .map_err(|error| {
+                    runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
+                })?;
         }
         Ok(true)
     }
@@ -1458,7 +1446,10 @@ where
                     runtime_failure(crate::model_runtime::FailurePhase::Finish, error),
                 )
             })?;
-        let (text, _, _, _) = assistant_history_parts(&partial.assistant);
+        let text = crate::protocol_frames::assistant_parts_text(&assistant_history_parts(
+            &partial.assistant,
+        ))
+        .unwrap_or_default();
         let pending = pending_ordered.iter().cloned().collect::<BTreeMap<_, _>>();
         let continuation = build_stream_interrupt_continuation(&text, &pending);
         let continuation = self

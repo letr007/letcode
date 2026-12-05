@@ -96,42 +96,49 @@ pub(crate) fn model_request_from_prompt_plan(
                     .push(ModelMessage::text(MessageRole::Assistant, text.clone()));
                 request.message_origins.push(segment.id.clone());
             }
-            (
-                PromptSegmentRole::Assistant,
-                PromptSegmentContent::AssistantToolCalls {
-                    text,
-                    reasoning_content,
-                    replay,
-                    calls,
-                },
-            ) => {
-                let mut parts = Vec::new();
-                if reasoning_content
-                    .as_ref()
-                    .is_some_and(|text| !text.is_empty())
-                    || replay.is_some()
-                {
-                    parts.push(ContentPart::Reasoning {
-                        item_id: format!("reasoning:{}", segment.id),
-                        text: reasoning_content.clone().unwrap_or_default(),
-                        replay: replay.clone(),
-                    });
-                }
-                if let Some(text) = text.clone().filter(|text| !text.is_empty()) {
-                    parts.push(ContentPart::Text(text));
-                }
-                for call in calls {
-                    let arguments = serde_json::from_str(&call.arguments_json)
-                        .map_err(|error| format!("invalid tool arguments: {error}"))?;
-                    parts.push(ContentPart::ToolCall {
-                        id: call.call_id.clone(),
-                        name: call.name.clone(),
-                        arguments,
-                    });
+            (PromptSegmentRole::Assistant, PromptSegmentContent::AssistantToolCalls { parts }) => {
+                let mut content = Vec::new();
+                for part in parts {
+                    match part {
+                        crate::protocol_frames::AssistantPart::MessageBoundary {
+                            item_id,
+                            phase,
+                        } => {
+                            content.push(ContentPart::MessageBoundary {
+                                item_id: item_id.clone(),
+                                phase: phase.clone(),
+                            });
+                        }
+                        crate::protocol_frames::AssistantPart::Text { text } => {
+                            content.push(ContentPart::Text(text.clone()));
+                        }
+                        crate::protocol_frames::AssistantPart::Reasoning {
+                            item_id,
+                            text,
+                            replay,
+                        } => {
+                            content.push(ContentPart::Reasoning {
+                                item_id: item_id
+                                    .clone()
+                                    .unwrap_or_else(|| format!("reasoning:{}", segment.id)),
+                                text: text.clone(),
+                                replay: replay.clone(),
+                            });
+                        }
+                        crate::protocol_frames::AssistantPart::ToolCall(call) => {
+                            let arguments = serde_json::from_str(&call.arguments_json)
+                                .map_err(|error| format!("invalid tool arguments: {error}"))?;
+                            content.push(ContentPart::ToolCall {
+                                id: call.call_id.clone(),
+                                name: call.name.clone(),
+                                arguments,
+                            });
+                        }
+                    }
                 }
                 request.messages.push(ModelMessage {
                     role: MessageRole::Assistant,
-                    content: parts,
+                    content,
                 });
                 request.message_origins.push(segment.id.clone());
             }
@@ -247,21 +254,13 @@ fn generation_settings(
             ModelTextVerbosity::Medium => Verbosity::Medium,
             ModelTextVerbosity::High => Verbosity::High,
         }),
-        // A route that does not enable parallel tool calls must not see the field
-        // at all: Completions flavors differ per vendor, and a declared-off or
-        // undeclared capability means the endpoint does not support it.
-        parallel_tool_calls: match route.protocol_id.as_str() {
-            "responses" | "completions"
-                if metadata.supports_tools && metadata.parallel_tool_calls =>
-            {
-                Some(true)
-            }
-            _ => None,
-        },
-        service_tier: match route.protocol_id.as_str() {
-            "responses" | "completions" => metadata.service_tier,
-            _ => None,
-        },
+        parallel_tool_calls: (route.generation.parallel_tool_calls
+            && metadata.supports_tools
+            && metadata.parallel_tool_calls)
+            .then_some(true),
+        service_tier: metadata
+            .service_tier
+            .filter(|_| route.generation.service_tier),
     })
 }
 

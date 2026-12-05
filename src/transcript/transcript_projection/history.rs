@@ -457,15 +457,12 @@ fn place_interleaved_entries_after_their_group(history: &mut Vec<HistoryProjecti
     let mut deferred: Vec<HistoryProjectionEntry> = Vec::new();
     let mut placed: Vec<HistoryProjectionEntry> = Vec::with_capacity(history.len());
     for entry in history.drain(..) {
-        let declaration = match &entry.item {
-            HistoryItem::AssistantTurn { calls, .. } if !calls.is_empty() => Some(
-                calls
-                    .iter()
-                    .map(|call| call.call_id.clone())
-                    .collect::<Vec<_>>(),
-            ),
-            _ => None,
-        };
+        let calls = entry
+            .item
+            .assistant_calls()
+            .map(|call| call.call_id.clone())
+            .collect::<Vec<_>>();
+        let declaration = (!calls.is_empty()).then_some(calls);
         let closes_group = match &entry.item {
             HistoryItem::ToolOutput { call_id, .. } => pending.remove(call_id.as_str()),
             _ => false,
@@ -572,10 +569,7 @@ fn normalize_incomplete_tool_call_groups(
     for (index, entry) in history.drain(..).enumerate() {
         if !incomplete_indexes.contains(&index) {
             normalized.push(entry);
-        } else if let HistoryItem::AssistantTurn {
-            text: Some(text), ..
-        } = entry.item
-        {
+        } else if let Some(text) = entry.item.assistant_text() {
             normalized.push(HistoryProjectionEntry {
                 item: HistoryItem::assistant(text),
                 source_spans: entry.source_spans,
@@ -614,7 +608,8 @@ fn close_interrupted_turn(history: &mut Vec<HistoryProjectionEntry>, sequence: u
             HistoryItem::UserMessage { .. }
                 | HistoryItem::InternalContinuation { .. }
                 | HistoryItem::ContextSummary { .. }
-        ) || matches!(&item.item, HistoryItem::AssistantTurn { calls, .. } if calls.is_empty())
+        ) || (matches!(&item.item, HistoryItem::AssistantTurn { .. })
+            && !item.item.assistant_has_calls())
     }) else {
         return;
     };
@@ -622,10 +617,11 @@ fn close_interrupted_turn(history: &mut Vec<HistoryProjectionEntry>, sequence: u
     if matches!(
         &last_conversation_item.item,
         HistoryItem::UserMessage { .. } | HistoryItem::InternalContinuation { .. }
-    ) || matches!(
+    ) || (matches!(
         &last_conversation_item.item,
-        HistoryItem::AssistantTurn { calls, .. } if !calls.is_empty()
-    ) {
+        HistoryItem::AssistantTurn { .. }
+    ) && last_conversation_item.item.assistant_has_calls())
+    {
         history.push(HistoryProjectionEntry {
             item: HistoryItem::assistant(String::new()),
             source_spans: Vec::new(),
@@ -658,14 +654,15 @@ fn append_history_projection_entry_from_transcript_record(
         if matches!(
             record.event,
             TranscriptEvent::AssistantTurn(_) | TranscriptEvent::AssistantToolCallBatch { .. }
-        ) && let HistoryItem::AssistantTurn { calls, .. } = &item
+        ) && item.assistant_has_calls()
             && let Some(previous) = history.last_mut()
             && previous.origin == HistoryProjectionOrigin::ToolCallStart
-            && let HistoryItem::AssistantTurn { calls: started, .. } = &previous.item
-            && !started.is_empty()
-            && started
-                .iter()
-                .all(|start| calls.iter().any(|call| call.call_id == start.call_id))
+            && matches!(&previous.item, HistoryItem::AssistantTurn { .. })
+            && previous.item.assistant_has_calls()
+            && previous.item.assistant_calls().all(|start| {
+                item.assistant_calls()
+                    .any(|call| call.call_id == start.call_id)
+            })
         {
             previous.item = item;
             previous
@@ -678,15 +675,21 @@ fn append_history_projection_entry_from_transcript_record(
         // Legacy transcripts have one start record per call. Consecutive starts
         // are one assistant response until a result is appended.
         if matches!(record.event, TranscriptEvent::ToolCallStarted { .. })
-            && let HistoryItem::AssistantTurn { calls, .. } = &item
+            && item.assistant_has_calls()
             && let Some(previous) = history.last_mut()
             && let HistoryItem::AssistantTurn {
-                calls: previous_calls,
-                ..
+                parts: previous_parts,
             } = &mut previous.item
-            && !previous_calls.is_empty()
+            && previous_parts
+                .iter()
+                .any(|part| matches!(part, crate::protocol_frames::AssistantPart::ToolCall(_)))
         {
-            previous_calls.extend(calls.clone());
+            let calls = item.assistant_calls().cloned().collect::<Vec<_>>();
+            previous_parts.extend(
+                calls
+                    .into_iter()
+                    .map(crate::protocol_frames::AssistantPart::ToolCall),
+            );
             previous
                 .source_spans
                 .extend(source_spans_for_history_record(record));
@@ -712,15 +715,17 @@ fn tool_call_is_declared_by_incomplete_group(
     history: &[HistoryProjectionEntry],
     call_id: &str,
 ) -> bool {
-    let Some(assistant_index) = history.iter().rposition(
-        |entry| matches!(&entry.item, HistoryItem::AssistantTurn { calls, .. } if !calls.is_empty()),
-    ) else {
+    let Some(assistant_index) = history
+        .iter()
+        .rposition(|entry| entry.item.assistant_has_calls())
+    else {
         return false;
     };
-    let HistoryItem::AssistantTurn { calls, .. } = &history[assistant_index].item else {
-        return false;
-    };
-    if !calls.iter().any(|call| call.call_id == call_id) {
+    if !history[assistant_index]
+        .item
+        .assistant_calls()
+        .any(|call| call.call_id == call_id)
+    {
         return false;
     }
     !history[assistant_index + 1..].iter().any(|entry| {

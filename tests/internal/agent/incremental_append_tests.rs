@@ -11,22 +11,28 @@ fn incremental_agent_append_matches_cold_rebuild_with_metadata() {
         base[1].clone(),
         HistoryItem::user("current request"),
         HistoryItem::AssistantTurn {
-            text: Some("working".into()),
-            reasoning_content: Some("reasoning".into()),
-            replay: crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
-                r#"{"signature":"wire"}"#,
-            ),
-            calls: vec![
-                HistoryToolCall {
+            parts: vec![
+                crate::protocol_frames::AssistantPart::Reasoning {
+                    item_id: None,
+                    text: "reasoning".into(),
+                    replay:
+                        crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
+                            r#"{"signature":"wire"}"#,
+                        ),
+                },
+                crate::protocol_frames::AssistantPart::Text {
+                    text: "working".into(),
+                },
+                crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
                     call_id: "call-1".into(),
                     name: "fs__read".into(),
                     arguments_json: r#"{"path":"a"}"#.into(),
-                },
-                HistoryToolCall {
+                }),
+                crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
                     call_id: "call-2".into(),
                     name: "fs__read".into(),
                     arguments_json: r#"{"path":"b"}"#.into(),
-                },
+                }),
             ],
         },
         HistoryItem::ToolOutput {

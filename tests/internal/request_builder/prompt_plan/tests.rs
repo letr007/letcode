@@ -2,7 +2,7 @@ use super::*;
 use crate::context_view::{
     ContextBlock, ContextBlockId, ContextBlockKind, ContextBlockSource, ContextViewOperation,
 };
-use crate::protocol_frames::{history_items_from_frames, history_items_to_frames};
+use crate::protocol_frames::{AssistantPart, history_items_from_frames, history_items_to_frames};
 use crate::request_builder::HistoryToolCall;
 use crate::runtime_context::{RuntimeFrameProvenance, RuntimeSnapshot, SourceSpan};
 use crate::user_content::{UserImageAttachment, UserMessageContent};
@@ -43,23 +43,26 @@ fn assistant_turn_without_calls_keeps_reasoning_and_replay_in_prompt_content() {
     )
     .expect("replay state");
     let item = HistoryItem::AssistantTurn {
-        text: Some("answer".into()),
-        reasoning_content: Some("reasoning".into()),
-        replay: Some(replay),
-        calls: Vec::new(),
+        parts: vec![
+            AssistantPart::Reasoning {
+                item_id: None,
+                text: "reasoning".into(),
+                replay: Some(replay),
+            },
+            AssistantPart::Text {
+                text: "answer".into(),
+            },
+        ],
     };
 
     assert!(matches!(
         history_item_content(&item),
-        PromptSegmentContent::AssistantToolCalls {
-            text: Some(text),
-            reasoning_content: Some(reasoning),
-            replay: Some(replay),
-            calls,
-        } if text == "answer"
-            && reasoning == "reasoning"
-            && replay.payload.to_string().contains("signed")
-            && calls.is_empty()
+        PromptSegmentContent::AssistantToolCalls { parts }
+            if crate::protocol_frames::assistant_parts_text(&parts).as_deref() == Some("answer")
+                && crate::protocol_frames::assistant_parts_reasoning(&parts) == "reasoning"
+                && parts.iter().any(|part| matches!(part, crate::protocol_frames::AssistantPart::Reasoning { replay: Some(replay), .. }
+                    if replay.payload.to_string().contains("signed")))
+                && crate::protocol_frames::assistant_parts_calls(&parts).next().is_none()
     ));
 }
 
@@ -76,14 +79,11 @@ fn prompt_composition_groups_request_material_by_context_category() {
             HistoryItem::user("question"),
             HistoryItem::assistant("answer"),
             HistoryItem::AssistantTurn {
-                text: None,
-                reasoning_content: None,
-                replay: None,
-                calls: vec![HistoryToolCall {
+                parts: vec![AssistantPart::ToolCall(HistoryToolCall {
                     call_id: "call-1".into(),
                     name: "fs__read".into(),
                     arguments_json: "{}".into(),
-                }],
+                })],
             },
             HistoryItem::ToolOutput {
                 call_id: "call-1".into(),

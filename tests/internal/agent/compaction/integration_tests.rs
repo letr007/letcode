@@ -82,7 +82,7 @@ max_output_tokens=128
             ])).unwrap();
             for index in 0..12 {
                 let id = format!("read-{index}");
-                recorder.record_assistant_tool_call_batch(None, None, None, vec![HistoryToolCall {call_id:id.clone(),name:"fs__read".into(),arguments_json:r#"{"path":"source.rs"}"#.into()}]).unwrap();
+                recorder.record_assistant_parts(vec![crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {call_id:id.clone(),name:"fs__read".into(),arguments_json:r#"{"path":"source.rs"}"#.into()})]).unwrap();
                 recorder.record_tool_call_finished(&id,"fs__read",true,crate::tool::ToolResult::ok("fs__read",serde_json::json!({"content":"source detail ".repeat(600)}))).unwrap();
             }
             let recorder = Arc::new(Mutex::new(recorder));

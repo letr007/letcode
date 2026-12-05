@@ -316,6 +316,9 @@ impl std::error::Error for LookupError {}
 pub trait ProtocolAdapter: Send + Sync {
     fn protocol_id(&self) -> ProtocolId;
     fn default_endpoint_path(&self) -> &str;
+    fn default_variant(&self, _endpoint: &str) -> BindingFlavor {
+        BindingFlavor::new("standard").expect("valid built-in variant")
+    }
     fn bind(&self, input: ProtocolBindInput) -> Result<Arc<dyn ProtocolBinding>, ModelFailure>;
 }
 
@@ -331,6 +334,10 @@ pub trait ProtocolBinding: Send + Sync {
         &self.binding_identity().profile_identity
     }
     fn replay_scope(&self) -> ReplayScope;
+    fn generation_support(&self) -> &GenerationSupport;
+    fn default_reasoning_efforts(&self, _model: &str) -> &'static [&'static str] {
+        &["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+    }
     fn prepare_request(
         &self,
         input: &ModelRequestInput,
@@ -359,10 +366,7 @@ pub trait ProtocolBinding: Send + Sync {
     ) -> Option<ModelFailure> {
         None
     }
-    fn new_decoder(&self) -> Box<dyn ModelStreamDecoder>;
-    fn new_websocket_decoder(&self) -> Box<dyn ModelStreamDecoder> {
-        self.new_decoder()
-    }
+    fn new_decoder(&self, mode: ResponseMode) -> Box<dyn ModelStreamDecoder>;
 
     fn accepts_replay_state(&self, state: &OpaqueReplayState) -> bool {
         self.replay_scope()
@@ -474,6 +478,10 @@ pub enum MessageRole {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContentPart {
+    MessageBoundary {
+        item_id: String,
+        phase: Option<String>,
+    },
     Text(String),
     Image {
         media_type: String,
@@ -649,6 +657,13 @@ pub enum CacheRetention {
     TwentyFourHours,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseMode {
+    Sse,
+    Json,
+    WebSocket,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedHttpRequest {
     pub method: HttpMethod,
@@ -656,6 +671,7 @@ pub struct PreparedHttpRequest {
     pub protocol_headers: BTreeMap<String, String>,
     pub body: Vec<u8>,
     pub prompt_unit_origins: Vec<Vec<String>>,
+    pub response_mode: ResponseMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -768,6 +784,10 @@ impl TransportResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelEvent {
+    MessageBoundary {
+        item_id: String,
+        phase: Option<String>,
+    },
     ReasoningStarted {
         item_id: String,
     },
@@ -1230,26 +1250,6 @@ impl fmt::Display for ModelFailure {
 
 impl std::error::Error for ModelFailure {}
 
-/// The only supported provider/model flavor during the staged runtime cutover.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd, Serialize, Deserialize, Default,
-)]
-#[serde(rename_all = "kebab-case")]
-pub enum ProviderFlavor {
-    #[default]
-    Standard,
-    Deepseek,
-}
-
-impl ProviderFlavor {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Standard => "standard",
-            Self::Deepseek => "deepseek",
-        }
-    }
-}
-
 /// Approval reviewer backend a provider serves instead of chat turns. The
 /// reviewer route selects it; the provider supplies the endpoint, credential
 /// and model it is reached with.
@@ -1599,21 +1599,19 @@ impl From<RuntimeCapabilities> for RouteCapabilities {
     }
 }
 
-impl GenerationSupport {
-    pub fn from_capabilities(capabilities: &RuntimeCapabilities, protocol: &str) -> Self {
-        Self {
+impl RuntimeCapabilities {
+    pub fn declared_generation(&self) -> GenerationSupport {
+        GenerationSupport {
             temperature: true,
             top_p: true,
             max_output_tokens: true,
-            stop_sequences: protocol != "responses",
-            reasoning: capabilities.reasoning,
-            reasoning_summary: capabilities.reasoning && protocol == "responses",
-            text_verbosity: protocol == "responses" || protocol == "completions",
-            parallel_tool_calls: capabilities.parallel_tool_calls,
-            service_tier: capabilities.service_tier,
-            structured_output: capabilities
-                .structured_output
-                .or(capabilities.generation.structured_output),
+            stop_sequences: true,
+            reasoning: self.reasoning,
+            reasoning_summary: self.reasoning,
+            text_verbosity: true,
+            parallel_tool_calls: self.parallel_tool_calls,
+            service_tier: self.service_tier,
+            structured_output: self.structured_output.or(self.generation.structured_output),
         }
     }
 }
@@ -1641,8 +1639,6 @@ pub struct RuntimeModelConfig {
     #[serde(default)]
     pub model_override: Option<String>,
     #[serde(default)]
-    pub flavor: Option<ProviderFlavor>,
-    #[serde(default)]
     pub transport: RuntimeModelTransportConfig,
     #[serde(default)]
     pub capabilities: RuntimeCapabilities,
@@ -1664,7 +1660,7 @@ pub struct RuntimeProviderConfig {
     #[serde(default)]
     pub retry: Option<RuntimeRetryConfig>,
     #[serde(default)]
-    pub flavor: Option<ProviderFlavor>,
+    pub protocol_settings: ProtocolSettings,
     #[serde(default)]
     pub reviewer: Option<ProviderReviewerBackend>,
     pub auth: RuntimeAuthConfig,
@@ -1717,31 +1713,49 @@ fn resolved_model_protocol<'a>(
         .unwrap_or_else(|| resolved_model_strategy(model_name, model).default_protocol())
 }
 
-fn resolved_model_flavor(
+fn effective_protocol_settings(
     provider: &RuntimeProviderConfig,
-    model_name: &str,
     model: &RuntimeModelConfig,
-) -> ProviderFlavor {
-    model
-        .flavor
-        .or(provider.flavor)
-        .unwrap_or_else(|| resolved_model_strategy(model_name, model).default_flavor())
+) -> ProtocolSettings {
+    let mut value = provider.protocol_settings.value.clone();
+    if let (Some(target), Some(source)) = (
+        value.as_table_mut(),
+        model.protocol_settings.value.as_table(),
+    ) {
+        for (key, entry) in source {
+            target.insert(key.clone(), entry.clone());
+        }
+    }
+    ProtocolSettings::new(value)
+}
+
+fn protocol_variant(settings: &ProtocolSettings) -> Result<Option<BindingFlavor>, String> {
+    let Some(value) = settings.value.get("variant") else {
+        return Ok(None);
+    };
+    let value = value
+        .as_str()
+        .ok_or_else(|| "must be a string".to_owned())?;
+    BindingFlavor::new(value)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+fn without_variant(settings: &ProtocolSettings) -> ProtocolSettings {
+    let mut value = settings.value.clone();
+    if let Some(table) = value.as_table_mut() {
+        table.remove("variant");
+    }
+    ProtocolSettings::new(value)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeConfigError {
     Missing(String),
-    InvalidValue {
-        field: String,
-        reason: String,
-    },
+    InvalidValue { field: String, reason: String },
     UnknownProtocol(String),
     DuplicateHeader(String),
     ReservedHeader(String),
-    IncompatibleFlavor {
-        flavor: ProviderFlavor,
-        protocol: String,
-    },
 }
 
 impl fmt::Display for RuntimeConfigError {
@@ -1753,12 +1767,6 @@ impl fmt::Display for RuntimeConfigError {
             Self::DuplicateHeader(header) => write!(f, "duplicate header: {header}"),
             Self::ReservedHeader(header) => {
                 write!(f, "reserved header cannot be configured: {header}")
-            }
-            Self::IncompatibleFlavor { flavor, protocol } => {
-                write!(
-                    f,
-                    "provider flavor {flavor:?} is not compatible with protocol {protocol}"
-                )
             }
         }
     }
@@ -1819,12 +1827,10 @@ impl RuntimeConfig {
             }
         })?;
         for (provider_name, provider) in &self.providers {
-            if provider.flavor.is_some_and(|flavor| {
-                !matches!(flavor, ProviderFlavor::Standard | ProviderFlavor::Deepseek)
-            }) {
+            if !matches!(provider.protocol_settings.value, toml::Value::Table(_)) {
                 return Err(RuntimeConfigError::InvalidValue {
-                    field: format!("providers.{provider_name}.flavor"),
-                    reason: "unsupported provider flavor".into(),
+                    field: format!("providers.{provider_name}.protocol_settings"),
+                    reason: "must be a table".into(),
                 });
             }
             validate_config_identifier(provider_name).map_err(|reason| {
@@ -1936,13 +1942,13 @@ impl RuntimeConfig {
             for (model_name, model) in &provider.models {
                 let strategy = resolved_model_strategy(model_name, model);
                 let protocol = resolved_model_protocol(provider, model_name, model);
-                let effective_flavor = resolved_model_flavor(provider, model_name, model);
-                strategy
-                    .validate_binding(effective_flavor)
-                    .map_err(|reason| RuntimeConfigError::InvalidValue {
-                        field: format!("providers.{provider_name}.models.{model_name}.strategy"),
-                        reason,
-                    })?;
+                let settings = effective_protocol_settings(provider, model);
+                protocol_variant(&settings).map_err(|reason| RuntimeConfigError::InvalidValue {
+                    field: format!(
+                        "providers.{provider_name}.models.{model_name}.protocol_settings.variant"
+                    ),
+                    reason,
+                })?;
                 strategy.validate_generation(&model.generation)
                     .map_err(|reason| RuntimeConfigError::InvalidValue {
                         field: format!(
@@ -1950,14 +1956,6 @@ impl RuntimeConfig {
                         ),
                         reason,
                     })?;
-                if effective_flavor == ProviderFlavor::Deepseek
-                    && (protocol == "anthropic" || protocol == "google")
-                {
-                    return Err(RuntimeConfigError::IncompatibleFlavor {
-                        flavor: effective_flavor,
-                        protocol: protocol.to_owned(),
-                    });
-                }
                 if model.effective_input_limit_tokens == Some(0) {
                     return Err(RuntimeConfigError::InvalidValue {
                         field: format!(
@@ -1995,13 +1993,6 @@ impl RuntimeConfig {
                         reason: "collides with endpoint query".into(),
                     });
                 }
-                validate_protocol_settings(
-                    provider_name,
-                    model_name,
-                    protocol,
-                    &model.protocol_settings,
-                    &model.generation,
-                )?;
                 validate_generation_defaults(provider_name, model_name, protocol, strategy, model)?;
                 if endpoint_query
                     .keys()
@@ -2144,149 +2135,6 @@ fn validate_auth(provider: &str, auth: &RuntimeAuthConfig) -> Result<(), Runtime
     Ok(())
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AnthropicProtocolSettings {
-    #[serde(default)]
-    anthropic_thinking: Option<AnthropicThinkingSettings>,
-    #[serde(default)]
-    anthropic_betas: Vec<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AnthropicThinkingSettings {
-    mode: String,
-    #[serde(default)]
-    budget_tokens: Option<u64>,
-}
-
-fn validate_protocol_settings(
-    provider: &str,
-    model: &str,
-    protocol: &str,
-    settings: &ProtocolSettings,
-    generation: &RuntimeGenerationDefaults,
-) -> Result<(), RuntimeConfigError> {
-    if protocol == "anthropic" {
-        let parsed: AnthropicProtocolSettings =
-            settings.value.clone().try_into().map_err(|error| {
-                RuntimeConfigError::InvalidValue {
-                    field: format!("providers.{provider}.models.{model}.protocol_settings"),
-                    reason: error.to_string(),
-                }
-            })?;
-        if parsed
-            .anthropic_thinking
-            .as_ref()
-            .is_none_or(|thinking| thinking.mode != "adaptive")
-            && (generation.reasoning_effort.is_some() || !generation.reasoning_efforts.is_empty())
-        {
-            return Err(RuntimeConfigError::InvalidValue {
-                field: format!(
-                    "providers.{provider}.models.{model}.protocol_settings.anthropic_thinking"
-                ),
-                reason: "must set mode = \"adaptive\" when generation.reasoning_effort or generation.reasoning_efforts is configured"
-                    .into(),
-            });
-        }
-        if let Some(thinking) = parsed.anthropic_thinking {
-            if !matches!(thinking.mode.as_str(), "disabled" | "adaptive" | "budget") {
-                return Err(RuntimeConfigError::InvalidValue {
-                    field: format!(
-                        "providers.{provider}.models.{model}.protocol_settings.anthropic_thinking.mode"
-                    ),
-                    reason: "must be disabled, adaptive, or budget".into(),
-                });
-            }
-            if thinking.mode == "budget" && thinking.budget_tokens.unwrap_or(0) < 1024 {
-                return Err(RuntimeConfigError::InvalidValue {
-                    field: format!(
-                        "providers.{provider}.models.{model}.protocol_settings.anthropic_thinking.budget_tokens"
-                    ),
-                    reason: "must be at least 1024 for budget thinking".into(),
-                });
-            }
-            if thinking.mode == "budget" && generation.max_output_tokens.is_none() {
-                return Err(RuntimeConfigError::InvalidValue {
-                    field: format!(
-                        "providers.{provider}.models.{model}.protocol_settings.anthropic_thinking"
-                    ),
-                    reason: "requires generation.max_output_tokens greater than budget_tokens"
-                        .into(),
-                });
-            }
-            if thinking.mode != "budget" && thinking.budget_tokens.is_some() {
-                return Err(RuntimeConfigError::InvalidValue {
-                    field: format!(
-                        "providers.{provider}.models.{model}.protocol_settings.anthropic_thinking.budget_tokens"
-                    ),
-                    reason: "is only valid for budget thinking".into(),
-                });
-            }
-        }
-        let mut seen_betas = std::collections::BTreeSet::new();
-        for beta in parsed.anthropic_betas {
-            if !seen_betas.insert(beta.clone()) {
-                return Err(RuntimeConfigError::InvalidValue {
-                    field: format!(
-                        "providers.{provider}.models.{model}.protocol_settings.anthropic_betas"
-                    ),
-                    reason: "must not contain duplicate beta values".into(),
-                });
-            }
-            if beta.trim().is_empty()
-                || beta.trim() != beta
-                || beta.len() > 128
-                || beta.chars().any(|ch| ch.is_control() || ch == ',')
-                || reqwest::header::HeaderValue::from_str(&beta).is_err()
-            {
-                return Err(RuntimeConfigError::InvalidValue {
-                    field: format!(
-                        "providers.{provider}.models.{model}.protocol_settings.anthropic_betas"
-                    ),
-                    reason: "entries must be valid HTTP header values".into(),
-                });
-            }
-        }
-        return Ok(());
-    }
-    if protocol == "google" {
-        let Some(table) = settings.value.as_table() else {
-            return Err(RuntimeConfigError::InvalidValue {
-                field: format!("providers.{provider}.models.{model}.protocol_settings"),
-                reason: "must be a table".into(),
-            });
-        };
-        if let Some(key) = table.keys().next() {
-            return Err(RuntimeConfigError::InvalidValue {
-                field: format!("providers.{provider}.models.{model}.protocol_settings.{key}"),
-                reason: "gemini declares no protocol settings".into(),
-            });
-        }
-        return Ok(());
-    }
-    let allowed: &[&str] = &[];
-    if protocol != "responses" && protocol != "completions" {
-        return Err(RuntimeConfigError::UnknownProtocol(protocol.to_owned()));
-    }
-    let Some(table) = settings.value.as_table() else {
-        return Err(RuntimeConfigError::InvalidValue {
-            field: format!("providers.{provider}.models.{model}.protocol_settings"),
-            reason: "must be a table".into(),
-        });
-    };
-    for key in table.keys() {
-        if !allowed.contains(&key.as_str()) {
-            return Err(RuntimeConfigError::InvalidValue {
-                field: format!("providers.{provider}.models.{model}.protocol_settings.{key}"),
-                reason: "unknown protocol setting".into(),
-            });
-        }
-    }
-    Ok(())
-}
-
 fn validate_generation_defaults(
     provider: &str,
     model: &str,
@@ -2412,23 +2260,6 @@ fn validate_generation_defaults(
         return Err(RuntimeConfigError::InvalidValue {
             field: path("text_verbosity"),
             reason: "must be low, medium, or high".into(),
-        });
-    }
-    if config.generation.reasoning_summary.is_some()
-        && (protocol != "responses" || !config.capabilities.reasoning)
-    {
-        return Err(RuntimeConfigError::InvalidValue {
-            field: path("reasoning_summary"),
-            reason: "requires responses reasoning support".into(),
-        });
-    }
-    if config.generation.text_verbosity.is_some()
-        && protocol != "responses"
-        && protocol != "completions"
-    {
-        return Err(RuntimeConfigError::InvalidValue {
-            field: path("text_verbosity"),
-            reason: "requires completions or responses text verbosity support".into(),
         });
     }
     if config.generation.parallel_tool_calls == Some(true)
@@ -2872,7 +2703,6 @@ fn is_reserved_header(value: &str) -> bool {
 #[derive(Clone)]
 pub struct ResolvedProvider {
     pub name: String,
-    pub flavor: ProviderFlavor,
     pub reviewer: Option<ProviderReviewerBackend>,
     pub default_model: String,
     pub retry: Option<RuntimeRetryConfig>,
@@ -2911,7 +2741,8 @@ impl ResolvedProvider {
                 .clone()
                 .unwrap_or_else(|| model_name.clone());
             let protocol_name = resolved_model_protocol(config, model_name, model);
-            let effective_flavor = resolved_model_flavor(config, model_name, model);
+            let settings = effective_protocol_settings(config, model);
+            let protocol_settings = without_variant(&settings);
             let protocol = ProtocolId::new(protocol_name)
                 .map_err(|_| RuntimeConfigError::UnknownProtocol(protocol_name.to_owned()))?;
             if registry.lookup(&protocol).is_none() {
@@ -2923,7 +2754,84 @@ impl ResolvedProvider {
             let (endpoint, endpoint_query) = config
                 .endpoints
                 .endpoint_for(&protocol, adapter.default_endpoint_path())?;
+            let binding_flavor = protocol_variant(&settings)
+                .map_err(|reason| RuntimeConfigError::InvalidValue {
+                    field: format!(
+                        "providers.{name}.models.{model_name}.protocol_settings.variant"
+                    ),
+                    reason,
+                })?
+                .unwrap_or_else(|| adapter.default_variant(&endpoint));
             let capabilities: RouteCapabilities = model.capabilities.clone().into();
+            let declared_generation = model.capabilities.declared_generation();
+            let binding = adapter
+                .bind(ProtocolBindInput::new(
+                    BindingIdentity::new(
+                        protocol.clone(),
+                        ProfileIdentity::new(name).map_err(|error| {
+                            RuntimeConfigError::InvalidValue {
+                                field: format!("providers.{name}"),
+                                reason: error.to_string(),
+                            }
+                        })?,
+                        RouteIdentity::new(format!("{name}/{model_name}")).map_err(|error| {
+                            RuntimeConfigError::InvalidValue {
+                                field: format!("providers.{name}.models.{model_name}"),
+                                reason: error.to_string(),
+                            }
+                        })?,
+                    ),
+                    endpoint.clone(),
+                    binding_flavor.clone(),
+                    ProfileSettings {
+                        display_name: None,
+                        model: Some(model_override.clone()),
+                    },
+                    protocol_settings.clone(),
+                    capabilities.clone(),
+                    declared_generation,
+                ))
+                .map_err(|error| RuntimeConfigError::InvalidValue {
+                    field: format!("providers.{name}.models.{model_name}.binding"),
+                    reason: error.to_string(),
+                })?;
+            let generation = binding.generation_support().clone();
+            for (field, requested, supported) in [
+                (
+                    "temperature",
+                    model.generation.temperature.is_some(),
+                    generation.temperature,
+                ),
+                ("top_p", model.generation.top_p.is_some(), generation.top_p),
+                (
+                    "max_output_tokens",
+                    model.generation.max_output_tokens.is_some(),
+                    generation.max_output_tokens,
+                ),
+                (
+                    "reasoning_effort",
+                    model.generation.reasoning_effort.is_some()
+                        || !model.generation.reasoning_efforts.is_empty(),
+                    generation.reasoning,
+                ),
+                (
+                    "reasoning_summary",
+                    model.generation.reasoning_summary.is_some(),
+                    generation.reasoning_summary,
+                ),
+                (
+                    "text_verbosity",
+                    model.generation.text_verbosity.is_some(),
+                    generation.text_verbosity,
+                ),
+            ] {
+                if requested && !supported {
+                    return Err(RuntimeConfigError::InvalidValue {
+                        field: format!("providers.{name}.models.{model_name}.generation.{field}"),
+                        reason: "is not supported by this protocol binding".into(),
+                    });
+                }
+            }
             models.insert(
                 model_name.clone(),
                 ResolvedModelRoute {
@@ -2934,60 +2842,22 @@ impl ResolvedProvider {
                     effective_input_limit_tokens: model.effective_input_limit_tokens,
                     model_override: model_override.clone(),
                     strategy,
-                    flavor: effective_flavor,
+                    binding_flavor,
                     protocol_id: protocol.clone(),
                     endpoint: endpoint.clone(),
                     auth: auth.clone(),
                     headers: config.headers.clone(),
                     query: merge_query(&config.query, &endpoint_query, name, model_name)?,
-                    capabilities: capabilities.clone(),
-                    generation: GenerationSupport::from_capabilities(
-                        &model.capabilities,
-                        protocol.as_str(),
-                    ),
+                    capabilities,
+                    generation,
                     generation_defaults: model.generation.clone(),
                     async_tools: model.generation.async_tools.iter().cloned().collect(),
                     cache: model.cache.clone(),
-                    protocol_settings: model.protocol_settings.clone(),
+                    protocol_settings,
                     retry: config.retry.clone(),
                     websocket: model.transport.websocket,
                     transport: transport.clone(),
-                    binding: registry
-                        .lookup(&protocol)
-                        .expect("protocol was checked above")
-                        .bind(ProtocolBindInput::new(
-                            BindingIdentity::new(
-                                protocol.clone(),
-                                ProfileIdentity::new(name).map_err(|error| {
-                                    RuntimeConfigError::InvalidValue {
-                                        field: format!("providers.{name}"),
-                                        reason: error.to_string(),
-                                    }
-                                })?,
-                                RouteIdentity::new(format!("{name}/{model_name}")).map_err(
-                                    |error| RuntimeConfigError::InvalidValue {
-                                        field: format!("providers.{name}.models.{model_name}"),
-                                        reason: error.to_string(),
-                                    },
-                                )?,
-                            ),
-                            endpoint.clone(),
-                            BindingFlavor::new(effective_flavor.as_str()).expect("valid flavor"),
-                            ProfileSettings {
-                                display_name: None,
-                                model: Some(model_override),
-                            },
-                            model.protocol_settings.clone(),
-                            capabilities,
-                            GenerationSupport::from_capabilities(
-                                &model.capabilities,
-                                protocol.as_str(),
-                            ),
-                        ))
-                        .map_err(|error| RuntimeConfigError::InvalidValue {
-                            field: format!("providers.{name}.models.{model_name}.binding"),
-                            reason: error.to_string(),
-                        })?,
+                    binding,
                 },
             );
         }
@@ -3019,7 +2889,6 @@ impl ResolvedProvider {
 
         Ok(Self {
             name: name.to_owned(),
-            flavor: config.flavor.unwrap_or_default(),
             reviewer: config.reviewer,
             default_model: config.default_model.clone().unwrap_or_default(),
             retry: config.retry.clone(),
@@ -3044,7 +2913,7 @@ pub struct ResolvedModelRoute {
     pub effective_input_limit_tokens: Option<u64>,
     pub model_override: String,
     pub strategy: strategy::ModelStrategyId,
-    pub flavor: ProviderFlavor,
+    pub binding_flavor: BindingFlavor,
     pub protocol_id: ProtocolId,
     pub endpoint: String,
     pub auth: RuntimeAuthConfig,
@@ -3085,7 +2954,7 @@ impl ResolvedModelRoute {
                 )?,
             ),
             self.endpoint.clone(),
-            BindingFlavor::new(self.flavor.as_str()).expect("built-in flavor is valid"),
+            self.binding_flavor.clone(),
             ProfileSettings {
                 display_name: None,
                 model: Some(self.model_override.clone()),
@@ -3162,7 +3031,6 @@ impl fmt::Debug for RuntimeFingerprint {
 
 #[derive(Clone, PartialEq)]
 pub struct ProviderFingerprint {
-    pub flavor: ProviderFlavor,
     pub default_model: String,
     pub auth_mode: AuthScheme,
     pub auth_name: Option<String>,
@@ -3179,7 +3047,6 @@ pub struct ProviderFingerprint {
 impl fmt::Debug for ProviderFingerprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProviderFingerprint")
-            .field("flavor", &self.flavor)
             .field("default_model", &self.default_model)
             .field("auth_mode", &self.auth_mode)
             .field("auth_name", &self.auth_name)
@@ -3202,7 +3069,7 @@ pub struct ModelFingerprint {
     pub effective_input_limit_tokens: Option<u64>,
     pub model_override: String,
     pub strategy: strategy::ModelStrategyId,
-    pub flavor: ProviderFlavor,
+    pub binding_flavor: BindingFlavor,
     pub protocol_id: ProtocolId,
     pub endpoint: String,
     pub headers: BTreeMap<String, String>,
@@ -3227,7 +3094,7 @@ impl fmt::Debug for ModelFingerprint {
             )
             .field("model_override", &self.model_override)
             .field("strategy", &self.strategy)
-            .field("flavor", &self.flavor)
+            .field("binding_flavor", &self.binding_flavor)
             .field("protocol_id", &self.protocol_id)
             .field("endpoint", &self.endpoint)
             .field("headers", &"<hashed>")
@@ -3256,7 +3123,6 @@ impl RuntimeFingerprint {
                     (
                         name.clone(),
                         ProviderFingerprint {
-                            flavor: provider.flavor,
                             default_model: provider.default_model.clone(),
                             auth_mode: provider.auth.scheme,
                             auth_name: provider.auth.name.clone(),
@@ -3287,7 +3153,7 @@ impl RuntimeFingerprint {
                                                 .effective_input_limit_tokens,
                                             model_override: route.model_override.clone(),
                                             strategy: route.strategy,
-                                            flavor: route.flavor,
+                                            binding_flavor: route.binding_flavor.clone(),
                                             protocol_id: route.protocol_id.clone(),
                                             endpoint: route.endpoint.clone(),
                                             headers: route.headers.clone(),

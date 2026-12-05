@@ -8963,8 +8963,9 @@ mod integration_tests {
 
         assert!(matches!(
             &agent.history_for_test()[..],
-            [HistoryItem::UserMessage { content }, HistoryItem::AssistantTurn { text: Some(assistant_text), .. }]
-                if content.text == "unfinished" && assistant_text.is_empty()
+            [HistoryItem::UserMessage { content }, HistoryItem::AssistantTurn { parts, .. }]
+                if content.text == "unfinished"
+                    && crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("")
         ));
     }
 

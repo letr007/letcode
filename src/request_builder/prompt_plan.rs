@@ -2,9 +2,8 @@
 
 use crate::protocol_frames::{ProtocolFrame, ProtocolFrameItem, ProtocolTranscript};
 use crate::request_builder::{
-    BudgetReport, HistoryItem, HistoryToolCall, ModelRequestMetadata, PromptMessage,
-    PromptMessageOrigin, PromptRole, ProtectedContextPolicy, ToolSpec,
-    estimate_history_item_tokens,
+    BudgetReport, HistoryItem, ModelRequestMetadata, PromptMessage, PromptMessageOrigin,
+    PromptRole, ProtectedContextPolicy, ToolSpec, estimate_history_item_tokens,
 };
 use crate::runtime_context::{
     PromptContributorKind, RuntimeFrameId, RuntimeFrameProvenance, RuntimePromptRole,
@@ -119,11 +118,7 @@ pub(crate) enum PromptSegmentContent {
         content: UserMessageContent,
     },
     AssistantToolCalls {
-        text: Option<String>,
-        reasoning_content: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        replay: Option<crate::protocol_frames::OpaqueReplayState>,
-        calls: Vec<HistoryToolCall>,
+        parts: Vec<crate::protocol_frames::AssistantPart>,
     },
     ToolOutput {
         call_id: String,
@@ -674,10 +669,9 @@ fn build_prompt_plan_with_runtime_material(
             retention: classification.retention,
             protection: PromptSegmentProtection {
                 current_turn: index >= current_turn_start,
-                protocol_boundary: matches!(
-                    &frame.item,
-                    ProtocolFrameItem::AssistantTurn { calls, .. } if !calls.is_empty()
-                ) || matches!(frame.item, ProtocolFrameItem::ToolOutput { .. }),
+                protocol_boundary: (matches!(&frame.item, ProtocolFrameItem::AssistantTurn { .. })
+                    && frame.item.assistant_has_calls())
+                    || matches!(frame.item, ProtocolFrameItem::ToolOutput { .. }),
                 retained: true,
             },
             provenance,
@@ -1089,13 +1083,13 @@ fn classify_history_frame(
             RuntimeSource::Transcript,
             PromptSegmentRetention::Retained,
         ),
-        ProtocolFrameItem::AssistantTurn { calls, .. } => (
+        item @ ProtocolFrameItem::AssistantTurn { .. } => (
             PromptSegmentRole::Assistant,
             RuntimeSource::Transcript,
-            if calls.is_empty() {
-                PromptSegmentRetention::Retained
-            } else {
+            if item.assistant_has_calls() {
                 PromptSegmentRetention::Required
+            } else {
+                PromptSegmentRetention::Retained
             },
         ),
         ProtocolFrameItem::ToolOutput { .. } => (
@@ -1232,19 +1226,16 @@ fn history_item_text(item: &HistoryItem) -> String {
         HistoryItem::UserMessage { content } => content.prompt_plan_text(),
         HistoryItem::InternalContinuation { text } => text.clone(),
         HistoryItem::UserShell { text } => text.clone(),
-        HistoryItem::AssistantTurn {
-            text,
-            reasoning_content,
-            calls,
-            ..
-        } => {
-            let calls_text = calls
-                .iter()
+        HistoryItem::AssistantTurn { .. } => {
+            let reasoning = item.assistant_reasoning();
+            let text = item.assistant_text();
+            let calls_text = item
+                .assistant_calls()
                 .map(|call| format!("{} {} {}", call.call_id, call.name, call.arguments_json))
                 .collect::<Vec<_>>()
                 .join("\n");
             [
-                reasoning_content.as_deref(),
+                (!reasoning.is_empty()).then_some(reasoning.as_str()),
                 text.as_deref(),
                 (!calls_text.is_empty()).then_some(calls_text.as_str()),
             ]
@@ -1285,21 +1276,22 @@ fn history_item_content(item: &HistoryItem) -> PromptSegmentContent {
         HistoryItem::UserMessage { content } => PromptSegmentContent::UserContent {
             content: content.clone(),
         },
-        HistoryItem::AssistantTurn {
-            text,
-            reasoning_content,
-            replay,
-            calls,
-        } if !calls.is_empty() || reasoning_content.is_some() || replay.is_some() => {
+        HistoryItem::AssistantTurn { parts }
+            if item.assistant_has_calls()
+                || parts.iter().any(|part| {
+                    matches!(
+                        part,
+                        crate::protocol_frames::AssistantPart::Reasoning { .. }
+                            | crate::protocol_frames::AssistantPart::MessageBoundary { .. }
+                    )
+                }) =>
+        {
             PromptSegmentContent::AssistantToolCalls {
-                text: text.clone(),
-                reasoning_content: reasoning_content.clone(),
-                replay: replay.clone(),
-                calls: calls.clone(),
+                parts: parts.clone(),
             }
         }
-        HistoryItem::AssistantTurn { text, .. } => PromptSegmentContent::Text {
-            text: text.clone().unwrap_or_default(),
+        HistoryItem::AssistantTurn { .. } => PromptSegmentContent::Text {
+            text: item.assistant_text().unwrap_or_default(),
         },
         HistoryItem::ToolOutput {
             call_id,

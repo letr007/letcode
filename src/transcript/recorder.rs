@@ -11,7 +11,6 @@ use super::*;
 use crate::context_tree::{
     ContextBlockRef, ContextNodeId, ContextNodeStatus, ContextSourceRef, ContextTreeOp,
 };
-use crate::request_builder::HistoryToolCall;
 use crate::user_content::UserMessageContent;
 use crate::workflow_state::{AutoContinueState, TodoItem};
 
@@ -112,8 +111,19 @@ impl ActiveTurnTracker {
                 self.turn_id = None;
                 self.unfinished_tool_calls.clear();
             }
-            TranscriptEvent::AssistantTurn(TranscriptAssistantTurn { calls, .. })
-            | TranscriptEvent::AssistantToolCallBatch { calls, .. } => {
+            TranscriptEvent::AssistantTurn(turn) => {
+                for call in turn.calls() {
+                    if !self
+                        .unfinished_tool_calls
+                        .iter()
+                        .any(|(id, _)| id == &call.call_id)
+                    {
+                        self.unfinished_tool_calls
+                            .push((call.call_id.clone(), call.name.clone()));
+                    }
+                }
+            }
+            TranscriptEvent::AssistantToolCallBatch { calls, .. } => {
                 for call in calls {
                     if !self
                         .unfinished_tool_calls
@@ -988,11 +998,17 @@ impl TranscriptRecorder {
     }
 
     pub fn record_assistant_message(&mut self, content: impl Into<String>) -> Result<()> {
+        self.record_assistant_parts(vec![crate::protocol_frames::AssistantPart::Text {
+            text: content.into(),
+        }])
+    }
+
+    pub fn record_assistant_parts(
+        &mut self,
+        parts: Vec<crate::protocol_frames::AssistantPart>,
+    ) -> Result<()> {
         self.append(TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-            text: Some(content.into()),
-            reasoning_content: None,
-            replay: None,
-            calls: Vec::new(),
+            parts,
         }))
     }
 
@@ -1140,28 +1156,6 @@ impl TranscriptRecorder {
             name: name.into(),
             args,
         })
-    }
-
-    pub fn record_assistant_tool_call_batch(
-        &mut self,
-        text: Option<String>,
-        reasoning_content: Option<String>,
-        reasoning_wire: Option<String>,
-        calls: Vec<HistoryToolCall>,
-    ) -> Result<()> {
-        let replay = reasoning_wire
-            .as_deref()
-            .map(|wire| {
-                crate::protocol_frames::OpaqueReplayState::from_anthropic_thinking_blocks_json(wire)
-                    .ok_or_else(|| anyhow!("invalid assistant replay state"))
-            })
-            .transpose()?;
-        self.append(TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-            text,
-            reasoning_content,
-            replay,
-            calls,
-        }))
     }
 
     pub fn record_tool_call_finished(

@@ -12,6 +12,7 @@ fn request(protocol: &str, body: Value) -> PreparedHttpRequest {
     }
     PreparedHttpRequest {
         method: HttpMethod::Post,
+        response_mode: crate::model_runtime::ResponseMode::Sse,
         url: format!("https://example.invalid/{protocol}"),
         protocol_headers,
         body: serde_json::to_vec(&body).unwrap(),

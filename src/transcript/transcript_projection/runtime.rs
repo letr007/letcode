@@ -559,26 +559,19 @@ fn history_entry_frame_parts(item: &HistoryItem) -> Option<(RuntimeFrameKind, St
             format!("internal-continuation:{text}"),
             text.clone(),
         )),
-        HistoryItem::AssistantTurn {
-            text,
-            reasoning_content,
-            replay,
-            calls,
-        } => {
-            let identity = serde_json::to_string(&(text, reasoning_content, replay, calls))
-                .unwrap_or_default();
-            let summary = text.clone().unwrap_or_else(|| {
-                calls
-                    .iter()
+        HistoryItem::AssistantTurn { parts } => {
+            let identity = serde_json::to_string(parts).unwrap_or_default();
+            let summary = item.assistant_text().unwrap_or_else(|| {
+                item.assistant_calls()
                     .map(|call| format!("{}({})", call.name, call.call_id))
                     .collect::<Vec<_>>()
                     .join(", ")
             });
             Some((
-                if calls.is_empty() {
-                    RuntimeFrameKind::Assistant
-                } else {
+                if item.assistant_has_calls() {
                     RuntimeFrameKind::ToolCall
+                } else {
+                    RuntimeFrameKind::Assistant
                 },
                 format!("assistant:{identity}"),
                 summary,

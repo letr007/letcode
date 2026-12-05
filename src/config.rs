@@ -1,8 +1,8 @@
 use crate::model_runtime::{
-    AuthScheme, CacheRetention, ProtocolRegistry, ProtocolSettings, ProviderFlavor,
-    ProviderReviewerBackend, ResolvedModelRoute, ResolvedProvider, RuntimeAuthConfig,
-    RuntimeConfig, RuntimeEndpointOverride, RuntimeEndpoints, RuntimeModelConfig,
-    RuntimeProviderConfig, RuntimeRetryConfig, RuntimeTransportConfig,
+    AuthScheme, CacheRetention, ProtocolRegistry, ProtocolSettings, ProviderReviewerBackend,
+    ResolvedModelRoute, ResolvedProvider, RuntimeAuthConfig, RuntimeConfig,
+    RuntimeEndpointOverride, RuntimeEndpoints, RuntimeModelConfig, RuntimeProviderConfig,
+    RuntimeRetryConfig, RuntimeTransportConfig,
 };
 use crate::request_builder::{
     ModelReasoningEffort, ModelReasoningSummary, ModelRequestMetadata, ModelTextVerbosity,
@@ -101,6 +101,7 @@ const RESERVED_FAKE_EXTRA_KEYS: &[&str] = &[
 ];
 const MAX_RETRY_ATTEMPTS: usize = 9_000;
 const MAX_RECOVERY_ATTEMPTS: usize = 10;
+mod migration;
 mod persistence;
 mod schema;
 mod schema_gen;
@@ -237,21 +238,30 @@ impl AppConfig {
                 error
             }
         })?;
-        let _lock = acquire_config_read_lock(&config_target)?;
-        let config_text = fs::read_to_string(&config_target).map_err(|error| {
-            let message = if error.kind() == std::io::ErrorKind::NotFound {
-                missing_config_message(&config_path)
-            } else {
-                format!("failed to read config file {}", config_path.display())
-            };
-            anyhow::Error::new(error).context(message)
-        })?;
-        Self::load_from_str_at_path(&config_path, &config_text)
+        let config_text = {
+            let _lock = acquire_config_read_lock(&config_target)?;
+            fs::read_to_string(&config_target).map_err(|error| {
+                let message = if error.kind() == std::io::ErrorKind::NotFound {
+                    missing_config_message(&config_path)
+                } else {
+                    format!("failed to read config file {}", config_path.display())
+                };
+                anyhow::Error::new(error).context(message)
+            })?
+        };
+        let Some(migrated_text) = migration::migrate_legacy_flavors(&config_text)? else {
+            return Self::load_from_str_at_path(&config_path, &config_text);
+        };
+        let config = Self::load_from_str_at_path(&config_path, &migrated_text)?;
+        persistence::replace_config_contents(&config_target, &config_text, &migrated_text)?;
+        Ok(config)
     }
 
     pub(crate) fn load_from_str_at_path(config_path: &Path, config_text: &str) -> Result<Self> {
         let config_path = config_path.to_path_buf();
-        let raw: RawAppConfig = toml::from_str(config_text)
+        let config_text = migration::migrate_legacy_flavors(config_text)?
+            .unwrap_or_else(|| config_text.to_owned());
+        let raw: RawAppConfig = toml::from_str(&config_text)
             .with_context(|| format!("failed to parse config file {}", config_path.display()))?;
         let config_dir = config_path
             .parent()
@@ -1213,7 +1223,7 @@ struct RawProviderConfig {
     #[serde(default)]
     retry: Option<RawRetryConfig>,
     #[serde(default)]
-    flavor: Option<ProviderFlavor>,
+    protocol_settings: ProtocolSettings,
     #[serde(default)]
     reviewer: Option<ProviderReviewerBackend>,
     auth: Option<RuntimeAuthConfig>,
@@ -1348,7 +1358,7 @@ fn build_runtime_config(mut raw: RawAppConfig) -> Result<RuntimeConfig> {
                         &global_retry,
                         &format!("providers.{name}.retry"),
                     )?),
-                    flavor: provider.flavor,
+                    protocol_settings: provider.protocol_settings,
                     reviewer: provider.reviewer,
                     auth,
                     endpoints,
@@ -1431,8 +1441,9 @@ fn protocol_setting<T: for<'de> Deserialize<'de>>(
 
 fn project_resolved_model_config(model: &ResolvedModelRoute) -> Result<ModelConfig> {
     let protocol = runtime_protocol(Some(model.protocol_id.as_str()))?;
-    let anthropic_thinking: crate::request_builder::AnthropicThinkingConfig =
-        protocol_setting(&model.protocol_settings, "anthropic_thinking")?.unwrap_or_default();
+    let anthropic_override: Option<crate::request_builder::AnthropicThinkingConfig> =
+        protocol_setting(&model.protocol_settings, "anthropic_thinking")?;
+    let anthropic_thinking = anthropic_override.unwrap_or_default();
     let anthropic_betas =
         protocol_setting::<Vec<String>>(&model.protocol_settings, "anthropic_betas")?
             .unwrap_or_default();
@@ -1452,12 +1463,27 @@ fn project_resolved_model_config(model: &ResolvedModelRoute) -> Result<ModelConf
         .as_deref()
         .map(parse_reasoning_effort)
         .transpose()?;
-    let reasoning_efforts = model
-        .generation_defaults
-        .reasoning_efforts
-        .iter()
-        .map(|value| parse_reasoning_effort(value))
-        .collect::<Result<Vec<_>>>()?;
+    let reasoning_efforts = if model.generation_defaults.reasoning_efforts.is_empty() {
+        let mut efforts = model
+            .binding
+            .default_reasoning_efforts(&model.model_override)
+            .iter()
+            .map(|value| parse_reasoning_effort(value))
+            .collect::<Result<Vec<_>>>()?;
+        if let Some(effort) = &reasoning_effort
+            && !efforts.contains(effort)
+        {
+            efforts.push(effort.clone());
+        }
+        efforts
+    } else {
+        model
+            .generation_defaults
+            .reasoning_efforts
+            .iter()
+            .map(|value| parse_reasoning_effort(value))
+            .collect::<Result<Vec<_>>>()?
+    };
     let reasoning_summary = model
         .generation_defaults
         .reasoning_summary
@@ -1489,15 +1515,10 @@ fn project_resolved_model_config(model: &ResolvedModelRoute) -> Result<ModelConf
         retention,
         namespace: model.cache.namespace.clone(),
     };
-    // Reasoning effort is only offered when the route can express it: Anthropic needs
-    // adaptive thinking, other protocols need the generation support flag, or selecting
-    // an effort would fail every later turn in prepare.
-    let reasoning_settable = match protocol {
-        ApiProtocol::Anthropic => {
-            anthropic_thinking.mode == crate::request_builder::AnthropicThinkingMode::Adaptive
-        }
-        _ => model.generation.reasoning,
-    };
+    let reasoning_settable = model.generation.reasoning
+        && anthropic_override.is_none_or(|thinking| {
+            thinking.mode == crate::request_builder::AnthropicThinkingMode::Adaptive
+        });
     let mut config = ModelConfig {
         display_name: model.display.clone(),
         protocol,
@@ -1509,7 +1530,9 @@ fn project_resolved_model_config(model: &ResolvedModelRoute) -> Result<ModelConf
         supports_tools: model.capabilities.tools,
         supports_input_images: model.capabilities.input_images,
         supports_tool_result_images: model.capabilities.tool_result_images,
-        supports_reasoning: model.capabilities.reasoning && reasoning_settable,
+        supports_reasoning: model.capabilities.reasoning
+            && reasoning_settable
+            && !reasoning_efforts.is_empty(),
         reasoning_effort,
         reasoning_efforts,
         reasoning_summary,
@@ -2192,7 +2215,13 @@ fn build_retry_config_overlay(
 pub fn validate_config_file(path: impl AsRef<Path>) -> ConfigValidationReport {
     let path = path.as_ref();
     let path_display = path.display().to_string();
-    match AppConfig::load_from_path(path) {
+    let loaded = (|| {
+        let target = resolve_config_target(path)?;
+        let _lock = acquire_config_read_lock(&target)?;
+        let text = fs::read_to_string(&target)?;
+        AppConfig::load_from_str_at_path(path, &text)
+    })();
+    match loaded {
         Ok(config) => {
             let active_route = config.active_route();
             ConfigValidationReport {
@@ -2243,7 +2272,7 @@ pub struct ConfigValidationReport {
 
 fn missing_config_message(path: &Path) -> String {
     format!(
-        "config file not found: {}\n\nCreate it with at least:\n\n{CONFIG_SCHEMA_COMMENT}\n\nactive_provider = \"openai\"\n\n[providers.openai]\nprotocol = \"responses\"\ndefault_model = \"gpt-5.5\"\nflavor = \"standard\"\n\n[providers.openai.auth]\ntype = \"bearer\"\ncredential = \"YOUR_API_KEY\"\n\n[providers.openai.endpoints]\nbase_url = \"https://api.openai.com/v1\"\n\n[providers.openai.models.\"gpt-5.5\"]\ndisplay = \"GPT-5.5\"\n\n[providers.openai.models.\"gpt-5.5\".capabilities]\ntools = true\nreasoning = true\n\n[providers.openai.models.\"gpt-5.5\".generation]\nmax_output_tokens = 4096\n",
+        "config file not found: {}\n\nCreate it with at least:\n\n{CONFIG_SCHEMA_COMMENT}\n\nactive_provider = \"openai\"\n\n[providers.openai]\nprotocol = \"responses\"\ndefault_model = \"gpt-5.5\"\n\n[providers.openai.auth]\ntype = \"bearer\"\ncredential = \"YOUR_API_KEY\"\n\n[providers.openai.endpoints]\nbase_url = \"https://api.openai.com/v1\"\n\n[providers.openai.models.\"gpt-5.5\"]\ndisplay = \"GPT-5.5\"\n\n[providers.openai.models.\"gpt-5.5\".capabilities]\ntools = true\nreasoning = true\n\n[providers.openai.models.\"gpt-5.5\".generation]\nmax_output_tokens = 4096\n",
         path.display()
     )
 }

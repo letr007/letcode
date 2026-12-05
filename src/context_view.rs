@@ -563,11 +563,12 @@ pub(crate) fn index_context_blocks(
             }
             TranscriptEvent::AssistantTurn(turn)
                 if turn
-                    .text
+                    .text()
                     .as_deref()
                     .is_some_and(|content| !content.trim().is_empty()) =>
             {
-                let content = turn.text.as_deref().expect("guarded assistant text");
+                let text = turn.text().expect("guarded assistant text");
+                let content = text.as_str();
                 insert_block(
                     &mut blocks,
                     block_id(record.sequence, "note"),

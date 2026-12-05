@@ -875,14 +875,13 @@ pub(crate) fn group_16_runtime_snapshot() -> RuntimeSnapshot {
             FrameVisibility::Active,
             Some(SourceSpan::new(24, 24).expect("fixture span")),
             ProtocolFrameItem::AssistantTurn {
-                text: None,
-                reasoning_content: None,
-                replay: None,
-                calls: vec![HistoryToolCall {
-                    call_id: "current-call".into(),
-                    name: "shell__exec".into(),
-                    arguments_json: "{}".into(),
-                }],
+                parts: vec![crate::protocol_frames::AssistantPart::ToolCall(
+                    HistoryToolCall {
+                        call_id: "current-call".into(),
+                        name: "shell__exec".into(),
+                        arguments_json: "{}".into(),
+                    },
+                )],
             },
         ),
         (

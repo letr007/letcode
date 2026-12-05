@@ -36,10 +36,16 @@ fn restored_v2_assistant_turn_projects_text_without_tool_metadata_noise() {
     let timeline = timeline_from_transcript_records(&[record(
         1,
         TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-            text: Some("final answer".into()),
-            reasoning_content: Some("private reasoning".into()),
-            replay: None,
-            calls: Vec::new(),
+            parts: vec![
+                crate::protocol_frames::AssistantPart::Reasoning {
+                    item_id: None,
+                    text: "private reasoning".into(),
+                    replay: None,
+                },
+                crate::protocol_frames::AssistantPart::Text {
+                    text: "final answer".into(),
+                },
+            ],
         }),
     )]);
 

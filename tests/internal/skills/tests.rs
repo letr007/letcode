@@ -64,14 +64,13 @@ fn skill_call_frame(call_id: &str, sequence: u64, visibility: FrameVisibility) -
         },
     )
     .with_protocol(ProtocolFrameItem::AssistantTurn {
-        text: None,
-        reasoning_content: None,
-        replay: None,
-        calls: vec![HistoryToolCall {
-            call_id: call_id.into(),
-            name: "skill".into(),
-            arguments_json: "{}".into(),
-        }],
+        parts: vec![crate::protocol_frames::AssistantPart::ToolCall(
+            HistoryToolCall {
+                call_id: call_id.into(),
+                name: "skill".into(),
+                arguments_json: "{}".into(),
+            },
+        )],
     })
 }
 

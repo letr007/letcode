@@ -25,14 +25,23 @@ fn history_input_keeps_readable_sources_and_native_image_occurrences() {
             .with_selected_skills(vec!["ui-review".into()]),
         ),
         ProtocolItem::AssistantTurn {
-            text: Some("visible answer".into()),
-            reasoning_content: Some("readable reasoning".into()),
-            replay: Some(replay),
-            calls: vec![crate::protocol_frames::ProtocolToolCall {
-                call_id: "read-1".into(),
-                name: "fs__read".into(),
-                arguments_json: r#"{"path":"view.png"}"#.into(),
-            }],
+            parts: vec![
+                crate::protocol_frames::AssistantPart::Reasoning {
+                    item_id: None,
+                    text: "readable reasoning".into(),
+                    replay: Some(replay),
+                },
+                crate::protocol_frames::AssistantPart::Text {
+                    text: "visible answer".into(),
+                },
+                crate::protocol_frames::AssistantPart::ToolCall(
+                    crate::protocol_frames::ProtocolToolCall {
+                        call_id: "read-1".into(),
+                        name: "fs__read".into(),
+                        arguments_json: r#"{"path":"view.png"}"#.into(),
+                    },
+                ),
+            ],
         },
         ProtocolItem::ToolOutput {
             call_id: "read-1".into(),
@@ -64,14 +73,14 @@ fn history_input_keeps_readable_sources_and_native_image_occurrences() {
     assert_eq!(user["parts"][1]["attachment"]["attachment_index"], 0);
     assert_eq!(user["parts"][2]["text"], "after image");
     let assistant = &messages[1]["content"];
-    assert_eq!(assistant["text"], "visible answer");
-    assert_eq!(assistant["reasoning_content"], "readable reasoning");
-    assert_eq!(assistant["calls"][0]["call_id"], "read-1");
+    assert_eq!(assistant["parts"][0]["text"], "readable reasoning");
+    assert_eq!(assistant["parts"][1]["text"], "visible answer");
+    assert_eq!(assistant["parts"][2]["call"]["call_id"], "read-1");
     assert_eq!(
-        assistant["calls"][0]["arguments_json"],
+        assistant["parts"][2]["call"]["arguments_json"],
         r#"{"path":"view.png"}"#
     );
-    assert!(assistant.get("replay").is_none());
+    assert!(assistant["parts"][0].get("replay").is_none());
     assert_eq!(messages[2]["content"]["output_json"], output);
     assert_eq!(messages[2]["content"]["images"][0]["attachment_index"], 1);
     assert_eq!(messages[3]["content"]["text"], "continue checking");

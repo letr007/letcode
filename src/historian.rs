@@ -39,13 +39,29 @@ pub(crate) fn history_input(
                     .collect();
                 json!({"kind":"user_message","parts":parts,"selected_skills":content.selected_skills})
             }
-            ProtocolItem::AssistantTurn {
-                text,
-                reasoning_content,
-                calls,
-                ..
-            } => {
-                json!({"kind":"assistant_turn","text":text,"reasoning_content":reasoning_content,"calls":calls})
+            ProtocolItem::AssistantTurn { .. } => {
+                let parts: Vec<_> = item
+                    .assistant_parts()
+                    .iter()
+                    .map(|part| match part {
+                        crate::protocol_frames::AssistantPart::MessageBoundary {
+                            item_id,
+                            phase,
+                        } => {
+                            json!({"kind":"message_boundary","item_id":item_id,"phase":phase})
+                        }
+                        crate::protocol_frames::AssistantPart::Text { text } => {
+                            json!({"kind":"text","text":text})
+                        }
+                        crate::protocol_frames::AssistantPart::Reasoning {
+                            item_id, text, ..
+                        } => json!({"kind":"reasoning","item_id":item_id,"text":text}),
+                        crate::protocol_frames::AssistantPart::ToolCall(call) => {
+                            json!({"kind":"tool_call","call":call})
+                        }
+                    })
+                    .collect();
+                json!({"kind":"assistant_turn","parts":parts})
             }
             ProtocolItem::ToolOutput {
                 call_id,

@@ -198,7 +198,6 @@ headers = { Authorization = "Bearer YOUR_TOKEN" }
 ```toml
 [providers.openai]
 protocol = "responses" # responses | completions | anthropic | google
-flavor = "standard"    # standard | deepseek
 default_model = "gpt-5.5"
 
 [providers.openai.auth]
@@ -210,7 +209,7 @@ base_url = "https://api.openai.com/v1"
 ```
 
 - `protocol`：传输协议类型，支持 `responses`、`completions`、`anthropic` 与 `google`。`google` 使用 Gemini `generateContent` 原生接口。
-- `flavor`：接口特征模式，支持 `standard` 或适配 DeepSeek 的 `deepseek`。
+- `protocol_settings`：可选协议设置，模型继承 Provider 的设置并覆盖同名键。
 - `default_model`：未显式指定模型时的默认模型标识。必须是该服务商 `[models]` 下已定义的键。
 - `reviewer`：旧版 Jev 标记，仅用于兼容已有配置。新配置改用 `[agents.reviewer] backend`。
 - `headers`：附加的固定请求头映射表。
@@ -288,7 +287,7 @@ reasoning_efforts = ["none", "low", "medium", "high", "max"]
 - `context_window`：总上下文窗口 Token 容量。
 - `effective_input_limit_tokens`：有效输入上限 Token 预算。超过该限制后系统启动上下文整理。
 - `protocol`：单独覆盖该模型所用的传输协议。
-- `flavor`：单独覆盖该模型所用的接口特征模式。
+- `protocol_settings`：覆盖 Provider 的同名协议设置。
 - `transport.websocket`：对于 Responses 协议，是否启用全双工 WebSocket 流式传输。
 
 ### 能力声明 `[capabilities]`
@@ -311,7 +310,7 @@ reasoning_efforts = ["none", "low", "medium", "high", "max"]
 - `top_p`：核采样阈值。
 - `max_output_tokens`：最大单次输出 Token 上限。Anthropic 路由在非 budget 思考模式下省略时使用 1024。budget 模式必须显式配置该值，且大于 `budget_tokens`。
 - `reasoning_effort`：默认推理强度，可选 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` 或服务商自定义名称。要求 `capabilities.reasoning = true`。Anthropic adaptive 模式未配置推理强度时使用服务端模型默认值。
-- `reasoning_efforts`：提供给当前会话选择的推理强度档位列表。
+- `reasoning_efforts`：提供给当前会话选择的推理强度档位列表。省略时由协议适配器按实际模型和协议设置提供默认选项；`model_override` 优先于配置中的模型名。已配置的默认强度会保留在派生列表中。显式列表用于覆盖默认选项，仍须符合服务端模型约束。
 - `reasoning_summary`：推理摘要模式，可选 `auto`、`concise` 或 `detailed`。
 - `text_verbosity`：文本详细程度，可选 `low`、`medium` 或 `high`。
 - `parallel_tool_calls`：是否开启并行工具调用。要求 `capabilities.parallel_tool_calls = true`。
@@ -339,17 +338,21 @@ namespace = "openai"
 
 ### 协议专属选项 `[protocol_settings]`
 
-针对特定协议的专属参数：
+这些设置均可省略。Provider 可以声明默认设置，模型覆盖同名键。旧 `flavor` 在加载时迁移到对应层级的 `protocol_settings.variant`，验证通过后原子写回文件。
 
 ```toml
-[providers.anthropic.models."claude-3-7-sonnet".protocol_settings]
-anthropic_thinking = { mode = "adaptive", budget_tokens = 16000 }
-anthropic_betas = ["context-1m-2025-08-07"]
+[providers.deepseek.protocol_settings]
+variant = "deepseek"
 ```
 
-- `anthropic_thinking`：Anthropic 思考参数结构，包含 `mode`（`disabled`、`adaptive`、`budget`）与 `budget_tokens`。
-- `anthropic_betas`：发送给 Anthropic 接口的 Beta 特性请求头数组。
-- `google` 协议目前不接受任何 `protocol_settings` 键；思考档位由 `generation.reasoning_effort` 直接映射为 `thinkingLevel`。
+Completions 根据已知官方端点选择 `deepseek`、`qwen`、`kimi`、`glm`、`doubao` 或 `minimax`；其他端点默认 `standard`。自定义网关可显式设置 `variant`，覆盖默认选择。Responses 支持 `standard` 和 `deepseek`。模型名不用于选择接口变体。
+
+| 协议 | 可选设置 |
+| --- | --- |
+| Completions | `include_usage` 默认 true；`max_tokens_field` 可选 `max_tokens` 或 `max_completion_tokens`；`developer_role` 可选 `developer` 或 `system`。后两项缺省时使用所选变体的规则。Qwen 还接受 `thinking_budget`（与推理强度互斥，qwen4-max 须大于 0）、`preserve_thinking`（默认 true），GLM 接受 `clear_thinking`（默认 false）。 |
+| Responses | `store` 默认 false；`include` 为额外响应字段列表，与原生推理回传所需字段合并。 |
+| Anthropic | `anthropic_version` 默认 `2023-06-01`；`anthropic_betas` 为 Beta 请求头数组；`anthropic_thinking` 可显式选择 `disabled`、`adaptive` 或 `budget`。未配置且未请求推理时保留服务端默认值。Claude 4.5 使用 budget，不提供 effort 选项；现代型号的推理请求使用 adaptive。显式 disabled 会发送关闭指令。 |
+| Google | `cached_content` 引用已有缓存资源；`thinking_budget` 与推理强度互斥，同时配置时报错；`include_thoughts` 覆盖是否输出思考摘要。 |
 
 ## 子代理配置 `[subagents]`
 

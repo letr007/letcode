@@ -38,7 +38,6 @@ fn route(protocol: &str) -> ResolvedModelRoute {
 [providers.vendor]
 protocol = "{protocol}"
 default_model = "model"
-flavor = "standard"
 [providers.vendor.auth]
 type = "none"
 [providers.vendor.endpoints]
@@ -150,7 +149,6 @@ fn route_for_local_server(address: std::net::SocketAddr) -> ResolvedModelRoute {
 [providers.vendor]
 protocol = "responses"
 default_model = "model"
-flavor = "standard"
 [providers.vendor.auth]
 type = "none"
 [providers.vendor.endpoints]
@@ -247,6 +245,44 @@ fn accumulator_preserves_mixed_reasoning_parts_before_done() {
                 if text == "summary\n\nraw reasoning"
         ));
     }
+}
+
+#[test]
+fn accumulator_preserves_content_order() {
+    let mut accumulator = AttemptAccumulator::default();
+    for event in [
+        ModelEvent::TextDelta {
+            text: "before".into(),
+        },
+        ModelEvent::ReasoningStarted {
+            item_id: "r1".into(),
+        },
+        ModelEvent::ReasoningDelta {
+            item_id: "r1".into(),
+            text: "thought".into(),
+        },
+        ModelEvent::TextDelta {
+            text: "after".into(),
+        },
+        ModelEvent::TextDelta {
+            text: " text".into(),
+        },
+        ModelEvent::ReasoningSummaryDone {
+            item_id: "r2".into(),
+            summary_index: 0,
+            text: "summary".into(),
+        },
+        ModelEvent::TextDelta {
+            text: "tail".into(),
+        },
+    ] {
+        accumulator.consume_observed(event).unwrap();
+    }
+    assert!(matches!(
+        accumulator.snapshot().assistant.content.as_slice(),
+        [ContentPart::Text(before), ContentPart::Reasoning { text, .. }, ContentPart::Text(after), ContentPart::Reasoning { text: summary, .. }, ContentPart::Text(tail)]
+            if before == "before" && text == "thought" && after == "after text" && summary == "summary" && tail == "tail"
+    ));
 }
 
 #[test]
@@ -778,7 +814,6 @@ mod integration_tests {
 [providers.vendor]
 protocol = "responses"
 default_model = "model"
-flavor = "standard"
 [providers.vendor.auth]
 type = "none"
 [providers.vendor.endpoints]
@@ -921,7 +956,7 @@ tools = true
             )],
         );
         let transport = Arc::new(TurnLocalResponsesTransport::new());
-        let runtime = ModelRuntime::new_responses_websocket(transport.clone());
+        let runtime = ModelRuntime::new(transport.clone());
         let output = runtime
             .execute_text_oneshot(&route, &input, |_| async { Ok(()) }, || async { Ok(()) })
             .await

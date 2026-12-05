@@ -36,7 +36,7 @@ pub(crate) fn unfinished_tool_calls_in_active_turn(
     for record in &records[start_index + 1..] {
         match &record.event {
             TranscriptEvent::AssistantTurn(turn) => {
-                for call in &turn.calls {
+                for call in turn.calls() {
                     if !unfinished.iter().any(|(id, _)| id == &call.call_id) {
                         unfinished.push((call.call_id.clone(), call.name.clone()));
                     }

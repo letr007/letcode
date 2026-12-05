@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::config::ApiProtocol;
 use crate::context_tree::{ContextBlockRef, ContextNodeStatus, ContextSourceRef};
-use crate::protocol_frames::OpaqueReplayState;
+use crate::protocol_frames::{AssistantPart, OpaqueReplayState};
 use crate::request_builder::{HistoryToolCall, ModelReasoningEffort};
 use crate::runtime_context::{HistoryApplication, HistoryPublication};
 use crate::user_content::UserMessageContent;
@@ -362,25 +362,61 @@ fn default_usage_completeness() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "TranscriptAssistantTurnRepr")]
 pub struct TranscriptAssistantTurn {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_content: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replay: Option<OpaqueReplayState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub calls: Vec<HistoryToolCall>,
+    pub parts: Vec<AssistantPart>,
+}
+
+impl TranscriptAssistantTurn {
+    pub(crate) fn text(&self) -> Option<String> {
+        crate::protocol_frames::assistant_parts_text(&self.parts)
+    }
+
+    pub(crate) fn reasoning(&self) -> String {
+        crate::protocol_frames::assistant_parts_reasoning(&self.parts)
+    }
+
+    pub(crate) fn calls(&self) -> impl Iterator<Item = &HistoryToolCall> {
+        crate::protocol_frames::assistant_parts_calls(&self.parts)
+    }
+}
+
+#[derive(Deserialize)]
+struct TranscriptAssistantTurnRepr {
+    #[serde(default)]
+    parts: Vec<AssistantPart>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    reasoning_content: Option<String>,
+    #[serde(default)]
+    replay: Option<OpaqueReplayState>,
+    #[serde(default)]
+    calls: Vec<HistoryToolCall>,
+}
+
+impl From<TranscriptAssistantTurnRepr> for TranscriptAssistantTurn {
+    fn from(repr: TranscriptAssistantTurnRepr) -> Self {
+        if !repr.parts.is_empty() {
+            return Self { parts: repr.parts };
+        }
+        Self {
+            parts: crate::protocol_frames::assistant_parts_from_legacy(
+                repr.text,
+                repr.reasoning_content,
+                repr.replay,
+                repr.calls,
+            ),
+        }
+    }
 }
 
 pub(crate) fn normalize_transcript_event_for_v2(event: TranscriptEvent) -> Result<TranscriptEvent> {
     match event {
         TranscriptEvent::AssistantMessage { content } => {
             Ok(TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-                text: Some(content),
-                reasoning_content: None,
-                replay: None,
-                calls: Vec::new(),
+                parts: vec![AssistantPart::Text { text: content }],
             }))
         }
         TranscriptEvent::AssistantToolCallBatch {
@@ -396,11 +432,20 @@ pub(crate) fn normalize_transcript_event_for_v2(event: TranscriptEvent) -> Resul
                         .ok_or_else(|| anyhow!("invalid assistant replay state"))
                 })
                 .transpose()?;
+            let mut parts = Vec::new();
+            if let Some(text) = text {
+                parts.push(AssistantPart::Text { text });
+            }
+            if reasoning_content.is_some() || replay.is_some() {
+                parts.push(AssistantPart::Reasoning {
+                    item_id: None,
+                    text: reasoning_content.unwrap_or_default(),
+                    replay,
+                });
+            }
+            parts.extend(calls.into_iter().map(AssistantPart::ToolCall));
             Ok(TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-                text,
-                reasoning_content,
-                replay,
-                calls,
+                parts,
             }))
         }
         event => Ok(event),

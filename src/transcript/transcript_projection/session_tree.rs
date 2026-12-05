@@ -182,8 +182,8 @@ fn entry_details(
         ),
         TranscriptEvent::AssistantTurn(turn) => (
             SessionHistoryEntryKind::Assistant,
-            turn.text.clone().unwrap_or_else(|| {
-                if turn.calls.is_empty() {
+            turn.text().unwrap_or_else(|| {
+                if turn.calls().next().is_none() {
                     "Assistant turn".into()
                 } else {
                     "Tool calls".into()

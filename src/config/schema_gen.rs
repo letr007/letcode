@@ -16,9 +16,7 @@ use super::{
     SubagentMode, SubagentsConfig, SubmitWhileRunning, ToolParallelism,
 };
 use crate::model_runtime::strategy::ModelStrategyId;
-use crate::model_runtime::{
-    AuthScheme, ProviderFlavor, ProviderReviewerBackend, StructuredOutputSupport,
-};
+use crate::model_runtime::{AuthScheme, ProviderReviewerBackend, StructuredOutputSupport};
 use crate::request_builder::{ModelReasoningSummary, ModelTextVerbosity, PromptCacheRetention};
 
 /// Repository-relative path of the published configuration schema.
@@ -123,13 +121,6 @@ fn targets() -> Result<Vec<Target>> {
             injection: Injection::Enum(wire_values(&[
                 RawMcpServerKind::Local,
                 RawMcpServerKind::Remote,
-            ])?),
-        },
-        Target {
-            pointer: &["definitions", "flavor"],
-            injection: Injection::Enum(wire_values(&[
-                ProviderFlavor::Standard,
-                ProviderFlavor::Deepseek,
             ])?),
         },
         Target {

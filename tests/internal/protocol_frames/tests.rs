@@ -2,6 +2,7 @@ use super::*;
 
 type HistoryItem = ProtocolItem;
 type HistoryToolCall = ProtocolToolCall;
+type AssistantPart = crate::protocol_frames::AssistantPart;
 
 fn tool_call(call_id: &str) -> HistoryToolCall {
     HistoryToolCall {
@@ -16,10 +17,7 @@ fn canonical_boundary_predicate_rejects_splits_inside_tool_groups() {
     let history = vec![
         HistoryItem::user("request"),
         HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![tool_call("call-1")],
+            parts: vec![AssistantPart::ToolCall(tool_call("call-1"))],
         },
         HistoryItem::ToolOutput {
             call_id: "call-1".into(),
@@ -41,10 +39,10 @@ fn compaction_boundary_keeps_a_complete_tool_call_batch_atomic() {
     let history = vec![
         HistoryItem::user("question"),
         HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![tool_call("call-1"), tool_call("call-2")],
+            parts: vec![
+                AssistantPart::ToolCall(tool_call("call-1")),
+                AssistantPart::ToolCall(tool_call("call-2")),
+            ],
         },
         HistoryItem::ToolOutput {
             call_id: "call-1".into(),
@@ -73,10 +71,7 @@ fn incremental_append_cases_match_cold_analyzer_for_valid_tail_sequences() {
         vec![
             HistoryItem::user("question"),
             HistoryItem::AssistantTurn {
-                text: None,
-                reasoning_content: None,
-                replay: None,
-                calls: vec![tool_call("case-1")],
+                parts: vec![AssistantPart::ToolCall(tool_call("case-1"))],
             },
             HistoryItem::ToolOutput {
                 call_id: "case-1".into(),
@@ -87,10 +82,17 @@ fn incremental_append_cases_match_cold_analyzer_for_valid_tail_sequences() {
         vec![
             HistoryItem::assistant("before"),
             HistoryItem::AssistantTurn {
-                text: Some("tail".into()),
-                reasoning_content: Some("reasoning".into()),
-                replay: None,
-                calls: vec![tool_call("case-2")],
+                parts: vec![
+                    AssistantPart::Reasoning {
+                        item_id: None,
+                        text: "reasoning".into(),
+                        replay: None,
+                    },
+                    AssistantPart::Text {
+                        text: "tail".into(),
+                    },
+                    AssistantPart::ToolCall(tool_call("case-2")),
+                ],
             },
             HistoryItem::ToolOutput {
                 call_id: "case-2".into(),
@@ -128,12 +130,20 @@ fn incremental_append_matches_full_analysis_for_long_tool_history() {
     }
     history.extend([
         HistoryItem::AssistantTurn {
-            text: Some("working".into()),
-            reasoning_content: Some("reasoning".into()),
-            replay: crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
-                r#"{"signature":"wire"}"#,
-            ),
-            calls: vec![tool_call("call-1"), tool_call("call-2")],
+            parts: vec![
+                AssistantPart::Reasoning {
+                    item_id: None,
+                    text: "reasoning".into(),
+                    replay: crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
+                        r#"{"signature":"wire"}"#,
+                    ),
+                },
+                AssistantPart::Text {
+                    text: "working".into(),
+                },
+                AssistantPart::ToolCall(tool_call("call-1")),
+                AssistantPart::ToolCall(tool_call("call-2")),
+            ],
         },
         HistoryItem::ToolOutput {
             call_id: "call-2".into(),
@@ -180,17 +190,16 @@ fn incremental_append_matches_full_analysis_for_long_tool_history() {
 fn incremental_append_rejects_non_tail_incomplete_groups_and_accepts_matching_outputs() {
     let history = vec![
         HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![tool_call("historical-call")],
+            parts: vec![AssistantPart::ToolCall(tool_call("historical-call"))],
         },
         HistoryItem::assistant("legacy continuation"),
         HistoryItem::AssistantTurn {
-            text: Some("tail working".into()),
-            reasoning_content: None,
-            replay: None,
-            calls: vec![tool_call("tail-call")],
+            parts: vec![
+                AssistantPart::Text {
+                    text: "tail working".into(),
+                },
+                AssistantPart::ToolCall(tool_call("tail-call")),
+            ],
         },
     ];
     let frames = history_items_to_frames(&history)
@@ -289,10 +298,12 @@ fn analysis_marks_incomplete_group_as_protected() {
     let history = vec![
         HistoryItem::user("question"),
         HistoryItem::AssistantTurn {
-            text: Some("working".into()),
-            reasoning_content: None,
-            replay: None,
-            calls: vec![tool_call("call-1")],
+            parts: vec![
+                AssistantPart::Text {
+                    text: "working".into(),
+                },
+                AssistantPart::ToolCall(tool_call("call-1")),
+            ],
         },
     ];
 
@@ -312,10 +323,7 @@ fn validation_rejects_dangling_assistant_tool_calls() {
     let history = vec![
         HistoryItem::user("question"),
         HistoryItem::AssistantTurn {
-            text: None,
-            reasoning_content: None,
-            replay: None,
-            calls: vec![tool_call("call-1")],
+            parts: vec![AssistantPart::ToolCall(tool_call("call-1"))],
         },
     ];
 

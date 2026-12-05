@@ -263,7 +263,9 @@ fn persisting_an_assistant_message_drops_its_live_prefix_before_the_continuation
         &live_text,
         "child-1",
         &AgentEvent::AssistantMessage {
-            content: "persisted".into(),
+            parts: vec![crate::protocol_frames::AssistantPart::Text {
+                text: "persisted".into(),
+            }],
         },
     );
     assert_eq!(
@@ -454,7 +456,7 @@ fn open_tool_call_batch_recorded(transcript: &Arc<StdMutex<TranscriptRecorder>>)
     Ok(records.iter().any(|record| {
         matches!(
             &record.event,
-            TranscriptEvent::AssistantTurn(turn) if !turn.calls.is_empty()
+            TranscriptEvent::AssistantTurn(turn) if turn.calls().next().is_some()
         )
     }))
 }
@@ -2984,7 +2986,7 @@ max_output_tokens = 4096
                     .iter()
                     .any(|record| matches!(&record.event, TranscriptEvent::ToolCallFinished { .. }));
                 let continued_turn = records.iter().any(|record| {
-                    matches!(&record.event, TranscriptEvent::AssistantTurn(turn) if turn.text.as_deref() == Some(STUB_ANSWER))
+                    matches!(&record.event, TranscriptEvent::AssistantTurn(turn) if turn.text().as_deref() == Some(STUB_ANSWER))
                 });
                 if (answered && continued_turn)
                     || errors
@@ -3199,7 +3201,7 @@ max_output_tokens = 4096
                     .iter()
                     .any(|record| matches!(&record.event, TranscriptEvent::ToolCallFinished { .. }));
                 let expected_answer = records.iter().any(|record| {
-                    matches!(&record.event, TranscriptEvent::AssistantTurn(turn) if turn.text.as_deref() == Some(STUB_ANSWER))
+                    matches!(&record.event, TranscriptEvent::AssistantTurn(turn) if turn.text().as_deref() == Some(STUB_ANSWER))
                 });
                 if (answered && expected_answer)
                     || errors

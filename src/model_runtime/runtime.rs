@@ -429,7 +429,6 @@ pub struct ModelAttemptFailure {
 #[derive(Clone)]
 pub struct ModelRuntime {
     transport: Arc<dyn ModelTransport>,
-    responses_websocket: bool,
 }
 
 impl Default for ModelRuntime {
@@ -440,17 +439,7 @@ impl Default for ModelRuntime {
 
 impl ModelRuntime {
     pub fn new(transport: Arc<dyn ModelTransport>) -> Self {
-        Self {
-            transport,
-            responses_websocket: false,
-        }
-    }
-
-    pub(crate) fn new_responses_websocket(transport: Arc<dyn ModelTransport>) -> Self {
-        Self {
-            transport,
-            responses_websocket: true,
-        }
+        Self { transport }
     }
 
     /// Text deltas are provisional until completion. Before retrying, `on_retry`
@@ -648,6 +637,7 @@ impl ModelRuntime {
     ) -> Result<ModelAttemptResult, ModelAttemptFailure> {
         let owned_secrets = route_error_secrets(route);
         let secret_refs = owned_secrets.iter().map(String::as_str).collect::<Vec<_>>();
+        let response_mode = request.response_mode;
         let mut response =
             self.transport
                 .send_prepared(route, request)
@@ -672,14 +662,12 @@ impl ModelRuntime {
                 partial: Box::new(ModelAttemptSnapshot::default()),
             });
         }
-        let mut decoder = if self.responses_websocket
-            && response.uses_responses_websocket_events()
-            && route.protocol_id.as_str() == "responses"
-        {
-            route.binding.new_websocket_decoder()
+        let response_mode = if response.uses_responses_websocket_events() {
+            super::ResponseMode::WebSocket
         } else {
-            route.binding.new_decoder()
+            response_mode
         };
+        let mut decoder = route.binding.new_decoder(response_mode);
         let mut accumulator = AttemptAccumulator {
             restore,
             ..Default::default()
@@ -819,8 +807,9 @@ async fn fail_attempt(
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum AssistantPartKey {
+    Message(String),
     Reasoning(String),
-    Text,
+    Text(usize),
     Tool(String),
 }
 
@@ -837,7 +826,9 @@ struct AttemptAccumulator {
     restore_carry: BTreeMap<RestoreStream, String>,
     events: Vec<ModelEvent>,
     order: Vec<AssistantPartKey>,
-    text: String,
+    messages: HashMap<String, Option<String>>,
+    text: Vec<String>,
+    active_text: Option<usize>,
     reasoning: HashMap<String, (String, Option<super::OpaqueReplayState>)>,
     reasoning_text_components: HashMap<String, String>,
     reasoning_summary_components: BTreeMap<(String, u64), String>,
@@ -905,6 +896,9 @@ impl AttemptAccumulator {
         self.restore_carry.retain(|stream, text| {
             let finished = match (stream, before) {
                 (_, None | Some(ModelEvent::Terminal { .. } | ModelEvent::Failure(_))) => true,
+                (RestoreStream::Text, Some(ModelEvent::MessageBoundary { item_id, .. })) => {
+                    !self.messages.contains_key(item_id)
+                }
                 (RestoreStream::Reasoning(id), Some(ModelEvent::ReasoningDone { item_id, .. }))
                 | (
                     RestoreStream::Summary(id, _),
@@ -945,10 +939,41 @@ impl AttemptAccumulator {
         if self.terminal.is_some() || self.failure.is_some() {
             return Err(runtime_invalid("event received after terminal"));
         }
+        if matches!(
+            event,
+            ModelEvent::ReasoningStarted { .. }
+                | ModelEvent::ReasoningDelta { .. }
+                | ModelEvent::ReasoningSummaryDelta { .. }
+                | ModelEvent::ReasoningSummaryDone { .. }
+                | ModelEvent::ReasoningDone { .. }
+                | ModelEvent::ToolStarted { .. }
+                | ModelEvent::ToolArgumentsDelta { .. }
+                | ModelEvent::ToolDone { .. }
+        ) {
+            self.active_text = None;
+        }
         match &event {
+            ModelEvent::MessageBoundary { item_id, phase } => {
+                if !self.messages.contains_key(item_id) {
+                    self.push_order(AssistantPartKey::Message(item_id.clone()));
+                    self.active_text = None;
+                    self.messages.insert(item_id.clone(), phase.clone());
+                } else if phase.is_some() {
+                    self.messages.insert(item_id.clone(), phase.clone());
+                }
+            }
             ModelEvent::TextDelta { text } => {
-                self.push_order(AssistantPartKey::Text);
-                self.text.push_str(text);
+                let index = match self.active_text {
+                    Some(index) => index,
+                    None => {
+                        let index = self.text.len();
+                        self.text.push(String::new());
+                        self.order.push(AssistantPartKey::Text(index));
+                        self.active_text = Some(index);
+                        index
+                    }
+                };
+                self.text[index].push_str(text);
                 self.side_effects.text = true;
             }
             ModelEvent::ReasoningStarted { item_id } => {
@@ -1084,6 +1109,12 @@ impl AttemptAccumulator {
         let mut pending_tools = Vec::new();
         for key in &self.order {
             match key {
+                AssistantPartKey::Message(item_id) => {
+                    content.push(ContentPart::MessageBoundary {
+                        item_id: item_id.clone(),
+                        phase: self.messages.get(item_id).cloned().flatten(),
+                    });
+                }
                 AssistantPartKey::Reasoning(item_id) => {
                     if let Some((text, replay)) = self.reasoning.get(item_id) {
                         content.push(ContentPart::Reasoning {
@@ -1093,9 +1124,10 @@ impl AttemptAccumulator {
                         });
                     }
                 }
-                AssistantPartKey::Text => {
-                    if !self.text.is_empty() {
-                        content.push(ContentPart::Text(self.text.clone()));
+                AssistantPartKey::Text(index) => {
+                    let text = &self.text[*index];
+                    if !text.is_empty() {
+                        content.push(ContentPart::Text(text.clone()));
                     }
                 }
                 AssistantPartKey::Tool(id) => {

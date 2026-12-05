@@ -129,6 +129,79 @@ pub struct ProtocolToolCall {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AssistantPart {
+    MessageBoundary {
+        item_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        phase: Option<String>,
+    },
+    Text {
+        text: String,
+    },
+    Reasoning {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item_id: Option<String>,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replay: Option<OpaqueReplayState>,
+    },
+    ToolCall(ProtocolToolCall),
+}
+
+pub(crate) fn assistant_parts_text(parts: &[AssistantPart]) -> Option<String> {
+    let mut text = String::new();
+    let mut found = false;
+    for part in parts {
+        if let AssistantPart::Text { text: value } = part {
+            text.push_str(value);
+            found = true;
+        }
+    }
+    found.then_some(text)
+}
+
+pub(crate) fn assistant_parts_reasoning(parts: &[AssistantPart]) -> String {
+    let mut reasoning = String::new();
+    for part in parts {
+        if let AssistantPart::Reasoning { text, .. } = part {
+            reasoning.push_str(text);
+        }
+    }
+    reasoning
+}
+
+pub(crate) fn assistant_parts_calls(
+    parts: &[AssistantPart],
+) -> impl Iterator<Item = &ProtocolToolCall> {
+    parts.iter().filter_map(|part| match part {
+        AssistantPart::ToolCall(call) => Some(call),
+        _ => None,
+    })
+}
+
+pub(crate) fn assistant_parts_from_legacy(
+    text: Option<String>,
+    reasoning_content: Option<String>,
+    replay: Option<OpaqueReplayState>,
+    calls: Vec<ProtocolToolCall>,
+) -> Vec<AssistantPart> {
+    let mut parts = Vec::new();
+    if let Some(text) = text {
+        parts.push(AssistantPart::Text { text });
+    }
+    if reasoning_content.is_some() || replay.is_some() {
+        parts.push(AssistantPart::Reasoning {
+            item_id: None,
+            text: reasoning_content.unwrap_or_default(),
+            replay,
+        });
+    }
+    parts.extend(calls.into_iter().map(AssistantPart::ToolCall));
+    parts
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProtocolItem {
     ContextSummary {
         text: String,
@@ -140,13 +213,8 @@ pub enum ProtocolItem {
         text: String,
     },
     AssistantTurn {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        text: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reasoning_content: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        replay: Option<OpaqueReplayState>,
-        calls: Vec<ProtocolToolCall>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<AssistantPart>,
     },
     ToolOutput {
         call_id: String,
@@ -159,39 +227,85 @@ pub enum ProtocolItem {
     },
 }
 
-pub(crate) fn protocol_frame_item_from_history_item(item: &ProtocolItem) -> ProtocolFrameItem {
-    match item {
-        ProtocolItem::ContextSummary { text } => {
-            ProtocolFrameItem::ContextSummary { text: text.clone() }
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ProtocolItemRepr {
+    ContextSummary {
+        text: String,
+    },
+    UserMessage {
+        content: UserMessageContent,
+    },
+    InternalContinuation {
+        text: String,
+    },
+    AssistantTurn {
+        #[serde(default)]
+        parts: Vec<AssistantPart>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        reasoning_content: Option<String>,
+        #[serde(default)]
+        replay: Option<OpaqueReplayState>,
+        #[serde(default)]
+        calls: Vec<ProtocolToolCall>,
+    },
+    ToolOutput {
+        call_id: String,
+        output_json: String,
+        #[serde(default)]
+        images: Vec<crate::user_content::UserImageAttachment>,
+    },
+    UserShell {
+        text: String,
+    },
+}
+
+impl From<ProtocolItemRepr> for ProtocolItem {
+    fn from(repr: ProtocolItemRepr) -> Self {
+        match repr {
+            ProtocolItemRepr::ContextSummary { text } => Self::ContextSummary { text },
+            ProtocolItemRepr::UserMessage { content } => Self::UserMessage { content },
+            ProtocolItemRepr::InternalContinuation { text } => Self::InternalContinuation { text },
+            ProtocolItemRepr::AssistantTurn {
+                parts,
+                text,
+                reasoning_content,
+                replay,
+                calls,
+            } => Self::AssistantTurn {
+                parts: if parts.is_empty() {
+                    assistant_parts_from_legacy(text, reasoning_content, replay, calls)
+                } else {
+                    parts
+                },
+            },
+            ProtocolItemRepr::ToolOutput {
+                call_id,
+                output_json,
+                images,
+            } => Self::ToolOutput {
+                call_id,
+                output_json,
+                images,
+            },
+            ProtocolItemRepr::UserShell { text } => Self::UserShell { text },
         }
-        ProtocolItem::UserMessage { content } => ProtocolFrameItem::UserMessage {
-            content: content.clone(),
-        },
-        ProtocolItem::InternalContinuation { text } => {
-            ProtocolFrameItem::InternalContinuation { text: text.clone() }
-        }
-        ProtocolItem::AssistantTurn {
-            text,
-            reasoning_content,
-            replay,
-            calls,
-        } => ProtocolFrameItem::AssistantTurn {
-            text: text.clone(),
-            reasoning_content: reasoning_content.clone(),
-            replay: replay.clone(),
-            calls: calls.clone(),
-        },
-        ProtocolItem::ToolOutput {
-            call_id,
-            output_json,
-            images,
-        } => ProtocolFrameItem::ToolOutput {
-            call_id: call_id.clone(),
-            output_json: output_json.clone(),
-            images: images.clone(),
-        },
-        ProtocolItem::UserShell { text } => ProtocolFrameItem::UserShell { text: text.clone() },
     }
+}
+
+impl<'de> Deserialize<'de> for ProtocolItem {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        ProtocolItemRepr::deserialize(deserializer).map(Self::from)
+    }
+}
+
+pub(crate) fn protocol_frame_item_from_history_item(item: &ProtocolItem) -> ProtocolFrameItem {
+    item.clone()
 }
 
 impl ProtocolItem {
@@ -215,11 +329,31 @@ impl ProtocolItem {
 
     pub fn assistant(text: impl Into<String>) -> Self {
         Self::AssistantTurn {
-            text: Some(text.into()),
-            reasoning_content: None,
-            replay: None,
-            calls: Vec::new(),
+            parts: vec![AssistantPart::Text { text: text.into() }],
         }
+    }
+
+    pub(crate) fn assistant_parts(&self) -> &[AssistantPart] {
+        match self {
+            Self::AssistantTurn { parts } => parts,
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn assistant_text(&self) -> Option<String> {
+        assistant_parts_text(self.assistant_parts())
+    }
+
+    pub(crate) fn assistant_reasoning(&self) -> String {
+        assistant_parts_reasoning(self.assistant_parts())
+    }
+
+    pub(crate) fn assistant_calls(&self) -> impl Iterator<Item = &ProtocolToolCall> {
+        assistant_parts_calls(self.assistant_parts())
+    }
+
+    pub(crate) fn assistant_has_calls(&self) -> bool {
+        self.assistant_calls().next().is_some()
     }
 }
 
@@ -283,25 +417,10 @@ impl ProtocolFrame {
             ProtocolFrameItem::UserShell { text } => {
                 format!("user_shell:{}:{}", self.history_index, text)
             }
-            ProtocolFrameItem::AssistantTurn {
-                text,
-                reasoning_content,
-                replay,
-                calls,
-            } => format!(
-                "assistant_turn:{}:{}:{}:{}:{}",
+            ProtocolFrameItem::AssistantTurn { parts } => format!(
+                "assistant_turn:{}:{}",
                 self.history_index,
-                text.clone().unwrap_or_default(),
-                reasoning_content.clone().unwrap_or_default(),
-                replay
-                    .as_ref()
-                    .and_then(|state| serde_json::to_string(state).ok())
-                    .unwrap_or_default(),
-                calls
-                    .iter()
-                    .map(|call| format!("{}:{}:{}", call.call_id, call.name, call.arguments_json))
-                    .collect::<Vec<_>>()
-                    .join("|")
+                serde_json::to_string(parts).unwrap_or_default()
             ),
             ProtocolFrameItem::ToolOutput {
                 call_id,
@@ -558,9 +677,15 @@ impl ProtocolAppendState {
             }
         }
 
+        let assistant_calls = match item {
+            ProtocolFrameItem::AssistantTurn { parts } => {
+                assistant_parts_calls(parts).collect::<Vec<_>>()
+            }
+            _ => Vec::new(),
+        };
         match item {
-            ProtocolFrameItem::AssistantTurn { calls, .. } if !calls.is_empty() => {
-                ensure_unique_call_ids(history_index, calls)?;
+            ProtocolFrameItem::AssistantTurn { .. } if !assistant_calls.is_empty() => {
+                ensure_unique_call_ids(history_index, assistant_calls.iter().copied())?;
             }
             ProtocolFrameItem::ToolOutput { call_id, .. } => {
                 ensure!(
@@ -583,17 +708,23 @@ impl ProtocolAppendState {
         }
 
         match item {
-            ProtocolFrameItem::AssistantTurn { calls, .. } if !calls.is_empty() => {
+            ProtocolFrameItem::AssistantTurn { .. } if !assistant_calls.is_empty() => {
                 if let Some(group) = self.tail_open_group.take() {
                     self.historical_incomplete_groups.push(group);
                 }
-                if !calls.is_empty() {
+                {
                     let order = self.next_group_order;
                     self.next_group_order = self.next_group_order.saturating_add(1);
                     self.tail_open_group = Some(IncrementalToolCallGroup {
                         assistant_index: history_index,
-                        call_ids: calls.iter().map(|call| call.call_id.clone()).collect(),
-                        pending_call_ids: calls.iter().map(|call| call.call_id.clone()).collect(),
+                        call_ids: assistant_calls
+                            .iter()
+                            .map(|call| call.call_id.clone())
+                            .collect(),
+                        pending_call_ids: assistant_calls
+                            .iter()
+                            .map(|call| call.call_id.clone())
+                            .collect(),
                         tool_output_indexes: Vec::new(),
                         frame_ids: vec![frame_id],
                         order,
@@ -774,16 +905,19 @@ pub(crate) fn analyze_history_items(
 
     for frame in &frames {
         match &frame.item {
-            ProtocolFrameItem::AssistantTurn { calls, .. } if !calls.is_empty() => {
+            ProtocolFrameItem::AssistantTurn { parts } => {
+                let calls = assistant_parts_calls(parts).collect::<Vec<_>>();
+                if calls.is_empty() {
+                    if let Some(group) = pending_group.take() {
+                        tool_call_groups.push(group.finish_incomplete());
+                    }
+                    continue;
+                }
                 if let Some(group) = pending_group.take() {
                     tool_call_groups.push(group.finish_incomplete());
                 }
 
-                if calls.is_empty() {
-                    continue;
-                }
-
-                ensure_unique_call_ids(frame.history_index, calls)?;
+                ensure_unique_call_ids(frame.history_index, calls.iter().copied())?;
                 pending_group = Some(PendingToolCallGroup::new(
                     frame.history_index,
                     calls.iter().map(|call| call.call_id.clone()).collect(),
@@ -966,38 +1100,54 @@ impl ProtocolItem {
                 out.push(0x03);
                 field!(0x01, text);
             }
-            ProtocolItem::AssistantTurn {
-                text,
-                reasoning_content,
-                replay,
-                calls,
-            } => {
+            ProtocolItem::AssistantTurn { parts } => {
                 out.push(0x04);
-                match text {
-                    Some(text) => field!(0x01, text),
-                    None => out.push(0x00),
-                }
-                match reasoning_content {
-                    Some(text) => field!(0x02, text),
-                    None => out.push(0x00),
-                }
-                match replay {
-                    Some(replay) => {
-                        field!(0x17, &replay.namespace);
-                        out.extend_from_slice(&replay.version.to_le_bytes());
-                        let producer = serde_json::to_string(&replay.producer).unwrap_or_default();
-                        field!(0x18, &producer);
-                        let payload = replay.payload.to_string();
-                        field!(0x19, &payload);
+                out.extend_from_slice(&(parts.len() as u64).to_le_bytes());
+                for part in parts {
+                    match part {
+                        AssistantPart::MessageBoundary { item_id, phase } => {
+                            out.push(0x04);
+                            field!(0x20, item_id);
+                            match phase {
+                                Some(phase) => field!(0x21, phase),
+                                None => out.push(0x00),
+                            }
+                        }
+                        AssistantPart::Text { text } => {
+                            out.push(0x01);
+                            field!(0x01, text);
+                        }
+                        AssistantPart::Reasoning {
+                            item_id,
+                            text,
+                            replay,
+                        } => {
+                            out.push(0x02);
+                            match item_id {
+                                Some(item_id) => field!(0x20, item_id),
+                                None => out.push(0x00),
+                            }
+                            field!(0x02, text);
+                            match replay {
+                                Some(replay) => {
+                                    field!(0x17, &replay.namespace);
+                                    out.extend_from_slice(&replay.version.to_le_bytes());
+                                    let producer =
+                                        serde_json::to_string(&replay.producer).unwrap_or_default();
+                                    field!(0x18, &producer);
+                                    let payload = replay.payload.to_string();
+                                    field!(0x19, &payload);
+                                }
+                                None => out.push(0x00),
+                            }
+                        }
+                        AssistantPart::ToolCall(call) => {
+                            out.push(0x03);
+                            field!(0x10, &call.call_id);
+                            field!(0x11, &call.name);
+                            field!(0x12, &call.arguments_json);
+                        }
                     }
-                    None => out.push(0x00),
-                }
-                out.push(0x0f);
-                out.extend_from_slice(&(calls.len() as u64).to_le_bytes());
-                for call in calls {
-                    field!(0x10, &call.call_id);
-                    field!(0x11, &call.name);
-                    field!(0x12, &call.arguments_json);
                 }
             }
             ProtocolItem::ToolOutput {
@@ -1019,7 +1169,10 @@ impl ProtocolItem {
     }
 }
 
-fn ensure_unique_call_ids(history_index: usize, calls: &[ProtocolToolCall]) -> Result<()> {
+fn ensure_unique_call_ids<'a>(
+    history_index: usize,
+    calls: impl IntoIterator<Item = &'a ProtocolToolCall>,
+) -> Result<()> {
     let mut seen = BTreeSet::new();
     for call in calls {
         ensure!(

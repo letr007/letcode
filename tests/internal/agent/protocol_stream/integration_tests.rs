@@ -278,9 +278,10 @@ async fn ordinary_recovery_completed_call_is_cancelled_before_continuation() {
     assert!(matches!(
         history.as_slice(),
         [
-            HistoryItem::AssistantTurn { text: Some(text), calls, .. },
+            HistoryItem::AssistantTurn { parts, .. },
             HistoryItem::InternalContinuation { .. },
-        ] if text == "partial" && calls.is_empty()
+        ] if crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("partial")
+            && crate::protocol_frames::assistant_parts_calls(parts).next().is_none()
     ));
     assert!(!history.iter().any(|item| matches!(
         item,
@@ -355,4 +356,117 @@ async fn rejecting_an_incomplete_tool_batch_keeps_a_reasoning_only_turn_out_of_h
         })
         .collect::<Vec<_>>();
     assert_eq!(cancelled, vec!["call-explore".to_string()]);
+}
+
+#[tokio::test]
+async fn responses_message_phases_survive_history_replay() {
+    use crate::request_builder::{
+        ModelRequestMetadata, TestRequestBuilderInput, build_test_request,
+    };
+    use serde_json::{Value, json};
+
+    for streaming in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut route = (*recovery_route()).clone();
+        route.endpoint = format!("http://{address}/v1/responses");
+        route.binding = ProtocolRegistry::builtins()
+            .lookup_str("responses")
+            .unwrap()
+            .bind(route.bind_input().unwrap())
+            .unwrap();
+        let first = json!({"type":"message","id":"m1","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Working."}]});
+        let second = json!({"type":"message","id":"m2","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Done."}]});
+        let body =
+            if streaming {
+                [
+                json!({"type":"response.output_item.added","item":{"type":"message","id":"m1"}}),
+                json!({"type":"response.output_text.delta","item_id":"m1","delta":"Working."}),
+                json!({"type":"response.output_item.done","item":first}),
+                json!({"type":"response.output_item.added","item":second}),
+                json!({"type":"response.output_text.delta","item_id":"m2","delta":"Done."}),
+                json!({"type":"response.output_item.done","item":second}),
+                json!({"type":"response.completed","response":{"status":"completed"}}),
+            ].iter().map(|event| format!("data: {event}\n\n")).collect::<String>()
+            } else {
+                json!({"id":"resp1","status":"completed","output":[first,second]}).to_string()
+            };
+        let server = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/v1/responses",
+                axum::routing::post(move || {
+                    let body = body.clone();
+                    async move {
+                        (
+                            [(
+                                axum::http::header::CONTENT_TYPE,
+                                if streaming {
+                                    "text/event-stream"
+                                } else {
+                                    "application/json"
+                                },
+                            )],
+                            body,
+                        )
+                    }
+                }),
+            );
+            axum::serve(listener, app).await.unwrap();
+        });
+        let mut input = ModelRequestInput::new(
+            "model",
+            vec![ModelMessage::text(MessageRole::User, "hello")],
+        );
+        input.control.stream = streaming;
+        let result = ModelRuntime::default()
+            .execute_attempt(&route, &input)
+            .await;
+        server.abort();
+        let result = result.unwrap();
+        let parts = assistant_history_parts(&result.snapshot.assistant);
+        let item = HistoryItem::AssistantTurn { parts };
+        let restored: HistoryItem =
+            serde_json::from_slice(&serde_json::to_vec(&item).unwrap()).unwrap();
+        assert_eq!(restored.assistant_parts().len(), 4);
+        let history = vec![
+            HistoryItem::user("hello"),
+            restored,
+            HistoryItem::user("next"),
+        ];
+        let metadata = ModelRequestMetadata::default();
+        let build = build_test_request(TestRequestBuilderInput {
+            model_id: "model",
+            model: metadata.clone(),
+            prelude: &[],
+            history: &history,
+            tools: &[],
+            protected_start_index: 0,
+        })
+        .unwrap();
+        let request =
+            model_request_from_prompt_plan(&route, &metadata, &build.prompt_plan, &[]).unwrap();
+        let prepared = route.binding.prepare_request(&request).unwrap();
+        let inspection = route
+            .binding
+            .inspect_prepared_request(&prepared, None)
+            .unwrap();
+        let body: Value = serde_json::from_slice(&prepared.body).unwrap();
+        assert_eq!(
+            inspection.prompt_units.len(),
+            body["input"].as_array().unwrap().len()
+                + usize::from(body.get("instructions").is_some())
+        );
+        let messages: Vec<_> = body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["role"] == "assistant")
+            .collect();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["phase"], "commentary");
+        assert_eq!(messages[0]["content"][0]["text"], "Working.");
+        assert_eq!(messages[1]["phase"], "final_answer");
+        assert_eq!(messages[1]["content"][0]["text"], "Done.");
+        assert!(messages.iter().all(|message| message.get("id").is_none()));
+    }
 }
