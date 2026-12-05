@@ -356,3 +356,36 @@ async fn rejecting_an_incomplete_tool_batch_keeps_a_reasoning_only_turn_out_of_h
         .collect::<Vec<_>>();
     assert_eq!(cancelled, vec!["call-explore".to_string()]);
 }
+
+#[test]
+fn assistant_history_parts_preserves_replay_when_followed_by_unsigned_reasoning() {
+    let expected = crate::protocol_frames::OpaqueReplayState {
+        namespace: "google.thought_signature".into(),
+        version: 1,
+        producer: crate::protocol_frames::ReplayProducer {
+            scope: crate::protocol_frames::ReplayScope::Protocol,
+            protocol_id: crate::protocol_frames::ProtocolId::new("google").unwrap(),
+            profile_identity: None,
+            route_identity: None,
+        },
+        payload: serde_json::json!({"tool_call_id": "call-1", "signature": "SIG"}),
+    };
+    let assistant = ModelMessage {
+        role: MessageRole::Assistant,
+        content: vec![
+            ContentPart::Reasoning {
+                item_id: "google-thought-1".into(),
+                text: "first".into(),
+                replay: Some(expected.clone()),
+            },
+            ContentPart::Reasoning {
+                item_id: "google-thought-2".into(),
+                text: "second".into(),
+                replay: None,
+            },
+        ],
+    };
+    let (_, reasoning, replay, _) = assistant_history_parts(&assistant);
+    assert_eq!(reasoning, "firstsecond");
+    assert_eq!(replay, Some(expected));
+}

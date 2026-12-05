@@ -63,7 +63,9 @@ fn assistant_history_parts_filtered(
                 ..
             } => {
                 reasoning.push_str(value);
-                replay = value_replay.clone();
+                if let Some(value_replay) = value_replay {
+                    replay = Some(value_replay.clone());
+                }
             }
             crate::model_runtime::ContentPart::ToolCall {
                 id,
