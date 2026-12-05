@@ -3429,3 +3429,39 @@ fn anthropic_replay_drops_thinking_blocks_without_signatures() {
             if thinking.is_empty() && signature == "sig"
     ));
 }
+
+#[test]
+fn google_trailing_signature_keeps_preceding_thought_item_id_and_text() {
+    let binding = google_binding();
+    let mut decoder = binding.new_decoder();
+    let mut events = decoder
+        .push(&google_stream(
+            &serde_json::json!({
+                "candidates": [{"content": {"role": "model", "parts": [
+                    {"text": "plan", "thought": true},
+                    {"functionCall": {"name": "fs__read", "args": {"path": "/a"}}},
+                    {"text": "", "thoughtSignature": "TAIL_SIG"}
+                ]}, "finishReason": "STOP"}]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    events.extend(decoder.finish().unwrap());
+
+    let done_events: Vec<(&str, &str, bool)> = events
+        .iter()
+        .filter_map(|event| match event {
+            ModelEvent::ReasoningDone {
+                item_id,
+                text,
+                replay,
+            } => Some((item_id.as_str(), text.as_str(), replay.is_some())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(done_events.len(), 2);
+    assert_ne!(done_events[0].0, done_events[1].0);
+    assert_eq!(done_events[0].1, "plan");
+    assert!(!done_events[0].2);
+    assert!(done_events[1].2);
+}

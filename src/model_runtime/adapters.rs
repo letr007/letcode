@@ -4453,6 +4453,7 @@ struct GoogleDecoder {
     block_reason: Option<String>,
     response_id: Option<String>,
     tool_calls: usize,
+    thought_seq: usize,
     last_tool_call: Option<(String, String)>,
     thought: GoogleThought,
     finished: bool,
@@ -4475,10 +4476,16 @@ impl GoogleDecoder {
             block_reason: None,
             response_id: None,
             tool_calls: 0,
+            thought_seq: 0,
             last_tool_call: None,
             thought: GoogleThought::default(),
             finished: false,
         }
+    }
+
+    fn next_thought_item_id(&mut self) -> String {
+        self.thought_seq += 1;
+        format!("google-thought-{}", self.thought_seq)
     }
 
     fn consume(&mut self, events: Vec<SseEvent>) -> Result<Vec<ModelEvent>, ModelFailure> {
@@ -4593,7 +4600,7 @@ impl GoogleDecoder {
             } else if is_thought {
                 if !self.thought.open {
                     self.thought.open = true;
-                    self.thought.item_id = format!("google-thought-{}", self.tool_calls + 1);
+                    self.thought.item_id = self.next_thought_item_id();
                     self.thought.text.clear();
                     self.thought.signature = None;
                     output.push(ModelEvent::ReasoningStarted {
@@ -4619,8 +4626,9 @@ impl GoogleDecoder {
         {
             // Some models attach the signature to a trailing part instead of
             // the call it signs. Bind it to the call already emitted.
+            let item_id = self.next_thought_item_id();
             output.push(ModelEvent::ReasoningDone {
-                item_id: format!("google-thought-{}", self.tool_calls.max(1)),
+                item_id,
                 text: String::new(),
                 replay: Some(google_replay_state(&id, &signature)),
             });
@@ -4638,8 +4646,9 @@ impl GoogleDecoder {
     ) -> Result<(), ModelFailure> {
         if !self.thought.open {
             if let (Some(signature), Some(tool_call_id)) = (fallback_signature, tool_call_id) {
+                let item_id = self.next_thought_item_id();
                 output.push(ModelEvent::ReasoningDone {
-                    item_id: format!("google-thought-{}", self.tool_calls.max(1)),
+                    item_id,
                     text: String::new(),
                     replay: Some(google_replay_state(tool_call_id, &signature)),
                 });
