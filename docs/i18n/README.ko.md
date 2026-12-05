@@ -54,6 +54,16 @@ pnpm --dir web build
 cargo install --path . --locked --features embed-web
 ```
 
+**방법 C: npm**
+
+Node.js 18+가 필요합니다. 패키지는 선택적 종속성을 통해 현재 플랫폼의 바이너리를 확인합니다.
+
+```sh
+npm install -g @letr/letcode
+```
+
+`npx @letr/letcode`는 전역 설치 없이 동일한 패키지를 실행합니다.
+
 ### 2. 설정
 
 letcode는 `~/.config/letcode/letcode.toml`에서 설정을 불러옵니다. 최소 설정으로 이 파일을 생성하세요.

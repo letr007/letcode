@@ -54,6 +54,16 @@ pnpm --dir web build
 cargo install --path . --locked --features embed-web
 ```
 
+**方法 C：npm**
+
+Node.js 18+ が必要です。パッケージはプラットフォームごとのバイナリをオプション依存関係で解決します。
+
+```sh
+npm install -g @letr/letcode
+```
+
+`npx @letr/letcode` を実行すると、グローバルインストールなしで同じパッケージを実行できます。
+
 ### 2. 設定
 
 letcode は起動時に `~/.config/letcode/letcode.toml` を読み込みます。最小構成としてこのファイルを作成してください。

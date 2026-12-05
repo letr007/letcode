@@ -54,6 +54,16 @@ pnpm --dir web build
 cargo install --path . --locked --features embed-web
 ```
 
+**方式 C：透過 npm 安裝**
+
+需要 Node.js 18+，安裝套件透過平台可選依賴引入對應二進位檔。
+
+```sh
+npm install -g @letr/letcode
+```
+
+`npx @letr/letcode` 可在不全域安裝的情況下直接執行。
+
 ### 2. 設定
 
 letcode 啟動時會讀取 `~/.config/letcode/letcode.toml` 設定檔。建立該檔案並填入最小設定：
