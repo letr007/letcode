@@ -46,6 +46,7 @@ const makeSnapshot = (id, seq) => ({
   settings: { models: [] },
   active_turn: null,
   queued_prompts: [],
+  shells: [],
   pending_permissions: [],
   pending_questions: [],
   tasks: [],
@@ -87,6 +88,14 @@ globalThis.fetch = async (path, init) => {
   }
   if (url.pathname.endsWith("/messages")) return Response.json({ messages: [], next_before: null });
   if (url.pathname.endsWith("/children")) return Response.json({ children: [] });
+  if (url.pathname === "/v1/shells") {
+    return init?.method === "POST"
+      ? new Response(null, { status: 202 })
+      : Response.json({ session_id: "A", shells: [] });
+  }
+  if (url.pathname.startsWith("/v1/shells/") && init?.method === "DELETE") {
+    return new Response(null, { status: 202 });
+  }
   if (url.pathname === "/v1/sessions") {
     return Response.json({ sessions: [...snapshots.keys()].map((id) => ({ id, is_empty_draft: true })) });
   }
@@ -572,4 +581,131 @@ test("stopping the active workspace invalidates an in-flight recovery", async ()
   assert.equal(app.store.snapshot, null);
   assert.equal(app.store.activeWorkspaceId, "ws1");
   assert.equal(FakeEventSource.all.length, sourcesAfterStop);
+});
+
+test("shell events update an independent shell list without user or tool messages", async () => {
+  const source = latestSource();
+  source.emit("user_shell_started", {
+    seq: 101,
+    session_id: "A",
+    type: "user_shell_started",
+    payload: { id: "shell-1", session_id: "A", command: "printf ok" },
+  });
+  assert.deepEqual(
+    app.store.snapshot.shells.map((shell) => [shell.id, shell.status, shell.command]),
+    [["shell-1", "running", "printf ok"]],
+  );
+  assert.equal(app.store.messages.length, 0);
+  assert.equal(app.store.snapshot.active_turn, null);
+  assert.equal(app.store.snapshot.session.status, "idle");
+
+  source.emit("user_shell_output", {
+    seq: 102,
+    session_id: "A",
+    type: "user_shell_output",
+    payload: { id: "shell-1", session_id: "A", stream: "stdout", chunk: "ok\n" },
+  });
+  source.emit("user_shell_finished", {
+    seq: 103,
+    session_id: "A",
+    type: "user_shell_finished",
+    payload: {
+      id: "shell-1",
+      session_id: "A",
+      status: "finished",
+      stdout: "ok\n",
+      stderr: "",
+      stdout_truncated: false,
+      stderr_truncated: false,
+      exit_code: 0,
+      cancelled: false,
+      error: null,
+    },
+  });
+
+  const shell = app.store.snapshot.shells[0];
+  assert.equal(shell.status, "finished");
+  assert.equal(shell.stdout, "ok\n");
+  assert.equal(shell.exit_code, 0);
+  assert.equal(app.store.messages.length, 0);
+  assert.equal(app.store.snapshot.active_turn, null);
+});
+
+test("shell rejection keeps an already started shell running", async () => {
+  const source = latestSource();
+  source.emit("user_shell_started", {
+    seq: 101,
+    session_id: "A",
+    type: "user_shell_started",
+    payload: { id: "shell-1", session_id: "A", command: "sleep 10" },
+  });
+  source.emit("user_shell_rejected", {
+    seq: 102,
+    session_id: "A",
+    type: "user_shell_rejected",
+    payload: { id: "shell-1", session_id: "A", error: "already exists" },
+  });
+  assert.deepEqual(
+    app.store.snapshot.shells.map((shell) => [shell.id, shell.status]),
+    [["shell-1", "running"]],
+  );
+
+  source.emit("user_shell_rejected", {
+    seq: 103,
+    session_id: "A",
+    type: "user_shell_rejected",
+    payload: { id: "shell-2", session_id: "A", error: "spawn failed" },
+  });
+  assert.deepEqual(
+    app.store.snapshot.shells.map((shell) => [shell.id, shell.status, shell.error]),
+    [
+      ["shell-1", "running", null],
+      ["shell-2", "error", "spawn failed"],
+    ],
+  );
+});
+
+test("running a shell posts to the shell API and cancel targets one shell", async () => {
+  const source = latestSource();
+  source.emit("user_shell_started", {
+    seq: 101,
+    session_id: "A",
+    type: "user_shell_started",
+    payload: { id: "shell-1", session_id: "A", command: "sleep 10" },
+  });
+  calls.length = 0;
+  assert.equal(await app.runShell("printf ok"), true);
+  const submit = calls.find((path) => path.endsWith("/v1/shells"));
+  assert.ok(submit);
+  assert.equal(calls.some((path) => path.includes("/v1/prompts")), false);
+
+  calls.length = 0;
+  await app.cancelShell("shell-1");
+  assert.ok(calls.some((path) => path.includes("/v1/shells/shell-1")));
+  assert.equal(app.store.snapshot.session.status, "idle");
+});
+
+
+test("shell completion during session activation survives delayed history loading", async () => {
+  const shell = {
+    id: "shell-1", session_id: "B", command: "printf ok", status: "running",
+    stdout: "", stderr: "", stdout_truncated: false, stderr_truncated: false,
+    exit_code: null, cancelled: false, error: null,
+  };
+  snapshots.get("B").shells = [shell];
+  const pending = deferred();
+  override = (url) => {
+    if (url.pathname === "/v1/sessions" && url.searchParams.get("session_id") === "B") return pending.promise;
+    if (url.pathname === "/v1/shells") return Response.json({ session_id: "B", shells: [shell] });
+  };
+  const switching = app.switchSession("B");
+  await until(() => latestSource().url.searchParams.get("session_id") === "B");
+  latestSource().emit("user_shell_finished", {
+    seq: 6, session_id: "B", type: "user_shell_finished",
+    payload: { ...shell, status: "finished", stdout: "ok\n", exit_code: 0 },
+  });
+  pending.resolve(Response.json({ sessions: [{ id: "A" }, { id: "B" }] }));
+  await switching;
+  assert.equal(app.store.snapshot.shells[0].status, "finished");
+  assert.equal(app.store.snapshot.shells[0].stdout, "ok\n");
 });

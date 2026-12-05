@@ -9,6 +9,17 @@ use super::*;
 #[derive(Debug)]
 pub(crate) enum SessionEngineCommand {
     Prompt(crate::user_content::UserMessageSubmission),
+    RunShell {
+        id: String,
+        command: String,
+    },
+    CancelShell {
+        id: String,
+    },
+    UserShellFinished {
+        session_id: String,
+        id: String,
+    },
     SubmitPromptFromHistory {
         target_entry_id: String,
         prompt: crate::user_content::UserMessageSubmission,
@@ -64,6 +75,8 @@ impl SessionEngineCommand {
     pub(crate) fn from_session_command(command: SessionCommand) -> Self {
         match command {
             SessionCommand::SubmitPrompt(prompt) => Self::Prompt(prompt),
+            SessionCommand::RunShell { id, command } => Self::RunShell { id, command },
+            SessionCommand::CancelShell { id } => Self::CancelShell { id },
             SessionCommand::SubmitPromptFromHistory {
                 target_entry_id,
                 prompt,
@@ -155,7 +168,15 @@ pub(crate) fn session_engine_command_as_session_command(
             navigation: navigation.clone(),
             anchor_child_session_id: anchor_child_session_id.clone(),
         }),
-        SessionEngineCommand::BackgroundSubagentCompleted { .. }
+        SessionEngineCommand::RunShell { id, command } => Some(SessionCommand::RunShell {
+            id: id.clone(),
+            command: command.clone(),
+        }),
+        SessionEngineCommand::CancelShell { id } => {
+            Some(SessionCommand::CancelShell { id: id.clone() })
+        }
+        SessionEngineCommand::UserShellFinished { .. }
+        | SessionEngineCommand::BackgroundSubagentCompleted { .. }
         | SessionEngineCommand::BackgroundShellCompleted { .. }
         | SessionEngineCommand::ContinueSession => None,
         SessionEngineCommand::Compact => Some(crate::session::SessionCommand::Compact),
@@ -369,6 +390,9 @@ fn deferred_command_key(command: &SessionEngineCommand) -> Option<DeferredComman
         SessionEngineCommand::SetReasoningEffort(_) => Some(DeferredCommandKey::ReasoningEffort),
         SessionEngineCommand::SetFakeClient(_) => Some(DeferredCommandKey::FakeClient),
         SessionEngineCommand::Prompt(_)
+        | SessionEngineCommand::RunShell { .. }
+        | SessionEngineCommand::CancelShell { .. }
+        | SessionEngineCommand::UserShellFinished { .. }
         | SessionEngineCommand::SubmitPromptFromHistory { .. }
         | SessionEngineCommand::CancelQueuedPrompt(_)
         | SessionEngineCommand::CancelPrompt(_)

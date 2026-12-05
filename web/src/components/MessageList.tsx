@@ -11,6 +11,7 @@ import { agentActivityKind } from "./agentActivity";
 import { QuestionPanels } from "./InteractionCards";
 import { LIST_EXIT_MS } from "./useLeavingList";
 import { MarkdownBlock } from "./MarkdownBlock";
+import { ShellBlock } from "./ShellBlock";
 import { ToolList } from "./ToolCard";
 import { streamRevision } from "./streamText";
 import { useStreamText } from "./useStreamText";
@@ -497,6 +498,12 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
               />
             )}
           </For>
+
+          <Show when={(store.snapshot?.shells ?? []).length > 0}>
+            <div class="space-y-4">
+              <For each={store.snapshot?.shells ?? []}>{(shell) => <ShellBlock shell={shell} />}</For>
+            </div>
+          </Show>
 
           <Show when={activeTurn()}>
             <div class="space-y-5">

@@ -472,6 +472,7 @@ impl TranscriptEvent {
                 | Self::ToolCallStarted { .. }
                 | Self::ToolCallFinished { .. }
                 | Self::ToolCallCancelled { .. }
+                | Self::UserShellFinished { .. }
                 | Self::InternalContinuation { .. }
                 | Self::ContextCompaction(_)
                 | Self::HistoryApplied(_)
@@ -490,6 +491,8 @@ impl TranscriptEvent {
                 | Self::ToolCallStarted { .. }
                 | Self::ToolCallFinished { .. }
                 | Self::ToolCallCancelled { .. }
+                | Self::UserShellStarted { .. }
+                | Self::UserShellFinished { .. }
                 | Self::PermissionDecision { .. }
                 | Self::TodoSnapshot { .. }
                 | Self::AutoContinueChanged { .. }
@@ -599,3 +602,7 @@ fn truncate_text(content: &str, max_chars: usize) -> String {
 #[cfg(test)]
 #[path = "../tests/internal/transcript/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/internal/transcript/user_shell_tests.rs"]
+mod user_shell_tests;

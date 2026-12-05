@@ -53,6 +53,8 @@ pub enum InputAction {
     SlashPanelAccept,
     SlashPanelDismiss,
     Submit,
+    ExitShellMode,
+    CancelUserShell,
     RemoveLastQueuedPrompt,
     HistoryPrev,
     HistoryNext,
@@ -400,6 +402,7 @@ pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
             KeyCode::Char('i') | KeyCode::Char('I') => InputAction::ShowMcp,
             KeyCode::Char('s') | KeyCode::Char('S') => InputAction::ShowSkills,
             KeyCode::Char('h') | KeyCode::Char('H') | KeyCode::Char('?') => InputAction::ShowHelp,
+            KeyCode::Char('k') | KeyCode::Char('K') => InputAction::CancelUserShell,
             KeyCode::Down => InputAction::ChildFirst,
             KeyCode::Left => InputAction::ChildPrev,
             KeyCode::Right => InputAction::ChildNext,
@@ -480,6 +483,16 @@ pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
         return InputAction::RemoveLastQueuedPrompt;
     }
 
+    if state.shell_mode {
+        match key.code {
+            KeyCode::Esc => return InputAction::ExitShellMode,
+            KeyCode::Backspace if state.input_buffer.is_empty() || state.input_buffer == "!" => {
+                return InputAction::ExitShellMode;
+            }
+            _ => {}
+        }
+    }
+
     if state.slash_panel_is_open() {
         return match key.code {
             KeyCode::Up => InputAction::SlashPanelPrev,
@@ -557,18 +570,46 @@ pub fn apply_edit_action(state: &mut TuiState, action: &InputAction) -> bool {
     }
 
     match action {
+        InputAction::Insert('!')
+            if state.input_buffer.is_empty() && state.composer_tokens.is_empty() =>
+        {
+            state.enter_shell_mode();
+            insert_at_cursor(state, '!')
+        }
         InputAction::Insert(ch) => insert_at_cursor(state, *ch),
-        InputAction::Paste(text) => insert_text_at_cursor(state, text),
+        InputAction::Paste(text) => {
+            if state.input_buffer.is_empty()
+                && state.composer_tokens.is_empty()
+                && text.starts_with('!')
+            {
+                state.enter_shell_mode();
+            }
+            insert_text_at_cursor(state, text)
+        }
+        InputAction::PasteLongText(text) if state.shell_mode => insert_text_at_cursor(state, text),
         InputAction::PasteLongText(text) => {
             let text = text.replace(COMPOSER_ATTACHMENT_MARKER, "");
             if text.is_empty() {
                 false
+            } else if state.input_buffer.is_empty()
+                && state.composer_tokens.is_empty()
+                && text.starts_with('!')
+            {
+                state.enter_shell_mode();
+                insert_text_at_cursor(state, &text)
             } else {
                 state.add_composer_pasted_text(text);
                 true
             }
         }
         InputAction::InsertNewline => insert_at_cursor(state, '\n'),
+        InputAction::Backspace
+            if state.shell_mode && (state.input_buffer.is_empty() || state.input_buffer == "!") =>
+        {
+            state.clear_input();
+            state.exit_shell_mode();
+            true
+        }
         InputAction::Backspace => backspace_at_cursor(state),
         InputAction::Delete => delete_at_cursor(state),
         InputAction::MoveCursorLeft => move_cursor_left(state),

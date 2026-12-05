@@ -483,7 +483,9 @@ pub(crate) fn mask_item(
     let mut masker = redactor.masker()?;
     let cancel = AtomicBool::new(false);
     match item {
-        HistoryItem::ContextSummary { text } | HistoryItem::InternalContinuation { text } => {
+        HistoryItem::ContextSummary { text }
+        | HistoryItem::InternalContinuation { text }
+        | HistoryItem::UserShell { text } => {
             *text = masker.mask_tracked(text, &cancel)?;
         }
         HistoryItem::UserMessage { content } => {

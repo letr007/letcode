@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import * as api from "../api";
 import { type I18nKey, t } from "../i18n";
+import { applyComposerInput, composerShellKeyAction } from "./shellMode";
 import { useLeavingList } from "./useLeavingList";
 import { setCommandOrigin } from "./commandOrigin";
 import {
@@ -16,6 +17,7 @@ import {
   interrupt,
   patchSettings,
   redo,
+  runShell,
   sendPrompt,
   setFakeClient,
   showNotice,
@@ -122,6 +124,7 @@ function formatCtx(tokens?: number | null): string {
 
 export function Composer(props: ComposerProps) {
   const [text, setText] = createSignal("");
+  const [shellMode, setShellMode] = createSignal(false);
   const [attachments, setAttachments] = createSignal<ComposerAttachment[]>([]);
   const attachmentItems = useLeavingList(attachments, (att) => att.attachment_id);
   const skillItems = useLeavingList(() => store.attachedSkills, (skill) => skill);
@@ -143,6 +146,7 @@ export function Composer(props: ComposerProps) {
   const [promptHistory, setPromptHistory] = createSignal<string[]>([]);
   const [historyCursor, setHistoryCursor] = createSignal<number | null>(null);
   const [historyDraft, setHistoryDraft] = createSignal("");
+  const [shellHistory, setShellHistory] = createSignal<string[]>([]);
 
   let uploadGeneration = 0;
   let fileInputRef: HTMLInputElement | undefined;
@@ -434,7 +438,7 @@ export function Composer(props: ComposerProps) {
     return slashCommands.filter((cmd) => cmd.name.startsWith(lower));
   });
 
-  const showSlashMenu = () => matchingSlashCommands().length > 0;
+  const showSlashMenu = () => !shellMode() && matchingSlashCommands().length > 0;
 
   createEffect(() => {
     const items = matchingSlashCommands();
@@ -650,8 +654,41 @@ export function Composer(props: ComposerProps) {
     });
   }
 
+  async function handleShellSubmit() {
+    const command = text().trim();
+    if (!command || sending() || uploading()) return;
+    if (attachments().length > 0 || store.attachedSkills.length > 0) {
+      showNotice(t("composer.shellBlocked"));
+      return;
+    }
+    const sessionId = store.snapshot?.session.id;
+    setSending(true);
+    setText("");
+    setShellMode(false);
+    if (textareaRef) textareaRef.style.height = "auto";
+    setHistoryCursor(null);
+    setHistoryDraft("");
+    try {
+      const ok = await runShell(command);
+      if (ok) {
+        setShellHistory((prev) => prev[prev.length - 1] === command ? prev : [...prev.slice(-49), command]);
+      }
+      if (!ok && store.snapshot?.session.id === sessionId) {
+        setText(command);
+        setShellMode(true);
+        requestAnimationFrame(() => resizeTextarea());
+      }
+    } finally {
+      setSending(false);
+    }
+  }
+
   async function handleSubmit(keyboard: boolean) {
     if (store.sessionTransition || store.messageActionPending) return;
+    if (shellMode()) {
+      await handleShellSubmit();
+      return;
+    }
     const trimmed = text().trim();
     if (attachments().length === 0) {
       const lower = trimmed.toLowerCase();
@@ -798,6 +835,17 @@ export function Composer(props: ComposerProps) {
   }
 
   function handleKeyDown(e: KeyboardEvent) {
+    const shellKey = composerShellKeyAction(shellMode(), e.key, text());
+    if (shellKey === "exit") {
+      e.preventDefault();
+      setShellMode(false);
+      setText("");
+      setHistoryCursor(null);
+      setHistoryDraft("");
+      resizeTextarea();
+      return;
+    }
+
     if (showSlashMenu()) {
       const list = matchingSlashCommands();
       if (e.key === "ArrowDown") {
@@ -833,7 +881,7 @@ export function Composer(props: ComposerProps) {
       !e.altKey &&
       !e.isComposing
     ) {
-      const hist = promptHistory();
+      const hist = shellMode() ? shellHistory() : promptHistory();
       const ta = textareaRef;
       const singleLine = !text().includes("\n");
       if (hist.length > 0 && singleLine && ta) {
@@ -884,9 +932,15 @@ export function Composer(props: ComposerProps) {
     return found ? t(found.labelKey) : (mode ?? "");
   };
 
+  const shellBlocked = () =>
+    shellMode() && (attachments().length > 0 || store.attachedSkills.length > 0);
   const hasInput = () => text().trim().length > 0 || attachments().length > 0;
   const canSend = () =>
-    !sending() && !uploading() && !store.sessionTransition && !store.messageActionPending && hasInput();
+    !sending() &&
+    !uploading() &&
+    !store.sessionTransition &&
+    !store.messageActionPending &&
+    (shellMode() ? text().trim().length > 0 && !shellBlocked() : hasInput());
   const showStop = () => isRunning() && !hasInput() && !sending();
 
   return (
@@ -1282,23 +1336,44 @@ export function Composer(props: ComposerProps) {
             </div>
           </Show>
 
+          <Show when={shellMode()}>
+            <div class="flex items-center gap-2 px-4 pt-2 font-mono text-[10.5px] text-[var(--text-muted)]">
+              <span class="text-[var(--accent)]">$</span>
+              <span>{t("composer.shellMode")}</span>
+            </div>
+          </Show>
+          <Show when={shellBlocked()}>
+            <div class="px-4 pt-2 text-[11px] text-[var(--danger)]">
+              {t("composer.shellBlocked")}
+            </div>
+          </Show>
+
           <textarea
             ref={textareaRef}
             rows={1}
             value={text()}
             onInput={(e) => {
-              setText(e.currentTarget.value);
+              const next = applyComposerInput(shellMode(), e.currentTarget.value);
+              if (next.shellMode !== shellMode()) {
+                setHistoryCursor(null);
+                setHistoryDraft("");
+              }
+              setShellMode(next.shellMode);
+              e.currentTarget.value = next.text;
+              setText(next.text);
               setSlashIndex(0);
               resizeTextarea();
             }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             placeholder={
-              isRunning()
-                ? t("composer.placeholderRunning")
-                : t("composer.placeholder")
+              shellMode()
+                ? t("composer.shellPlaceholder")
+                : isRunning()
+                  ? t("composer.placeholderRunning")
+                  : t("composer.placeholder")
             }
-            class="block max-h-44 w-full resize-none bg-transparent px-4 pb-2 pt-3.5 text-[14.5px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+            class={`block max-h-44 w-full resize-none bg-transparent px-4 pb-2 ${shellMode() ? "pt-2 font-mono text-[13px]" : "pt-3.5 text-[14.5px]"} leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none`}
           />
 
           <div class="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">

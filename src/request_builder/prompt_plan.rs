@@ -1084,6 +1084,11 @@ fn classify_history_frame(
             RuntimeSource::Transcript,
             PromptSegmentRetention::Retained,
         ),
+        ProtocolFrameItem::UserShell { .. } => (
+            PromptSegmentRole::User,
+            RuntimeSource::Transcript,
+            PromptSegmentRetention::Retained,
+        ),
         ProtocolFrameItem::AssistantTurn { calls, .. } => (
             PromptSegmentRole::Assistant,
             RuntimeSource::Transcript,
@@ -1226,6 +1231,7 @@ fn history_item_text(item: &HistoryItem) -> String {
         HistoryItem::ContextSummary { text } => render_context_summary(text),
         HistoryItem::UserMessage { content } => content.prompt_plan_text(),
         HistoryItem::InternalContinuation { text } => text.clone(),
+        HistoryItem::UserShell { text } => text.clone(),
         HistoryItem::AssistantTurn {
             text,
             reasoning_content,
@@ -1275,6 +1281,7 @@ fn history_item_content(item: &HistoryItem) -> PromptSegmentContent {
         HistoryItem::InternalContinuation { text } => {
             PromptSegmentContent::Text { text: text.clone() }
         }
+        HistoryItem::UserShell { text } => PromptSegmentContent::Text { text: text.clone() },
         HistoryItem::UserMessage { content } => PromptSegmentContent::UserContent {
             content: content.clone(),
         },

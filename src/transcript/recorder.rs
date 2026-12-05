@@ -1190,6 +1190,32 @@ impl TranscriptRecorder {
         })
     }
 
+    pub(crate) fn record_user_shell_started(
+        &mut self,
+        id: String,
+        command: String,
+        branch_id: Option<String>,
+    ) -> Result<()> {
+        self.append_durable_on_branch(TranscriptEvent::UserShellStarted { id, command }, branch_id)
+    }
+
+    pub(crate) fn record_user_shell_finished(
+        &mut self,
+        id: String,
+        command: String,
+        result: std::result::Result<crate::tool::command::ShellResult, String>,
+        branch_id: Option<String>,
+    ) -> Result<()> {
+        self.append_durable_on_branch(
+            TranscriptEvent::UserShellFinished {
+                id,
+                command,
+                result,
+            },
+            branch_id,
+        )
+    }
+
     pub fn record_permission_decision_details(
         &mut self,
         call_id: Option<String>,

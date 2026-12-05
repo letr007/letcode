@@ -197,6 +197,27 @@ pub(crate) enum SessionTransportEvent {
         parent_tool_call_id: Option<String>,
         result: crate::subagent::SubagentRunSummary,
     },
+    UserShellRejected {
+        id: String,
+        session_id: String,
+        error: String,
+    },
+    UserShellStarted {
+        id: String,
+        session_id: String,
+        command: String,
+    },
+    UserShellOutput {
+        id: String,
+        session_id: String,
+        stream: crate::tool::ToolOutputStream,
+        chunk: String,
+    },
+    UserShellFinished {
+        id: String,
+        session_id: String,
+        result: std::result::Result<crate::tool::command::ShellResult, String>,
+    },
     BackgroundShellStarted {
         task_id: String,
         session_id: Option<String>,
@@ -372,6 +393,10 @@ impl SessionTransportEvent {
             | Self::ReasoningEffortChanged { .. }
             | Self::FakeClientChanged { .. }
             | Self::BackgroundSubagentCompleted { .. }
+            | Self::UserShellRejected { .. }
+            | Self::UserShellStarted { .. }
+            | Self::UserShellOutput { .. }
+            | Self::UserShellFinished { .. }
             | Self::BackgroundShellStarted { .. }
             | Self::BackgroundShellCompleted { .. }
             | Self::ModelCatalogUpdated(_)

@@ -215,6 +215,11 @@ fn entry_details(
             format!("{name} cancelled"),
             None,
         ),
+        TranscriptEvent::UserShellFinished { command, .. } => (
+            SessionHistoryEntryKind::Other,
+            format!("User shell: {command}"),
+            None,
+        ),
         TranscriptEvent::InternalContinuation { text, .. } => {
             (SessionHistoryEntryKind::Other, text.clone(), None)
         }

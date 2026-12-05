@@ -584,6 +584,11 @@ fn history_entry_frame_parts(item: &HistoryItem) -> Option<(RuntimeFrameKind, St
                 summary,
             ))
         }
+        HistoryItem::UserShell { text } => Some((
+            RuntimeFrameKind::User,
+            format!("user-shell:{text}"),
+            text.clone(),
+        )),
         HistoryItem::ToolOutput {
             call_id,
             output_json,

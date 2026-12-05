@@ -30,7 +30,7 @@ mod apply_patch;
 mod args;
 pub(crate) mod background;
 mod code_analysis;
-mod command;
+pub(crate) mod command;
 mod config_validate;
 mod delegation;
 mod fold_artifact;

@@ -641,6 +641,7 @@ impl TurnContinuationQueue {
 #[derive(Debug, Clone)]
 pub(crate) struct PendingTurnContinuation {
     pub result: Option<crate::transcript::SubagentRunSummary>,
+    pub resume: bool,
 }
 
 pub(crate) type TurnContinuationProvider =
@@ -2723,6 +2724,7 @@ impl Agent {
             messages.extend(delegate.take_completed()?.into_iter().map(|result| {
                 PendingTurnContinuation {
                     result: Some(result),
+                    resume: true,
                 }
             }));
         }
@@ -2738,7 +2740,7 @@ impl Agent {
         }
         self.reload_runtime_snapshot_from_provider()?;
         self.apply_turn_continuation_effects(&messages);
-        Ok(true)
+        Ok(messages.iter().any(|message| message.resume))
     }
 
     fn apply_turn_continuation_effects(&mut self, messages: &[PendingTurnContinuation]) {
@@ -4899,6 +4901,11 @@ fn runtime_frame_from_protocol_frame(
             RuntimeFrameKind::User,
             format!("user:{}", frame.history_index),
             Some(content.prompt_plan_text()),
+        ),
+        crate::protocol_frames::ProtocolFrameItem::UserShell { text } => (
+            RuntimeFrameKind::User,
+            format!("user-shell:{}", frame.history_index),
+            Some(text.clone()),
         ),
         crate::protocol_frames::ProtocolFrameItem::InternalContinuation { text } => (
             RuntimeFrameKind::Metadata,

@@ -31,6 +31,8 @@ fn title_from_arguments(arguments: &serde_json::Value) -> Option<String> {
         .map(str::to_string)
 }
 
+const MAX_USER_SHELL_STREAM_BYTES: usize = 256 * 1024;
+
 fn argument_title(arguments: Option<&str>) -> Option<String> {
     let arguments: serde_json::Value = serde_json::from_str(arguments?).ok()?;
     title_from_arguments(&arguments)
@@ -39,6 +41,7 @@ fn argument_title(arguments: Option<&str>) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TimelineItem {
     User(MessageView),
+    UserShell(UserShellView),
     Reasoning(ReasoningView),
     Assistant(MessageView),
     Tool(ToolView),
@@ -192,7 +195,7 @@ impl TimelineItem {
 
                 blocks
             }
-            Self::Delegation(_) | Self::Compaction(_) => Vec::new(),
+            Self::Delegation(_) | Self::Compaction(_) | Self::UserShell(_) => Vec::new(),
         }
     }
 }
@@ -297,6 +300,21 @@ pub struct ReasoningView {
     pub duration_ms: Option<u64>,
     pub transition_from: Option<String>,
     pub transition_started_at: Option<std::time::Instant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserShellView {
+    pub id: String,
+    pub command: String,
+    pub stdout: String,
+    pub stderr: String,
+    pub result: Option<std::result::Result<crate::tool::command::ShellResult, String>>,
+}
+
+impl UserShellView {
+    pub fn running(&self) -> bool {
+        self.result.is_none()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -654,6 +672,14 @@ impl Timeline {
 
     pub(crate) fn finish_bulk_restore(&mut self) {
         self.bulk_appending = false;
+        for item in &mut self.items {
+            let TimelineItem::UserShell(shell) = item else {
+                continue;
+            };
+            if shell.result.is_none() {
+                shell.result = Some(Err("shell completion was not recorded".into()));
+            }
+        }
         self.rebuild_lookup_indices();
     }
 
@@ -724,6 +750,73 @@ impl Timeline {
 
     pub(crate) fn push_restored_delegation(&mut self, view: DelegationView) {
         self.push_item(TimelineItem::Delegation(view));
+    }
+
+    pub fn push_user_shell_started(&mut self, id: String, command: String) {
+        self.push_item(TimelineItem::UserShell(UserShellView {
+            id,
+            command,
+            stdout: String::new(),
+            stderr: String::new(),
+            result: None,
+        }));
+    }
+
+    fn user_shell_index(&self, id: &str) -> Option<usize> {
+        self.items
+            .iter()
+            .rposition(|item| matches!(item, TimelineItem::UserShell(shell) if shell.id == id))
+    }
+
+    pub(crate) fn append_user_shell_output(
+        &mut self,
+        id: &str,
+        stream: crate::tool::ToolOutputStream,
+        chunk: &str,
+    ) -> bool {
+        let Some(index) = self.user_shell_index(id) else {
+            return false;
+        };
+        let TimelineItem::UserShell(shell) = &mut self.items[index] else {
+            return false;
+        };
+        if !shell.running() {
+            return false;
+        }
+        let target = match stream {
+            crate::tool::ToolOutputStream::Stdout => &mut shell.stdout,
+            crate::tool::ToolOutputStream::Stderr => &mut shell.stderr,
+        };
+        target.push_str(chunk);
+        if target.len() > MAX_USER_SHELL_STREAM_BYTES {
+            let mut end = MAX_USER_SHELL_STREAM_BYTES;
+            while !target.is_char_boundary(end) {
+                end -= 1;
+            }
+            target.truncate(end);
+        }
+        self.bump_revision(index);
+        true
+    }
+
+    pub fn finish_user_shell(
+        &mut self,
+        id: &str,
+        result: std::result::Result<crate::tool::command::ShellResult, String>,
+    ) -> bool {
+        let Some(index) = self.user_shell_index(id) else {
+            return false;
+        };
+        let TimelineItem::UserShell(shell) = &mut self.items[index] else {
+            return false;
+        };
+        if let Ok(result) = &result {
+            shell.stdout = result.stdout.text.clone();
+            shell.stderr = result.stderr.text.clone();
+        }
+        shell.result = Some(result);
+        self.bump_revision(index);
+        true
     }
 
     pub fn push_user_message(&mut self, event: UserMessageEvent) {

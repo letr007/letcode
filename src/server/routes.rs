@@ -51,8 +51,9 @@ use super::protocol::{
     PermissionDecisionRequest, ProviderConfigView, ProviderModelConfigView,
     PushSubscriptionRequest, PushUnsubscribeRequest, QuestionAnswerRequest, RenameSessionRequest,
     RetryMessageRequest, SessionHistoryResponse, SessionListResponse, SessionMessagesResponse,
-    SessionRunStatus, SessionSummaryView, SubagentResultView, SubmitPromptRequest,
-    UpdateConfigRequest, UpdateExpertModelsRequest, UpdateSettingsRequest, VapidPublicKeyResponse,
+    SessionRunStatus, SessionSummaryView, ShellListResponse, ShellStatus, ShellView,
+    SubagentResultView, SubmitPromptRequest, SubmitShellRequest, UpdateConfigRequest,
+    UpdateExpertModelsRequest, UpdateSettingsRequest, VapidPublicKeyResponse,
 };
 use super::push::PushManager;
 
@@ -200,6 +201,8 @@ fn worker_routes(settings: MethodRouter<AppState>) -> Router<AppState> {
         )
         .route("/v1/prompts", post(submit_prompt))
         .route("/v1/prompts/{submission_id}", delete(cancel_prompt))
+        .route("/v1/shells", get(list_shells).post(submit_shell))
+        .route("/v1/shells/{id}", delete(cancel_shell))
         .route("/v1/interrupt", post(interrupt_turn))
         .route("/v1/permissions/{request_id}", post(respond_permission))
         .route("/v1/questions/{request_id}", post(respond_question))
@@ -883,6 +886,56 @@ async fn cancel_prompt(
     let bridge = state.sessions.bridge_for(query.session_id.as_deref())?;
     bridge.cancel_queued_prompt(submission_id)?;
     Ok(StatusCode::ACCEPTED)
+}
+
+async fn submit_shell(
+    State(state): State<AppState>,
+    Json(payload): Json<SubmitShellRequest>,
+) -> Result<StatusCode, ApiError> {
+    let bridge = state.sessions.bridge_for(payload.session_id.as_deref())?;
+    bridge.submit_shell(payload.id, payload.command)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn cancel_shell(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<SessionQuery>,
+) -> Result<StatusCode, ApiError> {
+    let bridge = state.sessions.bridge_for(query.session_id.as_deref())?;
+    bridge.cancel_shell(id)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn list_shells(
+    State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
+) -> Result<Json<ShellListResponse>, ApiError> {
+    let resolved_id = state
+        .sessions
+        .resolve_session_id(query.session_id.as_deref());
+    let sessions_dir = state.sessions_dir.clone();
+    let id_for_task = resolved_id.clone();
+    let mut shells =
+        tokio::task::spawn_blocking(move || load_session_shell_views(&sessions_dir, &id_for_task))
+            .await
+            .map_err(|error| {
+                ApiError::internal(format!("shell history read join failed: {error}"))
+            })?
+            .map_err(map_session_load_error)?;
+    if let Ok(bridge) = state.sessions.bridge_for(Some(&resolved_id)) {
+        for live in bridge.shells() {
+            if let Some(existing) = shells.iter_mut().find(|shell| shell.id == live.id) {
+                *existing = live;
+            } else {
+                shells.push(live);
+            }
+        }
+    }
+    Ok(Json(ShellListResponse {
+        session_id: resolved_id,
+        shells,
+    }))
 }
 
 async fn interrupt_turn(
@@ -2415,6 +2468,114 @@ fn load_session_history_messages(
     Ok(project_history_messages(&selected))
 }
 
+fn load_session_shell_views(
+    sessions_dir: &Path,
+    session_id: &str,
+) -> anyhow::Result<Vec<ShellView>> {
+    let records = load_session_records(sessions_dir, session_id)?;
+    let selected = selected_source_records(
+        &records,
+        SessionContextCursor {
+            branch_id: None,
+            leaf_sequence: None,
+        },
+    )?;
+    Ok(project_shell_views(&selected))
+}
+
+pub(crate) fn project_shell_views(records: &[TranscriptRecord]) -> Vec<ShellView> {
+    let mut shells: Vec<ShellView> = Vec::new();
+    let mut indices: HashMap<String, usize> = HashMap::new();
+    for record in records {
+        match &record.event {
+            TranscriptEvent::UserShellStarted { id, command } => {
+                if let Some(&index) = indices.get(id) {
+                    let shell = &mut shells[index];
+                    shell.command = command.clone();
+                    shell.status = ShellStatus::Running;
+                    shell.error = None;
+                } else {
+                    indices.insert(id.clone(), shells.len());
+                    shells.push(ShellView {
+                        id: id.clone(),
+                        session_id: record.session_id.clone(),
+                        command: command.clone(),
+                        status: ShellStatus::Running,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        stdout_truncated: false,
+                        stderr_truncated: false,
+                        exit_code: None,
+                        cancelled: false,
+                        error: None,
+                    });
+                }
+            }
+            TranscriptEvent::UserShellFinished {
+                id,
+                command,
+                result,
+            } => {
+                let view = shell_view_from_result(id, command, result, &record.session_id);
+                if let Some(&index) = indices.get(id) {
+                    shells[index] = view;
+                } else {
+                    indices.insert(id.clone(), shells.len());
+                    shells.push(view);
+                }
+            }
+            _ => {}
+        }
+    }
+    for shell in &mut shells {
+        if shell.status == ShellStatus::Running {
+            shell.status = ShellStatus::Error;
+            shell.error = Some("interrupted: shell completion was not recorded".to_string());
+        }
+    }
+    shells
+}
+
+fn shell_view_from_result(
+    id: &str,
+    command: &str,
+    result: &std::result::Result<crate::tool::command::ShellResult, String>,
+    session_id: &str,
+) -> ShellView {
+    match result {
+        Ok(shell) => ShellView {
+            id: id.to_string(),
+            session_id: session_id.to_string(),
+            command: command.to_string(),
+            status: if shell.cancelled {
+                ShellStatus::Cancelled
+            } else {
+                ShellStatus::Finished
+            },
+            stdout: shell.stdout.text.clone(),
+            stderr: shell.stderr.text.clone(),
+            stdout_truncated: shell.stdout.truncated,
+            stderr_truncated: shell.stderr.truncated,
+            exit_code: shell.exit_code,
+            cancelled: shell.cancelled,
+            error: None,
+        },
+        Err(message) => ShellView {
+            id: id.to_string(),
+            session_id: session_id.to_string(),
+            command: command.to_string(),
+            status: ShellStatus::Error,
+            stdout: String::new(),
+            stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            exit_code: None,
+            cancelled: false,
+            error: Some(message.clone()),
+        },
+    }
+}
+
 fn map_session_load_error(error: anyhow::Error) -> ApiError {
     if let Some(resolve_err) = error.downcast_ref::<ResolveSessionError>() {
         return match resolve_err {
@@ -2555,6 +2716,21 @@ fn restore_transcript_event(values: &crate::redact::RestoreMap, event: &mut Tran
         }
         TranscriptEvent::ContextCompaction(compaction) => {
             compaction.summary = restore_text(values, &compaction.summary);
+        }
+        TranscriptEvent::UserShellStarted { command, .. } => {
+            *command = restore_text(values, command);
+        }
+        TranscriptEvent::UserShellFinished {
+            command, result, ..
+        } => {
+            *command = restore_text(values, command);
+            match result {
+                Ok(result) => {
+                    result.stdout.text = restore_text(values, &result.stdout.text);
+                    result.stderr.text = restore_text(values, &result.stderr.text);
+                }
+                Err(error) => *error = restore_text(values, error),
+            }
         }
         TranscriptEvent::ToolCallStarted { args, .. } => {
             restore_value(values, args);

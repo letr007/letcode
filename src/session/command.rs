@@ -25,6 +25,13 @@ pub(crate) enum ActiveTurnCommandDisposition {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionCommand {
     SubmitPrompt(UserMessageSubmission),
+    RunShell {
+        id: String,
+        command: String,
+    },
+    CancelShell {
+        id: String,
+    },
     SubmitPromptFromHistory {
         target_entry_id: String,
         prompt: UserMessageSubmission,
@@ -74,7 +81,9 @@ impl SessionCommand {
             Self::ViewChild { .. } | Self::ViewParent => {
                 (true, ActiveTurnCommandDisposition::Immediate)
             }
-            Self::CancelQueuedPrompt(_) => (false, ActiveTurnCommandDisposition::Immediate),
+            Self::CancelQueuedPrompt(_) | Self::RunShell { .. } | Self::CancelShell { .. } => {
+                (false, ActiveTurnCommandDisposition::Immediate)
+            }
             Self::SetPermissionMode(_)
             | Self::ToggleFastMode
             | Self::SetFastMode(_)

@@ -737,6 +737,7 @@ fn source_spans_for_history_record(record: &TranscriptRecord) -> Vec<SourceSpan>
         | TranscriptEvent::InternalContinuation { .. }
         | TranscriptEvent::ToolCallStarted { .. }
         | TranscriptEvent::ToolCallFinished { .. }
+        | TranscriptEvent::UserShellFinished { .. }
         | TranscriptEvent::ContextExperimentReturned { .. } => {
             vec![
                 SourceSpan::new(record.sequence, record.sequence)

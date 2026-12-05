@@ -6,6 +6,7 @@ import type {
   ConfigSnapshotResponse,
   PermissionDecisionKind,
   ServerSnapshot,
+  ShellListResponse,
   SessionActivatedResponse,
   SessionListResponse,
   SessionHistoryResponse,
@@ -174,6 +175,28 @@ export async function submitPrompt(
       selected_skills: selectedSkills,
     }),
   });
+}
+
+export async function fetchShells(sessionId?: string): Promise<ShellListResponse> {
+  return request<ShellListResponse>(withSessionQuery("/v1/shells", sessionId));
+}
+
+export async function runShell(
+  id: string,
+  command: string,
+  sessionId?: string,
+): Promise<void> {
+  await request<void>("/v1/shells", {
+    method: "POST",
+    body: JSON.stringify({ id, command, session_id: sessionId }),
+  });
+}
+
+export async function cancelShell(id: string, sessionId?: string): Promise<void> {
+  await request<void>(
+    withSessionQuery(`/v1/shells/${encodeURIComponent(id)}`, sessionId),
+    { method: "DELETE" },
+  );
 }
 
 export async function cancelQueuedPrompt(

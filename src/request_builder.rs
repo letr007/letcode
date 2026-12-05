@@ -656,7 +656,9 @@ pub(crate) fn build_test_request(input: TestRequestBuilderInput<'_>) -> Result<B
 fn runtime_frame_kind(item: &ProtocolFrameItem) -> RuntimeFrameKind {
     match item {
         ProtocolFrameItem::ContextSummary { .. } => RuntimeFrameKind::Summary,
-        ProtocolFrameItem::UserMessage { .. } => RuntimeFrameKind::User,
+        ProtocolFrameItem::UserMessage { .. } | ProtocolFrameItem::UserShell { .. } => {
+            RuntimeFrameKind::User
+        }
         ProtocolFrameItem::InternalContinuation { .. } => RuntimeFrameKind::Reasoning,
         ProtocolFrameItem::AssistantTurn { calls, .. } if calls.is_empty() => {
             RuntimeFrameKind::Assistant

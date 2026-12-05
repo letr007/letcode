@@ -91,6 +91,27 @@ export interface ActiveTurnView {
   steps: ActiveTurnStepView[];
 }
 
+export type ShellStatus = "running" | "finished" | "cancelled" | "error";
+
+export interface ShellView {
+  id: string;
+  session_id: string;
+  command: string;
+  status: ShellStatus;
+  stdout: string;
+  stderr: string;
+  stdout_truncated: boolean;
+  stderr_truncated: boolean;
+  exit_code?: number | null;
+  cancelled: boolean;
+  error?: string | null;
+}
+
+export interface ShellListResponse {
+  session_id: string;
+  shells: ShellView[];
+}
+
 export interface QueuedPromptView {
   submission_id: string;
   text: string;
@@ -192,6 +213,7 @@ export interface ServerSnapshot {
   settings: SettingsSnapshotView;
   active_turn?: ActiveTurnView | null;
   queued_prompts: QueuedPromptView[];
+  shells: ShellView[];
   todos: TodoItemView[];
   tasks: RunningTaskView[];
   token_usage?: TokenUsageView | null;

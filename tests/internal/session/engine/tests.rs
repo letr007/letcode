@@ -8,6 +8,9 @@ use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[path = "user_shell_tests.rs"]
+mod user_shell_tests;
+
 fn reload_for_test(
     agent: &mut Agent,
     engine_config: &mut SessionEngineConfig,

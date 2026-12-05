@@ -1,0 +1,194 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Result, anyhow, ensure};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use crate::session::SessionTransportEvent;
+use crate::tool::command::{ShellProcess, ShellResult};
+use crate::transcript::TranscriptRecorder;
+
+use super::control::{SessionEngineCommand, SessionEngineControl};
+
+#[derive(Default)]
+pub(super) struct UserShells {
+    running: HashMap<String, RunningShell>,
+}
+
+struct RunningShell {
+    cancel: Option<oneshot::Sender<()>>,
+    task: JoinHandle<()>,
+}
+
+impl UserShells {
+    pub(super) fn start(
+        &mut self,
+        id: String,
+        command: String,
+        root: Option<&Path>,
+        transcript: &Arc<Mutex<TranscriptRecorder>>,
+        events: &mpsc::UnboundedSender<SessionTransportEvent>,
+        controls: &mpsc::UnboundedSender<SessionEngineControl>,
+    ) -> Result<()> {
+        ensure!(!id.trim().is_empty(), "shell request id is empty");
+        ensure!(!command.trim().is_empty(), "shell command is empty");
+        ensure!(
+            !self.running.contains_key(&id),
+            "shell request {id} already exists"
+        );
+        let (session_id, branch_id) = {
+            let recorder = transcript
+                .lock()
+                .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+            (
+                recorder.session_id().to_string(),
+                recorder.current_context_branch_id().map(str::to_owned),
+            )
+        };
+        let command = crate::redact::restore_session_text(&session_id, &command);
+        let stored_command = mask_text(&session_id, &command)?;
+        transcript
+            .lock()
+            .map_err(|_| anyhow!("transcript recorder poisoned"))?
+            .record_user_shell_started(id.clone(), stored_command.clone(), branch_id.clone())?;
+        let process = match root {
+            Some(root) => ShellProcess::spawn(&command, root),
+            None => std::env::current_dir()
+                .map_err(Into::into)
+                .and_then(|root| ShellProcess::spawn(&command, &root)),
+        };
+        let _ = events.send(SessionTransportEvent::UserShellStarted {
+            id: id.clone(),
+            session_id: session_id.clone(),
+            command,
+        });
+        let (cancel, receiver) = oneshot::channel();
+        let transcript = Arc::clone(transcript);
+        let events = events.clone();
+        let controls = controls.clone();
+        let task_id = id.clone();
+        let task = tokio::spawn(async move {
+            let mut emit = |stream, chunk| {
+                let _ = events.send(SessionTransportEvent::UserShellOutput {
+                    id: task_id.clone(),
+                    session_id: session_id.clone(),
+                    stream,
+                    chunk,
+                });
+                Ok(())
+            };
+            let result = match process {
+                Ok(process) => process.run(receiver, &mut emit).await,
+                Err(error) => Err(error),
+            }
+            .map_err(|error| error.to_string());
+            let recorded = mask_result(&session_id, &result).and_then(|stored| {
+                let mut recorder = transcript
+                    .lock()
+                    .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+                ensure!(
+                    recorder.session_id() == session_id,
+                    "shell session changed before completion"
+                );
+                recorder.record_user_shell_finished(
+                    task_id.clone(),
+                    stored_command,
+                    stored,
+                    branch_id,
+                )
+            });
+            if let Err(error) = recorded {
+                let _ = events.send(SessionTransportEvent::Error(
+                    crate::session::ErrorEvent::new(format!(
+                        "failed to record user shell completion: {error}"
+                    )),
+                ));
+            }
+            let _ = controls.send(SessionEngineControl::Command(
+                SessionEngineCommand::UserShellFinished {
+                    session_id: session_id.clone(),
+                    id: task_id.clone(),
+                },
+            ));
+            let _ = events.send(SessionTransportEvent::UserShellFinished {
+                id: task_id,
+                session_id,
+                result,
+            });
+        });
+        self.running.insert(
+            id,
+            RunningShell {
+                cancel: Some(cancel),
+                task,
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn cancel(&mut self, id: &str) -> Result<()> {
+        let running = self
+            .running
+            .get_mut(id)
+            .ok_or_else(|| anyhow!("unknown shell request {id}"))?;
+        if let Some(cancel) = running.cancel.take() {
+            let _ = cancel.send(());
+        }
+        Ok(())
+    }
+
+    pub(super) async fn finish(&mut self, id: &str) -> Result<()> {
+        if let Some(mut running) = self.running.remove(id) {
+            (&mut running.task).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn shutdown(&mut self) -> Result<()> {
+        for running in self.running.values_mut() {
+            if let Some(cancel) = running.cancel.take() {
+                let _ = cancel.send(());
+            }
+        }
+        let mut failure = None;
+        for (_, mut running) in self.running.drain() {
+            if let Err(error) = (&mut running.task).await {
+                failure.get_or_insert(error);
+            }
+        }
+        match failure {
+            Some(error) => Err(error.into()),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for RunningShell {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn mask_text(session_id: &str, text: &str) -> Result<String> {
+    match crate::redact::active() {
+        Some(redactor) => crate::redact::mask_text(&redactor, Some(session_id), text),
+        None => Ok(text.to_string()),
+    }
+}
+
+fn mask_result(
+    session_id: &str,
+    result: &std::result::Result<ShellResult, String>,
+) -> Result<std::result::Result<ShellResult, String>> {
+    let mut result = result.clone();
+    match &mut result {
+        Ok(output) => {
+            output.stdout.text = mask_text(session_id, &output.stdout.text)?;
+            output.stderr.text = mask_text(session_id, &output.stderr.text)?;
+        }
+        Err(error) => *error = mask_text(session_id, error)?,
+    }
+    Ok(result)
+}

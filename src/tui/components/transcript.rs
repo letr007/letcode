@@ -1074,6 +1074,9 @@ impl Component<Style> for TimelineItemComponent<'_> {
             TimelineItem::Error(error) => {
                 build_error_lines(&mut out, error, self.theme, self.width)
             }
+            TimelineItem::UserShell(shell) => {
+                build_user_shell_lines(&mut out, shell, self.theme, self.width)
+            }
             TimelineItem::Compaction(view) => build_compaction_block_lines(
                 &mut out,
                 &view.summary,
@@ -2104,6 +2107,78 @@ fn build_error_lines(out: &mut TimelineDocument, error: &ErrorView, theme: Theme
     {
         push_error_decoration(out, width, bar, fill);
         push_error_content(out, details, elevated_error_detail_style(theme), bar, width);
+    }
+    push_error_decoration(out, width, bar, fill);
+    pad_card_lines(&mut out.document, start, card_width);
+}
+
+fn build_user_shell_lines(
+    out: &mut TimelineDocument,
+    shell: &crate::tui::timeline::UserShellView,
+    theme: Theme,
+    width: usize,
+) {
+    let card_width = width;
+    let width = card_content_width(width, theme);
+    if width == 0 {
+        return;
+    }
+    let start = out.document.lines.len();
+    let bar = card_bar_style(theme.user, theme.root_bg);
+    let fill = ratatui::style::Style::default().bg(theme.elevated_bg);
+    let heading_style = ratatui::style::Style::default()
+        .fg(theme.user)
+        .bg(theme.elevated_bg)
+        .add_modifier(ratatui::style::Modifier::BOLD);
+    let body_style = ratatui::style::Style::default()
+        .fg(theme.text)
+        .bg(theme.elevated_bg);
+    let stderr_style = ratatui::style::Style::default()
+        .fg(theme.error)
+        .bg(theme.elevated_bg);
+    let muted_style = ratatui::style::Style::default()
+        .fg(theme.muted_text)
+        .bg(theme.elevated_bg);
+
+    push_error_decoration(out, width, bar, fill);
+    push_error_content(
+        out,
+        &format!("! {}", shell.command),
+        heading_style,
+        bar,
+        width,
+    );
+
+    for (text, style) in [
+        (shell.stdout.as_str(), body_style),
+        (shell.stderr.as_str(), stderr_style),
+    ] {
+        let text = text.trim_end_matches('\n');
+        if text.is_empty() {
+            continue;
+        }
+        push_error_decoration(out, width, bar, fill);
+        push_error_content(out, text, style, bar, width);
+    }
+
+    let status = match &shell.result {
+        None => Some(("running".to_string(), muted_style)),
+        Some(Ok(result)) if result.cancelled => Some(("cancelled".to_string(), muted_style)),
+        Some(Ok(result)) => {
+            let mut status = result.exit_code.map_or_else(
+                || format!("{} finished", result.shell),
+                |code| format!("exit {code}"),
+            );
+            if result.stdout.truncated || result.stderr.truncated {
+                status.push_str(" · output truncated");
+            }
+            Some((status, muted_style))
+        }
+        Some(Err(error)) => Some((format!("failed: {error}"), stderr_style)),
+    };
+    if let Some((status, style)) = status {
+        push_error_decoration(out, width, bar, fill);
+        push_error_content(out, &status, style, bar, width);
     }
     push_error_decoration(out, width, bar, fill);
     pad_card_lines(&mut out.document, start, card_width);

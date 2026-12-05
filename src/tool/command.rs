@@ -26,6 +26,9 @@ use super::{
     ToolResult, workspace_root,
 };
 
+mod shell;
+pub(crate) use shell::{ShellOutput, ShellProcess, ShellResult};
+
 const MAX_COMMAND_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_COMMAND_TIMEOUT_SECS: u64 = 3_600;
 const SHELL_TIMEOUT_SECS: u64 = 120;

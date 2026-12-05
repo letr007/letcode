@@ -544,6 +544,7 @@ fn spawn_server_session(
                 context_branch: None,
                 todos: Vec::new(),
                 token_usage: None,
+                records: Vec::new(),
             })
         }
         Some(raw_session_id) => {
@@ -650,6 +651,7 @@ fn spawn_server_session(
                 context_branch,
                 todos,
                 token_usage,
+                records: prepared.snapshot.records,
             })
         }
     }

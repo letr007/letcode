@@ -160,6 +160,12 @@ pub(crate) fn append_history_item_from_transcript_record(
             images: output.images.clone(),
         }),
         TranscriptEvent::ToolCallCancelled { .. } => None,
+        TranscriptEvent::UserShellFinished {
+            command, result, ..
+        } => Some(HistoryItem::UserShell {
+            text: format_user_shell_history_text(command, result),
+        }),
+        TranscriptEvent::UserShellStarted { .. } => None,
         TranscriptEvent::ContextExperimentReturned {
             branch_id,
             outcome,
@@ -177,6 +183,50 @@ pub(crate) fn append_history_item_from_transcript_record(
             ),
         )),
         _ => None,
+    }
+}
+
+pub(crate) fn format_user_shell_history_text(
+    command: &str,
+    result: &std::result::Result<crate::tool::command::ShellResult, String>,
+) -> String {
+    let mut text = String::from("The following shell command was executed by the user:");
+    text.push_str(&format!("\ncommand: {command}"));
+    match result {
+        Err(error) => text.push_str(&format!("\nerror: {error}")),
+        Ok(shell) => {
+            if shell.cancelled {
+                text.push_str("\nstatus: cancelled");
+            }
+            text.push_str(&match shell.exit_code {
+                Some(code) => format!("\nexit code: {code}"),
+                None => "\nexit code: unknown".to_string(),
+            });
+            append_shell_output_section(&mut text, "stdout", &shell.stdout);
+            append_shell_output_section(&mut text, "stderr", &shell.stderr);
+        }
+    }
+    text
+}
+
+fn append_shell_output_section(
+    text: &mut String,
+    label: &str,
+    output: &crate::tool::command::ShellOutput,
+) {
+    if output.text.is_empty() {
+        text.push_str(&format!("\n{label}: (empty)"));
+    } else {
+        text.push_str(&format!("\n{label}:\n{}", output.text));
+    }
+    if output.truncated {
+        match &output.local_path {
+            Some(path) => text.push_str(&format!(
+                "\n{label} was truncated; full output: {}",
+                path.display()
+            )),
+            None => text.push_str(&format!("\n{label} was truncated")),
+        }
     }
 }
 
@@ -251,6 +301,10 @@ pub(crate) fn history_item_to_conversation_message(
             content: content.display_text(),
         }),
         HistoryItem::InternalContinuation { text } => Some(ConversationMessage {
+            role: ConversationRole::User,
+            content: text,
+        }),
+        HistoryItem::UserShell { text } => Some(ConversationMessage {
             role: ConversationRole::User,
             content: text,
         }),

@@ -40,6 +40,7 @@ use crate::tool::ToolHandler;
 
 mod config_reload;
 mod control;
+mod shell;
 
 use crate::transcript::{
     ChildSessionSummary, TranscriptEvent, TranscriptRecorder, read_records,
@@ -1439,6 +1440,7 @@ async fn run_engine_loop(
     let mut boundary_prompts = VecDeque::new();
     let mut change_notice_sent = false;
     let mut background_deliveries: HashMap<String, BackgroundDelivery> = HashMap::new();
+    let mut user_shells = shell::UserShells::default();
     let mut visible_child_session_id = None;
     let mut visible_child_view_state = None;
     let mut visible_child_view_cache = None;
@@ -1522,6 +1524,31 @@ async fn run_engine_loop(
                     }
                     IdleSessionOperation::Command(command) => command,
                 };
+
+                match &command {
+                    SessionEngineCommand::RunShell { id, command } => {
+                        if let Err(error) = user_shells.start(id.clone(), command.clone(), config.workspace_dir.as_deref(), &transcript, &session_transport_tx, &control_tx) {
+                            let _ = session_transport_tx.send(SessionTransportEvent::UserShellRejected { id: id.clone(), session_id: peer_client.info().address.session_id.clone(), error: error.to_string() });
+                        }
+                        continue;
+                    }
+                    SessionEngineCommand::CancelShell { id } => {
+                        if let Err(error) = user_shells.cancel(id) {
+                            let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
+                        }
+                        continue;
+                    }
+                    SessionEngineCommand::UserShellFinished { session_id, id } => {
+                        if agent.session_id() == Some(session_id.as_str()) {
+                            let result = user_shells.finish(id).await.and_then(|()| agent.reload_runtime_snapshot_from_provider());
+                            if let Err(error) = result {
+                                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!("failed to refresh user shell context: {error}"))));
+                            }
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
 
                 if let SessionEngineCommand::SetExpertAllowedModels {
                     agent_name,
@@ -1997,6 +2024,9 @@ async fn run_engine_loop(
                         crate::user_content::UserMessageSubmission::new(crate::subagent::generate_message_id(), crate::user_content::UserMessageContent::from(message))
                     }
                     SessionEngineCommand::Prompt(prompt) => prompt,
+                    SessionEngineCommand::RunShell { .. }
+                    | SessionEngineCommand::CancelShell { .. }
+                    | SessionEngineCommand::UserShellFinished { .. } => unreachable!("user shell handled above"),
                     SessionEngineCommand::SubmitPromptFromHistory { target_entry_id, prompt } => {
                         if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
                         match crate::session::SessionCoordinator::dispatch_idle_command(
@@ -2276,6 +2306,10 @@ async fn run_engine_loop(
                             .snapshot
                             .latest_permission_mode
                             .is_some();
+                        if let Err(error) = user_shells.shutdown().await {
+                            let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
+                            continue;
+                        }
                         let token_usage = {
                             if let Ok(old_session_id) = transcript
                                 .lock()
@@ -2438,6 +2472,10 @@ async fn run_engine_loop(
                                 .map(|(name, route)| (name.clone(), route.display_name()))
                                 .collect(),
                         };
+                        if let Err(error) = user_shells.shutdown().await {
+                            let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
+                            continue;
+                        }
                         if let Ok(old_session_id) = transcript
                             .lock()
                             .map(|recorder| recorder.session_id().to_string())
@@ -2713,6 +2751,30 @@ async fn run_engine_loop(
                                 break;
                             }
                             ActiveSessionOperation::Command(command) => match command {
+                                Some(SessionEngineCommand::RunShell { id, command }) => {
+                                    if let Err(error) = user_shells.start(id.clone(), command, config.workspace_dir.as_deref(), &transcript, &session_transport_tx, &control_tx) {
+                                        let _ = session_transport_tx.send(SessionTransportEvent::UserShellRejected { id: id.clone(), session_id: peer_client.info().address.session_id.clone(), error: error.to_string() });
+                                    }
+                                }
+                                Some(SessionEngineCommand::CancelShell { id }) => {
+                                    if let Err(error) = user_shells.cancel(&id) {
+                                        let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
+                                    }
+                                }
+                                Some(SessionEngineCommand::UserShellFinished { session_id, id }) => {
+                                    let current = transcript.lock().map(|recorder| recorder.session_id() == session_id).unwrap_or(false);
+                                    if current {
+                                        if let Err(error) = user_shells.finish(&id).await {
+                                            let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
+                                        }
+                                        match turn_continuation_queue.lock() {
+                                            Ok(mut queue) => queue.push(crate::agent::PendingTurnContinuation { result: None, resume: false }),
+                                            Err(_) => {
+                                                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new("turn continuation queue poisoned")));
+                                            }
+                                        }
+                                    }
+                                }
                                 Some(command @ SessionEngineCommand::SwarmMessageReady { .. }) => {
                                     parked_commands.push_back(command);
                                 }
@@ -2783,6 +2845,7 @@ async fn run_engine_loop(
                                                 format_background_subagent_completion(&result),
                                                 crate::agent::PendingTurnContinuation {
                                                     result: Some(result),
+                                                    resume: true,
                                                 },
                                             )
                                         }
@@ -2790,7 +2853,7 @@ async fn run_engine_loop(
                                             format!(
                                                 "A background subagent failed before producing a structured result.\n\n{error}\n\nContinue the user's task and account for this failure."
                                             ),
-                                            crate::agent::PendingTurnContinuation { result: None },
+                                            crate::agent::PendingTurnContinuation { result: None, resume: true },
                                         ),
                                     };
                                     let text = match crate::redact::active() {
@@ -2859,6 +2922,7 @@ async fn run_engine_loop(
                                                 .map(|mut queue| {
                                                     queue.push(crate::agent::PendingTurnContinuation {
                                                         result: None,
+                                                        resume: true,
                                                     })
                                                 })
                                         }) {
@@ -3089,6 +3153,17 @@ async fn run_engine_loop(
                         );
                     }
                 }
+                let context_refresh = turn_continuation_queue
+                    .lock()
+                    .map_err(|_| anyhow!("turn continuation queue poisoned"))
+                    .and_then(|mut queue| {
+                        let updates = queue.drain_ready().into_iter().filter(|message| !message.resume).collect();
+                        agent.apply_turn_continuations(updates).map(|_| ())
+                    });
+                if let Err(error) = context_refresh {
+                    let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!("failed to refresh user shell context after turn: {error}"))));
+                    break;
+                }
                 // A terminal turn is now durable. Record its journal frontier;
                 // the periodic worker batches pending turns without adding a model
                 // call to every turn boundary.
@@ -3197,6 +3272,11 @@ async fn run_engine_loop(
                 let _ = session_transport_tx.send(SessionTransportEvent::McpToolsDiscovered(servers));
             }
         }
+    }
+    if let Err(error) = user_shells.shutdown().await {
+        let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
+            error.to_string(),
+        )));
     }
     if agent.subagents_policy().mode == crate::config::SubagentMode::Swarm {
         subagent_runtime.close_swarm_sessions();

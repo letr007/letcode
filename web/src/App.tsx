@@ -173,6 +173,7 @@ export function App() {
   const isEmptySession = () =>
     !store.sessionTransition &&
     store.messages.length === 0 &&
+    (store.snapshot?.shells.length ?? 0) === 0 &&
     !store.snapshot?.active_turn &&
     (store.snapshot?.todos.length ?? 0) === 0 &&
     (store.snapshot?.tasks.length ?? 0) === 0 &&

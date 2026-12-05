@@ -22,6 +22,7 @@ import type {
   QueuedPromptView,
   RunningTaskView,
   ServerEventEnvelope,
+  ShellView,
   ServerSnapshot,
   SessionStatusChange,
   SessionSummaryView,
@@ -110,7 +111,7 @@ let lastDraftSessionId: string | undefined;
 
 function currentDraftId(): string | undefined {
   const id = currentSessionId();
-  if (store.messages.length || store.snapshot?.session.status !== "idle") return;
+  if (store.messages.length || store.snapshot?.shells.length || store.snapshot?.session.status !== "idle") return;
   return store.sessions.find((session) => session.id === id && session.is_empty_draft)?.id;
 }
 
@@ -445,6 +446,126 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
               tools: [],
             });
           }
+        }),
+      );
+      break;
+    }
+
+    case "user_shell_started": {
+      const p = envelope.payload as {
+        id: string;
+        session_id: string;
+        command: string;
+      };
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          const shells = (s.snapshot.shells ??= []);
+          const existing = shells.find((shell) => shell.id === p.id);
+          if (existing) {
+            existing.command = p.command;
+            existing.status = "running";
+            existing.error = null;
+            return;
+          }
+          shells.push({
+            id: p.id,
+            session_id: p.session_id,
+            command: p.command,
+            status: "running",
+            stdout: "",
+            stderr: "",
+            stdout_truncated: false,
+            stderr_truncated: false,
+            exit_code: null,
+            cancelled: false,
+            error: null,
+          });
+        }),
+      );
+      break;
+    }
+
+    case "user_shell_output": {
+      const p = envelope.payload as {
+        id: string;
+        session_id: string;
+        stream: "stdout" | "stderr";
+        chunk: string;
+      };
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          const shells = (s.snapshot.shells ??= []);
+          let shell = shells.find((item) => item.id === p.id);
+          if (!shell) {
+            shell = {
+              id: p.id,
+              session_id: p.session_id,
+              command: "",
+              status: "running",
+              stdout: "",
+              stderr: "",
+              stdout_truncated: false,
+              stderr_truncated: false,
+              exit_code: null,
+              cancelled: false,
+              error: null,
+            };
+            shells.push(shell);
+          }
+          if (p.stream === "stderr") {
+            shell.stderr += p.chunk ?? "";
+          } else {
+            shell.stdout += p.chunk ?? "";
+          }
+        }),
+      );
+      break;
+    }
+
+    case "user_shell_finished": {
+      const p = envelope.payload as ShellView;
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          const shells = (s.snapshot.shells ??= []);
+          const existing = shells.find((shell) => shell.id === p.id);
+          if (existing) {
+            Object.assign(existing, p);
+          } else {
+            shells.push(p);
+          }
+        }),
+      );
+      break;
+    }
+
+    case "user_shell_rejected": {
+      const p = envelope.payload as {
+        id: string;
+        session_id: string;
+        command?: string;
+        error: string;
+      };
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          const shells = (s.snapshot.shells ??= []);
+          if (shells.some((shell) => shell.id === p.id)) return;
+          shells.push({
+            id: p.id,
+            session_id: p.session_id,
+            command: p.command ?? "",
+            status: "error",
+            stdout: "",
+            stderr: "",
+            stdout_truncated: false,
+            stderr_truncated: false,
+            exit_code: null,
+            cancelled: false,
+            error: p.error,
+          });
         }),
       );
       break;
@@ -1075,6 +1196,7 @@ function handleSessionSwitched(payload: SessionSwitchedPayload): void {
         s.snapshot.session = { id: payload.session_id, title: null, status: "idle" };
         s.snapshot.active_turn = null;
         s.snapshot.queued_prompts = [];
+        s.snapshot.shells = [];
         s.snapshot.tasks = [];
         s.snapshot.pending_permissions = [];
         s.snapshot.pending_questions = [];
@@ -2019,6 +2141,25 @@ export async function sendPrompt(
     setStore("messages", (prev) => prev.filter((message) => message.id !== liveId));
     handleActionError(err);
     return false;
+  }
+}
+
+export async function runShell(command: string): Promise<boolean> {
+  const id = `shell-${generateSubmissionId()}`;
+  try {
+    await api.runShell(id, command, currentSessionId());
+    return true;
+  } catch (err) {
+    handleActionError(err);
+    return false;
+  }
+}
+
+export async function cancelShell(id: string): Promise<void> {
+  try {
+    await api.cancelShell(id, currentSessionId());
+  } catch (err) {
+    handleActionError(err);
   }
 }
 
