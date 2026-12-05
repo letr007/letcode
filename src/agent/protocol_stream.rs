@@ -1245,12 +1245,6 @@ where
         let recorded = self
             .record_assistant_turn(assistant, allowed_calls.as_ref())
             .await?;
-        if self.length_limited {
-            self.count_recovered_tool_calls = true;
-            let reconciled = self.reconcile_pending_async_tools().await;
-            self.count_recovered_tool_calls = false;
-            reconciled?;
-        }
         if let Some(ws_transport) = &self.ws_transport {
             // Resuming from an earlier turn's frontier would replay the wrong chain.
             let frontier = if recorded {
@@ -1335,6 +1329,12 @@ where
         }
         if let Some(usage) = self.usage {
             self.agent.install_provider_usage_anchor(usage);
+        }
+        if self.length_limited {
+            self.count_recovered_tool_calls = true;
+            let reconciled = self.reconcile_pending_async_tools().await;
+            self.count_recovered_tool_calls = false;
+            reconciled?;
         }
         Ok(())
     }

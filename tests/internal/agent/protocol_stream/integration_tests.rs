@@ -507,8 +507,11 @@ async fn websocket_length_continuation_replays_history_when_tool_calls_are_filte
 }
 
 #[tokio::test]
-async fn length_terminal_counts_async_tools_in_turn_results_and_limits() {
+async fn length_terminal_counts_async_tools_and_projects_their_output_usage() {
     use serde_json::json;
+
+    const INPUT_TOKENS: u64 = 100;
+    const OUTPUT_TOKENS: u64 = 20;
 
     for limit in [None, Some(1)] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -520,7 +523,13 @@ async fn length_terminal_counts_async_tools_in_turn_results_and_limits() {
                 let round = received.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 async move {
                     let events = if round == 0 {
-                        responses_length_events(true)
+                        let mut events = responses_length_events(true);
+                        events.last_mut().unwrap()["response"]["usage"] = json!({
+                            "input_tokens": INPUT_TOKENS,
+                            "output_tokens": OUTPUT_TOKENS,
+                            "total_tokens": INPUT_TOKENS + OUTPUT_TOKENS,
+                        });
+                        events
                     } else {
                         vec![
                             json!({"type": "response.output_item.added", "item": {"type": "function_call", "id": "item-2", "call_id": "call-2", "name": "fs__read"}}),
@@ -543,7 +552,18 @@ async fn length_terminal_counts_async_tools_in_turn_results_and_limits() {
             .append_history_item(HistoryItem::user("hello"))
             .unwrap();
         let mut on_delta = |_text: &str| std::future::ready(Ok(()));
-        let mut on_event = |_event: AgentEvent| std::future::ready(Ok(()));
+        let mut usage_updates = Vec::new();
+        let mut on_event = |event: AgentEvent| {
+            if let AgentEvent::TokenUsageUpdated {
+                used_tokens,
+                output_tokens,
+                ..
+            } = event
+            {
+                usage_updates.push((used_tokens, output_tokens));
+            }
+            std::future::ready(Ok(()))
+        };
         let mut approve =
             |_request: PermissionRequest| std::future::ready(Ok(PermissionApproval::AllowOnce));
         let mut driver = resolved_driver(
@@ -577,13 +597,28 @@ async fn length_terminal_counts_async_tools_in_turn_results_and_limits() {
                     call_id,
                     output_json,
                     ..
-                } => Some((call_id.as_str(), output_json)),
+                } => Some((item, call_id.as_str(), output_json)),
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(outputs.len(), 1);
-        assert_eq!(outputs[0].0, "call-1");
-        assert!(outputs[0].1.contains("[package]"));
+        let [(output, call_id, output_json)] = outputs.as_slice() else {
+            panic!("expected one recorded tool output, got {outputs:?}");
+        };
+        assert_eq!(*call_id, "call-1");
+        assert!(output_json.contains("[package]"));
+
+        let provider_tokens = INPUT_TOKENS + OUTPUT_TOKENS;
+        let projected_tokens = provider_tokens + estimate_trailing_history_item_tokens(output);
+        if limit.is_none() {
+            assert_eq!(
+                driver.agent.projected_token_usage().unwrap().used_tokens,
+                projected_tokens
+            );
+        }
+        assert_eq!(
+            usage_updates,
+            [(provider_tokens, OUTPUT_TOKENS), (projected_tokens, 0)]
+        );
     }
 }
 
