@@ -1440,6 +1440,23 @@ impl TurnOrchestrator {
                 }
                 return Err(error);
             }
+            if result.terminal == TerminalStatus::Length {
+                let completed_tools = driver.take_recovered_tool_calls();
+                let next_tool_total = total_tools.saturating_add(completed_tools);
+                if !driver.bypass_tool_limit()
+                    && self
+                        .limits
+                        .max_tool_calls
+                        .is_some_and(|limit| next_tool_total > limit)
+                {
+                    return Err(ModelFailure::new(
+                        FailurePhase::Finish,
+                        FailureKind::InvalidRequest,
+                    )
+                    .with_code("max_tool_calls"));
+                }
+                total_tools = next_tool_total;
+            }
             if result.terminal == TerminalStatus::ToolUse {
                 if let Err(mut error) = driver.execute_tools(&result.snapshot.completed_tools).await
                 {

@@ -1245,6 +1245,12 @@ where
         let recorded = self
             .record_assistant_turn(assistant, allowed_calls.as_ref())
             .await?;
+        if self.length_limited {
+            self.count_recovered_tool_calls = true;
+            let reconciled = self.reconcile_pending_async_tools().await;
+            self.count_recovered_tool_calls = false;
+            reconciled?;
+        }
         if let Some(ws_transport) = &self.ws_transport {
             // Resuming from an earlier turn's frontier would replay the wrong chain.
             let frontier = if recorded {
@@ -1500,9 +1506,14 @@ where
         result: &ModelAttemptResult,
     ) -> std::result::Result<TurnContinuationDecision, ModelFailure> {
         if result.terminal == TerminalStatus::Length {
-            self.reconcile_pending_async_tools().await?;
             let pending_ordered =
                 self.unexecuted_tool_calls(&result.snapshot, &self.async_call_ids());
+            if !pending_ordered.is_empty()
+                && let Some(ws_transport) = &self.ws_transport
+            {
+                self.ws_previous = None;
+                ws_transport.reset_chain().await;
+            }
             emit_pending_tool_call_cancellations(&pending_ordered, self.on_event)
                 .await
                 .map_err(|error| {

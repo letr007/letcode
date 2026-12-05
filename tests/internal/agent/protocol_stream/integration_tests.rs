@@ -39,6 +39,58 @@ fn completed_tool(id: &str, name: &str, arguments: serde_json::Value) -> Complet
     }
 }
 
+fn responses_length_events(include_tool: bool) -> Vec<serde_json::Value> {
+    use serde_json::json;
+
+    let mut events = vec![json!({"type": "response.output_text.delta", "delta": "partial"})];
+    if include_tool {
+        events.extend([
+            json!({"type": "response.output_item.added", "item": {"type": "function_call", "id": "item-1", "call_id": "call-1", "name": "fs__read"}}),
+            json!({"type": "response.output_item.done", "item": {"type": "function_call", "id": "item-1", "call_id": "call-1", "name": "fs__read", "arguments": json!({"path": "Cargo.toml", "offset": 1, "limit": 3}).to_string()}}),
+        ]);
+    }
+    events.push(json!({"type": "response.incomplete", "response": {"id": "resp-1", "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}}));
+    events
+}
+
+fn local_responses_route(
+    address: std::net::SocketAddr,
+    websocket: bool,
+    async_tools: &str,
+) -> std::sync::Arc<crate::model_runtime::ResolvedModelRoute> {
+    let catalog = RuntimeConfig::from_toml(&format!(
+        r#"active_provider = "test"
+[providers.test]
+protocol = "responses"
+default_model = "model"
+[providers.test.auth]
+type = "none"
+[providers.test.endpoints]
+base_url = "http://{address}"
+[providers.test.retry]
+enabled = false
+max_attempts = 1
+max_recovery_attempts = 1
+initial_delay_secs = 1
+exponential_backoff = false
+backoff_multiplier = 1.0
+jitter_secs = 0
+[providers.test.models.model]
+strategy = "astra"
+transport.websocket = {websocket}
+[providers.test.models.model.capabilities]
+tools = true
+parallel_tool_calls = true
+[providers.test.models.model.generation]
+async_tools = {async_tools}
+"#,
+    ))
+    .unwrap()
+    .resolve(&ProtocolRegistry::builtins())
+    .unwrap();
+    std::sync::Arc::new(catalog.route("test", "model").unwrap().clone())
+}
+
 fn resolved_driver<'a, F, E, A, Dfut, Efut, Afut>(
     agent: &'a mut Agent,
     route: std::sync::Arc<crate::model_runtime::ResolvedModelRoute>,
@@ -354,6 +406,184 @@ tools = true
             })
             .collect::<Vec<_>>();
         assert_eq!(cancelled, ["call-0", "call-1"]);
+    }
+}
+
+#[tokio::test]
+async fn websocket_length_continuation_replays_history_when_tool_calls_are_filtered() {
+    use crate::model_runtime::runtime::TurnLocalResponsesTransport;
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+    let completed = responses_length_events(true);
+    let mut started = completed.clone();
+    started.retain(|event| event["type"] != "response.output_item.done");
+    for (events, should_replay) in [
+        (responses_length_events(false), false),
+        (completed, true),
+        (started, true),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let route = local_responses_route(listener.local_addr().unwrap(), true, "[]");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            socket.next().await.unwrap().unwrap();
+            for event in events {
+                socket
+                    .send(Message::Text(event.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
+                panic!("expected continuation request");
+            };
+            let request: Value = serde_json::from_str(&text).unwrap();
+            socket.send(Message::Text(json!({"type": "response.completed", "response": {"id": "resp-2", "status": "completed"}}).to_string().into())).await.unwrap();
+            request
+        });
+        let mut agent = Agent::new("model", 4, 4);
+        agent.set_resolved_model_route(Some(route.clone()));
+        agent.runtime_snapshot.current_turn_id = Some(1);
+        agent.turn.turn_id = 1;
+        agent.runtime_snapshot.workflow.auto_continue.enabled = true;
+        agent
+            .append_history_item(HistoryItem::user("hello"))
+            .unwrap();
+        let mut on_delta = |_text: &str| std::future::ready(Ok(()));
+        let mut on_event = |_event: AgentEvent| std::future::ready(Ok(()));
+        let mut approve =
+            |_request: PermissionRequest| std::future::ready(Ok(PermissionApproval::AllowOnce));
+        let transport = std::sync::Arc::new(TurnLocalResponsesTransport::new());
+        let runtime = ModelRuntime::new_responses_websocket(transport.clone());
+        let mut driver = resolved_driver(
+            &mut agent,
+            route.clone(),
+            &mut on_delta,
+            &mut on_event,
+            &mut approve,
+        );
+        driver.ws_transport = Some(transport);
+        let prepared = driver.prepare_iteration(0).await.unwrap();
+        driver
+            .decorate_request(route.binding.prepare_request(&prepared.input).unwrap())
+            .await
+            .unwrap();
+        let attempt = runtime
+            .execute_attempt(&route, &prepared.input)
+            .await
+            .unwrap();
+        for event in &attempt.snapshot.events {
+            driver.observe_event(event).await.unwrap();
+        }
+        driver
+            .persist_assistant(&attempt.snapshot.assistant)
+            .await
+            .unwrap();
+        assert_eq!(
+            driver.after_assistant_persisted(&attempt).await.unwrap(),
+            TurnContinuationDecision::Continue
+        );
+        let prepared = driver.prepare_iteration(1).await.unwrap();
+        driver
+            .decorate_request(route.binding.prepare_request(&prepared.input).unwrap())
+            .await
+            .unwrap();
+        runtime
+            .execute_attempt(&route, &prepared.input)
+            .await
+            .unwrap();
+        let request = server.await.unwrap();
+        if should_replay {
+            assert!(request.get("previous_response_id").is_none());
+            assert!(request["input"].to_string().contains("partial"));
+            assert!(!request["input"].to_string().contains("function_call"));
+        } else {
+            assert_eq!(request["previous_response_id"], "resp-1");
+            assert!(!request["input"].to_string().contains("partial"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn length_terminal_counts_async_tools_in_turn_results_and_limits() {
+    use serde_json::json;
+
+    for limit in [None, Some(1)] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let route = local_responses_route(listener.local_addr().unwrap(), false, r#"["fs__read"]"#);
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let received = requests.clone();
+        let server = tokio::spawn(async move {
+            let app = axum::Router::new().route("/responses", axum::routing::post(move || {
+                let round = received.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    let events = if round == 0 {
+                        responses_length_events(true)
+                    } else {
+                        vec![
+                            json!({"type": "response.output_item.added", "item": {"type": "function_call", "id": "item-2", "call_id": "call-2", "name": "fs__read"}}),
+                            json!({"type": "response.output_item.done", "item": {"type": "function_call", "id": "item-2", "call_id": "call-2", "name": "fs__read", "arguments": json!({"path": "Cargo.toml", "offset": 1, "limit": 3}).to_string()}}),
+                            json!({"type": "response.completed", "response": {"id": "resp-2", "status": "completed"}}),
+                        ]
+                    };
+                    ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], events.iter().map(|event| format!("data: {event}\n\n")).collect::<String>())
+                }
+            }));
+            axum::serve(listener, app).await.unwrap();
+        });
+        let mut agent = Agent::new("model", 2, limit);
+        agent.set_resolved_model_route(Some(route.clone()));
+        agent.set_permission_mode(crate::permission::PermissionMode::Auto);
+        agent.runtime_snapshot.current_turn_id = Some(1);
+        agent.turn.turn_id = 1;
+        agent.runtime_snapshot.workflow.auto_continue.enabled = limit.is_some();
+        agent
+            .append_history_item(HistoryItem::user("hello"))
+            .unwrap();
+        let mut on_delta = |_text: &str| std::future::ready(Ok(()));
+        let mut on_event = |_event: AgentEvent| std::future::ready(Ok(()));
+        let mut approve =
+            |_request: PermissionRequest| std::future::ready(Ok(PermissionApproval::AllowOnce));
+        let mut driver = resolved_driver(
+            &mut agent,
+            route.clone(),
+            &mut on_delta,
+            &mut on_event,
+            &mut approve,
+        );
+        let result = TurnOrchestrator::new(
+            ModelRuntime::default(),
+            TurnLimits {
+                max_iterations: 2,
+                max_tool_calls: limit,
+            },
+        )
+        .run(&route, &mut driver)
+        .await;
+        server.abort();
+        if limit.is_some() {
+            assert_eq!(result.unwrap_err().code.as_deref(), Some("max_tool_calls"));
+        } else {
+            assert_eq!(result.unwrap().tool_calls, 1);
+        }
+        assert_eq!(driver.tool_call_count, 1);
+        let history = driver.agent.history_for_test();
+        let outputs = history
+            .iter()
+            .filter_map(|item| match item {
+                HistoryItem::ToolOutput {
+                    call_id,
+                    output_json,
+                    ..
+                } => Some((call_id.as_str(), output_json)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].0, "call-1");
+        assert!(outputs[0].1.contains("[package]"));
     }
 }
 
