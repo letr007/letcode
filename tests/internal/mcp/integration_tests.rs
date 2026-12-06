@@ -311,3 +311,37 @@ async fn remote_http_live_tool_discovery() {
     println!("Discovered {} tools", tools.len());
     session.shutdown().await;
 }
+
+#[test]
+fn format_mcp_tool_result_preserves_structured_content_when_present() {
+    let result = json!({
+        "content": [{"type": "text", "text": "ok"}],
+        "structuredContent": {"count": 2},
+    });
+    assert_eq!(
+        format_mcp_tool_result("srv", "list", &result),
+        json!({
+            "server": "srv",
+            "tool": "list",
+            "content": [{"type": "text", "text": "ok"}],
+            "structuredContent": {"count": 2},
+        })
+    );
+}
+
+#[test]
+fn format_mcp_tool_result_omits_null_or_missing_structured_content() {
+    let missing = json!({"content": []});
+    assert!(
+        format_mcp_tool_result("srv", "list", &missing)
+            .get("structuredContent")
+            .is_none()
+    );
+
+    let null_val = json!({"content": [], "structuredContent": null});
+    assert!(
+        format_mcp_tool_result("srv", "list", &null_val)
+            .get("structuredContent")
+            .is_none()
+    );
+}
