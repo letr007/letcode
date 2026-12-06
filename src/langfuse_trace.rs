@@ -208,8 +208,8 @@ pub fn finish_tool_span(span: &Span, result: &Result<ToolExecutionRecord>) {
             );
             span.record("langfuse.observation.output", safe_output.as_str());
 
-            if record.status == ToolExecutionStatus::Executed && !record.output.ok {
-                record_error(span, "tool_output_error");
+            if let Some(error_type) = tool_span_error_type(record.status, record.output.ok) {
+                record_error(span, error_type);
             } else {
                 record_ok(span);
             }
@@ -219,6 +219,14 @@ pub fn finish_tool_span(span: &Span, result: &Result<ToolExecutionRecord>) {
             span.record("langfuse.observation.output", safe_output.as_str());
             record_error(span, "tool_execution_error");
         }
+    }
+}
+
+fn tool_span_error_type(status: ToolExecutionStatus, output_ok: bool) -> Option<&'static str> {
+    match status {
+        ToolExecutionStatus::Executed if !output_ok => Some("tool_output_error"),
+        ToolExecutionStatus::TimedOut => Some("tool_timed_out"),
+        ToolExecutionStatus::Executed | ToolExecutionStatus::Rejected => None,
     }
 }
 

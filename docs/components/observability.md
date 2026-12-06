@@ -25,7 +25,7 @@ flowchart TD
 export LETCODE_LANGFUSE_ENABLED=true
 export LANGFUSE_PUBLIC_KEY="pk-lf-..."
 export LANGFUSE_SECRET_KEY="sk-lf-..."
-# 可选：自建服务地址（默认连接官方云端网关）
+# 必填：Langfuse 服务地址（使用官方云端须显式设为 https://cloud.langfuse.com）
 export LANGFUSE_HOST="https://cloud.langfuse.com"
 ```
 

@@ -63,3 +63,23 @@ fn cache_metadata_projection_keeps_plan_and_actual_usage_separate() {
             .all(|value| matches!(value, Value::Bool(_) | Value::Number(_) | Value::String(_)))
     );
 }
+
+#[test]
+fn tool_span_error_type_marks_timed_out_and_failed_executed_only() {
+    assert_eq!(
+        tool_span_error_type(ToolExecutionStatus::Executed, true),
+        None
+    );
+    assert_eq!(
+        tool_span_error_type(ToolExecutionStatus::Executed, false),
+        Some("tool_output_error")
+    );
+    assert_eq!(
+        tool_span_error_type(ToolExecutionStatus::TimedOut, false),
+        Some("tool_timed_out")
+    );
+    assert_eq!(
+        tool_span_error_type(ToolExecutionStatus::Rejected, false),
+        None
+    );
+}
