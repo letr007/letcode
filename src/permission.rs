@@ -42,7 +42,7 @@ impl PermissionMode {
         matches!(self, Self::Default)
     }
 
-    pub fn stricter(self, other: Self) -> Self {
+    pub(crate) fn stricter(self, other: Self) -> Self {
         let rank = |mode: Self| match mode {
             Self::Safe => 0,
             Self::Default => 1,
