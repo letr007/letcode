@@ -652,7 +652,7 @@ fn plan_family_restore(
         let records = read_records_allow_partial_tail(&staged).with_context(|| {
             format!("archived transcript for session {member_id} is not readable")
         })?;
-        queue.extend(child_session_ids_from_records(&records));
+        queue.extend(child_session_ids_from_records(&records)?);
 
         if artifacts_archive.is_file() {
             let staged_artifacts = staging.join("artifacts").join(&member_id);
@@ -712,7 +712,7 @@ fn enqueue_live_children(
     }
     let records = read_records_allow_partial_tail(live)
         .with_context(|| format!("failed to read transcript {}", live.display()))?;
-    queue.extend(child_session_ids_from_records(&records));
+    queue.extend(child_session_ids_from_records(&records)?);
     Ok(())
 }
 
@@ -841,10 +841,6 @@ fn collect_family_ids_with_staging(
     let mut staging_ready = false;
 
     while let Some(id) = queue.pop_front() {
-        anyhow::ensure!(
-            crate::session::lifecycle::is_valid_session_id(&id),
-            "invalid session id: {id}"
-        );
         if !seen.insert(id.clone()) {
             continue;
         }
@@ -871,7 +867,7 @@ fn collect_family_ids_with_staging(
         let records = read_records_allow_partial_tail(&staged)
             .with_context(|| format!("archived transcript for session {id} is not readable"))?;
         ids.push(id.clone());
-        queue.extend(child_session_ids_from_records(&records));
+        queue.extend(child_session_ids_from_records(&records)?);
     }
 
     Ok(ids)
@@ -1124,29 +1120,37 @@ fn child_session_ids(transcript: &Path) -> Result<Vec<String>> {
         if parsed.kind != "subagent_started" {
             continue;
         }
-        if let Some(child_id) = parsed.child_session_id
-            && crate::session::lifecycle::is_valid_session_id(&child_id)
-            && !ids.contains(&child_id)
-        {
-            ids.push(child_id);
+        if let Some(child_id) = parsed.child_session_id {
+            ensure!(
+                crate::session::lifecycle::is_valid_session_id(&child_id),
+                "invalid child session id in {}: {child_id}",
+                transcript.display()
+            );
+            if !ids.contains(&child_id) {
+                ids.push(child_id);
+            }
         }
     }
     Ok(ids)
 }
 
-fn child_session_ids_from_records(records: &[TranscriptRecord]) -> Vec<String> {
+fn child_session_ids_from_records(records: &[TranscriptRecord]) -> Result<Vec<String>> {
     let mut ids = Vec::new();
     for record in records {
         if let TranscriptEvent::SubagentStarted {
             child_session_id, ..
         } = &record.event
-            && crate::session::lifecycle::is_valid_session_id(child_session_id)
-            && !ids.contains(child_session_id)
         {
-            ids.push(child_session_id.clone());
+            ensure!(
+                crate::session::lifecycle::is_valid_session_id(child_session_id),
+                "invalid child session id: {child_session_id}"
+            );
+            if !ids.contains(child_session_id) {
+                ids.push(child_session_id.clone());
+            }
         }
     }
-    ids
+    Ok(ids)
 }
 
 fn now_ms() -> u128 {

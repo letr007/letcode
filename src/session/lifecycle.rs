@@ -234,7 +234,12 @@ impl fmt::Display for ResolveSessionError {
 impl std::error::Error for ResolveSessionError {}
 
 pub(crate) fn is_valid_session_id(id: &str) -> bool {
-    if id.is_empty() || id.contains('\0') || id.contains('/') || id.contains('\\') {
+    if id.is_empty()
+        || id.trim() != id
+        || id.contains('\0')
+        || id.contains('/')
+        || id.contains('\\')
+    {
         return false;
     }
     let mut components = Path::new(id).components();
