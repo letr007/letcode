@@ -174,40 +174,25 @@ pub(crate) fn subtract_placeholders(
             break;
         }
         if p_start > cursor
-            && let Some(range) = trim_placeholder_remainder(text, cursor, p_start)
+            && let Some(range) = trim_whitespace(text, cursor, p_start)
         {
             out.push(range);
         }
         cursor = cursor.max(p_end.min(end));
     }
     if cursor < end
-        && let Some(range) = trim_placeholder_remainder(text, cursor, end)
+        && let Some(range) = trim_whitespace(text, cursor, end)
     {
         out.push(range);
     }
     out
 }
 
-fn trim_placeholder_remainder(text: &str, start: usize, end: usize) -> Option<(usize, usize)> {
-    let mut slice_start = start;
-    let mut slice_end = end;
-    while slice_start < slice_end {
-        let ch = text[slice_start..slice_end].chars().next()?;
-        if ch.is_whitespace() || ch == '"' || ch == '\'' {
-            slice_start += ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    while slice_start < slice_end {
-        let ch = text[slice_start..slice_end].chars().next_back()?;
-        if ch.is_whitespace() || ch == '"' || ch == '\'' {
-            slice_end -= ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    (slice_start < slice_end).then_some((slice_start, slice_end))
+fn trim_whitespace(text: &str, start: usize, end: usize) -> Option<(usize, usize)> {
+    let slice = &text[start..end];
+    let trimmed_start = start + (slice.len() - slice.trim_start().len());
+    let trimmed_end = trimmed_start + text[trimmed_start..end].trim_end().len();
+    (trimmed_start < trimmed_end).then_some((trimmed_start, trimmed_end))
 }
 
 pub(crate) fn split_placeholder(delta: &str) -> (&str, &str) {

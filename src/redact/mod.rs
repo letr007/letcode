@@ -80,7 +80,7 @@ impl Model {
                 });
             }
         }
-        spans.extend(rules::scan(text));
+        spans.extend(rules::scan_with_placeholders(text, &placeholders));
         Ok(merge(spans))
     }
 
@@ -652,12 +652,12 @@ mod tests {
 
     #[test]
     fn merge_extends_partially_overlapping_secret_spans() {
-        let text = r#"token="Authorization: Bearer "REAL_SUPER_SECRET_TOKEN_123456"#;
+        let text = r#"token="Authorization: Bearer REAL_SUPER_SECRET_TOKEN_123456"TAIL"#;
         let merged = merge(rules::scan(text));
         assert_eq!(merged.len(), 1);
         assert_eq!(
             &text[merged[0].start..merged[0].end],
-            r#""Authorization: Bearer "REAL_SUPER_SECRET_TOKEN_123456"#
+            r#"Authorization: Bearer REAL_SUPER_SECRET_TOKEN_123456"TAIL"#
         );
 
         let extended = merge(vec![

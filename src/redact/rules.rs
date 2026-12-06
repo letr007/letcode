@@ -35,7 +35,7 @@ fn rules() -> &'static [Rule] {
                 "common_secret",
             ),
             rule(
-                r#"(?i)(?:password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;'"]{6,})"#,
+                r#"(?i)(?:password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*(?:"([^"]+)"|'([^']+)'|([^\s,;'"]{6,}))"#,
                 "common_secret",
             ),
             rule(r"(?i)authorization:\s*\S+\s+(\S{12,})", "common_secret"),
@@ -51,18 +51,25 @@ fn rules() -> &'static [Rule] {
     })
 }
 
+#[cfg(test)]
 pub(crate) fn scan(text: &str) -> Vec<Span> {
     let placeholders = super::masker::placeholder_ranges(text);
+    scan_with_placeholders(text, &placeholders)
+}
+
+pub(crate) fn scan_with_placeholders(text: &str, placeholders: &[(usize, usize)]) -> Vec<Span> {
     let mut spans = Vec::new();
     for rule in rules() {
         for captures in rule.regex.captures_iter(text) {
-            let matched = match captures.get(1) {
-                Some(group) => group,
-                None => captures.get(0).expect("a match has a whole group"),
-            };
+            let matched = captures
+                .iter()
+                .skip(1)
+                .flatten()
+                .next()
+                .unwrap_or_else(|| captures.get(0).expect("a match has a whole group"));
             for (start, end) in super::masker::subtract_placeholders(
                 text,
-                &placeholders,
+                placeholders,
                 matched.start(),
                 matched.end(),
             ) {
@@ -181,9 +188,14 @@ mod tests {
         assert!(kinds("{|>COMMON_SECRET:abcd2345<|}").is_empty());
         assert!(kinds("password={|>COMMON_SECRET:abcd2345<|}").is_empty());
         assert!(kinds(r#"password="{|>COMMON_SECRET:abcd2345<|}""#).is_empty());
+        assert!(kinds(r#"password=" {|>COMMON_SECRET:abcd2345<|} ""#).is_empty());
         assert_eq!(
             kinds(r#"password="fresh-unredacted-value {|>COMMON_SECRET:abcd2345<|}""#),
             vec![("common_secret", "fresh-unredacted-value")]
+        );
+        assert_eq!(
+            kinds(r#"password="'quoted' {|>COMMON_SECRET:abcd2345<|}""#),
+            vec![("common_secret", "'quoted'")]
         );
         assert_eq!(
             kinds(r#"password="{|>COMMON_SECRET:abcd2345<|} fresh-tail""#),
