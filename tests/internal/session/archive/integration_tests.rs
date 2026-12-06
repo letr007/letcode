@@ -131,6 +131,7 @@ fn delete_session_family_rejects_traversal_and_absolute_ids() {
         "../victim",
         "..\\victim",
         "sub/victim",
+        " .. ",
         &outside.path().join("victim").to_string_lossy(),
     ] {
         assert!(
@@ -138,6 +139,23 @@ fn delete_session_family_rejects_traversal_and_absolute_ids() {
             "{invalid}"
         );
     }
+    let (corrupt_parent_id, corrupt_parent_path) = write_session(&sessions_dir, "parent-model");
+    let mut recorder =
+        TranscriptRecorder::open_existing(&sessions_dir, &corrupt_parent_id).unwrap();
+    recorder
+        .record_subagent_started(
+            "run-1",
+            &corrupt_parent_id,
+            "run-1",
+            "../victim",
+            "explorer",
+            "started",
+            1,
+        )
+        .unwrap();
+    drop(recorder);
+    assert!(delete_session_family(&sessions_dir, &corrupt_parent_id).is_err());
+    assert!(corrupt_parent_path.is_file());
     assert!(victim_jsonl.is_file());
     assert!(victim_dir.is_dir());
 }

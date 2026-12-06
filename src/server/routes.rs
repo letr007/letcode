@@ -446,9 +446,6 @@ fn session_ids_from_params(params: &HashMap<String, String>) -> Vec<String> {
 }
 
 fn session_record_workspace(sessions_dir: &Path, query: &str) -> anyhow::Result<Option<String>> {
-    if !crate::session::lifecycle::is_valid_session_id(query) {
-        return Ok(None);
-    }
     let resolved = if sessions_dir.join(format!("{query}.jsonl")).is_file() {
         query.to_string()
     } else {
@@ -1110,8 +1107,8 @@ async fn delete_session(
     AxumPath(session_id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
     let session_id = session_id.trim().to_string();
-    if !crate::session::lifecycle::is_valid_session_id(&session_id) {
-        return Err(ApiError::bad_request("invalid session_id"));
+    if session_id.is_empty() {
+        return Err(ApiError::bad_request("session_id must not be empty"));
     }
     let removed = state.sessions.prepare_delete_session(&session_id)?;
     let removed_live = removed.is_some();
@@ -1249,9 +1246,6 @@ async fn get_child_session_messages(
 ) -> Result<Json<ChildSessionMessagesResponse>, ApiError> {
     let resolved_parent = state.sessions.resolve_session_id(Some(&session_id));
     let child_id_clean = child_id.trim().to_string();
-    if !crate::session::lifecycle::is_valid_session_id(&child_id_clean) {
-        return Err(ApiError::bad_request("invalid child_id"));
-    }
     let live_belongs = state
         .sessions
         .bridge_for(Some(&resolved_parent))
@@ -2832,12 +2826,6 @@ fn load_session_records(
     sessions_dir: &Path,
     session_id: &str,
 ) -> anyhow::Result<Vec<TranscriptRecord>> {
-    if !crate::session::lifecycle::is_valid_session_id(session_id) {
-        return Err(anyhow::Error::new(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("session {session_id} not found"),
-        )));
-    }
     let direct = sessions_dir.join(format!("{session_id}.jsonl"));
     let path = if direct.is_file() {
         direct

@@ -4030,6 +4030,13 @@ async fn server_rejects_session_traversal_hardens_svg_isolates_shells_and_expose
         .await
         .unwrap();
     assert_eq!(traversal_del.status(), StatusCode::BAD_REQUEST);
+    let padded_traversal = client
+        .delete(format!("{}/v1/sessions/%20..%20", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(padded_traversal.status(), StatusCode::BAD_REQUEST);
     assert!(outside_jsonl.is_file());
 
     let svg_att = crate::user_content::UserImageAttachment::from_bytes(
