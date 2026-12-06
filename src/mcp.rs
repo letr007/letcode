@@ -200,12 +200,24 @@ impl ToolHandler for McpTool {
             );
         }
 
-        Ok(json!({
-            "server": self.server_name,
-            "tool": self.tool_name,
-            "content": result.get("content").cloned().unwrap_or(Value::Array(Vec::new())),
-        }))
+        Ok(format_mcp_tool_result(
+            &self.server_name,
+            &self.tool_name,
+            &result,
+        ))
     }
+}
+
+fn format_mcp_tool_result(server: &str, tool: &str, result: &Value) -> Value {
+    let mut output = json!({
+        "server": server,
+        "tool": tool,
+        "content": result.get("content").cloned().unwrap_or(Value::Array(Vec::new())),
+    });
+    if let Some(structured) = result.get("structuredContent").filter(|v| !v.is_null()) {
+        output["structuredContent"] = structured.clone();
+    }
+    output
 }
 
 impl McpTool {
@@ -745,7 +757,10 @@ impl RemoteMcpSession {
         if body.trim().is_empty() {
             return Ok(Value::Null);
         }
-        if content_type.contains("text/event-stream") {
+        if content_type
+            .to_ascii_lowercase()
+            .contains("text/event-stream")
+        {
             return parse_sse_json(&body, expected_id);
         }
         serde_json::from_str(&body)
