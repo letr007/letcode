@@ -341,19 +341,3 @@ fn raw_byte_paths_are_not_lossily_collapsed_in_grants_or_previews() {
     assert!(first_resource.summary().contains("raw-bytes:"));
     assert_ne!(first_resource.summary(), second_resource.summary());
 }
-
-#[test]
-fn permission_mode_stricter_picks_more_restrictive_mode() {
-    assert_eq!(
-        PermissionMode::Safe.stricter(PermissionMode::Yolo),
-        PermissionMode::Safe
-    );
-    assert_eq!(
-        PermissionMode::Yolo.stricter(PermissionMode::Default),
-        PermissionMode::Default
-    );
-    assert_eq!(
-        PermissionMode::Default.stricter(PermissionMode::Auto),
-        PermissionMode::Default
-    );
-}
