@@ -7,11 +7,12 @@ Tools 模块将模型工具调用分发到本地处理器、子代理任务池�
 系统内置以下工具：
 
 - 基础与交互：`util__echo`、`question`；
-- 工作流与辅助：`workflow__todos`、`workflow__auto_continue`、`memory__recall`、`config__validate`；
+- 工作流与辅助：`workflow__todos`、`workflow__auto_continue`、`memory__recall`、`context__search`、`context__expand`、`config__validate`；
+- 技能加载：`skill`、`skill__resource_list`、`skill__resource_read`；
 - 子代理委派：`agent__explore`、`agent__fixer`、`agent__oracle`、`agent__designer`、`agent__librarian`、`agent__general`；
-- 任务池控制：`agent__jobs`、`agent__status`、`agent__wait`、`agent__cancel`；
+- 任务池控制：`agent__jobs`、`agent__status`、`agent__wait`、`agent__cancel`、`agent__send`；
 - 文件与代码：`fs__list`、`fs__read`、`fs__write`、`fs__append`、`fs__mkdir`、`edit__apply_patch`、`code__ast_search`、`code__ast_replace_preview`；
-- 命令与版本库：`shell__exec`、`search__rg`、`git`；
+- 命令与版本库：`shell__exec`、`shell__output`、`shell__wait`、`shell__cancel`、`search__rg`、`git`；
 - 网络通信：`web__fetch`；
 - 本机会话：`peer__discover`、`peer__send`。
 
@@ -41,7 +42,7 @@ Tools 模块将模型工具调用分发到本地处理器、子代理任务池�
 
 ## 命令执行与超时控制
 
-`shell__exec` 在工作区根目录下启动子进程，独立捕获标准输出与标准错误。命令默认超时为 300 秒，调用方可指定更短时长，但不能突破上限。发生超时时，系统主动终止子进程并回收资源，结果标记为失败并附带超时说明；流式输出通道同样在回收子进程后汇总剩余内容。
+`shell__exec` 在工作区根目录下启动子进程，独立捕获标准输出与标准错误。命令默认超时为 120 秒（`git` 与 `search__rg` 默认 300 秒），调用方可指定时长，但不能突破 3600 秒上限。发生超时时，系统主动终止子进程并回收资源，结果标记为失败并附带超时说明；流式输出通道同样在回收子进程后汇总剩余内容。
 
 非 Shell 工具采用各自独立的超时配置。执行层通过异步等待统一调度操作、增量输出与超时监听；超时时触发 `ToolCallCancelled` 并返回对应错误。具体处理器的底层资源回收由各自的实现逻辑保证。
 
