@@ -785,6 +785,19 @@ fn resolve_model(
         }
         Some(value) => value.resolve(),
     };
+    let reasoning_efforts = generation.reasoning_efforts.unwrap_or_else(|| {
+        let mut choices = metadata
+            .filter(|_| automatic_effort)
+            .map(|meta| meta.reasoning_efforts.clone())
+            .unwrap_or_default();
+        if !choices.is_empty()
+            && let Some(effort) = &reasoning_effort
+            && !choices.contains(effort)
+        {
+            choices.push(effort.clone());
+        }
+        choices
+    });
     metadata_sources.insert(
         "generation.reasoning_effort".into(),
         source(model_effort, provider_effort, reasoning_effort.is_some()),
@@ -817,12 +830,7 @@ fn resolve_model(
             top_p: generation.top_p,
             max_output_tokens,
             reasoning_effort,
-            reasoning_efforts: generation.reasoning_efforts.unwrap_or_else(|| {
-                metadata
-                    .filter(|_| automatic_effort)
-                    .map(|meta| meta.reasoning_efforts.clone())
-                    .unwrap_or_default()
-            }),
+            reasoning_efforts,
             reasoning_summary: generation.reasoning_summary,
             text_verbosity: generation.text_verbosity,
             parallel_tool_calls: generation.parallel_tool_calls,

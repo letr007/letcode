@@ -107,6 +107,16 @@ max_output_tokens = 2048
 fn explicit_controls_take_precedence_over_automatic_parameters() {
     for (model_id, settings, expected) in [
         (
+            "gpt-5.5",
+            "protocol = \"responses\"\ngeneration.reasoning_effort = \"omit\"\ngeneration.reasoning_summary = \"concise\"",
+            "summary",
+        ),
+        (
+            "deepseek-v4-pro-0813",
+            "generation.reasoning_effort = \"none\"",
+            "disabled",
+        ),
+        (
             "qwen4-max",
             "[providers.gateway.protocol_settings.qwen]\nthinking_budget = 4096",
             "budget",
@@ -156,12 +166,24 @@ model="{model_id}"
         let body: serde_json::Value =
             serde_json::from_slice(&route.binding.prepare_request(&request).unwrap().body).unwrap();
         match expected {
+            "disabled" => {
+                assert_eq!(body["thinking"]["type"], "disabled");
+                assert!(body.get("reasoning_effort").is_none());
+                assert!(
+                    route
+                        .generation_defaults
+                        .reasoning_efforts
+                        .iter()
+                        .any(|effort| effort == "none")
+                );
+            }
             "budget" => {
                 assert_eq!(body["thinking_budget"], 4096);
                 assert!(body.get("reasoning_effort").is_none());
             }
             "parallel" => assert_eq!(body["parallel_tool_calls"], false),
             "output" => assert!(body.get("max_completion_tokens").is_none()),
+            "summary" => assert_eq!(body["reasoning"], serde_json::json!({"summary": "concise"})),
             _ => unreachable!(),
         }
     }

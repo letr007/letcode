@@ -1,14 +1,15 @@
-pub(super) fn reasoning_effort(effort: Option<&crate::model_runtime::ReasoningEffort>) -> String {
+use crate::model_runtime::ReasoningEffort;
+
+pub(super) fn reasoning_effort(effort: &ReasoningEffort) -> String {
     match effort {
-        Some(crate::model_runtime::ReasoningEffort::Minimal) => "minimal".into(),
-        Some(crate::model_runtime::ReasoningEffort::Low) => "low".into(),
-        Some(crate::model_runtime::ReasoningEffort::Medium) => "medium".into(),
-        Some(crate::model_runtime::ReasoningEffort::High) => "high".into(),
-        Some(crate::model_runtime::ReasoningEffort::Xhigh) => "xhigh".into(),
-        Some(crate::model_runtime::ReasoningEffort::Max) => "max".into(),
-        Some(crate::model_runtime::ReasoningEffort::Custom(value)) => value.clone(),
-        Some(crate::model_runtime::ReasoningEffort::None) => "none".into(),
-        None => "medium".into(),
+        ReasoningEffort::Minimal => "minimal".into(),
+        ReasoningEffort::Low => "low".into(),
+        ReasoningEffort::Medium => "medium".into(),
+        ReasoningEffort::High => "high".into(),
+        ReasoningEffort::Xhigh => "xhigh".into(),
+        ReasoningEffort::Max => "max".into(),
+        ReasoningEffort::Custom(value) => value.clone(),
+        ReasoningEffort::None => "none".into(),
     }
 }
 

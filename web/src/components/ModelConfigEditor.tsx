@@ -279,7 +279,12 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
               {t("settings.providers.supportsReasoning")}
               <TriStateSelect
                 value={draft().supportsReasoning}
-                onChange={(value) => patch({ supportsReasoning: value })}
+                onChange={(value) => patch({
+                  supportsReasoning: value,
+                  ...(draft().supportsReasoning === "false" && value !== "false" && draft().reasoningEffort === "omit"
+                    ? { reasoningEffort: "" }
+                    : {}),
+                })}
               />
             </label>
             <label class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">

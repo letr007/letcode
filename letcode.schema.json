@@ -683,7 +683,7 @@
         "reasoning_efforts": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Reasoning levels the session may switch between for this model. When omitted, the protocol binding supplies defaults for the model_override/model and protocol settings, retaining any configured default effort. Explicit lists remain user overrides."
+          "description": "Selectable reasoning levels. An omitted model list inherits the provider list. If neither is set, model metadata or protocol defaults supply the choices, including the configured effort. An explicit empty model list overrides the provider list."
         },
         "reasoning_summary": { "description": "Reasoning summary style. Requires responses protocol and reasoning capability.", "enum": ["auto", "concise", "detailed"] },
         "text_verbosity": { "description": "Output verbosity. Requires responses or completions protocol.", "enum": ["low", "medium", "high"] },

@@ -27,31 +27,42 @@ test("editing an already-disabled model leaves explicit reasoning settings untou
   );
 });
 
-test("disabling reasoning overrides inherited effort with explicit omit", () => {
-  const patch = editReasoningFields(
-    {
-      supports_reasoning: "auto",
-      reasoning_effort: "high",
-      reasoning_efforts: ["low", "high"],
-    },
-    { supportsReasoning: "false", reasoningEffort: "", reasoningEfforts: "" },
+test("disabling reasoning suppresses a provider-inherited effort list", () => {
+  assert.deepEqual(
+    editReasoningFields(
+      {
+        supports_reasoning: "auto",
+        reasoning_effort: null,
+        reasoning_efforts: [],
+      },
+      { supportsReasoning: "false", reasoningEffort: "", reasoningEfforts: "" },
+    ),
+    { changed: true, reasoning_effort: "omit", reasoning_efforts: [] },
   );
-
-  assert.deepEqual(patch, {
-    changed: true,
-    reasoning_effort: "omit",
-    reasoning_efforts: null,
-  });
 });
 
-test("creating a disabled model writes explicit omit", () => {
+test("re-enabling reasoning clears the explicit disable overrides", () => {
+  assert.deepEqual(
+    editReasoningFields(
+      {
+        supports_reasoning: false,
+        reasoning_effort: "omit",
+        reasoning_efforts: [],
+      },
+      { supportsReasoning: "auto", reasoningEffort: "", reasoningEfforts: "" },
+    ),
+    { changed: true, reasoning_effort: null, reasoning_efforts: null },
+  );
+});
+
+test("creating a disabled model writes explicit omit and suppresses inherited efforts", () => {
   assert.deepEqual(
     createReasoningFields({
       supportsReasoning: "false",
       reasoningEffort: "high",
       reasoningEfforts: "low, high",
     }),
-    { reasoning_effort: "omit", reasoning_efforts: null },
+    { reasoning_effort: "omit", reasoning_efforts: [] },
   );
   assert.deepEqual(
     createReasoningFields({

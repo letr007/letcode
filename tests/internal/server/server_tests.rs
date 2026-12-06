@@ -3670,6 +3670,71 @@ protocol_settings.anthropic.anthropic_version = "2023-06-01"
 }
 
 #[tokio::test]
+async fn disabling_reasoning_explicitly_suppresses_inherited_provider_efforts() {
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let path = h._tmp.path().join("letcode.toml");
+    std::fs::write(
+        &path,
+        r#"config_version = 1
+active_provider = "gateway"
+
+[providers.gateway]
+base_url = "https://example.test/v1"
+api_key = "test-key"
+model = "reasoner"
+generation.reasoning_efforts = ["low", "medium", "high"]
+
+[providers.gateway.models.reasoner]
+capabilities.reasoning = true
+"#,
+    )
+    .unwrap();
+    let update = async |mut fields: serde_json::Value| {
+        fields["provider"] = json!("gateway");
+        fields["model_id"] = json!("reasoner");
+        client
+            .patch(format!("{}/v1/config", h.base_url))
+            .bearer_auth(&h.token)
+            .json(&json!({"upsert_model": fields}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    update(
+        json!({"supports_reasoning": false, "reasoning_effort": "omit", "reasoning_efforts": []}),
+    )
+    .await;
+    let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let generation = &saved["providers"]["gateway"]["models"]["reasoner"]["generation"];
+    assert_eq!(generation["reasoning_effort"].as_str(), Some("omit"));
+    assert!(
+        generation["reasoning_efforts"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    update(
+        json!({"supports_reasoning": true, "reasoning_effort": null, "reasoning_efforts": null}),
+    )
+    .await;
+
+    let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let model = &saved["providers"]["gateway"]["models"]["reasoner"];
+    assert!(model["generation"].get("reasoning_effort").is_none());
+    assert!(model["generation"].get("reasoning_efforts").is_none());
+    let config = crate::config::AppConfig::load_from_path(&path).unwrap();
+    let route = config.runtime_catalog.route("gateway", "reasoner").unwrap();
+    assert_eq!(
+        route.generation_defaults.reasoning_efforts,
+        ["low", "medium", "high"]
+    );
+}
+
+#[tokio::test]
 async fn provider_credentials_and_generation_choices_round_trip_independently() {
     let h = TestHarness::start(Vec::new(), false, 5).await;
     let path = h._tmp.path().join("letcode.toml");

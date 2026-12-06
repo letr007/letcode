@@ -168,7 +168,10 @@ fn registry_uses_real_responses_and_validation_only_placeholders() {
             crate::model_runtime::ProfileSettings::default(),
             crate::model_runtime::ProtocolSettings::default(),
             RouteCapabilities::default(),
-            GenerationSupport::default(),
+            GenerationSupport {
+                max_output_tokens: true,
+                ..Default::default()
+            },
         ))
         .unwrap();
     let mut request = ModelRequestInput::new("m", vec![]);

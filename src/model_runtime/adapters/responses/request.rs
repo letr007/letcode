@@ -142,7 +142,8 @@ pub(super) struct ResponsesReasoningContent {
 
 #[derive(Debug, Serialize)]
 pub(super) struct ResponsesReasoning {
-    pub(super) effort: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) summary: Option<&'static str>,
 }
@@ -274,7 +275,7 @@ impl ResponsesRequest {
 
         let reasoning = if reasoning_requested {
             Some(ResponsesReasoning {
-                effort: reasoning_effort(generation.reasoning.effort.as_ref()),
+                effort: generation.reasoning.effort.as_ref().map(reasoning_effort),
                 summary: generation.summary.map(reasoning_summary),
             })
         } else {

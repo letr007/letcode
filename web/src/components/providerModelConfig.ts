@@ -42,7 +42,7 @@ export function sameList(a: string[], b: string[]): boolean {
 
 export function createReasoningFields(draft: ReasoningDraft): ReasoningFields {
   if (draft.supportsReasoning === "false") {
-    return { reasoning_effort: "omit", reasoning_efforts: null };
+    return { reasoning_effort: "omit", reasoning_efforts: [] };
   }
   const efforts = parseEfforts(draft.reasoningEfforts);
   return {
@@ -60,14 +60,11 @@ export function editReasoningFields(
 
   if (nowDisabled) {
     if (wasDisabled) return { changed: false };
-    const patch: ReasoningPatch = {
+    return {
       changed: true,
       reasoning_effort: "omit",
+      reasoning_efforts: [],
     };
-    if ((original.reasoning_efforts?.length ?? 0) > 0) {
-      patch.reasoning_efforts = null;
-    }
-    return patch;
   }
 
   const effort = draft.reasoningEffort.trim();
@@ -80,7 +77,7 @@ export function editReasoningFields(
     patch.reasoning_effort = effort || null;
     patch.changed = true;
   }
-  if (!sameList(efforts, originalEfforts)) {
+  if (!sameList(efforts, originalEfforts) || (wasDisabled && original.reasoning_efforts?.length === 0)) {
     patch.reasoning_efforts = efforts.length ? efforts : null;
     patch.changed = true;
   }

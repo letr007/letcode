@@ -208,7 +208,7 @@ protocol = "responses"
 - 模型与服务商均可设置 `capabilities`、`generation`、`cache` 和 `protocol_settings`。按字段取值：模型显式设置优先，其次是服务商设置、models.dev 原厂记录、内置默认值。同名模型只查原厂，不采用网关提供的不同参数。内置快照可离线使用；`letcode config update-models` 可更新配置目录里的 `model_catalog.json`。
 - 可用 `metadata_model` 指定查询 ID，`model_override` 改写请求的模型 ID。总上下文、输入与输出上限分别是 `context_window`、`input_limit`、`output_limit`。
 - 布尔能力接受 true、false 或 `"auto"`。`auto` 与省略均继承服务商值，再查原厂记录。`input_images` 适用于用户及工具结果图片。`structured_output` 的类型是字符串。
-- 采样参数省略时不发。`generation.max_output_tokens` 默认取模型输出容量；`generation.reasoning_effort` 可取原厂默认强度；若显式 `reasoning_efforts` 列表不含该强度，则不自动指定。两者支持 `"auto"` 和 `"omit"`；接口要求的必填参数不能省略。`generation.service_tier` 配置路由档位，`/fast` 用于会话切换。
+- 采样参数省略时不发。`generation.max_output_tokens` 默认取模型输出容量；`generation.reasoning_effort` 可取原厂默认强度；若显式 `reasoning_efforts` 列表不含该强度，则不自动指定。自动推导的档位列表包含用户指定的默认强度。模型级 `reasoning_efforts = []` 可以覆盖服务商的档位列表。两者支持 `"auto"` 和 `"omit"`；接口要求的必填参数不能省略。`generation.service_tier` 配置路由档位，`/fast` 用于会话切换。
 - `protocol` 按模型、服务商顺序取值，再默认 `completions`。其他选项为 `responses`、`anthropic`、`google`。`protocol_settings.variant` 默认按实际请求模型 ID 判断。协议和变体的设置写在 `protocol_settings` 的 `completions`、`responses`、`anthropic`、`google`、`qwen` 或 `glm` 子表，如 `protocol_settings.responses.async_tools`。`cache.retention` 仅用于开启缓存的 Responses 路由。
 - `[tools.parallelism]` 只能**收窄**已声明 `Parallel` 的工具（例如强制
   `exclusive`）。把 exclusive 工具提成 `parallel` 会被拒绝。

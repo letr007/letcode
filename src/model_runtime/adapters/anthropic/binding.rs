@@ -97,10 +97,10 @@ impl ProtocolAdapter for AnthropicAdapter {
             );
         }
         let generation_support = GenerationSupport {
-            temperature: true,
-            top_p: true,
-            max_output_tokens: true,
-            stop_sequences: true,
+            temperature: input.generation_support.temperature,
+            top_p: input.generation_support.top_p,
+            max_output_tokens: input.generation_support.max_output_tokens,
+            stop_sequences: input.generation_support.stop_sequences,
             reasoning: input.capabilities.reasoning
                 && input.generation_support.reasoning
                 && settings

@@ -241,6 +241,30 @@ fn anthropic_adapter_settings_and_capability_guards() {
 }
 
 #[test]
+fn anthropic_adapter_rejects_disabled_sampling_fields() {
+    let (capabilities, mut generation) = all_support();
+    generation.temperature = false;
+    generation.top_p = false;
+    generation.stop_sequences = false;
+    let binding = anthropic_binding_with("", capabilities, generation).unwrap();
+
+    let mut request = ModelRequestInput::new("claude", Vec::new());
+    request.generation.max_output_tokens = Some(2048);
+    request.generation.temperature = Some(0.2);
+    let failure = binding.prepare_request(&request).unwrap_err();
+    assert_eq!(failure.phase, crate::model_runtime::FailurePhase::Prepare);
+    assert_eq!(failure.code.as_deref(), Some("unsupported_request_field"));
+
+    request.generation.temperature = None;
+    request.generation.top_p = Some(0.8);
+    assert!(binding.prepare_request(&request).is_err());
+
+    request.generation.top_p = None;
+    request.generation.stop_sequences = vec!["END".into()];
+    assert!(binding.prepare_request(&request).is_err());
+}
+
+#[test]
 fn anthropic_adapter_chunked_signed_tool_usage_ping_and_terminal() {
     let binding = anthropic_binding("").unwrap();
     let mut decoder = binding.new_decoder(ResponseMode::Sse);

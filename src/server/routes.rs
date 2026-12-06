@@ -2323,15 +2323,11 @@ fn apply_config_update(
                     .filter(|value| !value.is_empty())
                     .map(str::to_string)
                     .collect();
-                if values.is_empty() {
-                    remove_config_key(&mut document, &reasoning_efforts_path)?;
-                } else {
-                    set_config_scalar(
-                        &mut document,
-                        &reasoning_efforts_path,
-                        ConfigScalar::Array(values),
-                    )?;
-                }
+                set_config_scalar(
+                    &mut document,
+                    &reasoning_efforts_path,
+                    ConfigScalar::Array(values),
+                )?;
             }
         }
         apply_config_raw_value(

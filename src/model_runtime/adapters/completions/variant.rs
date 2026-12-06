@@ -138,10 +138,7 @@ impl CompletionsFlavor {
         input: &ModelRequestInput,
     ) -> Result<VariantOptions, ModelFailure> {
         let intent = &input.generation.reasoning;
-        let effort = intent
-            .effort
-            .as_ref()
-            .map(|effort| reasoning_effort(Some(effort)));
+        let effort = intent.effort.as_ref().map(reasoning_effort);
         let disabled = effort.as_deref() == Some("none");
         let requested = intent.enabled || effort.is_some();
         let model = super::super::model_id::normalize(&input.control.model);

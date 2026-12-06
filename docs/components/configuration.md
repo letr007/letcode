@@ -277,7 +277,7 @@ query = { api_version = "2026-01-01" }
 
 采样参数如 `temperature`、`top_p` 没有显式值时不发送。`generation.max_output_tokens` 缺省时取输出容量，实际额度还受剩余窗口限制；`generation.reasoning_effort` 缺省时取适用的原厂默认强度。这两项允许 `"omit"`，要求不填充该字段。接口本身要求必填参数时不能用 `"omit"` 绕过，例如 Anthropic 的 `max_tokens`。
 
-`generation.reasoning_efforts` 可覆盖可选强度列表。`generation.service_tier` 可指定该路由支持的服务档位，`/fast` 是会话快捷操作。`protocol_settings.responses.async_tools` 列出支持异步调用的工具名。
+模型省略 `generation.reasoning_efforts` 时，先继承服务商列表；没有配置列表时从原厂记录或协议推导，并保留显式默认强度。模型写 `reasoning_efforts = []` 不继承服务商列表。`generation.service_tier` 可指定该路由支持的服务档位，`/fast` 是会话快捷操作。`protocol_settings.responses.async_tools` 列出支持异步调用的工具名。
 
 ### 结构化输出 `[capabilities.structured_output]`
 
