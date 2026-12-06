@@ -63,7 +63,7 @@ fn rename_records_title_and_announces_it() {
 #[test]
 fn fast_mode_toggle_changes_memory_without_config_write() {
     let transcript = temp_transcript();
-    let mut agent = test_agent();
+    let mut agent = crate::session::service_tier_fixture::routed_agent();
     let fast_mode_path = std::env::temp_dir().join(format!(
         "letcode-session-coordinator-fast-mode-file-{}.toml",
         SystemTime::now()
@@ -97,6 +97,12 @@ fn fast_mode_toggle_changes_memory_without_config_write() {
         rx.try_recv().expect("toggle event"),
         SessionTransportEvent::FastModeChanged { enabled: true }
     ));
+    assert!(matches!(
+        rx.try_recv().expect("tier event"),
+        SessionTransportEvent::FastModeTierChanged {
+            tier: Some(crate::fast_mode::FastModeTier::Fast)
+        }
+    ));
     assert!(rx.try_recv().is_err());
 }
 
@@ -111,7 +117,7 @@ fn history_navigation_with_unsupported_model()
             .expect("model changed");
         recorder.record_user_message("second").expect("second user");
     }
-    let mut agent = test_agent();
+    let mut agent = crate::session::service_tier_fixture::routed_agent();
     let fast_mode_dir = std::env::temp_dir().join(format!(
         "letcode-session-coordinator-navigation-fast-mode-{}",
         SystemTime::now()
@@ -123,7 +129,8 @@ fn history_navigation_with_unsupported_model()
     std::fs::create_dir_all(&fast_mode_dir).expect("create Fast Mode config directory");
     std::fs::write(
         &fast_mode_config_path,
-        r#"active_provider = "primary"
+        r#"config_version = 1
+active_provider = "primary"
 
 [providers.primary]
 base_url = "https://primary.invalid/v1"

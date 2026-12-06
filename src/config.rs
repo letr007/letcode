@@ -1,8 +1,6 @@
 use crate::model_runtime::{
     AuthScheme, CacheRetention, ProtocolRegistry, ProtocolSettings, ProviderReviewerBackend,
-    ResolvedModelRoute, ResolvedProvider, RuntimeAuthConfig, RuntimeConfig,
-    RuntimeEndpointOverride, RuntimeEndpoints, RuntimeModelConfig, RuntimeProviderConfig,
-    RuntimeRetryConfig, RuntimeTransportConfig,
+    ResolvedModelRoute, ResolvedProvider, RuntimeConfig, RuntimeProviderConfig, RuntimeRetryConfig,
 };
 use crate::request_builder::{
     ModelReasoningEffort, ModelReasoningSummary, ModelRequestMetadata, ModelTextVerbosity,
@@ -101,10 +99,12 @@ const RESERVED_FAKE_EXTRA_KEYS: &[&str] = &[
 ];
 const MAX_RETRY_ATTEMPTS: usize = 9_000;
 const MAX_RECOVERY_ATTEMPTS: usize = 10;
-mod migration;
+mod model;
 mod persistence;
 mod schema;
 mod schema_gen;
+
+use model::{RawProviderConfig, resolve_provider};
 
 use persistence::acquire_config_read_lock;
 #[allow(unused_imports)]
@@ -128,7 +128,6 @@ pub(crate) use schema_gen::{SCHEMA_FILE, generate_schema};
 pub struct AppConfig {
     pub config_path: PathBuf,
     pub config_dir: PathBuf,
-    pub fast_mode_enabled: bool,
     pub active_provider: String,
     pub global: GlobalConfig,
     pub agents: AgentsConfig,
@@ -161,12 +160,20 @@ pub(crate) fn initialize_config(
         bail!("configuration file already exists: {}", path.display());
     }
 
-    let model = toml_string(model);
-    let config_text = format!(
-        "{CONFIG_SCHEMA_COMMENT}\n\nactive_provider = \"default\"\n\n[providers.default]\nprotocol = \"completions\"\ndefault_model = {model}\n\n[providers.default.auth]\ntype = \"bearer\"\ncredential = {}\n\n[providers.default.endpoints]\nbase_url = {}\n\n[providers.default.models.{model}.capabilities]\ntools = true\n",
-        toml_string(api_key),
-        toml_string(base_url),
+    let mut config_text = String::new();
+    config_text.push_str(CONFIG_SCHEMA_COMMENT);
+    config_text.push_str(
+        "\n\nconfig_version = 1\nactive_provider = \"default\"\n\n[providers.default]\nbase_url = ",
     );
+    config_text.push_str(&toml_string(base_url));
+    config_text.push('\n');
+    config_text.push_str("api_key = ");
+    config_text.push_str(&toml_string(api_key));
+    config_text.push('\n');
+    config_text.push_str("model = ");
+    config_text.push_str(&toml_string(model));
+    config_text.push('\n');
+
     AppConfig::load_from_str_at_path(path, &config_text)
         .context("generated setup configuration is invalid")?;
 
@@ -249,25 +256,22 @@ impl AppConfig {
                 anyhow::Error::new(error).context(message)
             })?
         };
-        let Some(migrated_text) = migration::migrate_legacy_flavors(&config_text)? else {
-            return Self::load_from_str_at_path(&config_path, &config_text);
-        };
-        let config = Self::load_from_str_at_path(&config_path, &migrated_text)?;
-        persistence::replace_config_contents(&config_target, &config_text, &migrated_text)?;
-        Ok(config)
+        Self::load_from_str_at_path(&config_path, &config_text)
     }
 
     pub(crate) fn load_from_str_at_path(config_path: &Path, config_text: &str) -> Result<Self> {
         let config_path = config_path.to_path_buf();
-        let config_text = migration::migrate_legacy_flavors(config_text)?
-            .unwrap_or_else(|| config_text.to_owned());
-        let raw: RawAppConfig = toml::from_str(&config_text)
+        let raw: RawAppConfig = toml::from_str(config_text)
             .with_context(|| format!("failed to parse config file {}", config_path.display()))?;
+        if raw.config_version != 1 {
+            bail!("config_version must be 1, found {}", raw.config_version);
+        }
         let config_dir = config_path
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
-        let runtime_config = build_runtime_config(raw.clone())?;
+        let catalog = crate::model_runtime::catalog::Catalog::load(&config_dir)?;
+        let runtime_config = build_runtime_config(raw.clone(), &catalog)?;
         let resolved_catalog = runtime_config
             .resolve(&ProtocolRegistry::builtins())
             .map_err(|error| anyhow!(error))?;
@@ -361,7 +365,6 @@ impl AppConfig {
         Ok(Self {
             config_path,
             config_dir,
-            fast_mode_enabled: raw.fast_mode.unwrap_or(false),
             active_provider,
             global,
             agents,
@@ -922,11 +925,13 @@ pub struct ModelConfig {
     pub anthropic_thinking: crate::request_builder::AnthropicThinkingConfig,
     pub anthropic_betas: Vec<String>,
     pub context_window: Option<u64>,
+    pub input_limit: Option<u64>,
+    pub output_limit: Option<u64>,
+    pub output_auto: bool,
     pub effective_input_limit_tokens: Option<u64>,
     pub max_output_tokens: Option<u64>,
     pub supports_tools: bool,
     pub supports_input_images: bool,
-    pub supports_tool_result_images: bool,
     pub supports_reasoning: bool,
     pub reasoning_effort: Option<ModelReasoningEffort>,
     pub reasoning_efforts: Vec<ModelReasoningEffort>,
@@ -936,17 +941,20 @@ pub struct ModelConfig {
     pub top_p: Option<f32>,
     pub prompt_cache: PromptCacheConfig,
     pub parallel_tool_calls: bool,
+    pub service_tier: Option<crate::model_runtime::service_tier::ServiceTier>,
 }
 
 impl ModelConfig {
     pub fn request_metadata(&self) -> ModelRequestMetadata {
         ModelRequestMetadata {
             context_window: self.context_window,
+            input_limit: self.input_limit,
+            output_limit: self.output_limit,
             effective_input_limit_tokens: self.effective_input_limit_tokens,
             max_output_tokens: self.max_output_tokens,
+            output_auto: self.output_auto,
             supports_tools: self.supports_tools,
             supports_input_images: self.supports_input_images,
-            supports_tool_result_images: self.supports_tool_result_images,
             supports_reasoning: self.supports_reasoning,
             reasoning_effort: self.reasoning_effort.clone(),
             reasoning_efforts: self.reasoning_efforts.clone(),
@@ -956,7 +964,7 @@ impl ModelConfig {
             top_p: self.top_p,
             prompt_cache: self.prompt_cache.clone(),
             parallel_tool_calls: self.parallel_tool_calls,
-            service_tier: None,
+            service_tier: self.service_tier,
             anthropic_thinking: self.anthropic_thinking,
             anthropic_betas: self.anthropic_betas.clone(),
         }
@@ -966,8 +974,7 @@ impl ModelConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawAppConfig {
-    #[serde(default)]
-    fast_mode: Option<bool>,
+    config_version: u32,
     #[serde(default)]
     active_provider: Option<String>,
     #[serde(default)]
@@ -1212,49 +1219,6 @@ enum RawMcpServerKind {
     Remote,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[derive(Clone)]
-struct RawProviderConfig {
-    #[serde(default)]
-    protocol: Option<String>,
-    #[serde(default)]
-    default_model: Option<String>,
-    #[serde(default)]
-    retry: Option<RawRetryConfig>,
-    #[serde(default)]
-    protocol_settings: ProtocolSettings,
-    #[serde(default)]
-    reviewer: Option<ProviderReviewerBackend>,
-    auth: Option<RuntimeAuthConfig>,
-    endpoints: Option<RawRuntimeEndpoints>,
-    #[serde(default)]
-    transport: RuntimeTransportConfig,
-    #[serde(default)]
-    headers: std::collections::BTreeMap<String, String>,
-    #[serde(default)]
-    query: std::collections::BTreeMap<String, String>,
-    #[serde(default)]
-    models: IndexMap<String, RuntimeModelConfig>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[derive(Clone)]
-struct RawRuntimeEndpoints {
-    base_url: String,
-    #[serde(default)]
-    responses: RuntimeEndpointOverride,
-    #[serde(default)]
-    completions: RuntimeEndpointOverride,
-    #[serde(default)]
-    anthropic: RuntimeEndpointOverride,
-    #[serde(default)]
-    google: RuntimeEndpointOverride,
-    #[serde(default, alias = "reviewer")]
-    jev: RuntimeEndpointOverride,
-}
-
 fn runtime_retry(
     raw: Option<RawRetryConfig>,
     base: &RetryConfig,
@@ -1306,7 +1270,10 @@ fn apply_reviewer_backend(raw: &mut RawAppConfig) -> Result<()> {
     Ok(())
 }
 
-fn build_runtime_config(mut raw: RawAppConfig) -> Result<RuntimeConfig> {
+fn build_runtime_config(
+    mut raw: RawAppConfig,
+    catalog: &crate::model_runtime::catalog::Catalog,
+) -> Result<RuntimeConfig> {
     apply_reviewer_backend(&mut raw)?;
     if raw.providers.is_empty() {
         bail!("config must define at least one provider under [providers]");
@@ -1332,40 +1299,26 @@ fn build_runtime_config(mut raw: RawAppConfig) -> Result<RuntimeConfig> {
         .providers
         .into_iter()
         .map(|(name, provider)| {
-            let auth = provider
-                .auth
-                .ok_or_else(|| anyhow!("providers.{name}.auth is required"))?;
-            let endpoints = provider
-                .endpoints
-                .ok_or_else(|| anyhow!("providers.{name}.endpoints is required"))?;
-            let models = provider.models.into_iter().collect();
-            let endpoint_protocol = provider.protocol.clone();
-            let endpoints = RuntimeEndpoints {
-                base_url: endpoints.base_url,
-                responses: endpoints.responses,
-                completions: endpoints.completions,
-                anthropic: endpoints.anthropic,
-                google: endpoints.google,
-                jev: endpoints.jev,
-            };
+            let retry = runtime_retry(
+                provider.retry.clone(),
+                &global_retry,
+                &format!("providers.{name}.retry"),
+            )?;
+            let parts = resolve_provider(&name, provider, catalog)?;
             Ok((
                 name.clone(),
                 RuntimeProviderConfig {
-                    protocol: provider.protocol.or(endpoint_protocol),
-                    default_model: provider.default_model,
-                    retry: Some(runtime_retry(
-                        provider.retry,
-                        &global_retry,
-                        &format!("providers.{name}.retry"),
-                    )?),
-                    protocol_settings: provider.protocol_settings,
-                    reviewer: provider.reviewer,
-                    auth,
-                    endpoints,
-                    transport: provider.transport,
-                    headers: provider.headers,
-                    query: provider.query,
-                    models,
+                    protocol: parts.protocol,
+                    default_model: Some(parts.default_model),
+                    retry: Some(retry),
+                    protocol_settings: parts.protocol_settings,
+                    reviewer: parts.reviewer,
+                    auth: parts.auth,
+                    endpoints: parts.endpoints,
+                    transport: parts.transport,
+                    headers: parts.headers,
+                    query: parts.query,
+                    models: parts.models,
                 },
             ))
         })
@@ -1519,17 +1472,19 @@ fn project_resolved_model_config(model: &ResolvedModelRoute) -> Result<ModelConf
         && anthropic_override.is_none_or(|thinking| {
             thinking.mode == crate::request_builder::AnthropicThinkingMode::Adaptive
         });
-    let mut config = ModelConfig {
+    let config = ModelConfig {
         display_name: model.display.clone(),
         protocol,
         anthropic_thinking,
         anthropic_betas,
         context_window: model.context_window,
+        input_limit: model.input_limit,
+        output_limit: model.output_limit,
+        output_auto: model.output_auto,
         effective_input_limit_tokens: model.effective_input_limit_tokens,
         max_output_tokens: model.generation_defaults.max_output_tokens,
         supports_tools: model.capabilities.tools,
         supports_input_images: model.capabilities.input_images,
-        supports_tool_result_images: model.capabilities.tool_result_images,
         supports_reasoning: model.capabilities.reasoning
             && reasoning_settable
             && !reasoning_efforts.is_empty(),
@@ -1540,16 +1495,21 @@ fn project_resolved_model_config(model: &ResolvedModelRoute) -> Result<ModelConf
         temperature: model.generation_defaults.temperature,
         top_p: model.generation_defaults.top_p,
         prompt_cache,
+        service_tier: model
+            .generation_defaults
+            .service_tier
+            .as_deref()
+            .map(|value| {
+                crate::model_runtime::service_tier::ServiceTier::parse(value)
+                    .ok_or_else(|| anyhow!("invalid generation.service_tier: {value}"))
+            })
+            .transpose()?,
         parallel_tool_calls: model.capabilities.parallel_tool_calls
             && model
                 .generation_defaults
                 .parallel_tool_calls
                 .unwrap_or(false),
     };
-    let mut metadata = config.request_metadata();
-    model.strategy.normalize_request_metadata(&mut metadata);
-    config.reasoning_effort = metadata.reasoning_effort;
-    config.reasoning_efforts = metadata.reasoning_efforts;
     Ok(config)
 }
 
@@ -2233,7 +2193,6 @@ pub fn validate_config_file(path: impl AsRef<Path>) -> ConfigValidationReport {
                 providers: config.providers.keys().cloned().collect(),
                 mcp_servers: config.mcp.keys().cloned().collect(),
                 permission_mode: Some(config.permissions.mode.as_str().to_string()),
-                fast_mode: Some(config.fast_mode_enabled),
             }
         }
         Err(error) => ConfigValidationReport {
@@ -2245,7 +2204,6 @@ pub fn validate_config_file(path: impl AsRef<Path>) -> ConfigValidationReport {
             providers: Vec::new(),
             mcp_servers: Vec::new(),
             permission_mode: None,
-            fast_mode: None,
         },
     }
 }
@@ -2266,13 +2224,11 @@ pub struct ConfigValidationReport {
     pub mcp_servers: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fast_mode: Option<bool>,
 }
 
 fn missing_config_message(path: &Path) -> String {
     format!(
-        "config file not found: {}\n\nCreate it with at least:\n\n{CONFIG_SCHEMA_COMMENT}\n\nactive_provider = \"openai\"\n\n[providers.openai]\nprotocol = \"responses\"\ndefault_model = \"gpt-5.5\"\n\n[providers.openai.auth]\ntype = \"bearer\"\ncredential = \"YOUR_API_KEY\"\n\n[providers.openai.endpoints]\nbase_url = \"https://api.openai.com/v1\"\n\n[providers.openai.models.\"gpt-5.5\"]\ndisplay = \"GPT-5.5\"\n\n[providers.openai.models.\"gpt-5.5\".capabilities]\ntools = true\nreasoning = true\n\n[providers.openai.models.\"gpt-5.5\".generation]\nmax_output_tokens = 4096\n",
+        "config file not found: {}\n\nCreate it with at least:\n\n{CONFIG_SCHEMA_COMMENT}\n\nconfig_version = 1\nactive_provider = \"openai\"\n\n[providers.openai]\nbase_url = \"https://api.openai.com/v1\"\napi_key = \"YOUR_API_KEY\"\nmodel = \"gpt-5.5\"\n",
         path.display()
     )
 }

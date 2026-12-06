@@ -161,18 +161,25 @@ anthropic_thinking = {{ mode = "adaptive" }}
             );
             axum::serve(listener, app).await.unwrap();
         });
+        let mut input = ModelRequestInput::new(
+            "model",
+            vec![ModelMessage::text(MessageRole::User, "hello")],
+        );
+        input.generation.max_output_tokens = Some(1024);
         let attempt = ModelRuntime::default()
-            .execute_attempt(
-                &route,
-                &ModelRequestInput::new(
-                    "model",
-                    vec![ModelMessage::text(MessageRole::User, "hello")],
-                ),
-            )
+            .execute_attempt(&route, &input)
             .await
             .unwrap();
         server.abort();
         let mut agent = Agent::new("model", 4, 4);
+        agent.set_model_catalog(std::collections::HashMap::from([(
+            "model".into(),
+            crate::request_builder::ModelRequestMetadata {
+                max_output_tokens: Some(1024),
+                supports_tools: true,
+                ..Default::default()
+            },
+        )]));
         agent.runtime_snapshot.current_turn_id = Some(1);
         agent.turn.turn_id = 1;
         agent

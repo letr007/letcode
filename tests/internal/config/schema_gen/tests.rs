@@ -57,6 +57,65 @@ fn subagents_editor_schema_exposes_modes_and_defaults() {
 }
 
 #[test]
+fn schema_matches_current_raw_config_shape() {
+    let schema: Value = serde_json::from_str(SCHEMA_JSON).unwrap();
+    assert_eq!(schema["required"], json!(["config_version", "providers"]));
+    assert_eq!(schema["properties"]["config_version"]["const"], 1);
+
+    let provider = &schema["definitions"]["provider"];
+    assert!(provider.get("required").is_none());
+    assert!(provider["properties"].get("default_model").is_none());
+    assert_eq!(
+        provider["properties"]["capabilities"]["$ref"],
+        "#/definitions/capabilities"
+    );
+
+    let model = &schema["definitions"]["model"]["properties"];
+    assert!(model.get("strategy").is_none());
+    assert!(model["context_window"].get("default").is_none());
+    assert!(model.get("input_limit").is_some());
+    assert!(model.get("output_limit").is_some());
+    assert!(model.get("metadata_model").is_some());
+
+    let capabilities = &schema["definitions"]["capabilities"]["properties"];
+    assert_eq!(capabilities["tools"]["enum"], json!(["auto", true, false]));
+    assert_eq!(capabilities["tools"]["default"], "auto");
+    assert!(capabilities.get("tool_result_images").is_none());
+    assert!(capabilities.get("priority_service").is_none());
+
+    let generation = &schema["definitions"]["generation"]["properties"];
+    assert!(generation.get("async_tools").is_none());
+    assert_eq!(
+        generation["service_tier"]["enum"],
+        json!([
+            "default",
+            "auto",
+            "priority",
+            "flex",
+            "fast",
+            "ultrafast",
+            "standby"
+        ])
+    );
+
+    let settings = &schema["definitions"]["protocolSettings"]["properties"];
+    assert!(settings.get("include_usage").is_none());
+    assert_eq!(
+        settings["responses"]["properties"]["async_tools"]["type"],
+        "array"
+    );
+    assert_eq!(
+        settings["qwen"]["properties"]["thinking_budget"]["minimum"],
+        0
+    );
+    assert!(
+        settings["glm"]["properties"]
+            .get("clear_thinking")
+            .is_some()
+    );
+}
+
+#[test]
 fn inserts_default_before_description_and_appends_inline() {
     let multiline = "{\n  \"a\": {\n    \"type\": \"integer\",\n    \"description\": \"x\"\n  }\n}";
     assert_eq!(

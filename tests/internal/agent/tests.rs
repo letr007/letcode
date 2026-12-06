@@ -533,6 +533,11 @@ fn install_active_epoch_route_at(
     supports_images: bool,
     base_url: &str,
 ) {
+    let generation = if protocol == ApiProtocol::Anthropic {
+        "[providers.test.models.m1.generation]\nmax_output_tokens = 1024"
+    } else {
+        ""
+    };
     let catalog = crate::model_runtime::RuntimeConfig::from_toml(&format!(
         r#"
 active_provider = "test"
@@ -556,7 +561,7 @@ jitter_secs = 0
 tools = true
 parallel_tool_calls = true
 input_images = {supports_images}
-tool_result_images = {supports_images}
+{generation}
 "#,
         protocol.as_str()
     ))
@@ -752,6 +757,8 @@ base_url = "https://test.example.invalid/v1"
 tools = true
 parallel_tool_calls = true
 service_tier = true
+[providers.test.models.deepseek-flash.capabilities]
+tools = true
 "#,
     )
     .unwrap()
@@ -777,7 +784,7 @@ service_tier = true
             .inspect_prepared_request(&request, None)
             .unwrap();
         let shape: Value = serde_json::from_slice(&inspection.request_shape).unwrap();
-        assert_eq!(shape["service_tier"], "fast");
+        assert_eq!(shape["service_tier"], "priority");
         crate::model_runtime::observe_prepared_model_request(
             &inspection,
             &preview.build.prompt_plan,
@@ -1030,7 +1037,6 @@ fn image_usage_matches_cold_warm_and_provider_anchored_projections() {
                 context_window: Some(64_000),
                 supports_tools: true,
                 supports_input_images: supports_images,
-                supports_tool_result_images: supports_images,
                 ..Default::default()
             },
         )]));
@@ -2417,7 +2423,7 @@ fn child_fast_mode_inherits_value_without_sharing_changes() {
         let child = AgentFactory::create_child(&parent, &AgentTemplate::explorer());
         assert_eq!(child.fast_mode_enabled(), enabled);
 
-        mode.toggle("gpt-test").unwrap();
+        mode.toggle();
         assert_eq!(parent.fast_mode_enabled(), !enabled);
         assert_eq!(child.fast_mode_enabled(), enabled);
     }
@@ -2528,14 +2534,14 @@ async fn auto_continue_stops_only_when_llm_disables_it() {
     );
 }
 
-mod strategy {
+mod model_instructions {
     use super::*;
 
     mod integration_tests {
         use super::*;
 
         #[test]
-        fn astra_strategy_injects_one_turn_scoped_harness_without_mutating_base_prelude() {
+        fn astra_instructions_inject_one_turn_scoped_harness_without_mutating_base_prelude() {
             let catalog = crate::model_runtime::RuntimeConfig::from_toml(
                 r#"active_provider = "openai"
 [providers.openai]

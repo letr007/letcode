@@ -358,6 +358,26 @@ export interface AgentsCatalogResponse {
   experts: ExpertAgentView[];
 }
 
+export type ModelCapabilitySetting = boolean | "auto" | null;
+
+export type MaxOutputTokensSetting = number | "auto" | "omit" | null;
+
+export interface ResolvedModelConfigView {
+  fast_modes?: string[];
+  context_window?: number | null;
+  input_limit?: number | null;
+  output_limit?: number | null;
+  max_output_tokens?: MaxOutputTokensSetting;
+  reasoning_effort?: string | null;
+  supports_tools?: boolean;
+  supports_reasoning?: boolean;
+  supports_input_images?: boolean;
+  parallel_tool_calls?: boolean;
+  service_tier?: string | null;
+  metadata_model?: string | null;
+  metadata_sources?: Record<string, string>;
+}
+
 export interface ProviderModelConfigView {
   id: string;
   label: string;
@@ -365,13 +385,14 @@ export interface ProviderModelConfigView {
   model_override?: string | null;
   protocol?: string | null;
   context_window?: number | null;
-  max_output_tokens?: number | null;
+  max_output_tokens?: MaxOutputTokensSetting;
   reasoning_effort?: string | null;
   reasoning_efforts: string[];
-  supports_tools: boolean;
-  supports_reasoning: boolean;
-  supports_input_images: boolean;
-  parallel_tool_calls: boolean;
+  supports_tools?: ModelCapabilitySetting;
+  supports_reasoning?: ModelCapabilitySetting;
+  supports_input_images?: ModelCapabilitySetting;
+  parallel_tool_calls?: boolean | null;
+  resolved: ResolvedModelConfigView;
 }
 
 export interface ProviderConfigView {
@@ -430,13 +451,13 @@ export interface UpdateConfigRequest {
     model_override?: string | null;
     protocol?: string | null;
     context_window?: number | null;
-    max_output_tokens?: number | null;
+    max_output_tokens?: MaxOutputTokensSetting;
     reasoning_effort?: string | null;
-    reasoning_efforts?: string[];
-    supports_tools?: boolean;
-    supports_reasoning?: boolean;
-    supports_input_images?: boolean;
-    parallel_tool_calls?: boolean;
+    reasoning_efforts?: string[] | null;
+    supports_tools?: ModelCapabilitySetting;
+    supports_reasoning?: ModelCapabilitySetting;
+    supports_input_images?: ModelCapabilitySetting;
+    parallel_tool_calls?: boolean | null;
     set_default?: boolean;
   };
   delete_model?: {

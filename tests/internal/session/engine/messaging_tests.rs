@@ -40,7 +40,8 @@ async fn idle_root_messages_use_the_engine_user_entry_and_stop_with_the_root() {
         let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("letcode.toml");
         let sessions = dir.path().join("sessions");
-        fs::write(&config_path, format!(r#"active_provider = "test"
+        fs::write(&config_path, format!(r#"config_version = 1
+active_provider = "test"
 [global]
 redact = false
 sessions_dir = "{}"
@@ -50,7 +51,7 @@ max_depth = 2
 max_concurrent = 3
 [providers.test]
 protocol = "responses"
-default_model = "model"
+model = "model"
 [providers.test.auth]
 type = "none"
 [providers.test.endpoints]

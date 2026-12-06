@@ -373,10 +373,9 @@ fn google_request_maps_tool_names_and_replays_thought_signature() {
 }
 
 #[test]
-fn google_request_encodes_tool_result_images_only_when_supported() {
-    let (mut capabilities, generation) = all_support();
-    capabilities.tool_result_images = true;
-    let binding = google_binding_with(capabilities, generation.clone());
+fn google_request_encodes_tool_result_images() {
+    let (capabilities, generation) = all_support();
+    let binding = google_binding_with(capabilities, generation);
     let request = binding.prepare_request(&tool_image_input()).unwrap();
     let body: Value = serde_json::from_slice(&request.body).unwrap();
     let response = &body["contents"][2]["parts"][0]["functionResponse"];
@@ -385,15 +384,6 @@ fn google_request_encodes_tool_result_images_only_when_supported() {
     assert_eq!(response["response"]["content"], "see image");
     assert_eq!(response["parts"][0]["inlineData"]["mimeType"], "image/png");
     assert_eq!(response["parts"][0]["inlineData"]["data"], "AQID");
-
-    let (mut capabilities, generation) = all_support();
-    capabilities.tool_result_images = false;
-    let binding = google_binding_with(capabilities, generation);
-    let request = binding.prepare_request(&tool_image_input()).unwrap();
-    let body: Value = serde_json::from_slice(&request.body).unwrap();
-    let response = &body["contents"][2]["parts"][0]["functionResponse"];
-    assert_eq!(response["response"]["content"], "see image");
-    assert!(response.get("parts").is_none());
 }
 
 #[test]

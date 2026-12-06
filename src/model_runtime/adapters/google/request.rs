@@ -201,7 +201,7 @@ pub(super) fn prepare(
                         match part {
                             ContentPart::Text(text) => text_parts.push(text.as_str()),
                             ContentPart::Image { media_type, data }
-                                if capabilities.tool_result_images =>
+                                if capabilities.input_images =>
                             {
                                 image_parts.push(serde_json::json!({
                                     "inlineData": {

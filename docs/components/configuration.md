@@ -58,7 +58,7 @@ Schema 检查字段名称、类型、枚举值与必填项，并拒绝未声明�
 | 配置项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `active_provider` | 字符串 | `[providers]` 下首个服务商 | 当前会话默认使用的模型服务商名称 |
-| `fast_mode` | 布尔值 | `false` | 快速模式初始开关。开启时为受支持的 GPT 模型请求优先服务，运行时偏好保存在 `preferences.json` 中 |
+| `config_version` | 整数 | 必填 | 当前格式为 `1` |
 
 ## 全局配置 `[global]`
 
@@ -193,24 +193,25 @@ headers = { Authorization = "Bearer YOUR_TOKEN" }
 
 ## 服务商配置 `[providers.<name>]`
 
-声明模型服务商基础信息与认证参数：
+单模型只需指定基础地址、凭据来源和模型 ID。以下示例显式选择 Responses。
 
 ```toml
+#:schema https://raw.githubusercontent.com/letr007/letcode/main/letcode.schema.json
+
+config_version = 1
+
 [providers.openai]
-protocol = "responses" # responses | completions | anthropic | google
-default_model = "gpt-5.5"
-
-[providers.openai.auth]
-type = "bearer" # bearer | header | query | none
-credential_env = "OPENAI_API_KEY"
-
-[providers.openai.endpoints]
 base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+model = "gpt-5.5"
+protocol = "responses"
 ```
+
+模型与服务商均可设置 `capabilities`、`generation`、`cache` 和 `protocol_settings`。按字段取值：模型显式设置优先，其次是服务商设置、models.dev 原厂记录、内置默认值。同名模型只查原厂，不采用网关提供的不同参数。内置快照可离线使用；`letcode config update-models` 可更新配置目录里的 `model_catalog.json`。
 
 - `protocol`：传输协议类型，支持 `responses`、`completions`、`anthropic` 与 `google`。`google` 使用 Gemini `generateContent` 原生接口。模型设置优先于服务商设置；两处都省略时使用 OpenAI Chat Completions（`completions`）。
 - `protocol_settings`：可选协议设置，模型继承 Provider 的设置并覆盖同名键。
-- `default_model`：未显式指定模型时的默认模型标识。必须是该服务商 `[models]` 下已定义的键。
+- `model`：没有 `models` 表时，同时声明唯一模型。有且仅有一个表项时可省略；有多个表项时必须指定默认模型。
 - `reviewer`：旧版 Jev 标记，仅用于兼容已有配置。新配置改用 `[agents.reviewer] backend`。
 - `headers`：附加的固定请求头映射表。
 - `query`：附加的固定 URL 查询参数映射表。
@@ -259,62 +260,24 @@ query = { api_version = "2026-01-01" }
 
 ## 模型配置 `[providers.<name>.models."<model>"]`
 
-在指定服务商下定义模型的推理能力与生成参数：
+以下字段用于覆盖模型的原厂数据，在模型表中按需填写。
 
-```toml
-[providers.openai.models."gpt-5.5"]
-display = "GPT-5.5"
-context_window = 400000
-effective_input_limit_tokens = 256000
+| 字段 | 用途 |
+| --- | --- |
+| `display` | 模型菜单中的显示名称 |
+| `model_override` | 实际发送给接口的模型 ID |
+| `metadata_model` | 查询元数据的原厂 ID；不会改写请求中的模型 ID |
+| `context_window`、`input_limit`、`output_limit` | 总窗口、最大输入容量、最大输出容量，单位均为 token |
+| `effective_input_limit_tokens` | 本地输入预算上限 |
+| `transport.websocket` | 使用 Responses WebSocket 传输 |
 
-[providers.openai.models."gpt-5.5".capabilities]
-tools = true
-parallel_tool_calls = true
-reasoning = true
+### 能力与生成参数
 
-[providers.openai.models."gpt-5.5".generation]
-temperature = 0.2
-max_output_tokens = 128000
-reasoning_effort = "medium"
-reasoning_efforts = ["none", "low", "medium", "high", "max"]
-```
+布尔能力字段接受 `true`、`false` 或 `"auto"`。省略和 `"auto"` 都会继承服务商设置，然后查原厂数据。显式 `false` 优先于自动值。`input_images` 同时适用于用户图片和工具结果图片。
 
-### 基础属性
+采样参数如 `temperature`、`top_p` 没有显式值时不发送。`generation.max_output_tokens` 缺省时取输出容量，实际额度还受剩余窗口限制；`generation.reasoning_effort` 缺省时取适用的原厂默认强度。这两项允许 `"omit"`，要求不填充该字段。接口本身要求必填参数时不能用 `"omit"` 绕过，例如 Anthropic 的 `max_tokens`。
 
-- `display`：在 TUI 界面与选择菜单中显示的友好名称。
-- `model_override`：实际发送给上游网关的真实模型标识；仅在与配置键名不一致时填写。
-- `strategy`：模型请求封装策略，省略时根据模型名自动推断。
-- `context_window`：总上下文窗口 Token 容量。
-- `effective_input_limit_tokens`：有效输入上限 Token 预算。超过该限制后系统启动上下文整理。
-- `protocol`：单独覆盖该模型所用的传输协议。省略时继承服务商设置；两处都省略时使用 `completions`。
-- `protocol_settings`：覆盖 Provider 的同名协议设置。
-- `transport.websocket`：对于 Responses 协议，是否启用全双工 WebSocket 流式传输。
-
-### 能力声明 `[capabilities]`
-
-声明模型具备的基础能力。除 `tools` 默认为 `true` 外，其余标志默认均为 `false`：
-
-- `tools`：是否支持工具调用。
-- `parallel_tool_calls`：是否支持单次响应中并行调用多个工具。
-- `reasoning`：是否支持输出思考推导过程。
-- `input_images`：是否支持输入多模态图片。
-- `tool_result_images`：是否支持工具返回图片并在多轮对话中传回模型。
-- `service_tier`：是否声明支持服务等级请求字段。`priority_service` 仍可作为旧配置别名。
-- `structured_output`：结构化输出契约，支持 `json_schema` 或 `json_object`。
-
-### 生成参数与默认值 `[generation]`
-
-设置常规回合的生成默认参数。协议和模型能力决定哪些参数可用。
-
-- `temperature`：采样温度。
-- `top_p`：核采样阈值。
-- `max_output_tokens`：最大单次输出 Token 上限。Anthropic 路由在非 budget 思考模式下省略时使用 1024。budget 模式必须显式配置该值，且大于 `budget_tokens`。
-- `reasoning_effort`：默认推理强度，可选 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` 或服务商自定义名称。要求 `capabilities.reasoning = true`。Anthropic adaptive 模式未配置推理强度时使用服务端模型默认值。
-- `reasoning_efforts`：提供给当前会话选择的推理强度档位列表。省略时由协议适配器按实际模型和协议设置提供默认选项；`model_override` 优先于配置中的模型名。已配置的默认强度会保留在派生列表中。显式列表用于覆盖默认选项，仍须符合服务端模型约束。
-- `reasoning_summary`：推理摘要模式，可选 `auto`、`concise` 或 `detailed`。
-- `text_verbosity`：文本详细程度，可选 `low`、`medium` 或 `high`。
-- `parallel_tool_calls`：是否开启并行工具调用。要求 `capabilities.parallel_tool_calls = true`。
-- `async_tools`：异步派发的工具名列表。需要 Astra 策略、Responses 协议且 `capabilities.tools = true`。
+`generation.reasoning_efforts` 可覆盖可选强度列表。`generation.service_tier` 可指定该路由支持的服务档位，`/fast` 是会话快捷操作。`protocol_settings.responses.async_tools` 列出支持异步调用的工具名。
 
 ### 结构化输出 `[capabilities.structured_output]`
 
@@ -338,7 +301,7 @@ namespace = "openai"
 
 ### 协议专属选项 `[protocol_settings]`
 
-这些设置均可省略。Provider 可以声明默认设置，模型覆盖同名键。旧 `flavor` 在加载时迁移到对应层级的 `protocol_settings.variant`，验证通过后原子写回文件。
+这些设置均可省略。Provider 可以声明默认设置，模型覆盖同名键。`variant` 直接放在 `protocol_settings` 下。其他字段放在 `completions`、`responses`、`anthropic`、`google`、`qwen` 或 `glm` 子表中，例如 `protocol_settings.responses.store`。
 
 ```toml
 [providers.deepseek.protocol_settings]
@@ -472,36 +435,18 @@ push_idle_delay_secs = 5
 
 ## 最小可用示例
 
-创建 `~/.config/letcode/letcode.toml` 并写入以下内容即可启动：
+导出 `OPENAI_API_KEY` 后，将以下配置保存为 `~/.config/letcode/letcode.toml`。
 
 ```toml
 #:schema https://raw.githubusercontent.com/letr007/letcode/main/letcode.schema.json
 
-active_provider = "openai"
-
-[permissions]
-mode = "default"
+config_version = 1
 
 [providers.openai]
-protocol = "responses"
-default_model = "gpt-5.5"
-
-[providers.openai.auth]
-type = "bearer"
-credential_env = "OPENAI_API_KEY"
-
-[providers.openai.endpoints]
 base_url = "https://api.openai.com/v1"
-
-[providers.openai.models."gpt-5.5"]
-display = "GPT-5.5"
-
-[providers.openai.models."gpt-5.5".capabilities]
-tools = true
-reasoning = true
-
-[providers.openai.models."gpt-5.5".generation]
-reasoning_effort = "medium"
+api_key_env = "OPENAI_API_KEY"
+model = "gpt-5.5"
+protocol = "responses"
 ```
 
 ## 源码索引

@@ -6399,7 +6399,7 @@ fn rename_dialog_rejects_an_empty_title() {
 
 #[test]
 fn config_editor_entity_lists_show_connection_and_backend_summaries() {
-    let config = "active_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\ndefault_model = \"m\"\nreviewer = \"jev\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[agents.reviewer]\nprovider = \"alpha\"\nmodel = \"m\"\n";
+    let config = "config_version = 1\nactive_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\nmodel = \"m\"\nreviewer = \"jev\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[agents.reviewer]\nprovider = \"alpha\"\nmodel = \"m\"\n";
     let mut runtime = runtime_with_config(config);
     runtime.state_mut().set_input("/config");
     runtime
@@ -6438,7 +6438,7 @@ fn config_editor_entity_lists_show_connection_and_backend_summaries() {
 #[test]
 fn config_editor_overview_summarizes_the_active_configuration() {
     let mut runtime = runtime_with_config(
-        "active_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\ndefault_model = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[permissions]\nmode = \"yolo\"\n\n[subagents]\nmode = \"swarm\"\n\n[mcp.one]\ntype = \"local\"\ncommand = [\"echo\"]\nenabled = true\n\n[mcp.two]\ntype = \"remote\"\nurl = \"https://example.invalid/mcp\"\nenabled = false\n",
+        "config_version = 1\nactive_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\nmodel = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[permissions]\nmode = \"yolo\"\n\n[subagents]\nmode = \"swarm\"\n\n[mcp.one]\ntype = \"local\"\ncommand = [\"echo\"]\nenabled = true\n\n[mcp.two]\ntype = \"remote\"\nurl = \"https://example.invalid/mcp\"\nenabled = false\n",
     );
     runtime
         .state_mut()
@@ -6467,7 +6467,7 @@ fn config_editor_overview_summarizes_the_active_configuration() {
 #[test]
 fn config_editor_groups_provider_fields_by_purpose() {
     let mut runtime = runtime_with_config(
-        "[providers.alpha]\nprotocol = \"responses\"\ndefault_model = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[providers.alpha.retry]\nenabled = true\n",
+        "config_version = 1\n[providers.alpha]\nprotocol = \"responses\"\nmodel = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[providers.alpha.retry]\nenabled = true\n",
     );
     runtime
         .state_mut()
@@ -6561,7 +6561,7 @@ fn config_editor_keeps_legacy_mcp_flat_fields_visible() {
 #[test]
 fn config_editor_lists_grouped_fields() {
     let mut runtime = runtime_with_config(
-        "active_provider = \"openai\"\n\n[providers.openai]\ndefault_model = \"gpt-5.5\"\n\n[permissions]\nmode = \"default\"\n",
+        "config_version = 1\nactive_provider = \"openai\"\n\n[providers.openai]\nmodel = \"gpt-5.5\"\n\n[permissions]\nmode = \"default\"\n",
     );
     runtime.state_mut().set_input("/config");
 
@@ -6687,7 +6687,7 @@ fn config_editor_lists_every_provider_and_masks_credentials() {
 #[test]
 fn config_editor_tabs_keep_each_tab_position() {
     let mut runtime = runtime_with_config(
-        "active_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\ndefault_model = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n",
+        "config_version = 1\nactive_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\nmodel = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n",
     );
     runtime.state_mut().set_input("/config");
     runtime
@@ -6816,7 +6816,7 @@ fn config_editor_attaches_schema_descriptions() {
 #[test]
 fn config_editor_expands_and_applies_a_choice() {
     let mut runtime = runtime_with_config(
-        "active_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\ndefault_model = \"m\"\nflavor = \"standard\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n",
+        "config_version = 1\nactive_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\nmodel = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n",
     );
     runtime.state_mut().set_input("/config");
     runtime
@@ -6912,7 +6912,7 @@ fn config_editor_descriptions_follow_the_active_language() {
 #[test]
 fn config_editor_hides_fields_that_do_not_apply() {
     let mut runtime = runtime_with_config(
-        "active_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\ndefault_model = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[mcp.demo]\ntype = \"remote\"\nurl = \"https://m.invalid\"\n",
+        "config_version = 1\nactive_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\nmodel = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[mcp.demo]\ntype = \"remote\"\nurl = \"https://m.invalid\"\n",
     );
     runtime.state_mut().set_input("/config");
     runtime
@@ -7111,13 +7111,13 @@ fn config_editor_shows_reasoning_and_generation_defaults() {
         .collect::<Vec<_>>();
     assert!(labels.contains(&"reasoning_effort"), "{labels:?}");
     assert!(labels.contains(&"temperature"), "{labels:?}");
-    assert!(!labels.contains(&"parallel_tool_calls"), "{labels:?}");
+    assert!(labels.contains(&"parallel_tool_calls"), "{labels:?}");
 }
 
 #[test]
 fn config_editor_only_offers_entries_where_the_schema_allows_them() {
     let mut runtime = runtime_with_config(
-        "active_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\ndefault_model = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n",
+        "config_version = 1\nactive_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\nmodel = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n",
     );
     runtime.state_mut().set_input("/config");
     runtime
@@ -7153,7 +7153,7 @@ fn config_editor_only_offers_entries_where_the_schema_allows_them() {
 #[test]
 fn config_editor_new_entries_start_from_the_schema() {
     let mut runtime = runtime_with_config(
-        "active_provider = \"alpha\"\n\n[providers.alpha]\ndefault_model = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n",
+        "config_version = 1\nactive_provider = \"alpha\"\n\n[providers.alpha]\nmodel = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n",
     );
     runtime.state_mut().set_input("/config");
     runtime
@@ -7200,10 +7200,11 @@ fn config_editor_new_entries_start_from_the_schema() {
 
     enter_config_table(&mut runtime, "beta");
     let labels = config_labels(&runtime);
-    assert!(labels.contains(&"default_model".to_string()), "{labels:?}");
+    assert!(labels.contains(&"model".to_string()), "{labels:?}");
     assert!(labels.contains(&"auth".to_string()), "{labels:?}");
     assert!(labels.contains(&"endpoints".to_string()), "{labels:?}");
 
+    enter_config_table(&mut runtime, "auth"); // add the optional table
     enter_config_table(&mut runtime, "auth");
     let labels = config_labels(&runtime);
     assert!(labels.contains(&"type".to_string()), "{labels:?}");
@@ -7247,7 +7248,7 @@ fn config_editor_new_entries_start_from_the_schema() {
 #[test]
 fn config_editor_offers_choices_for_agent_model_and_reasoning() {
     let mut runtime = runtime_with_config(
-        "active_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\ndefault_model = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[agents.explorer]\nprovider = \"alpha\"\nmodel = \"m\"\nreasoning_effort = \"medium\"\n",
+        "config_version = 1\nactive_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\nmodel = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[agents.explorer]\nprovider = \"alpha\"\nmodel = \"m\"\nreasoning_effort = \"medium\"\n",
     );
     runtime.state_mut().set_input("/config");
     runtime
@@ -7277,7 +7278,7 @@ fn config_editor_offers_choices_for_agent_model_and_reasoning() {
 #[test]
 fn config_editor_offers_a_custom_value_for_open_choices() {
     let mut runtime = runtime_with_config(
-        "active_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\ndefault_model = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[agents.explorer]\nreasoning_effort = \"medium\"\n",
+        "config_version = 1\nactive_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\nmodel = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[agents.explorer]\nreasoning_effort = \"medium\"\n",
     );
     runtime.state_mut().set_input("/config");
     runtime
@@ -7347,7 +7348,7 @@ fn config_editor_offers_a_custom_value_for_open_choices() {
     );
 }
 
-const EDITABLE_CONFIG: &str = r#"fast_mode = false
+const EDITABLE_CONFIG: &str = r#"config_version = 1
 active_provider = "alpha"
 [global]
 max_iterations = 5
@@ -7356,7 +7357,7 @@ enabled = false
 backoff_multiplier = 2.0
 [providers.alpha]
 protocol = "responses"
-default_model = "m"
+model = "m"
 [providers.alpha.auth]
 type = "bearer"
 credential = "key"
@@ -7546,7 +7547,7 @@ fn config_editor_invalid_draft_keeps_choices_and_arrays_editable() {
         .expect("dialog")
         .query
         .clear();
-    search_config(&mut runtime, "default_model");
+    search_config(&mut runtime, "providers.alpha.model");
     runtime
         .handle_input_action(InputAction::DialogAccept)
         .expect("expand model choices");
@@ -7605,7 +7606,7 @@ fn config_editor_cancelling_a_new_array_item_restores_the_list() {
 #[test]
 fn config_editor_custom_choice_displays_the_edit_buffer_and_cursor() {
     let (mut runtime, _) = open_editable_config();
-    search_config(&mut runtime, "default_model");
+    search_config(&mut runtime, "providers.alpha.model");
     runtime
         .handle_input_action(InputAction::DialogAccept)
         .expect("expand model choices");
@@ -8862,7 +8863,17 @@ mod integration_tests {
 
     #[test]
     fn fast_command_opens_picker_and_dispatches_selected_tier() {
-        let mut runtime = runtime();
+        let mut runtime = runtime_with_config(
+            r#"config_version = 1
+[providers.primary]
+auth.type = "none"
+base_url = "https://primary.example/v1"
+model = "gpt-5.5"
+protocol = "responses"
+[providers.primary.capabilities]
+service_tier = true
+"#,
+        );
         runtime.state_mut().set_input("/fast");
 
         assert_eq!(
@@ -9314,7 +9325,7 @@ mod integration_tests {
     #[test]
     fn config_editor_edits_array_items() {
         let (mut runtime, path) = runtime_with_config_path(
-            "active_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\ndefault_model = \"m\"\nflavor = \"standard\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[mcp.demo]\ntype = \"local\"\ncommand = [\"echo\", \"hi\"]\n",
+            "config_version = 1\nactive_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\nmodel = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[mcp.demo]\ntype = \"local\"\ncommand = [\"echo\", \"hi\"]\n",
         );
         runtime.state_mut().set_input("/config");
         runtime
@@ -9395,7 +9406,7 @@ mod integration_tests {
     #[test]
     fn config_editor_adds_a_new_mcp_server() {
         let (mut runtime, path) = runtime_with_config_path(
-            "active_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\ndefault_model = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n",
+            "config_version = 1\nactive_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\nmodel = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n",
         );
         runtime.state_mut().set_input("/config");
         runtime
@@ -9453,7 +9464,7 @@ mod integration_tests {
     #[test]
     fn config_editor_picks_an_allowed_model_from_a_choice() {
         let (mut runtime, path) = runtime_with_config_path(
-            "active_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\ndefault_model = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[agents.explorer]\nallowed_models = [\"alpha/m\"]\n",
+            "config_version = 1\nactive_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"responses\"\nmodel = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m]\n\n[agents.explorer]\nallowed_models = [\"alpha/m\"]\n",
         );
         runtime.state_mut().set_input("/config");
         runtime
@@ -10072,4 +10083,75 @@ fn user_shell_transport_events_drive_timeline_lifecycle() {
         runtime.state().timeline.items().last(),
         Some(TimelineItem::UserShell(shell)) if !shell.running()
     ));
+}
+
+#[test]
+fn config_editor_preserves_the_selected_output_limit_and_inherits_cache() {
+    let text = r#"config_version = 1
+[providers.edge]
+base_url = "https://example.invalid/v1"
+auth.type = "none"
+protocol = "responses"
+cache.enabled = true
+[providers.edge.models.m]
+generation.max_output_tokens = "omit"
+[providers.edge.models.m.cache]
+"#;
+    let (mut runtime, path) = runtime_with_config_path(text);
+    runtime.state_mut().set_input("/config");
+    runtime.handle_input_action(InputAction::Submit).unwrap();
+    for level in ["providers", "edge", "models", "m", "cache"] {
+        enter_config_table(&mut runtime, level);
+    }
+    let dialog = runtime.state().dialog().unwrap();
+    assert!(dialog.items.iter().any(|item| item.label == "retention"));
+    assert!(dialog.items.iter().any(|item| item.label == "namespace"));
+    search_config(
+        &mut runtime,
+        "providers.edge.models.m.generation.max_output_tokens",
+    );
+    let selected = runtime.state().dialog().unwrap().selected_item().unwrap();
+    assert_eq!(selected.detail.as_deref(), Some("omit"));
+    runtime
+        .handle_input_action(InputAction::DialogAccept)
+        .unwrap();
+    let dialog = runtime.state().dialog().unwrap();
+    assert_eq!(
+        dialog.config_detail_items[dialog.config_detail_selected].id,
+        "omit"
+    );
+    runtime
+        .handle_input_action(InputAction::DialogAccept)
+        .unwrap();
+    assert!(runtime.save_config_draft());
+    let saved: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(
+        saved["providers"]["edge"]["models"]["m"]["generation"]["max_output_tokens"].as_str(),
+        Some("omit")
+    );
+}
+
+#[test]
+fn config_editor_extends_the_model_list_without_replacing_existing_settings() {
+    let (mut runtime, path) = runtime_with_config_path(
+        "config_version = 1\n[providers.edge]\nbase_url = \"https://example.invalid/v1\"\nauth.type = \"none\"\nmodel = \"one\"\n",
+    );
+    runtime.state_mut().set_input("/config");
+    runtime.handle_input_action(InputAction::Submit).unwrap();
+    runtime.commit_config_new_entry("providers/edge/models", "two");
+    runtime
+        .edit_config_document(|doc| {
+            crate::config::set_config_scalar(
+                doc,
+                &["providers", "edge", "models", "two", "display"],
+                crate::config::ConfigScalar::String("Two".into()),
+            )
+        })
+        .unwrap();
+    runtime.commit_config_new_entry("providers/edge/models", "two");
+    assert!(runtime.state().dialog().unwrap().config_error.is_some());
+    assert!(runtime.save_config_draft());
+    let config = crate::config::AppConfig::load_from_path(&path).unwrap();
+    assert_eq!(config.providers["edge"].default_model, "one");
+    assert_eq!(config.providers["edge"].model_label("two"), "Two");
 }

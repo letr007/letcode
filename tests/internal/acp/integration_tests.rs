@@ -21,6 +21,7 @@ use crate::transcript::{TranscriptRecorder, read_records};
 /// A provider that is never reached: the handshake only exercises session
 /// setup and settings, which the engine resolves without a model request.
 const TEST_CONFIG: &str = r#"
+config_version = 1
 active_provider = "test"
 
 [permissions]
@@ -28,7 +29,7 @@ mode = "auto"
 
 [providers.test]
 protocol = "responses"
-default_model = "model"
+model = "model"
 
 [providers.test.auth]
 type = "bearer"

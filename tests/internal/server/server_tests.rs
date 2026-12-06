@@ -2180,14 +2180,15 @@ async fn agents_and_config_endpoints_manage_providers_and_subagents() {
     let config_path = h._tmp.path().join("letcode.toml");
     std::fs::write(
         &config_path,
-        r#"active_provider = "openai"
+        r#"config_version = 1
+active_provider = "openai"
 
 [subagents]
 mode = "expert"
 
 [providers.openai]
 protocol = "responses"
-default_model = "gpt-5"
+model = "gpt-5"
 
 [providers.openai.endpoints]
 base_url = "https://api.openai.com/v1"
@@ -2262,14 +2263,16 @@ async fn config_model_and_credential_updates_preserve_unspecified_fields() {
     let config_path = h._tmp.path().join("letcode.toml");
     std::fs::write(
         &config_path,
-        r#"active_provider = "edgeapp"
+        r#"config_version = 1
+active_provider = "edgeapp"
 
 [agents.explorer]
 allowed_models = ["edgeapp/gpt-5"]
 
 [providers.edgeapp]
 protocol = "responses"
-default_model = "gpt-5"
+model = "gpt-5"
+capabilities.parallel_tool_calls = true
 
 [providers.edgeapp.endpoints]
 base_url = "https://api.openai.com/v1"
@@ -2286,7 +2289,7 @@ generation.max_output_tokens = 4096
 protocol = "anthropic"
 capabilities.reasoning = true
 generation.max_output_tokens = 4096
-protocol_settings.anthropic_thinking = { mode = "budget", budget_tokens = 1024 }
+protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_tokens = 1024 }
 "#,
     )
     .unwrap();
@@ -2432,7 +2435,7 @@ protocol_settings.anthropic_thinking = { mode = "budget", budget_tokens = 1024 }
     assert_eq!(model["protocol"], Value::Null);
     assert_eq!(model["max_output_tokens"], Value::Null);
     assert_eq!(model["reasoning_efforts"], json!([]));
-    assert_eq!(model["supports_tools"], true);
+    assert_eq!(model["supports_tools"], Value::Null);
     assert_eq!(model["parallel_tool_calls"], false);
     assert_eq!(model["context_window"], Value::Null);
     assert_eq!(model["reasoning_effort"], "high");
@@ -2468,10 +2471,7 @@ protocol_settings.anthropic_thinking = { mode = "budget", budget_tokens = 1024 }
     let parsed: toml::Value = toml::from_str(&saved).unwrap();
     let mini = &parsed["providers"]["edgeapp"]["models"]["gpt-5-mini"];
     assert_eq!(mini["model_override"].as_str(), Some("openai/gpt-5-mini"));
-    assert_eq!(
-        mini["protocol_settings"]["anthropic_thinking"]["mode"].as_str(),
-        Some("adaptive")
-    );
+    assert!(mini.get("protocol_settings").is_none());
 
     let switched_back: Value = client
         .patch(format!("{}/v1/config", h.base_url))
@@ -3148,11 +3148,12 @@ async fn global_router_serves_global_api_without_session_engine() {
     let config_path = tmp.path().join("letcode.toml");
     std::fs::write(
         &config_path,
-        r#"active_provider = "local"
+        r#"config_version = 1
+active_provider = "local"
 
 [providers.local]
 protocol = "responses"
-default_model = "fixture-model"
+model = "fixture-model"
 
 [providers.local.endpoints]
 base_url = "http://127.0.0.1:1/v1"
@@ -3601,4 +3602,147 @@ fn shell_history_projection_marks_unfinished_commands_as_interrupted() {
     assert_eq!(shells[1].id, "shell-2");
     assert_eq!(shells[1].status, super::protocol::ShellStatus::Finished);
     assert_eq!(shells[1].stdout, "ok\n");
+}
+
+#[tokio::test]
+async fn config_updates_round_trip_shorthand_and_protocol_overrides() {
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let path = h._tmp.path().join("letcode.toml");
+    std::fs::write(
+        &path,
+        r#"config_version = 1
+[providers.edge]
+base_url = "https://example.test/v1"
+api_key = "test-key"
+endpoints.responses.path = "responses"
+[providers.edge.models.known]
+protocol_settings.anthropic.anthropic_version = "2023-06-01"
+"#,
+    )
+    .unwrap();
+    let client = h.client();
+    for patch in [
+        json!({"upsert_provider":{"name":"edge","base_url":"https://example.test/v2","default_model":"known"}}),
+        json!({"upsert_model":{"provider":"edge","model_id":"known","display_name":"Label"}}),
+    ] {
+        client
+            .patch(format!("{}/v1/config", h.base_url))
+            .bearer_auth(&h.token)
+            .json(&patch)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let provider = &saved["providers"]["edge"];
+    assert!(provider.get("model").is_none() && provider.get("auth").is_none());
+    assert!(provider["endpoints"].get("base_url").is_none());
+    assert_eq!(
+        provider["base_url"].as_str(),
+        Some("https://example.test/v2")
+    );
+    let model = &provider["models"]["known"];
+    assert!(model.get("generation").is_none());
+    assert_eq!(
+        model["protocol_settings"]["anthropic"]["anthropic_version"].as_str(),
+        Some("2023-06-01")
+    );
+    std::fs::write(&path, "config_version = 1\n[providers.edge]\nbase_url = \"https://example.test\"\nauth.type = \"none\"\nmodel = \"one\"\n").unwrap();
+    let snapshot: Value = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({"upsert_model":{"provider":"edge","model_id":"two","set_default":true}}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let p = &snapshot["providers"][0];
+    assert_eq!(p["default_model"], "two");
+    let models = p["models"].as_array().unwrap();
+    assert_eq!(models.len(), 2);
+    assert!(models.iter().any(|m| m["id"] == "one"));
+}
+
+#[tokio::test]
+async fn provider_credentials_and_generation_choices_round_trip_independently() {
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let path = h._tmp.path().join("letcode.toml");
+    let base = "https://example.invalid/v1";
+    let client = h.client();
+    let url = format!("{}/v1/config", h.base_url);
+    let patch = |payload: Value| {
+        client
+            .patch(&url)
+            .bearer_auth(&h.token)
+            .json(&payload)
+            .send()
+    };
+    let original = format!(
+        "config_version = 1\n[providers.local]\nbase_url = \"{base}\"\napi_key = \"test-key\"\nmodel = \"m\"\ncapabilities.parallel_tool_calls = true\n"
+    );
+    std::fs::write(&path, &original).unwrap();
+    let snapshot: Value = patch(json!({"upsert_provider":{"name":"local","default_model":"m","base_url":base,"credential_env":"PATH"}})).await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let p = &snapshot["providers"][0];
+    assert_eq!(p["credential_source"], "environment");
+    assert_eq!(p["has_stored_credential"], true);
+    assert!(!snapshot.to_string().contains("test-key"));
+    let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved["providers"]["local"]["auth"]["credential"].as_str(),
+        Some("test-key")
+    );
+    std::fs::write(&path, format!("{original}auth.type = \"bearer\"\n")).unwrap();
+    patch(json!({"upsert_provider":{"name":"local","default_model":"m","base_url":base,"api_key":""}})).await.unwrap().error_for_status().unwrap();
+    let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved["providers"]["local"]["api_key"].as_str(),
+        Some("test-key")
+    );
+    patch(json!({"upsert_model":{"provider":"local","model_id":"m","parallel_tool_calls":false}}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let config = crate::config::AppConfig::load_from_path(&path).unwrap();
+    let route = config.runtime_catalog.route("local", "m").unwrap();
+    assert!(route.capabilities.parallel_tool_calls);
+    let metadata = config.providers["local"].models["m"].request_metadata();
+    let build = crate::request_builder::build_test_request(
+        crate::request_builder::TestRequestBuilderInput {
+            model_id: "m",
+            model: metadata.clone(),
+            prelude: &[],
+            history: &[crate::request_builder::HistoryItem::user("Hello")],
+            tools: &[],
+            protected_start_index: 0,
+        },
+    )
+    .unwrap();
+    let request = crate::model_runtime::projection::model_request_from_prompt_plan(
+        route,
+        &metadata,
+        &build.prompt_plan,
+        &[],
+    )
+    .unwrap();
+    let body: Value =
+        serde_json::from_slice(&route.binding.prepare_request(&request).unwrap().body).unwrap();
+    assert_eq!(body["parallel_tool_calls"], false);
+    patch(json!({"upsert_model":{"provider":"local","model_id":"m","parallel_tool_calls":null}}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(
+        saved["providers"]["local"]["models"]["m"]
+            .get("capabilities")
+            .is_none()
+    );
 }

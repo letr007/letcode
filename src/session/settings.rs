@@ -74,9 +74,11 @@ pub(crate) fn apply_model_route_with(
     let previous_route = agent.route_display_name();
     let new_route = route.display_name();
     let route_changed = previous_route != new_route;
-    let fast_mode_auto_disabled = agent
-        .auto_disable_fast_mode_for_model(&route.model)
-        .map_err(|error| ModelApplyError::new(error, false))?;
+    let disable = agent.prepare_fast_disable_for_route(prepared_route.resolved_route());
+    let fast_mode_auto_disabled = disable.is_some();
+    if let Some(disable) = disable {
+        disable.commit();
+    }
 
     if route_changed {
         transcript
@@ -105,9 +107,11 @@ pub(crate) fn apply_model_route_with_authority(
     let previous_route = agent.route_display_name();
     let new_route = route.display_name();
     let route_changed = previous_route != new_route;
-    let fast_mode_auto_disabled = agent
-        .auto_disable_fast_mode_for_model(&route.model)
-        .map_err(|error| ModelApplyError::new(error, false))?;
+    let disable = agent.prepare_fast_disable_for_route(Some(&resolved_route));
+    let fast_mode_auto_disabled = disable.is_some();
+    if let Some(disable) = disable {
+        disable.commit();
+    }
     if route_changed {
         transcript
             .lock()

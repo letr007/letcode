@@ -45,21 +45,13 @@ letcode loads its configuration from `~/.config/letcode/letcode.toml`. Create th
 ```toml
 #:schema https://raw.githubusercontent.com/letr007/letcode/main/letcode.schema.json
 
-active_provider = "openai"
+config_version = 1
 
 [providers.openai]
-protocol = "responses"
-default_model = "gpt-5.5"
-
-[providers.openai.auth]
-type = "bearer"
-credential_env = "OPENAI_API_KEY"
-
-[providers.openai.endpoints]
 base_url = "https://api.openai.com/v1"
-
-[providers.openai.models."gpt-5.5"]
-display = "GPT-5.5"
+api_key_env = "OPENAI_API_KEY"
+model = "gpt-5.5"
+protocol = "responses"
 ```
 
 Export your API key in your shell:

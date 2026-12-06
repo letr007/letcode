@@ -59,6 +59,8 @@ mod fake_context;
 #[path = "agent/history_compact.rs"]
 mod history_compact;
 pub(crate) mod history_runtime;
+#[path = "agent/model_instructions.rs"]
+mod model_instructions;
 pub(crate) use history_runtime::{HistorianFailure, HistoryCoordinator, HistoryWork};
 #[path = "agent/protocol_stream.rs"]
 mod protocol_stream;
@@ -382,6 +384,10 @@ struct RetainedRoutePreparation {
 }
 
 impl PreparedPrimaryRoute {
+    pub(crate) fn resolved_route(&self) -> Option<&ResolvedModelRoute> {
+        self.runtime_route.as_deref()
+    }
+
     #[allow(dead_code)]
     pub fn new(
         route: ModelRoute,
@@ -1762,19 +1768,65 @@ impl Agent {
             .is_some_and(|fast_mode| fast_mode.enabled())
     }
 
-    pub(crate) fn auto_disable_fast_mode_for_model(&self, model_id: &str) -> Result<bool> {
-        self.fast_mode.as_ref().map_or(Ok(false), |fast_mode| {
-            fast_mode.auto_disable_for_model(model_id)
+    pub(crate) fn set_fast_mode_tier(&self, tier: Option<crate::fast_mode::FastModeTier>) -> bool {
+        let Some(fast_mode) = self.fast_mode.as_ref() else {
+            return false;
+        };
+        match tier {
+            Some(tier) if !self.fast_mode_tier_supported(tier) => false,
+            _ => fast_mode.set(tier),
+        }
+    }
+
+    pub(crate) fn toggle_fast_mode(&self) -> crate::fast_mode::FastModeToggle {
+        let Some(fast_mode) = self.fast_mode.as_ref() else {
+            return crate::fast_mode::FastModeToggle::Unavailable;
+        };
+        if fast_mode.tier().is_none()
+            && !self.fast_mode_tier_supported(crate::fast_mode::FastModeTier::Fast)
+        {
+            return crate::fast_mode::FastModeToggle::Unavailable;
+        }
+        fast_mode.toggle()
+    }
+
+    fn fast_mode_tier_supported(&self, tier: crate::fast_mode::FastModeTier) -> bool {
+        self.resolved_model_route().is_some_and(|route| {
+            crate::model_runtime::service_tier::supports_fast_mode(route, tier)
         })
     }
 
-    pub(crate) fn prepare_fast_mode_auto_disable(
+    fn fast_mode_supported_for(&self, model_id: &str) -> Option<bool> {
+        let tier = self.fast_mode.as_ref()?.tier()?;
+        let route = ModelRoute::new(self.primary_route.as_ref()?.provider.clone(), model_id);
+        self.resolved_model_route_for(&route)
+            .map(|route| crate::model_runtime::service_tier::supports_fast_mode(&route, tier))
+    }
+
+    pub(crate) fn auto_disable_fast_mode_for_model(&self, model_id: &str) -> Result<bool> {
+        let Some(fast_mode) = self.fast_mode.as_ref() else {
+            return Ok(false);
+        };
+        if self
+            .fast_mode_supported_for(model_id)
+            .is_none_or(|supported| supported)
+        {
+            return Ok(false);
+        }
+        fast_mode.set(None);
+        Ok(true)
+    }
+
+    pub(crate) fn prepare_fast_disable_for_route(
         &self,
-        model_id: &str,
-    ) -> Result<Option<crate::fast_mode::PreparedFastModeDisable>> {
-        self.fast_mode.as_ref().map_or(Ok(None), |fast_mode| {
-            fast_mode.prepare_auto_disable_for_model(model_id)
-        })
+        route: Option<&ResolvedModelRoute>,
+    ) -> Option<crate::fast_mode::PreparedFastModeDisable> {
+        let mode = self.fast_mode.as_ref()?;
+        let tier = mode.tier()?;
+        if crate::model_runtime::service_tier::supports_fast_mode(route?, tier) {
+            return None;
+        }
+        mode.prepare_disable()
     }
 
     /// Returns whether request preparation auto-disabled Fast Mode.
@@ -1878,10 +1930,22 @@ impl Agent {
         }
         if let Some(route) = self.resolved_model_route() {
             metadata.supports_input_images = route.capabilities.input_images;
-            metadata.supports_tool_result_images = route.capabilities.tool_result_images;
-            route.strategy.normalize_request_metadata(&mut metadata);
+            metadata.max_output_tokens = metadata
+                .max_output_tokens
+                .or(route.generation_defaults.max_output_tokens);
+            if let Some(tier) = self
+                .fast_mode
+                .as_ref()
+                .and_then(|mode| mode.tier_override())
+            {
+                metadata.service_tier = match tier {
+                    Some(tier) => {
+                        crate::model_runtime::service_tier::service_tier_for_fast_mode(route, tier)
+                    }
+                    None => crate::model_runtime::service_tier::off_for_fast_mode(route),
+                };
+            }
         }
-        metadata.service_tier = self.fast_mode.as_ref().and_then(|mode| mode.tier());
         metadata
     }
 
@@ -2105,7 +2169,6 @@ impl Agent {
             });
         if let Some(route) = runtime_route {
             model.supports_input_images = route.capabilities.input_images;
-            model.supports_tool_result_images = route.capabilities.tool_result_images;
         }
         let mut tools = self.tools.specs();
         tools.retain(|spec| !is_subagent_tool_name(&spec.name));
@@ -3081,10 +3144,6 @@ impl Agent {
             ToolExecutionContext::default()
         };
         context.question_handler = self.question_handler.clone();
-        context.allow_tool_result_images = self
-            .resolved_model_route
-            .as_deref()
-            .is_some_and(|route| route.capabilities.tool_result_images);
         context.can_background_shell = self.can_background_shell;
         context.session_id = self.runtime_snapshot.session_id.clone();
         context.history_cursor = self.runtime_snapshot.session_id.as_ref().map(|session_id| {
@@ -3981,7 +4040,7 @@ impl Agent {
         if let Some(protocol) = fake_protocol.as_ref() {
             prepend_fake_claude_client_blocks(self, protocol, &mut turn_prelude);
         }
-        self.append_model_strategy_prelude(&mut turn_prelude);
+        self.append_model_instructions_prelude(&mut turn_prelude);
         turn_prelude.push(runtime_context_message(
             fake_protocol
                 .as_ref()
@@ -3995,10 +4054,10 @@ impl Agent {
         Ok(turn_prelude)
     }
 
-    fn append_model_strategy_prelude(&self, prelude: &mut Vec<PromptMessage>) {
-        if let Some(message) = self
-            .resolved_model_route()
-            .and_then(|route| route.strategy.interactive_prelude_message())
+    fn append_model_instructions_prelude(&self, prelude: &mut Vec<PromptMessage>) {
+        if let Some(route) = self.resolved_model_route()
+            && let Some(message) =
+                model_instructions::interactive_prelude(&route.model, &route.model_override)
         {
             prelude.push(message);
         }

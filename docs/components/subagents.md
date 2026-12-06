@@ -83,7 +83,7 @@
 
 子代理路由解析遵循以下规则：
 
-- `allowed_models` 非空时取第一项作为专家默认路由；否则使用专家配置中的 `provider` 与 `model`；再否则回落到配置中的新会话默认模型（`active_provider` 与其 `default_model`）；
+- `allowed_models` 非空时取第一项作为专家默认路由；否则使用专家配置中的 `provider` 与 `model`；再否则回落到配置中的新会话默认模型（`active_provider` 及其默认模型 `model`）；
 - 单次 `agent__*` 委派传入 `model` 时，必须命中该专家的 `allowed_models` 白名单；
 - 子代理的上下文压缩及其他单次请求沿用当前子代理路由，不另选路由；
 - 接管子会话时沿用子会话记录的路由；该路由已不可用时拒绝接管，并提示调用方新开子会话；

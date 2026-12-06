@@ -93,7 +93,6 @@ pub(crate) fn all_support() -> (RouteCapabilities, GenerationSupport) {
             parallel_tool_calls: true,
             reasoning: true,
             input_images: true,
-            tool_result_images: true,
             service_tier: true,
         },
         GenerationSupport {
@@ -172,11 +171,9 @@ fn registry_uses_real_responses_and_validation_only_placeholders() {
             GenerationSupport::default(),
         ))
         .unwrap();
-    assert!(
-        anthropic_binding
-            .prepare_request(&ModelRequestInput::new("m", vec![]))
-            .is_ok()
-    );
+    let mut request = ModelRequestInput::new("m", vec![]);
+    request.generation.max_output_tokens = Some(2048);
+    assert!(anthropic_binding.prepare_request(&request).is_ok());
 }
 
 #[test]
@@ -263,6 +260,7 @@ fn tool_definitions_follow_protocol_contracts() {
     external.strict = false;
     input.tools.push(external);
     input.cache.enabled = true;
+    input.generation.max_output_tokens = Some(2048);
 
     let (capabilities, generation) = all_support();
     for (protocol, adapter) in [
@@ -325,8 +323,9 @@ pub(crate) fn structured_request() -> ModelRequestInput {
 fn structured_output_maps_to_each_protocol_contract() {
     let (capabilities, mut generation) = all_support();
     generation.structured_output = Some(crate::model_runtime::StructuredOutputSupport::JsonSchema);
-    let request = structured_request();
+    let mut request = structured_request();
 
+    request.generation.max_output_tokens = Some(2048);
     let responses = binding("standard", capabilities.clone(), generation.clone());
     let body: Value =
         serde_json::from_slice(&responses.prepare_request(&request).unwrap().body).unwrap();
@@ -388,6 +387,7 @@ fn json_object_maps_to_text_and_response_format_and_anthropic_rejects_it() {
     );
     request.generation.structured_output = Some(crate::model_runtime::StructuredOutput::JsonObject);
 
+    request.generation.max_output_tokens = Some(2048);
     let responses = binding("standard", capabilities.clone(), generation.clone());
     let body: Value =
         serde_json::from_slice(&responses.prepare_request(&request).unwrap().body).unwrap();

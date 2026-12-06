@@ -650,10 +650,11 @@ mod integration_tests {
         fs::write(
             &config_path,
             r#"
+config_version = 1
 active_provider = "chat"
 [providers.chat]
 protocol = "responses"
-default_model = "current"
+model = "current"
 [providers.chat.auth]
 type = "bearer"
 credential = "chat-key"
@@ -663,7 +664,7 @@ base_url = "http://127.0.0.1:1"
 
 [providers.typesafe]
 protocol = "responses"
-default_model = "jev-latest"
+model = "jev-latest"
 [providers.typesafe.auth]
 type = "bearer"
 credential = "typesafe-key"
@@ -699,10 +700,11 @@ backend = "jev"
             fs::write(
                 &config_path,
                 r#"
+config_version = 1
 active_provider = "test"
 [providers.test]
 protocol = "responses"
-default_model = "default"
+model = "default"
 [providers.test.auth]
 type = "bearer"
 credential = "test-key"
@@ -846,10 +848,11 @@ max_depth = 4
             fs::write(
                 &config_path,
                 r#"
+config_version = 1
 active_provider = "test"
 [providers.test]
 protocol = "responses"
-default_model = "model"
+model = "model"
 [providers.test.auth]
 type = "bearer"
 credential = "test-key"
@@ -914,13 +917,14 @@ base_url = "http://127.0.0.1:1"
             fs::write(
                 &config_path,
                 format!(r#"
+config_version = 1
 active_provider = "test"
 [global]
 redact = false
 sessions_dir = "{}"
 [providers.test]
 protocol = "responses"
-default_model = "model"
+model = "model"
 [providers.test.auth]
 type = "bearer"
 credential = "test-key"
@@ -1041,10 +1045,11 @@ base_url = "http://{address}"
             fs::write(
                 &config_path,
                 r#"
+config_version = 1
 active_provider = "test"
 [providers.test]
 protocol = "responses"
-default_model = "model"
+model = "model"
 [providers.test.auth]
 type = "bearer"
 credential = "test-key"
@@ -1104,10 +1109,11 @@ base_url = "http://127.0.0.1:1"
             fs::write(
                 &config_path,
                 r#"
+config_version = 1
 active_provider = "test"
 [providers.test]
 protocol = "responses"
-default_model = "model"
+model = "model"
 [providers.test.auth]
 type = "bearer"
 credential = "test-key"
@@ -1448,12 +1454,13 @@ base_url = "http://127.0.0.1:1"
         fs::write(
             &path,
             r#"
+config_version = 1
 active_provider = "test"
 [global]
 redact = false
 [providers.test]
 protocol = "responses"
-default_model = "model"
+model = "model"
 [providers.test.auth]
 type = "none"
 [providers.test.endpoints]
@@ -1569,6 +1576,7 @@ base_url = "http://127.0.0.1:1/v1"
         ));
         let bad_path = old_path.with_file_name("letcode-engine-reload-bad.toml");
         let old_contents = r#"
+            config_version = 1
             active_provider = "primary"
 
             [global]
@@ -1576,7 +1584,7 @@ base_url = "http://127.0.0.1:1/v1"
 
             [providers.primary]
             protocol = "responses"
-            default_model = "old"
+            model = "old"
             [providers.primary.auth]
             type = "bearer"
             credential = "old-key"
@@ -1587,6 +1595,7 @@ base_url = "http://127.0.0.1:1/v1"
             [providers.primary.models.new]
             "#;
         let bad_contents = r#"
+            config_version = 1
             active_provider = "primary"
 
             [global]
@@ -1595,7 +1604,7 @@ base_url = "http://127.0.0.1:1/v1"
             [providers.primary]
             unknown = true
             protocol = "responses"
-            default_model = "new"
+            model = "new"
             [providers.primary.auth]
             type = "bearer"
             credential = "new-key"
@@ -1712,6 +1721,7 @@ base_url = "http://127.0.0.1:1/v1"
         fs::write(
             &path,
             r#"
+            config_version = 1
             active_provider = "primary"
 
             [global]
@@ -1725,7 +1735,7 @@ base_url = "http://127.0.0.1:1/v1"
 
             [providers.primary]
             protocol = "responses"
-            default_model = "primary-model"
+            model = "primary-model"
             [providers.primary.auth]
             type = "bearer"
             credential = "primary-key"
@@ -1865,6 +1875,7 @@ base_url = "http://127.0.0.1:1/v1"
         fs::write(
             &path,
             r#"
+            config_version = 1
             active_provider = "primary"
 
             [global]
@@ -1872,7 +1883,7 @@ base_url = "http://127.0.0.1:1/v1"
 
             [providers.primary]
             protocol = "responses"
-            default_model = "primary-model"
+            model = "primary-model"
             [providers.primary.auth]
             type = "bearer"
             credential = "primary-key"
@@ -1909,6 +1920,7 @@ base_url = "http://127.0.0.1:1/v1"
         fs::write(
             &path,
             r#"
+            config_version = 1
             active_provider = "primary"
 
             [global]
@@ -1916,7 +1928,7 @@ base_url = "http://127.0.0.1:1/v1"
 
             [providers.primary]
             protocol = "responses"
-            default_model = "primary-model"
+            model = "primary-model"
             [providers.primary.auth]
             type = "bearer"
             credential = "primary-key"
@@ -2000,6 +2012,7 @@ base_url = "http://127.0.0.1:1/v1"
                 .as_nanos()
         ));
         let initial = r#"
+            config_version = 1
             active_provider = "primary"
 
             [global]
@@ -2007,7 +2020,7 @@ base_url = "http://127.0.0.1:1/v1"
 
             [providers.primary]
             protocol = "responses"
-            default_model = "session-model"
+            model = "session-model"
             [providers.primary.auth]
             type = "bearer"
             credential = "primary-key"
@@ -2016,7 +2029,7 @@ base_url = "http://127.0.0.1:1/v1"
             [providers.primary.models.session-model]
             [providers.secondary]
             protocol = "responses"
-            default_model = "secondary-model"
+            model = "secondary-model"
             [providers.secondary.auth]
             type = "bearer"
             credential = "secondary-key"
@@ -2054,10 +2067,11 @@ base_url = "http://127.0.0.1:1/v1"
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
 
         let changed = r#"
+            config_version = 1
             active_provider = "secondary"
             [providers.secondary]
             protocol = "responses"
-            default_model = "secondary-model"
+            model = "secondary-model"
             [providers.secondary.auth]
             type = "bearer"
             credential = "secondary-key"
@@ -2138,6 +2152,7 @@ base_url = "http://127.0.0.1:1/v1"
                 .as_nanos()
         ));
         let initial = r#"
+            config_version = 1
             active_provider = "primary"
 
             [global]
@@ -2145,7 +2160,7 @@ base_url = "http://127.0.0.1:1/v1"
 
             [providers.primary]
             protocol = "responses"
-            default_model = "model"
+            model = "model"
             [providers.primary.auth]
             type = "bearer"
             credential = "key"
@@ -2253,6 +2268,7 @@ base_url = "http://127.0.0.1:1/v1"
                 .as_nanos()
         ));
         let initial = r#"
+            config_version = 1
             active_provider = "primary"
 
             [global]
@@ -2260,7 +2276,7 @@ base_url = "http://127.0.0.1:1/v1"
 
             [providers.primary]
             protocol = "responses"
-            default_model = "a"
+            model = "a"
             [providers.primary.auth]
             type = "bearer"
             credential = "key"
@@ -2328,11 +2344,8 @@ base_url = "http://127.0.0.1:1/v1"
         let mut runtime_catalog = initial_config.runtime_catalog.clone();
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
 
-        fs::write(
-            &path,
-            initial.replace("default_model = \"a\"", "default_model = \"b\""),
-        )
-        .expect("write default-only config");
+        fs::write(&path, initial.replace("model = \"a\"", "model = \"b\""))
+            .expect("write default-only config");
         let expected = AppConfig::load_from_path(&path)
             .expect("load default-only config")
             .runtime_catalog
@@ -2394,6 +2407,7 @@ base_url = "http://127.0.0.1:1/v1"
         fs::write(
             &path,
             r#"
+            config_version = 1
             active_provider = "primary"
 
             [global]
@@ -2401,7 +2415,7 @@ base_url = "http://127.0.0.1:1/v1"
 
             [providers.primary]
             protocol = "responses"
-            default_model = "primary-model"
+            model = "primary-model"
             [providers.primary.auth]
             type = "bearer"
             credential = "primary-key"
@@ -2412,7 +2426,7 @@ base_url = "http://127.0.0.1:1/v1"
 
             [providers.secondary]
             protocol = "responses"
-            default_model = "secondary-model"
+            model = "secondary-model"
             [providers.secondary.auth]
             type = "bearer"
             credential = "secondary-key"
@@ -2448,11 +2462,12 @@ base_url = "http://127.0.0.1:1/v1"
         fs::write(
             &path,
             r#"
+            config_version = 1
             active_provider = "secondary"
 
             [providers.primary]
             protocol = "responses"
-            default_model = "primary-model"
+            model = "primary-model"
             [providers.primary.auth]
             type = "bearer"
             credential = "primary-key"
@@ -2463,7 +2478,7 @@ base_url = "http://127.0.0.1:1/v1"
 
             [providers.secondary]
             protocol = "responses"
-            default_model = "secondary-model"
+            model = "secondary-model"
             [providers.secondary.auth]
             type = "bearer"
             credential = "secondary-key"
@@ -2564,6 +2579,7 @@ base_url = "http://127.0.0.1:1/v1"
                 &config_path,
                 format!(
                     r#"
+config_version = 1
 active_provider = "test"
 
 [global]
@@ -2572,7 +2588,7 @@ sessions_dir = "{}"
 
 [providers.test]
 protocol = "responses"
-default_model = "model"
+model = "model"
 [providers.test.auth]
 type = "bearer"
 credential = "test-key"
@@ -2788,6 +2804,7 @@ max_output_tokens = 4096
                 &config_path,
                 format!(
                     r#"
+config_version = 1
 active_provider = "test"
 
 [global]
@@ -2796,7 +2813,7 @@ sessions_dir = "{}"
 
 [providers.test]
 protocol = "responses"
-default_model = "model"
+model = "model"
 [providers.test.auth]
 type = "bearer"
 credential = "test-key"
@@ -3057,6 +3074,7 @@ max_output_tokens = 4096
                 &config_path,
                 format!(
                     r#"
+config_version = 1
 active_provider = "test"
 
 [global]
@@ -3065,7 +3083,7 @@ sessions_dir = "{}"
 
 [providers.test]
 protocol = "responses"
-default_model = "model"
+model = "model"
 [providers.test.auth]
 type = "bearer"
 credential = "test-key"
@@ -3284,6 +3302,7 @@ max_output_tokens = 4096
                 &config_path,
                 format!(
                     r#"
+config_version = 1
 active_provider = "test"
 
 [global]
@@ -3292,7 +3311,7 @@ sessions_dir = "{}"
 
 [providers.test]
 protocol = "responses"
-default_model = "model"
+model = "model"
 [providers.test.auth]
 type = "bearer"
 credential = "test-key"
@@ -3414,6 +3433,7 @@ max_output_tokens = 4096
                 &config_path,
                 format!(
                     r#"
+config_version = 1
 active_provider = "test"
 
 [global]
@@ -3422,7 +3442,7 @@ sessions_dir = "{}"
 
 [providers.test]
 protocol = "responses"
-default_model = "model"
+model = "model"
 [providers.test.auth]
 type = "bearer"
 credential = "test-key"
@@ -3564,6 +3584,7 @@ max_output_tokens = 4096
                 &config_path,
                 format!(
                     r#"
+config_version = 1
 active_provider = "test"
 
 [global]
@@ -3573,7 +3594,7 @@ sessions_dir = "{}"
 
 [providers.test]
 protocol = "responses"
-default_model = "model"
+model = "model"
 [providers.test.auth]
 type = "bearer"
 credential = "test-key"

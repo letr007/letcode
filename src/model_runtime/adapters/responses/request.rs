@@ -530,7 +530,7 @@ fn message_pieces(
                         .iter()
                         .filter(|part| match part {
                             ContentPart::Text(_) => true,
-                            ContentPart::Image { .. } => binding.capabilities.tool_result_images,
+                            ContentPart::Image { .. } => binding.capabilities.input_images,
                             _ => false,
                         })
                         .cloned()

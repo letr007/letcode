@@ -89,6 +89,20 @@ async fn main() -> Result<()> {
     match options.entry_mode {
         EntryMode::ValidateConfig { path } => return run_config_validate(path),
         EntryMode::GenerateSchema { check } => return run_generate_schema(check),
+        EntryMode::UpdateModels => {
+            let config_path = config::default_config_path()?;
+            let directory = config_path
+                .parent()
+                .context("config directory missing")?
+                .to_owned();
+            tokio::task::spawn_blocking(move || {
+                model_runtime::catalog::Catalog::update(&directory)
+            })
+            .await
+            .context("model metadata update task failed")??;
+            println!("Official model metadata updated. Reload configuration to apply.");
+            return Ok(());
+        }
         EntryMode::Version => {
             println!("letcode {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
@@ -180,21 +194,13 @@ async fn main() -> Result<()> {
     );
     let mut startup_preferences =
         tui::preferences::TuiPreferences::load_from_dir(&config.config_dir);
-    let fast_mode = FastMode::load(
-        &config.config_path,
-        startup_preferences.fast_mode
-            || config.fast_mode_enabled
-            || startup_preferences.fast_mode_tier.is_some(),
-    );
-    if let Some(tier) = startup_preferences
-        .fast_mode_tier
-        .as_deref()
-        .and_then(fast_mode::FastModeTier::parse)
-    {
-        let _ = fast_mode.set(&active_route.model, Some(tier));
-    }
-    agent.set_fast_mode(fast_mode);
-    agent.auto_disable_fast_mode_for_model(agent.model())?;
+    agent.set_fast_mode(FastMode::restore(
+        startup_preferences.fast_mode_tier.as_deref(),
+        startup_preferences.fast_mode,
+        config
+            .runtime_catalog
+            .route(&active_route.provider, &active_route.model),
+    ));
     let workspace_dir = env::current_dir()?;
     tool::memory::configure(&config.config_dir.join("memory"), &workspace_dir)?;
     agent.load_instruction_files_from(&config.config_dir, &workspace_dir)?;
@@ -366,6 +372,7 @@ async fn main() -> Result<()> {
         EntryMode::Server(_)
         | EntryMode::ValidateConfig { .. }
         | EntryMode::GenerateSchema { .. }
+        | EntryMode::UpdateModels
         | EntryMode::Version
         | EntryMode::Help
         | EntryMode::Update { .. } => {
@@ -446,21 +453,13 @@ fn spawn_server_session(
         config.global.max_tool_calls,
     );
     let startup_preferences = tui::preferences::TuiPreferences::load_from_dir(&config.config_dir);
-    let fast_mode = FastMode::load(
-        &config.config_path,
-        startup_preferences.fast_mode
-            || config.fast_mode_enabled
-            || startup_preferences.fast_mode_tier.is_some(),
-    );
-    if let Some(tier) = startup_preferences
-        .fast_mode_tier
-        .as_deref()
-        .and_then(fast_mode::FastModeTier::parse)
-    {
-        let _ = fast_mode.set(&active_route.model, Some(tier));
-    }
-    agent.set_fast_mode(fast_mode);
-    agent.auto_disable_fast_mode_for_model(agent.model())?;
+    agent.set_fast_mode(FastMode::restore(
+        startup_preferences.fast_mode_tier.as_deref(),
+        startup_preferences.fast_mode,
+        config
+            .runtime_catalog
+            .route(&active_route.provider, &active_route.model),
+    ));
     agent.load_instruction_files_from(&config.config_dir, workspace_dir)?;
     agent.set_default_protocol(active_provider.protocol);
     let model_catalog = active_provider
@@ -557,11 +556,11 @@ fn spawn_server_session(
                 prepared.snapshot.latest_model.as_deref(),
                 Some(&active_route),
             );
-            let target_model = route
-                .as_ref()
-                .map(|r| r.target_model().to_string())
-                .unwrap_or_else(|| agent.model().to_string());
-            let _ = agent.auto_disable_fast_mode_for_model(&target_model);
+            if let Some(disable) =
+                session::restore::prepare_restored_fast_mode(&agent, route.as_ref())
+            {
+                disable.commit();
+            }
             session::restore::apply_prepared_restored_route(&mut agent, route);
             session::restore::apply_restored_permission_mode(
                 &mut agent,
@@ -728,6 +727,7 @@ enum EntryMode {
     Resume { session_id: String },
     ValidateConfig { path: Option<String> },
     GenerateSchema { check: bool },
+    UpdateModels,
     Version,
     Help,
     Update { check_only: bool },
@@ -805,6 +805,14 @@ impl CliOptions {
                             }
                             return Ok(Self {
                                 entry_mode: EntryMode::GenerateSchema { check },
+                            });
+                        }
+                        "update-models" => {
+                            if args.next().is_some() {
+                                bail!("config update-models accepts no arguments");
+                            }
+                            return Ok(Self {
+                                entry_mode: EntryMode::UpdateModels,
                             });
                         }
                         other => bail!("unknown config subcommand: {other}"),
@@ -1050,6 +1058,7 @@ Usage:
   letcode serve                        Serve the HTTP/SSE API
   letcode config validate [PATH]       Validate the configuration file
   letcode config schema [check]        Emit or verify the JSON schema
+  letcode config update-models         Update official model metadata
   letcode update [check]               Check for updates, or install one
 
 Flags:

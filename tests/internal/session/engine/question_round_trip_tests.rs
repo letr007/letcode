@@ -117,13 +117,14 @@ async fn question_tool_round_trip_returns_answers_to_the_model_and_completes_the
         fs::write(
             &config_path,
             format!(
-                r#"active_provider = "test"
+                r#"config_version = 1
+active_provider = "test"
 [global]
 redact = false
 sessions_dir = "{}"
 [providers.test]
 protocol = "responses"
-default_model = "model"
+model = "model"
 [providers.test.auth]
 type = "none"
 [providers.test.endpoints]

@@ -15,7 +15,7 @@ use super::{
     ApiProtocol, PermissionMode, RawMcpServerKind, ReviewerBackend, SessionArchiveConfig,
     SubagentMode, SubagentsConfig, SubmitWhileRunning, ToolParallelism,
 };
-use crate::model_runtime::strategy::ModelStrategyId;
+use crate::model_runtime::service_tier::ServiceTier;
 use crate::model_runtime::{AuthScheme, ProviderReviewerBackend, StructuredOutputSupport};
 use crate::request_builder::{ModelReasoningSummary, ModelTextVerbosity, PromptCacheRetention};
 
@@ -132,12 +132,8 @@ fn targets() -> Result<Vec<Target>> {
             ])?),
         },
         Target {
-            pointer: &["definitions", "strategy"],
-            injection: Injection::Enum(wire_values(&[
-                ModelStrategyId::Default,
-                ModelStrategyId::Astra,
-                ModelStrategyId::Deepseek,
-            ])?),
+            pointer: &["definitions", "auth", "properties", "type"],
+            injection: Injection::Default(wire(&AuthScheme::Bearer)?),
         },
         Target {
             pointer: &["definitions", "cache", "properties", "retention"],
@@ -184,10 +180,8 @@ fn targets() -> Result<Vec<Target>> {
             injection: Injection::Enum(wire_values(&[ProviderReviewerBackend::Jev])?),
         },
         Target {
-            pointer: &["definitions", "model", "properties", "context_window"],
-            injection: Injection::Default(json!(
-                crate::request_builder::DEFAULT_FALLBACK_CONTEXT_WINDOW_TOKENS
-            )),
+            pointer: &["definitions", "generation", "properties", "service_tier"],
+            injection: Injection::Enum(wire_values(&ServiceTier::ALL)?),
         },
         Target {
             pointer: &["definitions", "global", "properties", "redact"],

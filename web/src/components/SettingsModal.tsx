@@ -28,6 +28,7 @@ import {
 import { type ThemeMode, setTheme, theme } from "../theme";
 import type { ConfigSnapshotResponse, ModelOptionView } from "../types";
 import { AdvancedConfigSection, ProvidersConfigSection } from "./ProvidersConfigSection";
+import { type FastModeTier, resolveFastModes } from "./fastMode";
 import { createTabIndicator, prefersReducedMotion, TAB_MOTION } from "./createTabIndicator";
 import "./SettingsTabs.css";
 
@@ -54,7 +55,7 @@ const PERMISSION_OPTIONS: {
 ];
 
 const FAST_OPTIONS: {
-  value: "off" | "fast" | "ultrafast";
+  value: "off" | FastModeTier;
   labelKey: I18nKey;
   descKey: I18nKey;
 }[] = [
@@ -62,31 +63,6 @@ const FAST_OPTIONS: {
   { value: "fast", labelKey: "settings.fast.fast", descKey: "settings.fast.fastDesc" },
   { value: "ultrafast", labelKey: "settings.fast.ultrafast", descKey: "settings.fast.ultrafastDesc" },
 ];
-
-const ULTRAFAST_MODELS = new Set([
-  "gpt-6.2-astra",
-  "gpt-6.2-sol",
-  "gpt-6-astra",
-  "gpt-6.1-sol",
-]);
-
-function routeModelId(route: string): string {
-  const separator = route.indexOf("/");
-  return (separator < 0 ? route : route.slice(separator + 1)).trim().toLowerCase();
-}
-
-function isFastCapableModel(modelId: string): boolean {
-  const id = routeModelId(modelId);
-  return id.startsWith("gpt-") && !id.startsWith("gpt-image");
-}
-
-function fastOptionsForModel(modelId: string) {
-  return FAST_OPTIONS.filter(
-    (option) =>
-      option.value !== "ultrafast" ||
-      ULTRAFAST_MODELS.has(routeModelId(modelId)),
-  );
-}
 
 const SUBMIT_WHILE_RUNNING_OPTIONS: {
   value: "insert" | "queue";
@@ -504,6 +480,19 @@ export function SettingsModal(props: SettingsModalProps) {
     () => currentModelOption()?.reasoning_efforts ?? [],
   );
 
+  const fastModes = createMemo(() => {
+    const modelId = settings()?.model_id;
+    return modelId ? resolveFastModes(configData(), modelId) : [];
+  });
+
+  const fastOptions = createMemo(() =>
+    FAST_OPTIONS.filter(
+      (option) =>
+        option.value === "off" ||
+        fastModes().some((mode) => mode === option.value),
+    ),
+  );
+
   const groupedModels = createMemo(() => {
     const models = settings()?.models ?? [];
     const q = modelQuery().trim().toLowerCase();
@@ -852,13 +841,13 @@ export function SettingsModal(props: SettingsModalProps) {
                       </Show>
                     </section>
 
-                    <Show when={isFastCapableModel(s().model_id)}>
+                    <Show when={fastModes().length > 0}>
                       <section>
                         <label class="mb-2 block text-[12px] font-semibold text-[var(--text-primary)]">
                           {t("settings.fastMode")}
                         </label>
                         <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                          <For each={fastOptionsForModel(s().model_id)}>
+                          <For each={fastOptions()}>
                             {(opt) => {
                               const active = () => (s().fast_mode ?? "off") === opt.value;
                               return (

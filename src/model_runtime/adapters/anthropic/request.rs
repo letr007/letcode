@@ -1,7 +1,7 @@
 use crate::model_runtime::{
     ContentPart, ControlSegmentKind, FailureKind, FailurePhase, HttpMethod, MessageRole,
     ModelFailure, ModelRequestInput, PreparedHttpRequest, ResponseMode, StructuredOutput,
-    StructuredOutputSupport,
+    StructuredOutputSupport, service_tier::ServiceTier,
 };
 
 use super::super::encoding::base64_encode;
@@ -31,6 +31,8 @@ pub(super) struct AnthropicRequest {
     pub(super) top_p: Option<f32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) stop_sequences: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) speed: Option<&'static str>,
     pub(super) stream: bool,
 }
 
@@ -242,7 +244,10 @@ impl AnthropicRequest {
         {
             return Err(unsupported("max_output_tokens", "capability disabled"));
         }
-        let max_tokens = input.generation.max_output_tokens.unwrap_or(1024);
+        let max_tokens = input
+            .generation
+            .max_output_tokens
+            .ok_or_else(|| unsupported("max_output_tokens", "Anthropic requires max_tokens"))?;
         if let Some(thinking) = &binding.settings.anthropic_thinking
             && thinking.mode == "budget"
             && thinking.budget_tokens.unwrap_or(0) >= max_tokens as u64
@@ -279,7 +284,6 @@ impl AnthropicRequest {
             return Err(unsupported("reasoning", "capability disabled"));
         }
         if input.generation.parallel_tool_calls.is_some()
-            || input.generation.service_tier.is_some()
             || input.generation.summary.is_some()
             || input.generation.verbosity.is_some()
         {
@@ -288,6 +292,23 @@ impl AnthropicRequest {
                 "unsupported Anthropic generation field",
             ));
         }
+        let speed = match input.generation.service_tier {
+            None => None,
+            Some(ServiceTier::Fast)
+                if binding.capabilities.service_tier && binding.generation_support.service_tier =>
+            {
+                Some("fast")
+            }
+            Some(ServiceTier::Fast) => {
+                return Err(unsupported("service_tier", "capability disabled"));
+            }
+            Some(_) => {
+                return Err(unsupported(
+                    "service_tier",
+                    "Anthropic expresses the fast tier as speed",
+                ));
+            }
+        };
         if !input.tools.is_empty() && !binding.capabilities.tools {
             return Err(unsupported("tools", "capability disabled"));
         }
@@ -392,9 +413,6 @@ impl AnthropicRequest {
                                     })
                                 }
                                 ContentPart::Image { media_type, data } => {
-                                    if !binding.capabilities.tool_result_images {
-                                        return None;
-                                    }
                                     Some(AnthropicBlock::Image {
                                         source: AnthropicImageSource {
                                             source_type: "base64".into(),
@@ -571,6 +589,7 @@ impl AnthropicRequest {
             temperature: input.generation.temperature,
             top_p: input.generation.top_p,
             stop_sequences: input.generation.stop_sequences.clone(),
+            speed,
             stream: input.control.stream,
         };
         let body = serde_json::to_vec(&request).map_err(|error| {

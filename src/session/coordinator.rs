@@ -219,63 +219,49 @@ impl SessionCoordinator {
                 Ok(IdleDispatch::NotIdle)
             }
             SessionCommand::SetFastMode(tier) => {
-                let Some(fast_mode) = agent.fast_mode() else {
+                let Some(_) = agent.fast_mode() else {
                     let _ = event_tx.send(SessionTransportEvent::Notice(
                         NoticeEvent::info("Fast mode unavailable")
                             .with_message_id(NoticeId::FastModeUnavailable),
                     ));
                     return Ok(IdleDispatch::Handled);
                 };
-                match fast_mode.set(agent.model(), tier) {
-                    Ok(true) => {
+                match agent.set_fast_mode_tier(tier) {
+                    true => {
                         let _ = event_tx.send(SessionTransportEvent::FastModeChanged {
                             enabled: tier.is_some(),
                         });
                         let _ = event_tx.send(SessionTransportEvent::FastModeTierChanged { tier });
                     }
-                    Ok(false) => {
+                    false => {
                         let _ = event_tx.send(SessionTransportEvent::Notice(
                             NoticeEvent::info("Fast mode unavailable for current model")
                                 .with_message_id(NoticeId::FastModeUnavailableForModel),
                         ));
                     }
-                    Err(error) => {
-                        let _ = event_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
-                            format!("failed to set fast mode: {error}"),
-                        )));
-                    }
                 }
                 Ok(IdleDispatch::Handled)
             }
             SessionCommand::ToggleFastMode => {
-                let Some(fast_mode) = agent.fast_mode() else {
+                let Some(_) = agent.fast_mode() else {
                     let _ = event_tx.send(SessionTransportEvent::Notice(
                         NoticeEvent::info("Fast mode unavailable")
                             .with_message_id(NoticeId::FastModeUnavailable),
                     ));
                     return Ok(IdleDispatch::Handled);
                 };
-                match fast_mode.toggle(agent.model()) {
-                    Ok(toggle) => {
-                        let (enabled, notice) = match toggle {
-                            crate::fast_mode::FastModeToggle::Enabled => (true, None),
-                            crate::fast_mode::FastModeToggle::Disabled => (false, None),
-                            crate::fast_mode::FastModeToggle::Unavailable => {
-                                (false, Some("Fast mode unavailable for current model"))
-                            }
-                        };
-                        let _ = event_tx.send(SessionTransportEvent::FastModeChanged { enabled });
-                        if let Some(notice) = notice {
-                            let _ = event_tx.send(SessionTransportEvent::Notice(
-                                NoticeEvent::info(notice)
-                                    .with_message_id(NoticeId::FastModeUnavailableForModel),
-                            ));
-                        }
+                match agent.toggle_fast_mode() {
+                    crate::fast_mode::FastModeToggle::Unavailable => {
+                        let _ = event_tx.send(SessionTransportEvent::Notice(
+                            NoticeEvent::info("Fast mode unavailable for current model")
+                                .with_message_id(NoticeId::FastModeUnavailableForModel),
+                        ));
                     }
-                    Err(error) => {
-                        let _ = event_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
-                            format!("failed to toggle fast mode: {error}"),
-                        )));
+                    toggle => {
+                        let enabled = toggle == crate::fast_mode::FastModeToggle::Enabled;
+                        let tier = agent.fast_mode().and_then(|mode| mode.tier());
+                        let _ = event_tx.send(SessionTransportEvent::FastModeChanged { enabled });
+                        let _ = event_tx.send(SessionTransportEvent::FastModeTierChanged { tier });
                     }
                 }
                 Ok(IdleDispatch::Handled)
@@ -627,15 +613,8 @@ impl SessionCoordinator {
                 agent.validate_runtime_snapshot_restore(snapshot.snapshot.clone())?;
             let protocol_frames = runtime_snapshot.active_protocol_frames();
             let route = prepare_restored_model_route(agent, snapshot.latest_model.as_deref(), None);
-            let fast_mode_model = route
-                .as_ref()
-                .map_or_else(|| agent.model(), |route| route.target_model());
-            let prepared_fast_mode_disable = agent
-                .prepare_fast_mode_auto_disable(fast_mode_model)
-                .map_err(|error| NavigationError {
-                    error,
-                    fast_mode_auto_disabled: false,
-                })?;
+            let prepared_fast_mode_disable =
+                crate::session::restore::prepare_restored_fast_mode(agent, route.as_ref());
             let fast_mode_auto_disabled = prepared_fast_mode_disable.is_some();
             #[cfg(test)]
             if FAIL_HISTORY_NAVIGATION_COMMIT.with(|fail| fail.replace(false)) {

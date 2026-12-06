@@ -130,6 +130,7 @@ fn history_replay_preserves_native_state_and_converts_foreign_messages() {
             let request = model_request_from_prompt_plan(
                 &route,
                 &ModelRequestMetadata {
+                    max_output_tokens: Some(1024),
                     supports_tools: true,
                     ..Default::default()
                 },
@@ -249,14 +250,7 @@ fn image_budget_and_wire_content_follow_route_capabilities() {
     ];
     for protocol in ["responses", "completions", "anthropic"] {
         for input_images in [false, true] {
-            // The Completions binding supports images in user messages,
-            // but its tool result representation is text-only.
-            let tool_image_modes: &[bool] = if protocol == "completions" {
-                &[false]
-            } else {
-                &[false, true]
-            };
-            for &tool_result_images in tool_image_modes {
+            {
                 let catalog = crate::model_runtime::RuntimeConfig::from_toml(&format!(
                     r#"
 active_provider = "p"
@@ -271,7 +265,6 @@ base_url = "https://example.invalid/v1"
 tools = true
 parallel_tool_calls = true
 input_images = {input_images}
-tool_result_images = {tool_result_images}
 "#
                 ))
                 .unwrap()
@@ -282,7 +275,7 @@ tool_result_images = {tool_result_images}
                     context_window: Some(64_000),
                     supports_tools: true,
                     supports_input_images: route.capabilities.input_images,
-                    supports_tool_result_images: route.capabilities.tool_result_images,
+                    max_output_tokens: Some(2048),
                     ..Default::default()
                 };
                 let build = build_test_request(TestRequestBuilderInput {
@@ -312,12 +305,16 @@ tool_result_images = {tool_result_images}
                     content
                         .iter()
                         .any(|part| matches!(part, ContentPart::Image { .. })),
-                    tool_result_images
+                    input_images
                 );
-                assert_eq!(content.iter().any(|part| matches!(part, ContentPart::Text(text) if text.contains("[Image: frame.png]"))), !tool_result_images);
-                route.binding.prepare_request(&request).unwrap_or_else(|error| panic!("{protocol} input_images={input_images} tool_result_images={tool_result_images}: {error:?}"));
-                let visual_tokens = (u64::from(input_images) + u64::from(tool_result_images))
-                    * image.visual_token_charge();
+                assert_eq!(content.iter().any(|part| matches!(part, ContentPart::Text(text) if text.contains("[Image: frame.png]"))), !input_images);
+                route
+                    .binding
+                    .prepare_request(&request)
+                    .unwrap_or_else(|error| {
+                        panic!("{protocol} input_images={input_images}: {error:?}")
+                    });
+                let visual_tokens = 2 * u64::from(input_images) * image.visual_token_charge();
                 assert!(build.budget.estimated_request_tokens >= visual_tokens);
                 if visual_tokens == 0 {
                     assert!(build.budget.estimated_request_tokens < image.visual_token_charge());
@@ -348,11 +345,7 @@ tool_result_images = {tool_result_images}
                     .unwrap();
                     let result =
                         model_request_from_prompt_plan(route, &model, &estimate.prompt_plan, &[]);
-                    if if user_image {
-                        input_images
-                    } else {
-                        tool_result_images
-                    } {
+                    if input_images {
                         assert!(result.unwrap_err().contains("data URL"));
                     } else {
                         route.binding.prepare_request(&result.unwrap()).unwrap();

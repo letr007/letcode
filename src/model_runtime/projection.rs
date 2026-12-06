@@ -151,15 +151,7 @@ pub(crate) fn model_request_from_prompt_plan(
                 },
             ) => {
                 let mut content = vec![ContentPart::Text(output_json.clone())];
-                if !route.capabilities.tool_result_images {
-                    for image in images {
-                        content.push(ContentPart::Text(image.placeholder_summary()));
-                    }
-                }
                 for image in images {
-                    if !route.capabilities.tool_result_images {
-                        continue;
-                    }
                     let prefix = format!("data:{};base64,", image.mime);
                     let encoded = image
                         .data_url
@@ -198,7 +190,18 @@ pub(crate) fn model_request_from_prompt_plan(
             async_call: route.async_tools.contains(&tool.name),
         })
         .collect();
-    request.generation = generation_settings(route, metadata)?;
+    let tool_tokens = if request.tools.is_empty() {
+        0
+    } else {
+        crate::request_builder::estimate_tools_tokens(tools)
+    };
+    request.generation = generation_settings(
+        route,
+        metadata,
+        prompt_plan
+            .estimated_input_tokens()
+            .saturating_add(tool_tokens),
+    )?;
     request.cache = CacheIntent {
         enabled: metadata.prompt_cache.enabled,
         namespace: metadata.prompt_cache.namespace.clone(),
@@ -225,12 +228,14 @@ pub(crate) fn model_request_from_prompt_plan(
 fn generation_settings(
     route: &super::ResolvedModelRoute,
     metadata: &ModelRequestMetadata,
+    estimated_input: u64,
 ) -> Result<GenerationSettings, String> {
     Ok(GenerationSettings {
         temperature: metadata.temperature,
         top_p: metadata.top_p,
         max_output_tokens: metadata
-            .max_output_tokens
+            .output_tokens_for_input(estimated_input)
+            .map_err(|error| error.to_string())?
             .map(|value| u32::try_from(value).map_err(|_| "max_output_tokens exceeds u32"))
             .transpose()?,
         stop_sequences: Vec::new(),
@@ -254,13 +259,15 @@ fn generation_settings(
             ModelTextVerbosity::Medium => Verbosity::Medium,
             ModelTextVerbosity::High => Verbosity::High,
         }),
-        parallel_tool_calls: (route.generation.parallel_tool_calls
-            && metadata.supports_tools
-            && metadata.parallel_tool_calls)
-            .then_some(true),
-        service_tier: metadata
-            .service_tier
-            .filter(|_| route.generation.service_tier),
+        parallel_tool_calls: (route.generation.parallel_tool_calls && metadata.supports_tools)
+            .then(|| {
+                route
+                    .generation_defaults
+                    .parallel_tool_calls
+                    .or(metadata.parallel_tool_calls.then_some(true))
+            })
+            .flatten(),
+        service_tier: metadata.service_tier,
     })
 }
 

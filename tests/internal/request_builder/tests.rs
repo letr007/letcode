@@ -90,13 +90,10 @@ fn model_image_projection_covers_all_capability_combinations() {
             text: "after".into(),
         },
     ];
-    for (supports_input_images, supports_tool_result_images) in
-        [(false, false), (false, true), (true, false), (true, true)]
-    {
+    for supports_input_images in [false, true] {
         let mut projected = original.clone();
         let model = ModelRequestMetadata {
             supports_input_images,
-            supports_tool_result_images,
             ..metadata(8_192)
         };
         project_model_images(&mut projected, &model);
@@ -132,7 +129,7 @@ fn model_image_projection_covers_all_capability_combinations() {
         else {
             panic!("expected tool output frame");
         };
-        if supports_tool_result_images {
+        if supports_input_images {
             assert_eq!(output_json, "{\"ok\":true}");
             assert_eq!(images, &vec![image_attachment("tool.png", 8)]);
         } else {
@@ -206,8 +203,7 @@ fn disabled_model_images_do_not_affect_plan_size_and_fit_tight_budget() {
         model_id: "gpt-test",
         model: ModelRequestMetadata {
             supports_input_images: true,
-            supports_tool_result_images: false,
-            ..metadata(8_192)
+            ..metadata(16_384)
         },
         prelude: &[],
         history: &image_history(8),
@@ -433,6 +429,59 @@ fn effective_input_limit_counts_tool_schema_tokens() {
         2_000
     );
     assert!(capped.budget.estimated_request_tokens <= 2_000);
+}
+
+#[test]
+fn auto_output_with_output_equal_to_context_keeps_input_budget() {
+    let model = ModelRequestMetadata {
+        context_window: Some(8_192),
+        output_limit: Some(8_192),
+        output_auto: true,
+        supports_tools: true,
+        ..Default::default()
+    };
+
+    assert_eq!(
+        effective_input_budget_tokens(model.clone(), &[]),
+        8_192 - 8_192 / 4 - 256
+    );
+    assert_eq!(
+        model.output_tokens_for_input(1_000).unwrap(),
+        Some(8_192 - 1_000 - 256)
+    );
+}
+
+#[test]
+fn official_input_limit_caps_input_budget() {
+    let model = ModelRequestMetadata {
+        context_window: Some(128_000),
+        input_limit: Some(16_000),
+        output_limit: Some(8_192),
+        output_auto: true,
+        supports_tools: true,
+        ..Default::default()
+    };
+
+    assert_eq!(effective_input_budget_tokens(model, &[]), 16_000);
+}
+
+#[test]
+fn explicit_and_omitted_output_tokens_are_preserved() {
+    let explicit = ModelRequestMetadata {
+        context_window: Some(8_192),
+        max_output_tokens: Some(6_000),
+        ..Default::default()
+    };
+    assert_eq!(
+        explicit.output_tokens_for_input(8_000).unwrap(),
+        Some(6_000)
+    );
+
+    let omitted = ModelRequestMetadata {
+        context_window: Some(8_192),
+        ..Default::default()
+    };
+    assert_eq!(omitted.output_tokens_for_input(8_000).unwrap(), None);
 }
 
 #[test]

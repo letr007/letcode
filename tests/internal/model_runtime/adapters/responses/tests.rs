@@ -387,7 +387,7 @@ fn standard_request_golden_maps_controls_messages_generation_and_cache() {
         summary: Some(ReasoningSummary::Concise),
         verbosity: Some(Verbosity::Low),
         parallel_tool_calls: Some(true),
-        service_tier: Some(crate::fast_mode::FastModeTier::Fast),
+        service_tier: Some(crate::model_runtime::service_tier::ServiceTier::Priority),
         structured_output: None,
     };
     request.cache = CacheIntent {
@@ -400,7 +400,7 @@ fn standard_request_golden_maps_controls_messages_generation_and_cache() {
         serde_json::from_slice(&binding.prepare_request(&request).unwrap().body).unwrap();
     assert_eq!(body["instructions"], "system one\n\nsystem two");
     assert_eq!(body["input"][0]["role"], "developer");
-    assert_eq!(body["service_tier"], "fast");
+    assert_eq!(body["service_tier"], "priority");
     assert_eq!(body["prompt_cache_key"], "golden:standard:route");
     assert_eq!(body["prompt_cache_retention"], "24h");
     assert_eq!(body["reasoning"]["effort"], "high");

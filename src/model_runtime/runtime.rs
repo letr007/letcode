@@ -1626,8 +1626,15 @@ fn overload_fixed_retry_delay(
     config: &RuntimeRetryConfig,
     failure: &ModelFailure,
 ) -> Option<Duration> {
+    let model = route
+        .model_override
+        .rsplit('/')
+        .next()
+        .unwrap_or(&route.model_override)
+        .to_ascii_lowercase();
     if failure.code.as_deref() != Some("server_is_overloaded")
-        || !crate::fast_mode::is_fast_capable_model(&route.model)
+        || !model.starts_with("gpt-")
+        || model.starts_with("gpt-image")
     {
         return None;
     }

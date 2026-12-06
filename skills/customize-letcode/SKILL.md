@@ -21,12 +21,12 @@ provider/model 时会拒绝启动。下面这些是合法配置面。
 
 运行时会监视 `letcode.toml`。热重载成功时，只应用**支持热更新的字段**
 （providers/models/routes、retry、compaction、tool timeout、tool parallelism
-覆盖）。MCP、权限模式、Fast Mode，以及 `max_iterations` / `max_tool_calls`
+覆盖）。MCP、权限模式、以及 `max_iterations` / `max_tool_calls`
 仍需重启。
 
 `[subagents]` 配置在创建新根会话时记录快照。热重载只影响后续新根会话；恢复会话沿用原快照。
 
-Web 设置的“模型”页切换当前会话路由。“提供商”页编辑持久化配置，支持模型能力、生成参数、`model_override` 和凭据来源；将已配置推理强度的模型切换为 `anthropic` 协议时会自动写入 `anthropic_thinking = { mode = "adaptive" }`，切出 `anthropic` 时会清理 Anthropic 专属 `protocol_settings`。可选字段恢复默认后会删除对应配置项，未修改字段保持原值。保存提示只表示配置已写入，运行中的会话随后热重载。修改默认提供商或默认模型只影响新会话，不切换已有会话。
+Web 设置的“模型”页切换当前会话路由。“提供商”页编辑持久化配置，支持模型能力、生成参数、`model_override` 和凭据来源；切换协议不会改写其他协议的设置。可选字段恢复默认后会删除对应配置项，未修改字段保持原值。保存提示只表示配置已写入，运行中的会话随后热重载。修改默认提供商或默认模型只影响新会话，不切换已有会话。
 
 坏配置不会弄崩正在跑的会话（重载会保留内存里的旧配置），但磁盘上的坏文件会挡住下一次冷启动。
 
@@ -64,8 +64,8 @@ CLI 与 TUI 均支持 `/lang [en|zh-CN]` 和 `/language [en|zh-CN]`。无参数�
 ```toml
 #:schema https://raw.githubusercontent.com/letr007/letcode/main/letcode.schema.json
 
+config_version = 1
 active_provider = "openai"
-fast_mode = false
 
 [global]
 # max_iterations = 64
@@ -133,89 +133,19 @@ url = "https://example.com/mcp"
 # oauth = false                   # true 会被拒绝（暂不支持 OAuth）
 
 [providers.openai]
-protocol = "responses" # 可选；responses | completions | anthropic | google，默认 completions
-default_model = "gpt-5.5" # 当前必需，且必须引用已配置的 model
-
-# 可选：provider 级协议设置，被所有 model 继承。
-# [providers.openai.protocol_settings]
-# variant = "standard"            # 可选覆盖，通常无需填写
-
-[providers.openai.auth]
-type = "bearer" # bearer | header | query | none
-credential_env = "OPENAI_API_KEY"
-# credential = "YOUR_API_KEY" # 未指定 credential_env 时使用
-# header/query auth 还必须设置 name，例如 name = "x-api-key"
-
-[providers.openai.endpoints]
 base_url = "https://api.openai.com/v1"
-# 协议路径可省略，使用内置 adapter 默认值；也可显式覆盖：
-# [providers.openai.endpoints.responses]
-# path = "responses"
-# query = { api_version = "2026-01-01" }
-# Jev 审批后端端点缺省为 /v1/systemone，同样支持覆盖：
-# [providers.openai.endpoints.jev]
-# path = "decisions"
+api_key_env = "OPENAI_API_KEY"
+model = "gpt-5.5"
+protocol = "responses"
 
-# 可选 provider 连接设置：
-# [providers.openai.transport]
-# connect_timeout_secs = 10
-# no_proxy_loopback = true
-# [providers.openai.headers]
-# x-provider-version = "2026-01-01"
-# [providers.openai.query]
-# region = "global"
-
-# [providers.openai.retry]        # 可选：按 provider 独立覆盖任意 retry 字段
-# enabled = true
-# max_attempts = 10
-# initial_delay_secs = 3
-# exponential_backoff = false     # false 时每次固定等待 initial_delay_secs
-
-[providers.openai.models."gpt-5.5"]
-display = "GPT-5.5"
-# protocol = "completions"        # 可选：覆盖 provider protocol
-# strategy = "astra"              # default | astra | deepseek；省略时按模型名自动识别
-# model_override = "wire-model-id"
-# context_window = 400000
-# effective_input_limit_tokens = 256000
-
-# 可选的模型传输设置，默认 HTTP/SSE。端点支持 WebSocket 时，可显式设置 websocket = true，
-# 为该模型的 Responses 普通 Agent 回合启用 WS；标题生成和压缩等 one-shot 请求仍使用 HTTP/SSE。
-[providers.openai.models."gpt-5.5".transport]
-websocket = false
-
-# tools 默认 true，其他 capability 默认 false；按模型实际能力配置。
-[providers.openai.models."gpt-5.5".capabilities]
-tools = true
-parallel_tool_calls = true
-reasoning = true
-input_images = false
-tool_result_images = false
-service_tier = false
-# 旧配置也可使用 priority_service = true
-# structured_output = "json_schema"  # json_object | json_schema
-
-[providers.openai.models."gpt-5.5".generation]
-max_output_tokens = 128000
-reasoning_effort = "medium"       # none|minimal|low|medium|high|xhigh|max|自定义字符串
-reasoning_efforts = ["none", "low", "medium", "high", "max"]
-reasoning_summary = "auto"        # auto|concise|detailed
-text_verbosity = "medium"         # low|medium|high
-parallel_tool_calls = true
-# async_tools = ["web__fetch"]   # 异步工具名；仅 Astra 策略 + Responses，且需 capabilities.tools = true
-# temperature = 0.2
-# top_p = 1.0
-
-[providers.openai.models."gpt-5.5".cache]
-enabled = true
-retention = "in_memory"           # in_memory | 24h；仅 responses 支持 retention
-namespace = "my-cache"
-
-# 协议专属设置全部可选，模型覆盖 Provider 的同名设置。
-[providers.openai.models."gpt-5.5".protocol_settings]
-# variant = "standard"           # 可选覆盖，通常无需填写
-# store = false                  # Responses
-# include = []                   # Responses 额外响应字段
+# 可选的模型级覆盖。常规单模型配置不需要 models 表。
+# [providers.openai.models."gpt-5.5".capabilities]
+# input_images = "auto"
+# [providers.openai.models."gpt-5.5".generation]
+# max_output_tokens = "auto"
+# reasoning_effort = "omit"
+# [providers.openai.protocol_settings.responses]
+# store = false
 
 # 请求兼容模式；是否启用由会话内 /fake 决定。
 # [fake.identity]
@@ -274,14 +204,12 @@ namespace = "my-cache"
 - `max_concurrent` 为整树共享的并发子代理上限，包含启动预约与消息恢复预约；主脑不占名额，run 结束后释放。`max_descendants` 是其兼容别名，两者不可同时填写。
 - `max_pending_messages` 限制每个会话（含根会话与成员）的待处理消息队列容量。单条消息正文字节数由 `max_message_bytes` 约束。
 - `run_timeout_secs` 是 swarm run 在请求与模板均未指定超时时的默认秒数，取值须在运行时截止期限范围内。
-- Provider 认证配置在 `[providers.<name>.auth]`。设置 `credential_env` 后只读取指定环境变量；未指定时先读取按 provider 名生成的 `<PROVIDER>_API_KEY`，非空值优先于 `credential`。endpoint 不再通过 `<PROVIDER>_BASE_URL` 覆盖，必须配置在 `[providers.<name>.endpoints]`。
-- `type = "bearer"` 使用 `Authorization: Bearer ...`；`header` / `query` 必须配置合法的 `name`；`none` 不能携带 credential。
-- `protocol` 可省略，model 设置优先于 provider；二者都省略时使用 OpenAI Chat Completions（`completions`）。`protocol` 支持 `responses`、`completions`、`anthropic`、`google`（Gemini `generateContent`，端点子表为 `[providers.<name>.endpoints.google]`，默认路径 `/v1beta/models`）。`protocol_settings` 可在 provider 级声明并由所有 model 继承，model 级同名键覆盖 provider 级键。`variant` 显式设置优先；省略时仅按实际发送的模型标识（`model_override` 或配置键名）匹配家族前缀：Completions 的 `deepseek-`、`qwen`（可带数字后缀）、`qwq-`、`kimi-`、`glm-`、`doubao-`、`minimax-` 分别映射已有变体，未知名称使用 `standard`；标识可带命名空间前缀，取最后一个 `/` 之后的家族标识，大小写不敏感。Responses 只有 DeepSeek 家族推导 `deepseek`，其余使用 `standard`；Anthropic 与 Google 使用 `standard`。显式 `standard` 始终覆盖推导结果。旧配置的 `flavor` 键在首次加载时迁移为对应层级的 `protocol_settings.variant`。
-- capability 中 `tools` 默认 true，其他开关默认 false。`.generation` 中出现某个参数时，由协议和模型能力校验；Anthropic 非 budget 思考模式未配置 `.generation.max_output_tokens` 时请求使用 1024；reasoning 参数要求 `.capabilities.reasoning = true`，并行工具调用要求 `.capabilities.parallel_tool_calls = true`。
-- `generation.reasoning_efforts` 省略时由协议适配器按实际模型和协议设置提供选项，实际模型取 `model_override` 或配置模型名。派生列表保留已配置的默认强度。显式列表覆盖默认选项，仍须符合服务端约束；未提供档位的路由不显示推理强度选择。
-- `.cache.enabled = true` 是缓存的唯一开关：它同时声明该路由支持 provider-native prompt cache hint 并发送它。`.cache.retention` 仅适用于 Responses，并要求 `enabled = true`。
-- `anthropic_betas` 和 `anthropic_thinking` 位于模型的 `.protocol_settings` table，仅适用于 `protocol = "anthropic"`。beta 会按配置顺序合并为 `anthropic-beta` header；thinking 支持 `disabled`、`adaptive`、`budget`，budget 模式的 `budget_tokens` 至少为 1024，且必须显式配置 `.generation.max_output_tokens`，其值须大于 `budget_tokens`。未配置 thinking 且未请求推理时保留服务端默认值。现代型号的推理请求按 adaptive 编码，Claude 4.5 使用显式 budget，不提供 effort 选项。disabled 会发送关闭指令，型号是否允许关闭以服务端契约为准。
-- 可选协议设置由各协议校验。Completions 接受 `include_usage`（默认 true）、`max_tokens_field`（`max_tokens` 或 `max_completion_tokens`）、`developer_role`（`developer` 或 `system`），未设置后两项时按变体编码。Qwen 还接受 `thinking_budget`（非负，qwen4-max 须大于 0，与 reasoning_effort 互斥）和 `preserve_thinking`（默认 true），GLM 接受 `clear_thinking`（默认 false）。Responses 接受 `store`（默认 false）和 `include`（额外响应字段列表）。Anthropic 还接受 `anthropic_version`（默认 `2023-06-01`）。Google 接受 `cached_content`（已有缓存资源）、`thinking_budget`（最低 -1，与 reasoning_effort 互斥）和 `include_thoughts`。这些字段均可省略，不需要先填写才能调用模型。
+- 根表必须声明 `config_version = 1`。单模型使用 `base_url`、`api_key` 或 `api_key_env`、`model`。只有一个 `models` 表项时可省略 `model`；有多个表项时必须用 `model` 指定默认项。高级连接参数仍可写在 `auth`、`endpoints`、`transport`、`headers` 和 `query` 中，不要重复设置同一项。
+- 模型与服务商均可设置 `capabilities`、`generation`、`cache` 和 `protocol_settings`。按字段取值：模型显式设置优先，其次是服务商设置、models.dev 原厂记录、内置默认值。同名模型只查原厂，不采用网关提供的不同参数。内置快照可离线使用；`letcode config update-models` 可更新配置目录里的 `model_catalog.json`。
+- 可用 `metadata_model` 指定查询 ID，`model_override` 改写请求的模型 ID。总上下文、输入与输出上限分别是 `context_window`、`input_limit`、`output_limit`。
+- 布尔能力接受 true、false 或 `"auto"`。`auto` 与省略均继承服务商值，再查原厂记录。`input_images` 适用于用户及工具结果图片。`structured_output` 的类型是字符串。
+- 采样参数省略时不发。`generation.max_output_tokens` 默认取模型输出容量；`generation.reasoning_effort` 可取原厂默认强度；若显式 `reasoning_efforts` 列表不含该强度，则不自动指定。两者支持 `"auto"` 和 `"omit"`；接口要求的必填参数不能省略。`generation.service_tier` 配置路由档位，`/fast` 用于会话切换。
+- `protocol` 按模型、服务商顺序取值，再默认 `completions`。其他选项为 `responses`、`anthropic`、`google`。`protocol_settings.variant` 默认按实际请求模型 ID 判断。协议和变体的设置写在 `protocol_settings` 的 `completions`、`responses`、`anthropic`、`google`、`qwen` 或 `glm` 子表，如 `protocol_settings.responses.async_tools`。`cache.retention` 仅用于开启缓存的 Responses 路由。
 - `[tools.parallelism]` 只能**收窄**已声明 `Parallel` 的工具（例如强制
   `exclusive`）。把 exclusive 工具提成 `parallel` 会被拒绝。
 - MCP 使用 `local` 或 `remote` 子表，二者只能选一个。本地 `local.command` 必须是字符串数组，不能是单个字符串。旧式顶层 `type`/`command`/`url` 等字段仍可读取，但新配置应使用子表。
@@ -294,7 +222,6 @@ namespace = "my-cache"
   `reviewer` expert 来回答审批。`agents.reviewer.backend` 选择审查传输：`chat`
   走普通模型，`jev` 调用该 provider 的 Jev 接口。provider 上的
   `reviewer = "jev"` 是旧版标记，仅用于兼容已有配置。
-- `generation.async_tools` 列出异步工具名，需同时满足 Astra 策略、`protocol = "responses"` 与 `capabilities.tools = true`；Astra 只支持 `low` 及以上的 reasoning effort。
 - `capabilities.structured_output` 声明该路由的强制能力（非布尔值）：`json_schema` 由上游在解码层约束 JSON 语法，`json_object` 只表达“输出 JSON”的意图。
 - `[fake.codex]`、`[fake.claude]` 与 `[fake.antigravity]` 省略的字段按真实主机或所模拟客户端的典型值推导；`fake.antigravity.style` 仅接受 `gateway`、`ide`、`cli`；`identity.installation_id` 必须是 UUID，否则会被替换；`clock.timezone` 需为 IANA 名。
 - `[fake.codex.extra]` 的键不超过 64 字节且首字符为 ASCII 字母、只含字母数字与 `_` `.` `-`，值不超过 128 字节；不得使用 turn metadata 已占用的键（如 `session_id`、`thread_id`、`turn_id`、`agent_name`、`request_kind`）。
@@ -396,4 +323,4 @@ user = "#ff8800"
 - 长说明放进 letcode skills 目录下的 skill 文件；`letcode.toml` 没有 skill
   正文字段。
 - 写完 `letcode.toml` 后跑与目标版本相同的 `config__validate`，修到 `valid` 为 true。若正在运行的是升级前旧进程，内置验证器仍可能按旧 schema 报错，此时应使用当前 working tree 的 `cargo run -- config validate <path>` 或升级后的二进制验证。仅 MCP /
-  权限 / Fast Mode / max iteration·tool caps 需要重启。
+  权限 / max iteration·tool caps 需要重启。

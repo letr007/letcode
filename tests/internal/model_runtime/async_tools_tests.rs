@@ -16,8 +16,6 @@ default_model = "gpt-6-astra"
 type = "none"
 [providers.vendor.endpoints]
 base_url = "https://example.invalid/v1"
-[providers.vendor.models.gpt-6-astra]
-strategy = "astra"
 [providers.vendor.models.gpt-6-astra.capabilities]
 tools = true
 [providers.vendor.models.gpt-6-astra.generation]
@@ -51,7 +49,7 @@ fn responses_binding() -> std::sync::Arc<dyn ProtocolBinding> {
 }
 
 #[test]
-fn async_tool_config_requires_astra_responses_tools_and_unique_names() {
+fn async_tool_config_requires_responses_tools_and_unique_names() {
     let route = RuntimeConfig::from_toml(&astra_config("[\"lookup\", \"notify\"]"))
         .unwrap()
         .resolve(&ProtocolRegistry::builtins())
@@ -72,14 +70,10 @@ fn async_tool_config_requires_astra_responses_tools_and_unique_names() {
         assert!(error.to_string().contains("async_tools"));
     }
 
-    let unsupported =
-        astra_config("[\"lookup\"]").replace("strategy = \"astra\"", "strategy = \"default\"");
+    let unsupported = astra_config("[\"lookup\"]")
+        .replace("protocol = \"responses\"", "protocol = \"completions\"");
     let error = RuntimeConfig::from_toml(&unsupported).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("only supported for the Astra strategy")
-    );
+    assert!(error.to_string().contains("responses protocol"));
 }
 
 #[test]

@@ -44,6 +44,10 @@ pub mod runner;
 pub mod settings;
 
 #[cfg(test)]
+#[path = "../../tests/internal/session/service_tier_fixture.rs"]
+mod service_tier_fixture;
+
+#[cfg(test)]
 pub(crate) use child_view::project_parent_session_view;
 pub(crate) use command::ActiveTurnCommandDisposition;
 pub use command::SessionCommand;

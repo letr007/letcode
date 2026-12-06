@@ -302,9 +302,7 @@ impl CompletionsRequest {
                                     content.push(CompletionsContent::Text { text: text.clone() });
                                 }
                                 ContentPart::Image { media_type, data } => {
-                                    if !binding.capabilities.tool_result_images
-                                        || !binding.capabilities.input_images
-                                    {
+                                    if !binding.capabilities.input_images {
                                         continue;
                                     }
                                     pending_tool_result_images.push(CompletionsContent::Image {

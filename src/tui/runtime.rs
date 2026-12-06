@@ -3275,29 +3275,42 @@ impl TuiRuntime {
         }
     }
 
-    fn show_fast_dialog(&mut self) {
-        let current = self.state.fast_mode_tier.as_deref().unwrap_or("off");
-        let model_id = self
+    fn current_route_fast_modes(&self) -> Vec<crate::fast_mode::FastModeTier> {
+        let Some(config_path) = self.config_path.as_deref() else {
+            return Vec::new();
+        };
+        let Ok(config) = crate::config::AppConfig::load_from_path(config_path) else {
+            return Vec::new();
+        };
+        let active = config.active_route();
+        let (provider, model) = self
             .state
             .model_id
             .split_once('/')
-            .map_or(self.state.model_id.as_str(), |(_, model)| model);
+            .unwrap_or((active.provider.as_str(), self.state.model_id.as_str()));
+        config
+            .runtime_catalog
+            .route(provider, model)
+            .map(crate::model_runtime::service_tier::available_fast_modes)
+            .unwrap_or_default()
+    }
+
+    fn show_fast_dialog(&mut self) {
+        let current = self.state.fast_mode_tier.as_deref().unwrap_or("off");
+        let tiers = self.current_route_fast_modes();
         let mut items = vec![DialogItem::new(
             "off",
             self.state.t("runtime.fast_mode_off"),
             Some(self.state.t("runtime.fast_mode_off_desc")),
         )];
-        if crate::fast_mode::is_tier_capable_model(model_id, crate::fast_mode::FastModeTier::Fast) {
+        if tiers.contains(&crate::fast_mode::FastModeTier::Fast) {
             items.push(DialogItem::new(
                 "fast",
                 self.state.t("runtime.fast_mode_fast"),
                 Some(self.state.t("runtime.fast_mode_fast_desc")),
             ));
         }
-        if crate::fast_mode::is_tier_capable_model(
-            model_id,
-            crate::fast_mode::FastModeTier::Ultrafast,
-        ) {
+        if tiers.contains(&crate::fast_mode::FastModeTier::Ultrafast) {
             items.push(DialogItem::new(
                 "ultrafast",
                 self.state.t("runtime.fast_mode_ultrafast"),

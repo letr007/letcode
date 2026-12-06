@@ -224,10 +224,11 @@ fn routed_resume_preserves_image_history_without_decoding_payloads() {
                 &config_path,
                 format!(
                     r#"
+config_version = 1
 active_provider = "p"
 [providers.p]
 protocol = "responses"
-default_model = "current"
+model = "current"
 [providers.p.auth]
 type = "none"
 [providers.p.endpoints]
@@ -686,11 +687,12 @@ fn restored_models_reconcile_session_fast_mode() {
         let session_id = recorder.session_id().to_string();
         drop(recorder);
 
-        let mut agent = test_agent();
+        let mut agent = crate::session::service_tier_fixture::routed_agent();
         let fast_mode_path = sessions_dir.join("letcode.toml");
         std::fs::write(
             &fast_mode_path,
-            r#"active_provider = "primary"
+            r#"config_version = 1
+active_provider = "primary"
 
 [providers.primary]
 base_url = "https://primary.invalid/v1"
@@ -707,8 +709,9 @@ protocol = "responses"
         ));
         let prepared = prepare_resume_package(&sessions_dir, session_id).expect("prepare resume");
 
-        let auto_disabled =
-            install_prepared_resume_for_agent(&mut agent, &live, prepared).expect("install resume");
+        let (auto_disabled, _) =
+            install_prepared_routed_resume_for_agent(&mut agent, &live, prepared)
+                .expect("install resume");
         assert_eq!(auto_disabled, !expected_enabled);
         assert_eq!(agent.model(), restored_model);
         assert_eq!(agent.fast_mode_enabled(), expected_enabled);

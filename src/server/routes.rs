@@ -1631,6 +1631,50 @@ fn config_table_string_array(item: Option<&toml_edit::Item>, key: &str) -> Vec<S
         .unwrap_or_default()
 }
 
+fn config_table_raw_value(item: Option<&toml_edit::Item>, key: &str) -> Option<serde_json::Value> {
+    item.and_then(|item| item.get(key))
+        .and_then(|item| item.as_value())
+        .and_then(|value| match value {
+            toml_edit::Value::Boolean(flag) => Some(serde_json::Value::Bool(*flag.value())),
+            toml_edit::Value::Integer(number) => Some(serde_json::Value::from(*number.value())),
+            toml_edit::Value::String(text) => {
+                Some(serde_json::Value::String(text.value().to_string()))
+            }
+            _ => None,
+        })
+}
+
+fn apply_config_raw_value(
+    document: &mut toml_edit::DocumentMut,
+    path: &[&str],
+    value: Option<Option<serde_json::Value>>,
+    allow_number: bool,
+    allow_omit: bool,
+) -> anyhow::Result<()> {
+    match value {
+        None => Ok(()),
+        Some(None) => remove_config_key(document, path),
+        Some(Some(value)) => {
+            let scalar = match value {
+                serde_json::Value::Bool(flag) => crate::config::ConfigScalar::Bool(flag),
+                serde_json::Value::Number(number) if allow_number => {
+                    let number = number
+                        .as_u64()
+                        .ok_or_else(|| anyhow::anyhow!("value must be a non-negative integer"))?;
+                    crate::config::ConfigScalar::Integer(number as i64)
+                }
+                serde_json::Value::String(text)
+                    if text == "auto" || (allow_omit && text == "omit") =>
+                {
+                    crate::config::ConfigScalar::String(text)
+                }
+                _ => anyhow::bail!("unsupported configuration value"),
+            };
+            crate::config::set_config_scalar(document, path, scalar)
+        }
+    }
+}
+
 fn env_var_present(name: &str) -> bool {
     std::env::var(name)
         .ok()
@@ -1650,9 +1694,11 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
             let provider_table = document.get("providers").and_then(|item| item.get(name));
             let auth_table = provider_table.and_then(|item| item.get("auth"));
             let models_table = provider_table.and_then(|item| item.get("models"));
-            let credential_env = config_table_string(auth_table, "credential_env");
+            let credential_env = config_table_string(auth_table, "credential_env")
+                .or_else(|| config_table_string(provider_table, "api_key_env"));
             let default_credential_env = crate::config::provider_api_key_env_var(name);
             let has_stored_credential = config_table_string(auth_table, "credential")
+                .or_else(|| config_table_string(provider_table, "api_key"))
                 .is_some_and(|value| !value.trim().is_empty());
             let credential_source = if let Some(env_name) = credential_env.as_deref() {
                 if env_var_present(env_name) {
@@ -1670,9 +1716,10 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
             let models = provider
                 .models
                 .iter()
-                .map(|(id, model)| {
+                .map(|(id, _model)| {
                     let raw_model = models_table.and_then(|item| item.get(id));
                     let generation = raw_model.and_then(|item| item.get("generation"));
+                    let route = config.runtime_catalog.route(name, id);
                     ProviderModelConfigView {
                         id: id.clone(),
                         label: provider.model_label(id),
@@ -1681,21 +1728,56 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
                         protocol: config_table_string(raw_model, "protocol"),
                         context_window: config_table_integer(raw_model, "context_window")
                             .and_then(|value| u64::try_from(value).ok()),
-                        max_output_tokens: config_table_integer(generation, "max_output_tokens")
-                            .and_then(|value| u64::try_from(value).ok()),
+                        max_output_tokens: config_table_raw_value(
+                            generation,
+                            "max_output_tokens",
+                        ),
                         reasoning_effort: config_table_string(generation, "reasoning_effort"),
                         reasoning_efforts: config_table_string_array(
                             generation,
                             "reasoning_efforts",
                         ),
-                        supports_tools: model.supports_tools,
-                        supports_reasoning: raw_model
-                            .and_then(|item| item.get("capabilities"))
-                            .and_then(|item| item.get("reasoning"))
-                            .and_then(toml_edit::Item::as_bool)
-                            .unwrap_or(false),
-                        supports_input_images: model.supports_input_images,
-                        parallel_tool_calls: model.parallel_tool_calls,
+                        supports_tools: config_table_raw_value(
+                            raw_model.and_then(|item| item.get("capabilities")),
+                            "tools",
+                        ),
+                        supports_reasoning: config_table_raw_value(
+                            raw_model.and_then(|item| item.get("capabilities")),
+                            "reasoning",
+                        ),
+                        supports_input_images: config_table_raw_value(
+                            raw_model.and_then(|item| item.get("capabilities")),
+                            "input_images",
+                        ),
+                        parallel_tool_calls: config_table_raw_value(
+                            generation,
+                            "parallel_tool_calls",
+                        )
+                        .and_then(|value| value.as_bool()),
+                        resolved: route
+                            .map(|route| {
+                                let fast_modes: Vec<&str> =
+                                    crate::model_runtime::service_tier::available_fast_modes(route)
+                                        .into_iter()
+                                        .map(crate::fast_mode::FastModeTier::as_str)
+                                        .collect();
+                                serde_json::json!({
+                                    "fast_modes": fast_modes,
+                                    "context_window": route.context_window,
+                                    "input_limit": route.input_limit,
+                                    "output_limit": route.output_limit,
+                                    "max_output_tokens": route.generation_defaults.max_output_tokens,
+                                    "reasoning_effort": route.generation_defaults.reasoning_effort,
+                                    "supports_tools": route.capabilities.tools,
+                                    "supports_reasoning": route.capabilities.reasoning,
+                                    "supports_input_images": route.capabilities.input_images,
+                                    "parallel_tool_calls": route.capabilities.parallel_tool_calls,
+                                    "service_tier": route.generation_defaults.service_tier,
+                                    "metadata_model": route.metadata_model,
+                                    "metadata_sources": route.metadata_sources,
+                                })
+                            })
+                            .unwrap_or_else(|| serde_json::json!({})),
                     }
                 })
                 .collect();
@@ -1762,22 +1844,6 @@ fn remove_config_key(document: &mut toml_edit::DocumentMut, path: &[&str]) -> an
     }
     table.remove(key);
     Ok(())
-}
-
-fn apply_optional_config_bool(
-    document: &mut toml_edit::DocumentMut,
-    path: &[&str],
-    value: Option<Option<bool>>,
-) -> anyhow::Result<()> {
-    match value {
-        None => Ok(()),
-        Some(None) => remove_config_key(document, path),
-        Some(Some(value)) => crate::config::set_config_scalar(
-            document,
-            path,
-            crate::config::ConfigScalar::Bool(value),
-        ),
-    }
 }
 
 fn agent_references(
@@ -1916,6 +1982,15 @@ fn apply_config_update(
         if name.is_empty() || base_url.is_empty() || default_model.is_empty() {
             anyhow::bail!("provider name, base_url, and default_model are required");
         }
+        let original = document
+            .get("providers")
+            .and_then(|providers| providers.get(name));
+        let new_provider = original.is_none();
+        let models = original
+            .and_then(|provider| provider.get("models"))
+            .and_then(toml_edit::Item::as_table_like);
+        let inferred_default_unchanged = config_table_string(original, "model").is_none()
+            && models.is_some_and(|models| models.len() == 1 && models.contains_key(default_model));
         match prov.protocol {
             None => {}
             Some(None) => remove_config_key(&mut document, &["providers", name, "protocol"])?,
@@ -1934,37 +2009,55 @@ fn apply_config_update(
                 )?;
             }
         }
-        set_config_scalar(
-            &mut document,
-            &["providers", name, "default_model"],
-            ConfigScalar::String(default_model.to_string()),
-        )?;
-        set_config_scalar(
-            &mut document,
-            &["providers", name, "endpoints", "base_url"],
-            ConfigScalar::String(base_url.to_string()),
-        )?;
+        let has_endpoints = document
+            .get("providers")
+            .and_then(|item| item.get(name))
+            .and_then(|item| item.get("endpoints"))
+            .and_then(|item| item.get("base_url"))
+            .is_some();
+        if has_endpoints {
+            set_config_scalar(
+                &mut document,
+                &["providers", name, "endpoints", "base_url"],
+                ConfigScalar::String(base_url.to_string()),
+            )?;
+            remove_config_key(&mut document, &["providers", name, "base_url"])?;
+        } else {
+            set_config_scalar(
+                &mut document,
+                &["providers", name, "base_url"],
+                ConfigScalar::String(base_url.to_string()),
+            )?;
+            remove_config_key(&mut document, &["providers", name, "endpoints", "base_url"])?;
+        }
+        if !inferred_default_unchanged {
+            set_config_scalar(
+                &mut document,
+                &["providers", name, "model"],
+                ConfigScalar::String(default_model.to_string()),
+            )?;
+        }
         let auth_exists = document
             .get("providers")
             .and_then(|item| item.get(name))
             .and_then(|item| item.get("auth"))
             .is_some();
-        if !auth_exists {
+        if new_provider {
             let protocol = config_table_string(
                 document.get("providers").and_then(|item| item.get(name)),
                 "protocol",
             );
-            let (auth_type, header_name) = match protocol.as_deref().unwrap_or("responses") {
-                "anthropic" => ("header", Some("x-api-key")),
-                "google" => ("header", Some("x-goog-api-key")),
-                _ => ("bearer", None),
+            let header_name = match protocol.as_deref() {
+                Some("anthropic") => Some("x-api-key"),
+                Some("google") => Some("x-goog-api-key"),
+                _ => None,
             };
-            set_config_scalar(
-                &mut document,
-                &["providers", name, "auth", "type"],
-                ConfigScalar::String(auth_type.to_string()),
-            )?;
             if let Some(header) = header_name {
+                set_config_scalar(
+                    &mut document,
+                    &["providers", name, "auth", "type"],
+                    ConfigScalar::String("header".into()),
+                )?;
                 set_config_scalar(
                     &mut document,
                     &["providers", name, "auth", "name"],
@@ -1972,12 +2065,32 @@ fn apply_config_update(
                 )?;
             }
         }
+        let (credential_path, shorthand_credential_path) = if auth_exists {
+            (
+                vec!["providers", name, "auth", "credential"],
+                vec!["providers", name, "api_key"],
+            )
+        } else {
+            (
+                vec!["providers", name, "api_key"],
+                vec!["providers", name, "auth", "credential"],
+            )
+        };
+        let (credential_env_path, shorthand_credential_env_path) = if auth_exists {
+            (
+                vec!["providers", name, "auth", "credential_env"],
+                vec!["providers", name, "api_key_env"],
+            )
+        } else {
+            (
+                vec!["providers", name, "api_key_env"],
+                vec!["providers", name, "auth", "credential_env"],
+            )
+        };
         if let Some(credential_env) = prov.credential_env {
+            remove_config_key(&mut document, &shorthand_credential_env_path)?;
             match credential_env {
-                None => remove_config_key(
-                    &mut document,
-                    &["providers", name, "auth", "credential_env"],
-                )?,
+                None => remove_config_key(&mut document, &credential_env_path)?,
                 Some(value) => {
                     let trimmed = value.trim();
                     if trimmed.is_empty() {
@@ -1985,7 +2098,7 @@ fn apply_config_update(
                     }
                     set_config_scalar(
                         &mut document,
-                        &["providers", name, "auth", "credential_env"],
+                        &credential_env_path,
                         ConfigScalar::String(trimmed.to_string()),
                     )?;
                 }
@@ -1994,25 +2107,47 @@ fn apply_config_update(
         if let Some(api_key) = prov.api_key {
             match api_key {
                 None => {
-                    remove_config_key(&mut document, &["providers", name, "auth", "credential"])?
+                    remove_config_key(&mut document, &shorthand_credential_path)?;
+                    remove_config_key(&mut document, &credential_path)?;
                 }
                 Some(key) if !key.trim().is_empty() => {
+                    remove_config_key(&mut document, &shorthand_credential_path)?;
                     set_config_scalar(
                         &mut document,
-                        &["providers", name, "auth", "credential"],
+                        &credential_path,
                         ConfigScalar::String(key.trim().to_string()),
                     )?;
                 }
                 Some(_) => {}
             }
         }
-        let has_default_model_table = document
+        let provider = document.get("providers").and_then(|table| table.get(name));
+        if let (Some(key), Some(env)) = (
+            config_table_string(provider, "api_key"),
+            config_table_string(provider, "api_key_env"),
+        ) {
+            set_config_scalar(
+                &mut document,
+                &["providers", name, "auth", "credential"],
+                ConfigScalar::String(key),
+            )?;
+            set_config_scalar(
+                &mut document,
+                &["providers", name, "auth", "credential_env"],
+                ConfigScalar::String(env),
+            )?;
+            remove_config_key(&mut document, &["providers", name, "api_key"])?;
+            remove_config_key(&mut document, &["providers", name, "api_key_env"])?;
+        }
+        let models_table = document
             .get("providers")
             .and_then(|item| item.get(name))
-            .and_then(|item| item.get("models"))
-            .and_then(|item| item.get(default_model))
-            .is_some();
-        if !has_default_model_table {
+            .and_then(|item| item.get("models"));
+        let models_table_exists = models_table.is_some();
+        let has_default_model_table = models_table
+            .and_then(|item| item.as_table_like())
+            .is_some_and(|table| table.contains_key(default_model));
+        if models_table_exists && !has_default_model_table {
             crate::config::set_config_item(
                 &mut document,
                 &["providers", name, "models", default_model],
@@ -2038,13 +2173,38 @@ fn apply_config_update(
         if provider.is_empty() || model_id.is_empty() {
             anyhow::bail!("provider and model_id are required");
         }
-        let exists = document
+        let provider_table = document
             .get("providers")
-            .and_then(|item| item.get(provider))
+            .and_then(|item| item.get(provider));
+        let model_keys: Vec<String> = provider_table
             .and_then(|item| item.get("models"))
-            .and_then(|item| item.get(model_id))
-            .is_some();
-        if !exists {
+            .and_then(|item| item.as_table_like())
+            .map(|table| table.iter().map(|(key, _)| key.to_string()).collect())
+            .unwrap_or_default();
+        if !model_keys.iter().any(|key| key == model_id) {
+            let explicit_default = config_table_string(provider_table, "model");
+            match explicit_default.as_deref() {
+                Some(default)
+                    if default != model_id && !model_keys.iter().any(|key| key == default) =>
+                {
+                    crate::config::set_config_item(
+                        &mut document,
+                        &["providers", provider, "models", default],
+                        toml_edit::Item::Table(toml_edit::Table::new()),
+                    )?;
+                }
+                None if !model.set_default
+                    && model_keys.len() == 1
+                    && model_keys[0] != model_id =>
+                {
+                    set_config_scalar(
+                        &mut document,
+                        &["providers", provider, "model"],
+                        ConfigScalar::String(model_keys[0].clone()),
+                    )?;
+                }
+                _ => {}
+            }
             crate::config::set_config_item(
                 &mut document,
                 &["providers", provider, "models", model_id],
@@ -2134,15 +2294,13 @@ fn apply_config_update(
                 ConfigScalar::Integer(value as i64),
             )?,
         }
-        match model.max_output_tokens {
-            None => {}
-            Some(None) => remove_config_key(&mut document, &max_output_tokens_path)?,
-            Some(Some(value)) => set_config_scalar(
-                &mut document,
-                &max_output_tokens_path,
-                ConfigScalar::Integer(value as i64),
-            )?,
-        }
+        apply_config_raw_value(
+            &mut document,
+            &max_output_tokens_path,
+            model.max_output_tokens,
+            true,
+            true,
+        )?;
         match model.reasoning_effort {
             None => {}
             Some(None) => remove_config_key(&mut document, &reasoning_effort_path)?,
@@ -2176,7 +2334,7 @@ fn apply_config_update(
                 }
             }
         }
-        apply_optional_config_bool(
+        apply_config_raw_value(
             &mut document,
             &[
                 "providers",
@@ -2187,8 +2345,10 @@ fn apply_config_update(
                 "tools",
             ],
             model.supports_tools,
+            false,
+            false,
         )?;
-        apply_optional_config_bool(
+        apply_config_raw_value(
             &mut document,
             &[
                 "providers",
@@ -2199,8 +2359,10 @@ fn apply_config_update(
                 "reasoning",
             ],
             model.supports_reasoning,
+            false,
+            false,
         )?;
-        apply_optional_config_bool(
+        apply_config_raw_value(
             &mut document,
             &[
                 "providers",
@@ -2211,158 +2373,27 @@ fn apply_config_update(
                 "input_images",
             ],
             model.supports_input_images,
+            false,
+            false,
         )?;
-        match model.parallel_tool_calls {
-            None => {}
-            Some(None) => {
-                remove_config_key(
-                    &mut document,
-                    &[
-                        "providers",
-                        provider,
-                        "models",
-                        model_id,
-                        "capabilities",
-                        "parallel_tool_calls",
-                    ],
-                )?;
-                remove_config_key(
-                    &mut document,
-                    &[
-                        "providers",
-                        provider,
-                        "models",
-                        model_id,
-                        "generation",
-                        "parallel_tool_calls",
-                    ],
-                )?;
-            }
-            Some(Some(value)) => {
-                set_config_scalar(
-                    &mut document,
-                    &[
-                        "providers",
-                        provider,
-                        "models",
-                        model_id,
-                        "capabilities",
-                        "parallel_tool_calls",
-                    ],
-                    ConfigScalar::Bool(value),
-                )?;
-                let path = [
-                    "providers",
-                    provider,
-                    "models",
-                    model_id,
-                    "generation",
-                    "parallel_tool_calls",
-                ];
-                if value {
-                    set_config_scalar(&mut document, &path, ConfigScalar::Bool(true))?;
-                } else {
-                    remove_config_key(&mut document, &path)?;
-                }
-            }
-        }
-        let provider_item = document
-            .get("providers")
-            .and_then(|item| item.get(provider));
-        let model_item = provider_item
-            .and_then(|item| item.get("models"))
-            .and_then(|item| item.get(model_id));
-        let effective_protocol = config_table_string(model_item, "protocol")
-            .or_else(|| config_table_string(provider_item, "protocol"))
-            .unwrap_or_else(|| "completions".to_string());
-        let generation_item = model_item.and_then(|item| item.get("generation"));
-        let has_reasoning_effort = config_table_string(generation_item, "reasoning_effort")
-            .is_some()
-            || !config_table_string_array(generation_item, "reasoning_efforts").is_empty();
-        if effective_protocol == "anthropic" {
-            if has_reasoning_effort {
-                let current_mode = model_item
-                    .and_then(|item| item.get("protocol_settings"))
-                    .and_then(|item| item.get("anthropic_thinking"))
-                    .and_then(|item| item.as_table_like())
-                    .and_then(|table| table.get("mode"))
-                    .and_then(toml_edit::Item::as_str);
-                if current_mode != Some("adaptive") {
-                    set_config_scalar(
-                        &mut document,
-                        &[
-                            "providers",
-                            provider,
-                            "models",
-                            model_id,
-                            "protocol_settings",
-                            "anthropic_thinking",
-                            "mode",
-                        ],
-                        ConfigScalar::String("adaptive".to_string()),
-                    )?;
-                    remove_config_key(
-                        &mut document,
-                        &[
-                            "providers",
-                            provider,
-                            "models",
-                            model_id,
-                            "protocol_settings",
-                            "anthropic_thinking",
-                            "budget_tokens",
-                        ],
-                    )?;
-                }
-            }
-        } else {
-            remove_config_key(
-                &mut document,
-                &[
-                    "providers",
-                    provider,
-                    "models",
-                    model_id,
-                    "protocol_settings",
-                    "anthropic_thinking",
-                ],
-            )?;
-            remove_config_key(
-                &mut document,
-                &[
-                    "providers",
-                    provider,
-                    "models",
-                    model_id,
-                    "protocol_settings",
-                    "anthropic_betas",
-                ],
-            )?;
-            let empty_protocol_settings = document
-                .get("providers")
-                .and_then(|item| item.get(provider))
-                .and_then(|item| item.get("models"))
-                .and_then(|item| item.get(model_id))
-                .and_then(|item| item.get("protocol_settings"))
-                .and_then(toml_edit::Item::as_table_like)
-                .is_some_and(toml_edit::TableLike::is_empty);
-            if empty_protocol_settings {
-                remove_config_key(
-                    &mut document,
-                    &[
-                        "providers",
-                        provider,
-                        "models",
-                        model_id,
-                        "protocol_settings",
-                    ],
-                )?;
+        if let Some(choice) = model.parallel_tool_calls {
+            let path = [
+                "providers",
+                provider,
+                "models",
+                model_id,
+                "generation",
+                "parallel_tool_calls",
+            ];
+            match choice {
+                Some(value) => set_config_scalar(&mut document, &path, ConfigScalar::Bool(value))?,
+                None => remove_config_key(&mut document, &path)?,
             }
         }
         if model.set_default {
             set_config_scalar(
                 &mut document,
-                &["providers", provider, "default_model"],
+                &["providers", provider, "model"],
                 ConfigScalar::String(model_id.to_string()),
             )?;
         }
@@ -2377,6 +2408,26 @@ fn apply_config_update(
         }
         ensure_agent_references_removed(&document, provider, Some(model_id))?;
         remove_config_table(&mut document, &["providers", provider, "models", model_id])?;
+        let provider_table = document
+            .get("providers")
+            .and_then(|item| item.get(provider));
+        let remaining: Vec<String> = provider_table
+            .and_then(|item| item.get("models"))
+            .and_then(|item| item.as_table_like())
+            .map(|table| table.iter().map(|(key, _)| key.to_string()).collect())
+            .unwrap_or_default();
+        let default_model = config_table_string(provider_table, "model");
+        if default_model.as_deref() == Some(model_id) {
+            match remaining.as_slice() {
+                [] => anyhow::bail!("cannot delete the only model of provider '{provider}'"),
+                [_] => remove_config_key(&mut document, &["providers", provider, "model"])?,
+                _ => anyhow::bail!(
+                    "cannot delete default model '{model_id}' while other models remain; set another model as the default first"
+                ),
+            }
+        } else if remaining.is_empty() && default_model.is_none() {
+            anyhow::bail!("cannot delete the only model of provider '{provider}'");
+        }
         changed = true;
     }
 

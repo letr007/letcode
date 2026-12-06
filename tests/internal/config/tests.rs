@@ -9,11 +9,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 fn config(provider: &str, model: &str, extra: &str) -> String {
     format!(
-        r#"active_provider = "{provider}"
+        r#"config_version = 1
+active_provider = "{provider}"
 
 [providers.{provider}]
 protocol = "responses"
-default_model = "{model}"
+model = "{model}"
 
 [providers.{provider}.auth]
 type = "bearer"
@@ -39,18 +40,19 @@ base_url = "https://example.invalid/v1"
         &format!("[providers.{provider}.models.\"{model}\".cache]"),
     )
     .replace(
-        "[protocol_settings]",
-        &format!("[providers.{provider}.models.\"{model}\".protocol_settings]"),
+        "[protocol_settings",
+        &format!("[providers.{provider}.models.\"{model}\".protocol_settings"),
     )
 }
 
 #[test]
 fn google_protocol_endpoints_and_antigravity_fake_load() {
-    let text = r#"active_provider = "gemini"
+    let text = r#"config_version = 1
+active_provider = "gemini"
 
 [providers.gemini]
 protocol = "google"
-default_model = "gemini-4-neon"
+model = "gemini-4-neon"
 
 [providers.gemini.auth]
 type = "header"
@@ -241,7 +243,7 @@ fn permissions_jev_section_is_rejected_as_unknown() {
 #[test]
 fn legacy_reviewer_provider_marker_selects_the_jev_backend() {
     let text = format!(
-        "{}\n[providers.typesafe]\nprotocol = \"responses\"\ndefault_model = \"jev-latest\"\nreviewer = \"jev\"\n\n[providers.typesafe.auth]\ntype = \"bearer\"\ncredential = \"typesafe-key\"\n\n[providers.typesafe.endpoints]\nbase_url = \"https://api.typesafe.ai\"\n\n[providers.typesafe.models.\"jev-latest\"]\n\n[agents.reviewer]\nprovider = \"typesafe\"\nmodel = \"jev-latest\"\n",
+        "{}\n[providers.typesafe]\nprotocol = \"responses\"\nmodel = \"jev-latest\"\nreviewer = \"jev\"\n\n[providers.typesafe.auth]\ntype = \"bearer\"\ncredential = \"typesafe-key\"\n\n[providers.typesafe.endpoints]\nbase_url = \"https://api.typesafe.ai\"\n\n[providers.typesafe.models.\"jev-latest\"]\n\n[agents.reviewer]\nprovider = \"typesafe\"\nmodel = \"jev-latest\"\n",
         config("primary", "model-a", "")
     );
     let loaded = AppConfig::load_from_str_at_path(Path::new("letcode.toml"), &text)
@@ -265,7 +267,7 @@ fn legacy_reviewer_provider_marker_selects_the_jev_backend() {
 #[test]
 fn reviewer_route_backend_selects_jev_without_a_provider_marker() {
     let text = format!(
-        "{}\n[providers.typesafe]\nprotocol = \"responses\"\ndefault_model = \"jev-latest\"\n\n[providers.typesafe.auth]\ntype = \"bearer\"\ncredential = \"typesafe-key\"\n\n[providers.typesafe.endpoints]\nbase_url = \"https://api.typesafe.ai\"\n\n[providers.typesafe.models.\"jev-latest\"]\n\n[agents.reviewer]\nprovider = \"typesafe\"\nmodel = \"jev-latest\"\nbackend = \"jev\"\n",
+        "{}\n[providers.typesafe]\nprotocol = \"responses\"\nmodel = \"jev-latest\"\n\n[providers.typesafe.auth]\ntype = \"bearer\"\ncredential = \"typesafe-key\"\n\n[providers.typesafe.endpoints]\nbase_url = \"https://api.typesafe.ai\"\n\n[providers.typesafe.models.\"jev-latest\"]\n\n[agents.reviewer]\nprovider = \"typesafe\"\nmodel = \"jev-latest\"\nbackend = \"jev\"\n",
         config("primary", "model-a", "")
     );
     let loaded = AppConfig::load_from_str_at_path(Path::new("letcode.toml"), &text)
@@ -285,7 +287,7 @@ fn reviewer_route_backend_selects_jev_without_a_provider_marker() {
 #[test]
 fn reviewer_route_backend_chat_overrides_the_legacy_provider_marker() {
     let text = format!(
-        "{}\n[providers.typesafe]\nprotocol = \"responses\"\ndefault_model = \"jev-latest\"\nreviewer = \"jev\"\n\n[providers.typesafe.auth]\ntype = \"bearer\"\ncredential = \"typesafe-key\"\n\n[providers.typesafe.endpoints]\nbase_url = \"https://api.typesafe.ai\"\n\n[providers.typesafe.models.\"jev-latest\"]\n\n[agents.reviewer]\nprovider = \"typesafe\"\nmodel = \"jev-latest\"\nbackend = \"chat\"\n",
+        "{}\n[providers.typesafe]\nprotocol = \"responses\"\nmodel = \"jev-latest\"\nreviewer = \"jev\"\n\n[providers.typesafe.auth]\ntype = \"bearer\"\ncredential = \"typesafe-key\"\n\n[providers.typesafe.endpoints]\nbase_url = \"https://api.typesafe.ai\"\n\n[providers.typesafe.models.\"jev-latest\"]\n\n[agents.reviewer]\nprovider = \"typesafe\"\nmodel = \"jev-latest\"\nbackend = \"chat\"\n",
         config("primary", "model-a", "")
     );
     let loaded = AppConfig::load_from_str_at_path(Path::new("letcode.toml"), &text)
@@ -301,12 +303,12 @@ fn reviewer_route_backend_chat_overrides_the_legacy_provider_marker() {
 }
 
 #[test]
-fn reviewer_route_backend_supports_custom_endpoint_and_alias() {
+fn reviewer_route_backend_supports_custom_endpoint() {
     let text = format!(
         r#"{}
 [providers.newapi]
 protocol = "responses"
-default_model = "jev-latest"
+model = "jev-latest"
 
 [providers.newapi.auth]
 type = "bearer"
@@ -343,12 +345,11 @@ backend = "jev"
     assert_eq!(jev.model, "jev-latest");
     assert_eq!(jev.credential, "newapi-key");
 
-    // Alias `reviewer` and path with `/v1/decisions`
-    let text_alias = format!(
+    let text_path = format!(
         r#"{}
 [providers.newapi]
 protocol = "responses"
-default_model = "jev-latest"
+model = "jev-latest"
 
 [providers.newapi.auth]
 type = "bearer"
@@ -357,7 +358,7 @@ credential = "newapi-key"
 [providers.newapi.endpoints]
 base_url = "https://fuck2.letr7.com/v1"
 
-[providers.newapi.endpoints.reviewer]
+[providers.newapi.endpoints.jev]
 path = "/v1/decisions"
 
 [providers.newapi.models."jev-latest"]
@@ -369,17 +370,16 @@ backend = "jev"
 "#,
         config("primary", "model-a", "")
     );
-    let loaded_alias = AppConfig::load_from_str_at_path(Path::new("letcode.toml"), &text_alias)
+    let loaded_path = AppConfig::load_from_str_at_path(Path::new("letcode.toml"), &text_path)
         .expect("config should load");
-    let route_alias = loaded_alias
+    let route_path = loaded_path
         .agents
         .reviewer
         .route
         .clone()
         .expect("reviewer route");
-    let jev_alias =
-        jev_review_for_route(&loaded_alias.providers, &route_alias).expect("jev backend");
-    assert_eq!(jev_alias.endpoint, "https://fuck2.letr7.com/v1/decisions");
+    let jev_path = jev_review_for_route(&loaded_path.providers, &route_path).expect("jev backend");
+    assert_eq!(jev_path.endpoint, "https://fuck2.letr7.com/v1/decisions");
 }
 
 #[test]
@@ -432,144 +432,6 @@ namespace = "standard-cache"
 }
 
 #[test]
-fn astra_strategy_is_inferred_and_can_be_overridden_explicitly() {
-    let inferred = AppConfig::load_from_path(write_temp_config(config(
-        "openai",
-        "gpt-6-astra",
-        r#"[capabilities]
-reasoning = true
-
-"#,
-    )))
-    .expect("astra model should infer its strategy");
-    let inferred_route = inferred
-        .runtime_catalog
-        .route("openai", "gpt-6-astra")
-        .unwrap();
-    assert_eq!(
-        inferred_route.strategy,
-        crate::model_runtime::strategy::ModelStrategyId::Astra
-    );
-    assert_eq!(inferred_route.protocol_id.as_str(), "responses");
-    assert_eq!(inferred_route.binding_flavor.as_str(), "standard");
-    let metadata = inferred.providers["openai"].models["gpt-6-astra"].request_metadata();
-    assert_eq!(metadata.reasoning_effort, Some(ModelReasoningEffort::Low));
-    assert_eq!(
-        metadata.selectable_reasoning_efforts(),
-        vec![
-            ModelReasoningEffort::Low,
-            ModelReasoningEffort::Medium,
-            ModelReasoningEffort::High,
-            ModelReasoningEffort::Xhigh,
-            ModelReasoningEffort::Max,
-        ]
-    );
-
-    let overridden = AppConfig::load_from_path(write_temp_config(config(
-        "openai",
-        "gpt-6-astra",
-        "strategy = \"default\"\nprotocol = \"completions\"\n",
-    )))
-    .expect("explicit default strategy should override inference");
-    let overridden_route = overridden
-        .runtime_catalog
-        .route("openai", "gpt-6-astra")
-        .unwrap();
-    assert_eq!(
-        overridden_route.strategy,
-        crate::model_runtime::strategy::ModelStrategyId::Default
-    );
-    assert_eq!(overridden_route.protocol_id.as_str(), "completions");
-
-    let explicit_efforts = AppConfig::load_from_path(write_temp_config(config(
-        "openai",
-        "gpt-6-astra",
-        r#"[capabilities]
-reasoning = true
-
-[generation]
-reasoning_efforts = ["high"]
-"#,
-    )))
-    .expect("explicit Astra reasoning efforts should remain authoritative");
-    let metadata = explicit_efforts.providers["openai"].models["gpt-6-astra"].request_metadata();
-    assert_eq!(metadata.reasoning_effort, Some(ModelReasoningEffort::High));
-    assert_eq!(metadata.reasoning_efforts, vec![ModelReasoningEffort::High]);
-}
-
-#[test]
-fn astra_strategy_uses_the_protocol_default() {
-    let inferred = r#"active_provider = "openai"
-[providers.openai]
-default_model = "gpt-6-astra"
-[providers.openai.auth]
-type = "bearer"
-credential = "secret-value"
-[providers.openai.endpoints]
-base_url = "https://example.invalid/v1"
-[providers.openai.models.gpt-6-astra]
-"#;
-    let loaded = AppConfig::load_from_path(write_temp_config(inferred))
-        .expect("default protocol should load");
-    let route = loaded
-        .runtime_catalog
-        .route("openai", "gpt-6-astra")
-        .unwrap();
-    assert_eq!(route.protocol_id.as_str(), "completions");
-    assert_eq!(route.binding_flavor.as_str(), "standard");
-
-    let explicit_responses = config(
-        "openai",
-        "alias",
-        "strategy = \"astra\"\nprotocol = \"responses\"\n",
-    );
-    let loaded = AppConfig::load_from_path(write_temp_config(explicit_responses))
-        .expect("an explicit astra protocol should load");
-    assert_eq!(
-        loaded
-            .runtime_catalog
-            .route("openai", "alias")
-            .unwrap()
-            .protocol_id
-            .as_str(),
-        "responses"
-    );
-
-    let astra_reasoning = config(
-        "openai",
-        "gpt-6-astra",
-        "[capabilities]\nreasoning = true\n",
-    );
-    AppConfig::load_from_path(write_temp_config(astra_reasoning))
-        .expect("astra reasoning only needs the model capability");
-}
-
-#[test]
-fn strategy_changes_runtime_fingerprint_and_unknown_values_fail() {
-    let default = AppConfig::load_from_path(write_temp_config(config(
-        "openai",
-        "alias",
-        "strategy = \"default\"\n",
-    )))
-    .unwrap();
-    let astra = AppConfig::load_from_path(write_temp_config(config(
-        "openai",
-        "alias",
-        "strategy = \"astra\"\n",
-    )))
-    .unwrap();
-    assert_ne!(
-        default.runtime_catalog.fingerprint(),
-        astra.runtime_catalog.fingerprint()
-    );
-
-    let unknown = config("openai", "alias", "strategy = \"unknown\"\n");
-    let error = AppConfig::load_from_path(write_temp_config(unknown))
-        .expect_err("unknown strategy must fail");
-    assert!(format!("{error:#}").contains("unknown variant"));
-}
-
-#[test]
 fn model_websocket_settings_are_loaded_into_runtime_routes() {
     let text = config(
         "aggregator",
@@ -590,118 +452,6 @@ websocket = false
                 .unwrap()
                 .websocket,
             expected,
-        );
-    }
-}
-
-#[test]
-fn provider_and_model_variant_inheritance_migrates_legacy_flavors() {
-    let path = write_temp_config(
-        r#"active_provider = "deepseek"
-
-[providers.deepseek]
-protocol = "responses"
-default_model = "chat"
-flavor = "deepseek"
-
-[providers.deepseek.auth]
-type = "header"
-name = "x-vendor-key"
-credential = "deep-secret"
-
-[providers.deepseek.endpoints]
-base_url = "https://deep.example/v1"
-[providers.deepseek.endpoints.responses]
-path = "/custom/responses"
-query = { version = "2" }
-
-[providers.deepseek.models.chat]
-
-[providers.deepseek.models.override]
-protocol = "completions"
-flavor = "standard"
-model_override = "wire-model"
-"#,
-    );
-    let loaded = AppConfig::load_from_path(&path).expect("config should load");
-    let chat = loaded.runtime_catalog.route("deepseek", "chat").unwrap();
-    assert_eq!(chat.binding_flavor.as_str(), "deepseek");
-    assert_eq!(chat.endpoint, "https://deep.example/v1/custom/responses");
-    assert_eq!(chat.query["version"], "2");
-    assert_eq!(chat.auth.name.as_deref(), Some("x-vendor-key"));
-    let override_route = loaded
-        .runtime_catalog
-        .route("deepseek", "override")
-        .unwrap();
-    assert_eq!(override_route.binding_flavor.as_str(), "standard");
-    assert_eq!(override_route.protocol_id.as_str(), "completions");
-    assert_eq!(override_route.model_override, "wire-model");
-
-    let migrated = fs::read_to_string(&path).unwrap();
-    assert!(!migrated.contains("flavor"));
-    assert!(migrated.contains("variant = \"deepseek\""));
-    assert!(migrated.contains("variant = \"standard\""));
-    AppConfig::load_from_path(&path).expect("migrated config reloads");
-    assert_eq!(fs::read_to_string(&path).unwrap(), migrated);
-}
-
-#[test]
-fn invalid_legacy_flavor_leaves_the_config_untouched() {
-    let text = r#"active_provider = "openai"
-[providers.openai]
-protocol = "responses"
-default_model = "model"
-flavor = "vendor"
-[providers.openai.auth]
-type = "bearer"
-credential = "key"
-[providers.openai.endpoints]
-base_url = "https://example.invalid/v1"
-[providers.openai.models.model]
-"#;
-    let path = write_temp_config(text);
-    let error = AppConfig::load_from_path(&path).expect_err("unknown legacy flavor must fail");
-    assert!(format!("{error:#}").contains("flavor must be"));
-    assert_eq!(fs::read_to_string(&path).unwrap(), text);
-}
-
-#[test]
-fn rejects_representative_legacy_provider_and_model_fields() {
-    for legacy in [
-        "api_key = \"legacy\"",
-        "base_url = \"https://legacy.invalid\"",
-        "auth_mode = \"bearer\"",
-    ] {
-        let error = AppConfig::load_from_path(write_temp_config(format!(
-            "{}\n{}\n",
-            config("openai", "model", ""),
-            legacy
-        )))
-        .expect_err("legacy provider field must be rejected");
-        assert!(
-            error
-                .chain()
-                .any(|cause| cause.to_string().contains("unknown field"))
-        );
-    }
-    for legacy in [
-        "name = \"legacy\"",
-        "supports_tools = true",
-        "supports_reasoning = true",
-        "prompt_cache = true",
-        "cache_control = true",
-        "anthropic_betas = [\"legacy\"]",
-    ] {
-        let error = AppConfig::load_from_path(write_temp_config(format!(
-            "{}\n{}\n",
-            config("openai", "model", ""),
-            legacy
-        )))
-        .expect_err("legacy model field must be rejected");
-        assert!(
-            error
-                .chain()
-                .any(|cause| cause.to_string().contains("unknown field"))
         );
     }
 }
@@ -742,11 +492,11 @@ fn capabilities_default_with_tools_enabled_and_typed_cache_settings_validate() {
 }
 
 #[test]
-fn anthropic_budget_requires_explicit_max_output_tokens() {
+fn anthropic_budget_must_be_below_max_output_tokens() {
     let loaded = AppConfig::load_from_path(write_temp_config(config(
         "openai",
         "model",
-        "protocol = \"anthropic\"\n[capabilities]\nreasoning = true\n[protocol_settings]\nanthropic_thinking = { mode = \"budget\", budget_tokens = 1024 }\n",
+        "protocol = \"anthropic\"\n[capabilities]\nreasoning = true\n[protocol_settings.anthropic]\nanthropic_thinking = { mode = \"budget\", budget_tokens = 2048 }\n",
     )))
     .expect("budget settings load");
     let binding = loaded
@@ -755,11 +505,12 @@ fn anthropic_budget_requires_explicit_max_output_tokens() {
         .unwrap()
         .binding();
     let mut input = crate::model_runtime::ModelRequestInput::new("model", Vec::new());
+    input.generation.max_output_tokens = Some(2048);
     let error = binding
         .prepare_request(&input)
         .expect_err("budget must be below output limit");
     assert!(error.detail().contains("must be less than max_tokens"));
-    input.generation.max_output_tokens = Some(2048);
+    input.generation.max_output_tokens = Some(4096);
     assert!(binding.prepare_request(&input).is_ok());
 }
 
@@ -768,7 +519,7 @@ fn protocol_settings_are_typed_and_fingerprints_redact_and_detect_credentials() 
     let first = write_temp_config(config(
         "openai",
         "model",
-        "protocol = \"anthropic\"\n[protocol_settings]\nanthropic_betas = [\"beta-one\"]\n",
+        "protocol = \"anthropic\"\n[protocol_settings.anthropic]\nanthropic_betas = [\"beta-one\"]\n",
     ));
     let first_config = AppConfig::load_from_path(&first).expect("first config");
     let debug = format!("{:?}", first_config.runtime_catalog);
@@ -786,7 +537,7 @@ fn protocol_settings_are_typed_and_fingerprints_redact_and_detect_credentials() 
     let second = write_temp_config(config(
         "openai",
         "model",
-        "protocol = \"anthropic\"\n[protocol_settings]\nanthropic_betas = [\"beta-one\"]\n",
+        "protocol = \"anthropic\"\n[protocol_settings.anthropic]\nanthropic_betas = [\"beta-one\"]\n",
     ));
     fs::write(
         &second,
@@ -1244,7 +995,8 @@ fn rejects_session_archive_window_of_zero_days() {
 #[test]
 fn provider_retry_can_override_backoff_mode_interval_and_attempts() {
     let loaded = AppConfig::load_from_path(write_temp_config(
-        r#"active_provider = "openai"
+        r#"config_version = 1
+active_provider = "openai"
 [global.retry]
 enabled = true
 max_attempts = 9
@@ -1254,8 +1006,7 @@ backoff_multiplier = 2.0
 jitter_secs = 0
 [providers.openai]
 protocol = "responses"
-default_model = "model"
-flavor = "standard"
+model = "model"
 [providers.openai.retry]
 max_attempts = 4
 initial_delay_secs = 7
@@ -1333,7 +1084,7 @@ fn anthropic_betas_are_explicit_and_protocol_scoped() {
     let anthropic = config(
         "anyrouter",
         "claude-opus",
-        "protocol = \"anthropic\"\n[protocol_settings]\nanthropic_betas = [\"context-1m-2025-08-07\"]",
+        "protocol = \"anthropic\"\n[protocol_settings.anthropic]\nanthropic_betas = [\"context-1m-2025-08-07\"]",
     );
     let loaded = AppConfig::load_from_path(write_temp_config(anthropic))
         .expect("anthropic beta config loads");
@@ -1345,7 +1096,7 @@ fn anthropic_betas_are_explicit_and_protocol_scoped() {
     let invalid = config(
         "compat",
         "model",
-        "[protocol_settings]\nanthropic_betas = [\"context-1m-2025-08-07\"]",
+        "[protocol_settings.responses]\nanthropic_betas = [\"context-1m-2025-08-07\"]",
     );
     let error = AppConfig::load_from_path(write_temp_config(invalid))
         .expect_err("non-anthropic beta config should be rejected");
@@ -1362,10 +1113,11 @@ fn anthropic_model_override_requires_provider_auth_mode() {
         ProviderAuthMode::Bearer
     );
 
-    let configured = r#"active_provider = "mixed"
+    let configured = r#"config_version = 1
+active_provider = "mixed"
 [providers.mixed]
 protocol = "anthropic"
-default_model = "claude"
+model = "claude"
 [providers.mixed.auth]
 type = "header"
 name = "x-vendor-key"
@@ -1396,7 +1148,8 @@ fn rejects_zero_model_effective_input_limit_tokens() {
 #[test]
 fn parses_provider_qualified_expert_routes_and_preserves_duplicate_model_ids() {
     let loaded = AppConfig::load_from_path(write_temp_config(
-        r#"active_provider = "primary"
+        r#"config_version = 1
+active_provider = "primary"
 [agents.explorer]
 provider = "primary"
 model = "shared"
@@ -1405,8 +1158,7 @@ provider = "expert"
 model = "shared"
 [providers.primary]
 protocol = "responses"
-default_model = "shared"
-flavor = "standard"
+model = "shared"
 [providers.primary.auth]
 type = "bearer"
 credential = "primary-key"
@@ -1415,8 +1167,7 @@ base_url = "https://primary.invalid/v1"
 [providers.primary.models.shared]
 [providers.expert]
 protocol = "completions"
-default_model = "shared"
-flavor = "standard"
+model = "shared"
 [providers.expert.auth]
 type = "bearer"
 credential = "expert-key"
@@ -1447,13 +1198,14 @@ base_url = "https://expert.invalid/v1"
 #[test]
 fn parses_and_validates_expert_reasoning_effort() {
     let loaded = AppConfig::load_from_path(write_temp_config(
-        r#"active_provider = "primary"
+        r#"config_version = 1
+active_provider = "primary"
 [agents.oracle]
 provider = "primary"
 model = "shared"
 reasoning_effort = "high"
 [providers.primary]
-default_model = "shared"
+model = "shared"
 [providers.primary.auth]
 type = "bearer"
 credential = "primary-key"
@@ -1475,13 +1227,14 @@ base_url = "https://primary.invalid/v1"
 
     // Provider-specific levels stay available to the model metadata check.
     let custom = AppConfig::load_from_path(write_temp_config(
-        r#"active_provider = "primary"
+        r#"config_version = 1
+active_provider = "primary"
 [agents.oracle]
 provider = "primary"
 model = "shared"
 reasoning_effort = "provider ultra"
 [providers.primary]
-default_model = "shared"
+model = "shared"
 [providers.primary.auth]
 type = "bearer"
 credential = "primary-key"
@@ -1497,13 +1250,14 @@ base_url = "https://primary.invalid/v1"
     );
 
     let error = AppConfig::load_from_path(write_temp_config(
-        r#"active_provider = "primary"
+        r#"config_version = 1
+active_provider = "primary"
 [agents.oracle]
 provider = "primary"
 model = "shared"
 reasoning_effort = ""
 [providers.primary]
-default_model = "shared"
+model = "shared"
 [providers.primary.auth]
 type = "bearer"
 credential = "primary-key"
@@ -1522,13 +1276,14 @@ base_url = "https://primary.invalid/v1"
 #[test]
 fn parses_and_validates_expert_allowed_models() {
     let loaded = AppConfig::load_from_path(write_temp_config(
-        r#"active_provider = "primary"
+        r#"config_version = 1
+active_provider = "primary"
 [agents.explorer]
 provider = "primary"
 model = "shared"
 allowed_models = ["expert/special"]
 [providers.primary]
-default_model = "shared"
+model = "shared"
 [providers.primary.auth]
 type = "bearer"
 credential = "primary-key"
@@ -1536,7 +1291,7 @@ credential = "primary-key"
 base_url = "https://primary.invalid/v1"
 [providers.primary.models.shared]
 [providers.expert]
-default_model = "special"
+model = "special"
 [providers.expert.auth]
 type = "bearer"
 credential = "expert-key"
@@ -1577,7 +1332,8 @@ base_url = "https://expert.invalid/v1"
 
 #[test]
 fn rejects_incomplete_or_unknown_provider_qualified_expert_routes() {
-    let incomplete = r#"[agents.explorer]
+    let incomplete = r#"config_version = 1
+[agents.explorer]
 provider = "expert"
 [providers.openai]
 [providers.openai.auth]
@@ -1642,7 +1398,7 @@ fn anthropic_reasoning_defaults_use_adaptive_thinking() {
     assert!(default.providers["vendor"].models["model"].supports_reasoning);
 
     let loaded = AppConfig::load_from_path(write_temp_config(route(
-            "[capabilities]\nreasoning = true\n\n[generation]\nreasoning_effort = \"high\"\n[protocol_settings]\nanthropic_thinking = { mode = \"adaptive\" }",
+            "[capabilities]\nreasoning = true\n\n[generation]\nreasoning_effort = \"high\"\n[protocol_settings.anthropic]\nanthropic_thinking = { mode = \"adaptive\" }",
         )))
         .expect("adaptive thinking should load");
     assert!(
@@ -1664,7 +1420,7 @@ fn reasoning_effort_is_not_offered_when_the_route_cannot_express_it() {
     };
 
     assert!(!efforts("protocol = \"anthropic\"\n[capabilities]\nreasoning = true").is_empty());
-    assert!(efforts("protocol = \"anthropic\"\n[capabilities]\nreasoning = true\n[protocol_settings]\nanthropic_thinking = { mode = \"disabled\" }").is_empty());
+    assert!(efforts("protocol = \"anthropic\"\n[capabilities]\nreasoning = true\n[protocol_settings.anthropic]\nanthropic_thinking = { mode = \"disabled\" }").is_empty());
     assert!(!efforts("[capabilities]\nreasoning = true").is_empty());
     for effort in ["max", "provider-ultra"] {
         let choices = efforts(&format!(
@@ -1717,6 +1473,7 @@ fn reasoning_effort_is_not_offered_when_the_route_cannot_express_it() {
                 "hello",
             )],
         );
+        input.generation.max_output_tokens = Some(2048);
         for choice in choices {
             use crate::model_runtime::ReasoningEffort;
             input.generation.reasoning = crate::model_runtime::ReasoningIntent {
@@ -1754,7 +1511,7 @@ fn rejects_out_of_range_sampling_parameters() {
 #[test]
 fn persists_expert_allowed_models_without_rewriting_unrelated_config() {
     let path = write_temp_config(
-        "# keep this comment\nactive_provider = \"primary\"\n\n[providers.primary]\nprotocol = \"responses\"\ndefault_model = \"old\"\nflavor = \"standard\"\n[providers.primary.auth]\ntype = \"bearer\"\ncredential = \"primary-key\"\n[providers.primary.endpoints]\nbase_url = \"https://primary.invalid/v1\"\n[providers.primary.models.old]\n\n[providers.expert]\nprotocol = \"responses\"\ndefault_model = \"shared\"\nflavor = \"standard\"\n[providers.expert.auth]\ntype = \"bearer\"\ncredential = \"expert-key\"\n[providers.expert.endpoints]\nbase_url = \"https://expert.invalid/v1\"\n[providers.expert.models.shared]\n\n[agents.explorer]\nprovider = \"primary\"\nmodel = \"old\"\n# preserve this trailing comment\n",
+        "# keep this comment\nconfig_version = 1\nactive_provider = \"primary\"\n\n[providers.primary]\nprotocol = \"responses\"\nmodel = \"old\"\n[providers.primary.auth]\ntype = \"bearer\"\ncredential = \"primary-key\"\n[providers.primary.endpoints]\nbase_url = \"https://primary.invalid/v1\"\n[providers.primary.models.old]\n\n[providers.expert]\nprotocol = \"responses\"\nmodel = \"shared\"\n[providers.expert.auth]\ntype = \"bearer\"\ncredential = \"expert-key\"\n[providers.expert.endpoints]\nbase_url = \"https://expert.invalid/v1\"\n[providers.expert.models.shared]\n\n[agents.explorer]\nprovider = \"primary\"\nmodel = \"old\"\n# preserve this trailing comment\n",
     );
     persist_expert_allowed_models(
         &path,
@@ -2114,6 +1871,7 @@ fn protocol_variants_follow_wire_model_ids_and_explicit_overrides() {
         );
         let mut input =
             crate::model_runtime::ModelRequestInput::new(&route.model_override, Vec::new());
+        input.generation.max_output_tokens = Some(2048);
         if expected == "kimi" {
             input.generation.reasoning.effort = Some(crate::model_runtime::ReasoningEffort::High);
         }

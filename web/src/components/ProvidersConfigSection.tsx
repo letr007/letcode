@@ -1,7 +1,18 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import * as api from "../api";
-import { ModelConfigEditor, validatePositiveInt } from "./ModelConfigEditor";
+import {
+  ModelConfigEditor,
+  validateMaxOutputTokens,
+  validatePositiveInt,
+} from "./ModelConfigEditor";
 import type { ModelConfigDraft } from "./ModelConfigEditor";
+import {
+  autoChoice,
+  createReasoningFields,
+  editReasoningFields,
+  hasConfiguredModel,
+  type TriState,
+} from "./providerModelConfig";
 import { useLeavingList } from "./useLeavingList";
 import { t } from "../i18n";
 import { showNotice } from "../store";
@@ -13,7 +24,11 @@ import type {
   UpdateConfigRequest,
 } from "../types";
 
-const PROTOCOLS = ["responses", "completions", "anthropic", "google"] as const;
+const PROTOCOLS = ["completions", "responses", "anthropic", "google"] as const;
+
+function booleanChoice(value: TriState): boolean | null {
+  return value === "auto" ? null : value === "true";
+}
 
 type CredentialMode = "keep" | "inline" | "env";
 
@@ -35,17 +50,6 @@ type ModelRequestResult =
   | { status: "unchanged" }
   | { status: "update"; request: NonNullable<UpdateConfigRequest["upsert_model"]> };
 
-function parseEfforts(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((item) => item.trim())
-    .filter((item) => item !== "");
-}
-
-function sameList(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((item, index) => item === b[index]);
-}
-
 interface ProvidersConfigSectionProps {
   config: ConfigSnapshotResponse | null;
   loading: boolean;
@@ -63,7 +67,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   const [confirmDeleteModel, setConfirmDeleteModel] = createSignal<string | null>(null);
 
   const [formName, setFormName] = createSignal("");
-  const [formProtocol, setFormProtocol] = createSignal("responses");
+  const [formProtocol, setFormProtocol] = createSignal("");
   const [formBaseUrl, setFormBaseUrl] = createSignal("");
   const [formDefaultModel, setFormDefaultModel] = createSignal("");
   const [formApiKey, setFormApiKey] = createSignal("");
@@ -91,7 +95,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     setEditingProvider(null);
     setCreating(true);
     setFormName("");
-    setFormProtocol("responses");
+    setFormProtocol("");
     setCredMode("inline");
     setFormCredentialEnv("");
     setClearStoredKey(false);
@@ -219,13 +223,13 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       modelOverride: model?.model_override ?? "",
       contextWindow: model?.context_window != null ? String(model.context_window) : "",
       maxOutputTokens: model?.max_output_tokens != null ? String(model.max_output_tokens) : "",
-      supportsTools: model?.supports_tools ?? true,
-      supportsReasoning: model?.supports_reasoning ?? false,
-      supportsInputImages: model?.supports_input_images ?? false,
+      supportsTools: autoChoice(model?.supports_tools),
+      supportsReasoning: autoChoice(model?.supports_reasoning),
+      supportsInputImages: autoChoice(model?.supports_input_images),
       protocol: model?.protocol ?? "",
       reasoningEffort: model?.reasoning_effort ?? "",
       reasoningEfforts: (model?.reasoning_efforts ?? []).join(", "),
-      parallelToolCalls: model?.parallel_tool_calls ?? false,
+      parallelToolCalls: autoChoice(model?.parallel_tool_calls),
     };
   }
 
@@ -254,7 +258,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     draft: ModelConfigDraft,
   ): ModelRequestResult {
     const context = validatePositiveInt(draft.contextWindow);
-    const maxOutput = validatePositiveInt(draft.maxOutputTokens);
+    const maxOutput = validateMaxOutputTokens(draft.maxOutputTokens);
     if (!context.ok || !maxOutput.ok) return { status: "invalid" };
     const request: NonNullable<UpdateConfigRequest["upsert_model"]> = {
       provider: target.provider,
@@ -263,8 +267,6 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     const displayName = draft.displayName.trim();
     const modelOverride = draft.modelOverride.trim();
     const protocol = draft.protocol.trim();
-    const efforts = draft.supportsReasoning ? parseEfforts(draft.reasoningEfforts) : [];
-    const effort = draft.supportsReasoning ? draft.reasoningEffort.trim() : "";
 
     if (target.mode === "create") {
       request.display_name = displayName || null;
@@ -272,12 +274,13 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       request.protocol = protocol || null;
       request.context_window = context.value;
       request.max_output_tokens = maxOutput.value;
-      request.supports_tools = draft.supportsTools;
-      request.supports_reasoning = draft.supportsReasoning;
-      request.supports_input_images = draft.supportsInputImages;
-      request.parallel_tool_calls = draft.parallelToolCalls;
-      request.reasoning_effort = effort || null;
-      request.reasoning_efforts = efforts;
+      request.supports_tools = booleanChoice(draft.supportsTools);
+      request.supports_reasoning = booleanChoice(draft.supportsReasoning);
+      request.supports_input_images = booleanChoice(draft.supportsInputImages);
+      request.parallel_tool_calls = booleanChoice(draft.parallelToolCalls);
+      const reasoning = createReasoningFields(draft);
+      request.reasoning_effort = reasoning.reasoning_effort;
+      request.reasoning_efforts = reasoning.reasoning_efforts;
       return { status: "update", request };
     }
 
@@ -309,40 +312,28 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       request.max_output_tokens = maxOutput.value;
       changed = true;
     }
-    if (draft.supportsTools !== original.supports_tools) {
-      request.supports_tools = draft.supportsTools;
+    if (draft.supportsTools !== autoChoice(original.supports_tools)) {
+      request.supports_tools = booleanChoice(draft.supportsTools);
       changed = true;
     }
-    if (draft.supportsReasoning !== original.supports_reasoning) {
-      request.supports_reasoning = draft.supportsReasoning;
+    if (draft.supportsReasoning !== autoChoice(original.supports_reasoning)) {
+      request.supports_reasoning = booleanChoice(draft.supportsReasoning);
       changed = true;
     }
-    if (draft.supportsInputImages !== original.supports_input_images) {
-      request.supports_input_images = draft.supportsInputImages;
+    if (draft.supportsInputImages !== autoChoice(original.supports_input_images)) {
+      request.supports_input_images = booleanChoice(draft.supportsInputImages);
       changed = true;
     }
-    if (draft.parallelToolCalls !== original.parallel_tool_calls) {
-      request.parallel_tool_calls = draft.parallelToolCalls;
+    if (draft.parallelToolCalls !== autoChoice(original.parallel_tool_calls)) {
+      request.parallel_tool_calls = booleanChoice(draft.parallelToolCalls);
       changed = true;
     }
 
-    const originalEffort = original.reasoning_effort ?? "";
-    const originalEfforts = original.reasoning_efforts ?? [];
-    if (!draft.supportsReasoning) {
-      if (originalEffort !== "" || originalEfforts.length > 0) {
-        request.reasoning_effort = null;
-        request.reasoning_efforts = [];
-        changed = true;
-      }
-    } else {
-      if (effort !== originalEffort) {
-        request.reasoning_effort = effort || null;
-        changed = true;
-      }
-      if (!sameList(efforts, originalEfforts)) {
-        request.reasoning_efforts = efforts;
-        changed = true;
-      }
+    const reasoning = editReasoningFields(original, draft);
+    if (reasoning.changed) {
+      request.reasoning_effort = reasoning.reasoning_effort;
+      request.reasoning_efforts = reasoning.reasoning_efforts;
+      changed = true;
     }
 
     return changed ? { status: "update", request } : { status: "unchanged" };
@@ -350,6 +341,15 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
 
   async function submitModel(target: ModelEditorTarget, draft: ModelConfigDraft) {
     if (busy()) return;
+    if (
+      target.mode === "create" &&
+      hasConfiguredModel(props.config, target.provider, draft.modelId.trim())
+    ) {
+      setModelError(
+        t("settings.providers.modelExists", { model: draft.modelId.trim() }),
+      );
+      return;
+    }
     const result = buildModelRequest(target, draft);
     if (result.status === "invalid") {
       setModelError(t("settings.providers.invalidPositiveInt"));
@@ -418,9 +418,9 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
 
   function capabilityLabels(model: ProviderModelConfigView): string[] {
     const labels: string[] = [];
-    if (model.supports_tools) labels.push(t("settings.providers.capTools"));
-    if (model.supports_reasoning) labels.push(t("settings.providers.capReasoning"));
-    if (model.supports_input_images) labels.push(t("settings.providers.capImages"));
+    if (model.resolved.supports_tools) labels.push(t("settings.providers.capTools"));
+    if (model.resolved.supports_reasoning) labels.push(t("settings.providers.capReasoning"));
+    if (model.resolved.supports_input_images) labels.push(t("settings.providers.capImages"));
     return labels;
   }
 

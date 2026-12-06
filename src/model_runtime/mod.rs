@@ -8,11 +8,12 @@
 #![allow(dead_code)]
 
 pub(crate) mod adapters;
+pub(crate) mod catalog;
 pub(crate) mod decorator;
 pub(crate) mod fixture;
 pub(crate) mod projection;
 pub(crate) mod runtime;
-pub(crate) mod strategy;
+pub(crate) mod service_tier;
 pub(crate) mod tool_schema;
 pub(crate) mod websocket;
 
@@ -164,7 +165,6 @@ pub struct RouteCapabilities {
     pub parallel_tool_calls: bool,
     pub reasoning: bool,
     pub input_images: bool,
-    pub tool_result_images: bool,
     pub service_tier: bool,
 }
 
@@ -551,7 +551,7 @@ pub struct GenerationSettings {
     pub summary: Option<ReasoningSummary>,
     pub verbosity: Option<Verbosity>,
     pub parallel_tool_calls: Option<bool>,
-    pub service_tier: Option<crate::fast_mode::FastModeTier>,
+    pub service_tier: Option<service_tier::ServiceTier>,
     pub structured_output: Option<StructuredOutput>,
 }
 
@@ -1503,8 +1503,6 @@ pub struct RuntimeCapabilities {
     #[serde(default)]
     pub input_images: bool,
     #[serde(default)]
-    pub tool_result_images: bool,
-    #[serde(default, alias = "priority_service")]
     pub service_tier: bool,
     #[serde(default)]
     pub structured_output: Option<StructuredOutputSupport>,
@@ -1519,7 +1517,6 @@ impl Default for RuntimeCapabilities {
             parallel_tool_calls: false,
             reasoning: false,
             input_images: false,
-            tool_result_images: false,
             service_tier: false,
             structured_output: None,
             generation: RuntimeGenerationConfig::default(),
@@ -1527,29 +1524,46 @@ impl Default for RuntimeCapabilities {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeGenerationConfig {
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub temperature: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub top_p: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub max_output_tokens: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub stop_sequences: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub reasoning: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub reasoning_summary: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub text_verbosity: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub parallel_tool_calls: bool,
-    #[serde(default, alias = "priority_service")]
+    #[serde(default = "default_true")]
     pub service_tier: bool,
     #[serde(default)]
     pub structured_output: Option<StructuredOutputSupport>,
+}
+
+impl Default for RuntimeGenerationConfig {
+    fn default() -> Self {
+        Self {
+            temperature: true,
+            top_p: true,
+            max_output_tokens: true,
+            stop_sequences: true,
+            reasoning: true,
+            reasoning_summary: true,
+            text_verbosity: true,
+            parallel_tool_calls: true,
+            service_tier: true,
+            structured_output: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -1573,6 +1587,8 @@ pub struct RuntimeGenerationDefaults {
     pub text_verbosity: Option<String>,
     #[serde(default)]
     pub parallel_tool_calls: Option<bool>,
+    #[serde(default)]
+    pub service_tier: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1593,7 +1609,6 @@ impl From<RuntimeCapabilities> for RouteCapabilities {
             parallel_tool_calls: value.parallel_tool_calls,
             reasoning: value.reasoning,
             input_images: value.input_images,
-            tool_result_images: value.tool_result_images,
             service_tier: value.service_tier,
         }
     }
@@ -1602,15 +1617,15 @@ impl From<RuntimeCapabilities> for RouteCapabilities {
 impl RuntimeCapabilities {
     pub fn declared_generation(&self) -> GenerationSupport {
         GenerationSupport {
-            temperature: true,
-            top_p: true,
-            max_output_tokens: true,
-            stop_sequences: true,
-            reasoning: self.reasoning,
-            reasoning_summary: self.reasoning,
-            text_verbosity: true,
-            parallel_tool_calls: self.parallel_tool_calls,
-            service_tier: self.service_tier,
+            temperature: self.generation.temperature,
+            top_p: self.generation.top_p,
+            max_output_tokens: self.generation.max_output_tokens,
+            stop_sequences: self.generation.stop_sequences,
+            reasoning: self.reasoning && self.generation.reasoning,
+            reasoning_summary: self.reasoning && self.generation.reasoning_summary,
+            text_verbosity: self.generation.text_verbosity,
+            parallel_tool_calls: self.parallel_tool_calls && self.generation.parallel_tool_calls,
+            service_tier: self.service_tier && self.generation.service_tier,
             structured_output: self.structured_output.or(self.generation.structured_output),
         }
     }
@@ -1629,9 +1644,19 @@ pub struct RuntimeModelConfig {
     #[serde(default)]
     pub display: Option<String>,
     #[serde(default)]
-    pub strategy: Option<strategy::ModelStrategyId>,
-    #[serde(default)]
     pub context_window: Option<u64>,
+    #[serde(default)]
+    pub input_limit: Option<u64>,
+    #[serde(default)]
+    pub output_limit: Option<u64>,
+    #[serde(default)]
+    pub output_auto: bool,
+    #[serde(default)]
+    pub service_tiers: Vec<String>,
+    #[serde(default)]
+    pub metadata_model: Option<String>,
+    #[serde(default)]
+    pub metadata_sources: BTreeMap<String, String>,
     #[serde(default)]
     pub effective_input_limit_tokens: Option<u64>,
     #[serde(default)]
@@ -1692,13 +1717,6 @@ pub struct RuntimeRetryConfig {
     pub exponential_backoff: bool,
     pub backoff_multiplier: f32,
     pub jitter_secs: u64,
-}
-
-fn resolved_model_strategy(
-    model_name: &str,
-    model: &RuntimeModelConfig,
-) -> strategy::ModelStrategyId {
-    strategy::ModelStrategyId::resolve(model.strategy, model_name, model.model_override.as_deref())
 }
 
 fn resolved_model_protocol<'a>(
@@ -1939,7 +1957,6 @@ impl RuntimeConfig {
                 }
             }
             for (model_name, model) in &provider.models {
-                let strategy = resolved_model_strategy(model_name, model);
                 let protocol = resolved_model_protocol(provider, model);
                 let settings = effective_protocol_settings(provider, model);
                 protocol_variant(&settings).map_err(|reason| RuntimeConfigError::InvalidValue {
@@ -1948,13 +1965,6 @@ impl RuntimeConfig {
                     ),
                     reason,
                 })?;
-                strategy.validate_generation(&model.generation)
-                    .map_err(|reason| RuntimeConfigError::InvalidValue {
-                        field: format!(
-                            "providers.{provider_name}.models.{model_name}.generation.reasoning_effort"
-                        ),
-                        reason,
-                    })?;
                 if model.effective_input_limit_tokens == Some(0) {
                     return Err(RuntimeConfigError::InvalidValue {
                         field: format!(
@@ -1992,7 +2002,7 @@ impl RuntimeConfig {
                         reason: "collides with endpoint query".into(),
                     });
                 }
-                validate_generation_defaults(provider_name, model_name, protocol, strategy, model)?;
+                validate_generation_defaults(provider_name, model_name, protocol, model)?;
                 if endpoint_query
                     .keys()
                     .any(|key| provider.query.contains_key(key))
@@ -2138,16 +2148,14 @@ fn validate_generation_defaults(
     provider: &str,
     model: &str,
     protocol: &str,
-    strategy: strategy::ModelStrategyId,
     config: &RuntimeModelConfig,
 ) -> Result<(), RuntimeConfigError> {
     let path = |field: &str| format!("providers.{provider}.models.{model}.generation.{field}");
     if !config.generation.async_tools.is_empty() {
-        if strategy != strategy::ModelStrategyId::Astra || protocol != "responses" {
+        if protocol != "responses" {
             return Err(RuntimeConfigError::InvalidValue {
                 field: path("async_tools"),
-                reason: "is only supported for the Astra strategy with the responses protocol"
-                    .into(),
+                reason: "is only supported with the responses protocol".into(),
             });
         }
         if !config.capabilities.tools {
@@ -2734,7 +2742,6 @@ impl ResolvedProvider {
         let mut models = BTreeMap::new();
         let auth = config.auth.snapshot(name)?;
         for (model_name, model) in &config.models {
-            let strategy = resolved_model_strategy(model_name, model);
             let model_override = model
                 .model_override
                 .clone()
@@ -2823,6 +2830,11 @@ impl ResolvedProvider {
                     model.generation.text_verbosity.is_some(),
                     generation.text_verbosity,
                 ),
+                (
+                    "service_tier",
+                    model.generation.service_tier.is_some(),
+                    generation.service_tier,
+                ),
             ] {
                 if requested && !supported {
                     return Err(RuntimeConfigError::InvalidValue {
@@ -2838,9 +2850,14 @@ impl ResolvedProvider {
                     model: model_name.clone(),
                     display: model.display.clone(),
                     context_window: model.context_window,
+                    input_limit: model.input_limit,
+                    output_limit: model.output_limit,
+                    output_auto: model.output_auto,
+                    service_tiers: model.service_tiers.clone(),
+                    metadata_model: model.metadata_model.clone(),
+                    metadata_sources: model.metadata_sources.clone(),
                     effective_input_limit_tokens: model.effective_input_limit_tokens,
                     model_override: model_override.clone(),
-                    strategy,
                     binding_flavor,
                     protocol_id: protocol.clone(),
                     endpoint: endpoint.clone(),
@@ -2909,9 +2926,14 @@ pub struct ResolvedModelRoute {
     pub model: String,
     pub display: Option<String>,
     pub context_window: Option<u64>,
+    pub input_limit: Option<u64>,
+    pub output_limit: Option<u64>,
+    pub output_auto: bool,
+    pub service_tiers: Vec<String>,
+    pub metadata_model: Option<String>,
+    pub metadata_sources: BTreeMap<String, String>,
     pub effective_input_limit_tokens: Option<u64>,
     pub model_override: String,
-    pub strategy: strategy::ModelStrategyId,
     pub binding_flavor: BindingFlavor,
     pub protocol_id: ProtocolId,
     pub endpoint: String,
@@ -3065,9 +3087,12 @@ impl fmt::Debug for ProviderFingerprint {
 pub struct ModelFingerprint {
     pub display: Option<String>,
     pub context_window: Option<u64>,
+    pub input_limit: Option<u64>,
+    pub output_limit: Option<u64>,
+    pub output_auto: bool,
+    pub service_tiers: Vec<String>,
     pub effective_input_limit_tokens: Option<u64>,
     pub model_override: String,
-    pub strategy: strategy::ModelStrategyId,
     pub binding_flavor: BindingFlavor,
     pub protocol_id: ProtocolId,
     pub endpoint: String,
@@ -3092,7 +3117,6 @@ impl fmt::Debug for ModelFingerprint {
                 &self.effective_input_limit_tokens,
             )
             .field("model_override", &self.model_override)
-            .field("strategy", &self.strategy)
             .field("binding_flavor", &self.binding_flavor)
             .field("protocol_id", &self.protocol_id)
             .field("endpoint", &self.endpoint)
@@ -3148,10 +3172,13 @@ impl RuntimeFingerprint {
                                         ModelFingerprint {
                                             display: route.display.clone(),
                                             context_window: route.context_window,
+                                            input_limit: route.input_limit,
+                                            output_limit: route.output_limit,
+                                            output_auto: route.output_auto,
+                                            service_tiers: route.service_tiers.clone(),
                                             effective_input_limit_tokens: route
                                                 .effective_input_limit_tokens,
                                             model_override: route.model_override.clone(),
-                                            strategy: route.strategy,
                                             binding_flavor: route.binding_flavor.clone(),
                                             protocol_id: route.protocol_id.clone(),
                                             endpoint: route.endpoint.clone(),

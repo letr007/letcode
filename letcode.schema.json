@@ -5,16 +5,16 @@
   "description": "Configuration for ~/.config/letcode/letcode.toml. Unknown keys are rejected at every level.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["providers"],
+  "required": ["config_version", "providers"],
   "properties": {
+    "config_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Configuration format version. Must be 1."
+    },
     "active_provider": {
       "type": "string",
       "description": "Provider used by the current session. Must name a key under [providers]; defaults to the first one."
-    },
-    "fast_mode": {
-      "type": "boolean",
-      "default": false,
-      "description": "Trade retries and reasoning waits for speed. Also toggled inside a session with /fast."
     },
     "global": { "$ref": "#/definitions/global" },
     "permissions": { "$ref": "#/definitions/permissions" },
@@ -399,18 +399,44 @@
       }
     },
     "provider": {
-      "description": "One model provider. auth and endpoints are required.",
+      "description": "One model provider. base_url or endpoints.base_url is required, and model or models selects the model table.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["default_model", "auth", "endpoints", "models"],
+      "allOf": [
+        {
+          "anyOf": [
+            { "required": ["base_url"] },
+            { "required": ["endpoints"], "properties": { "endpoints": { "required": ["base_url"] } } }
+          ]
+        },
+        { "anyOf": [
+          { "required": ["model"] },
+          { "required": ["models"], "properties": { "models": { "minProperties": 1, "maxProperties": 1 } } }
+        ] }
+      ],
       "properties": {
         "protocol": { "$ref": "#/definitions/protocol" },
-        "default_model": {
+        "base_url": {
           "type": "string",
-          "description": "Default model for new sessions using this provider. Must be a key under this provider's [models]. Changing it does not switch an existing session."
+          "description": "Provider base URL. Mutually exclusive with endpoints.base_url."
+        },
+        "api_key": {
+          "type": "string",
+          "description": "Literal API key. Mutually exclusive with api_key_env."
+        },
+        "api_key_env": {
+          "type": "string",
+          "description": "Environment variable holding the API key. Mutually exclusive with api_key."
+        },
+        "model": {
+          "type": "string",
+          "description": "Default model. Required when models defines more than one entry; the single entry is used otherwise."
         },
         "retry": { "$ref": "#/definitions/retry" },
         "protocol_settings": { "$ref": "#/definitions/protocolSettings" },
+        "capabilities": { "$ref": "#/definitions/capabilities" },
+        "generation": { "$ref": "#/definitions/generation" },
+        "cache": { "$ref": "#/definitions/cache" },
         "reviewer": {
           "enum": ["jev"],
           "deprecated": true,
@@ -440,29 +466,74 @@
     "protocolSettings": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Optional settings interpreted by the selected protocol. Model keys override provider keys. Each protocol accepts only its own fields.",
+      "description": "Optional settings interpreted by the selected protocol. Model keys override provider keys. Fields live under the group of the protocol that reads them.",
       "properties": {
         "variant": { "type": "string", "description": "Optional interface override; model setting overrides provider. When omitted, Completions picks the variant by the actual model id (model_override or model key) family prefix; unknown names use standard. Responses uses deepseek for the DeepSeek family and standard otherwise. Namespace-prefixed ids match the segment after the last slash, case-insensitively. Variants: standard, deepseek, qwen, kimi, glm, doubao, minimax." },
-        "include_usage": { "type": "boolean", "default": true, "description": "Completions: request streaming usage with the selected interface's stream_options field." },
-        "max_tokens_field": { "enum": ["max_tokens", "max_completion_tokens"], "description": "Completions: override the token-limit field. The selected interface supplies its default." },
-        "developer_role": { "enum": ["developer", "system"], "description": "Completions: role for developer instructions. Standard uses developer; vendor variants use system." },
-        "store": { "type": "boolean", "default": false, "description": "Responses: whether the server stores the response." },
-        "include": { "type": "array", "items": { "type": "string" }, "description": "Responses: additional response fields. Merged with fields required for reasoning replay." },
-        "anthropic_version": { "type": "string", "default": "2023-06-01", "description": "Anthropic: API version request header." },
-        "anthropic_betas": { "type": "array", "items": { "type": "string" }, "description": "Anthropic: beta request headers." },
-        "anthropic_thinking": {
-          "type": "object", "additionalProperties": false,
+        "completions": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Completions settings shared by every variant.",
           "properties": {
-            "mode": { "enum": ["disabled", "adaptive", "budget"] },
-            "budget_tokens": { "type": "integer", "minimum": 1024 }
-          },
-          "description": "Anthropic: optional thinking override. Omitted thinking preserves the provider default unless reasoning is requested. Claude 4.5 uses budget mode; modern models use adaptive. Explicit disabled sends thinking.type=disabled."
+            "include_usage": { "type": "boolean", "default": true, "description": "Request streaming usage with the selected interface's stream_options field." },
+            "max_tokens_field": { "enum": ["max_tokens", "max_completion_tokens"], "description": "Override the token-limit field. The selected interface supplies its default." },
+            "developer_role": { "enum": ["developer", "system"], "description": "Role for developer instructions. Standard uses developer; vendor variants use system." }
+          }
         },
-        "cached_content": { "type": "string", "description": "Gemini: existing cachedContents resource name." },
-        "thinking_budget": { "type": "integer", "minimum": -1, "description": "Gemini thinkingBudget (minimum -1) or Qwen thinking budget (nonnegative; qwen4-max requires a positive value). Mutually exclusive with reasoning_effort on both protocols." },
-        "preserve_thinking": { "type": "boolean", "description": "Qwen: retain reasoning_content from previous turns. Defaults to true." },
-        "clear_thinking": { "type": "boolean", "description": "GLM: control thinking.clear_thinking for previous turns. Defaults to false." },
-        "include_thoughts": { "type": "boolean", "description": "Gemini: override includeThoughts." }
+        "responses": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Responses settings.",
+          "properties": {
+            "store": { "type": "boolean", "default": false, "description": "Whether the server stores the response." },
+            "include": { "type": "array", "items": { "type": "string" }, "description": "Additional response fields. Merged with fields required for reasoning replay." },
+            "async_tools": { "type": "array", "items": { "type": "string" }, "description": "Tool names dispatched asynchronously." }
+          }
+        },
+        "anthropic": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Anthropic settings.",
+          "properties": {
+            "anthropic_version": { "type": "string", "default": "2023-06-01", "description": "API version request header." },
+            "anthropic_betas": { "type": "array", "items": { "type": "string" }, "description": "Beta request headers." },
+            "anthropic_thinking": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "mode": { "enum": ["disabled", "adaptive", "budget"] },
+                "budget_tokens": { "type": "integer", "minimum": 1024 }
+              },
+              "description": "Optional thinking override. Omitted thinking preserves the provider default unless reasoning is requested. Claude 4.5 uses budget mode; modern models use adaptive. Explicit disabled sends thinking.type=disabled."
+            }
+          }
+        },
+        "google": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Gemini settings.",
+          "properties": {
+            "cached_content": { "type": "string", "description": "Existing cachedContents resource name." },
+            "thinking_budget": { "type": "integer", "minimum": -1, "description": "Gemini thinkingBudget. Mutually exclusive with reasoning_effort." },
+            "include_thoughts": { "type": "boolean", "description": "Override includeThoughts." }
+          }
+        },
+        "qwen": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Qwen-only Completions settings; merged over the completions group when the variant is qwen.",
+          "properties": {
+            "thinking_budget": { "type": "integer", "minimum": 0, "description": "Qwen thinking budget; qwen4-max requires a positive value. Mutually exclusive with reasoning_effort." },
+            "preserve_thinking": { "type": "boolean", "description": "Retain reasoning_content from previous turns. Defaults to true." }
+          }
+        },
+        "glm": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "GLM-only Completions settings; merged over the completions group when the variant is glm.",
+          "properties": {
+            "clear_thinking": { "type": "boolean", "description": "Control thinking.clear_thinking for previous turns. Defaults to false." }
+          }
+        }
       }
     },
     "protocol": {
@@ -474,10 +545,10 @@
       "description": "Request authentication for this provider.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["type"],
       "properties": {
         "type": {
           "enum": ["bearer", "header", "query", "none"],
+          "default": "bearer",
           "description": "bearer sends Authorization: Bearer; header and query require `name`; none takes no credential."
         },
         "name": {
@@ -498,21 +569,16 @@
       "description": "Base URL and optional path or query overrides per protocol.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["base_url"],
       "properties": {
         "base_url": {
           "type": "string",
-          "description": "Absolute http(s) URL without query parameters or fragments."
+          "description": "Absolute http(s) URL without query parameters or fragments. Required unless the provider sets base_url."
         },
         "responses": { "$ref": "#/definitions/endpointOverride" },
         "completions": { "$ref": "#/definitions/endpointOverride" },
         "anthropic": { "$ref": "#/definitions/endpointOverride" },
         "google": { "$ref": "#/definitions/endpointOverride" },
-        "jev": { "$ref": "#/definitions/endpointOverride" },
-        "reviewer": {
-          "$ref": "#/definitions/endpointOverride",
-          "description": "Alias of `jev`."
-        }
+        "jev": { "$ref": "#/definitions/endpointOverride" }
       }
     },
     "endpointOverride": {
@@ -546,9 +612,11 @@
       "additionalProperties": false,
       "properties": {
         "display": { "type": "string", "description": "Human readable model label." },
-        "strategy": { "$ref": "#/definitions/strategy" },
-        "context_window": { "description": "Total context window in tokens.", "type": "integer", "minimum": 1, "default": 262144 },
+        "context_window": { "description": "Total context window in tokens.", "type": "integer", "minimum": 1 },
+        "input_limit": { "description": "Input token limit. Read from model metadata when omitted.", "type": "integer", "minimum": 1 },
+        "output_limit": { "description": "Output token limit. Read from model metadata when omitted.", "type": "integer", "minimum": 1 },
         "effective_input_limit_tokens": { "description": "Optional cap on the input budget. The budget derived from context_window is used when omitted.", "type": "integer", "minimum": 1 },
+        "metadata_model": { "description": "Official model id used for metadata lookup when it differs from the routing key.", "type": "string" },
         "protocol": { "$ref": "#/definitions/protocol" },
         "model_override": {
           "type": "string",
@@ -572,22 +640,22 @@
         "protocol_settings": { "$ref": "#/definitions/protocolSettings" }
       }
     },
-    "strategy": {
-      "enum": ["default", "astra", "deepseek"],
-      "description": "Model request strategy. Inferred from the model name when omitted."
-    },
     "capabilities": {
       "type": "object",
-      "description": "Declared model capabilities. tools defaults to true; other flags default to false.",
+      "description": "Declared model capabilities. Each flag accepts true, false, or auto; auto reads official model metadata and falls back to the runtime default.",
       "additionalProperties": false,
       "properties": {
-        "tools": { "description": "Allow tool definitions and tool calls.", "type": "boolean", "default": true },
-        "parallel_tool_calls": { "description": "Allow multiple tool calls in one assistant turn.", "type": "boolean", "default": false },
-        "reasoning": { "description": "Allow reasoning output; required for reasoning_effort settings.", "type": "boolean", "default": false },
-        "input_images": { "description": "Accept image inputs.", "type": "boolean", "default": false },
-        "tool_result_images": { "description": "Accept images returned by tools.", "type": "boolean", "default": false },
-        "service_tier": { "description": "Declare support for the provider's service_tier request field.", "type": "boolean", "default": false },
-        "priority_service": { "description": "Legacy alias for service_tier.", "type": "boolean", "default": false },
+        "tools": { "description": "Allow tool definitions and tool calls.", "enum": ["auto", true, false], "default": "auto" },
+        "parallel_tool_calls": { "description": "Allow multiple tool calls in one assistant turn.", "enum": ["auto", true, false], "default": "auto" },
+        "reasoning": { "description": "Allow reasoning output; required for reasoning_effort settings.", "enum": ["auto", true, false], "default": "auto" },
+        "input_images": { "description": "Accept image inputs.", "enum": ["auto", true, false], "default": "auto" },
+        "service_tier": { "description": "Declare support for the provider's service_tier request field.", "enum": ["auto", true, false], "default": "auto" },
+        "temperature": { "description": "Accept a temperature setting.", "enum": ["auto", true, false], "default": "auto" },
+        "top_p": { "description": "Accept a top_p setting.", "enum": ["auto", true, false], "default": "auto" },
+        "max_output_tokens": { "description": "Accept a max_output_tokens setting.", "enum": ["auto", true, false], "default": "auto" },
+        "stop_sequences": { "description": "Accept stop sequences.", "enum": ["auto", true, false], "default": "auto" },
+        "reasoning_summary": { "description": "Accept a reasoning summary setting.", "enum": ["auto", true, false], "default": "auto" },
+        "text_verbosity": { "description": "Accept a text verbosity setting.", "enum": ["auto", true, false], "default": "auto" },
         "structured_output": {
           "enum": ["json_object", "json_schema"],
           "description": "JSON output contract. json_schema constrains JSON syntax in the decoder; json_object only states the intent."
@@ -599,17 +667,18 @@
       "description": "Per-turn generation defaults. Protocol and model capabilities determine which parameters are accepted.",
       "additionalProperties": false,
       "properties": {
-        "async_tools": {
-          "type": "array",
-          "items": { "type": "string" },
-          "description": "Tool names dispatched asynchronously. Requires the Astra strategy, protocol = \"responses\" and capabilities.tools = true."
-        },
         "temperature": { "description": "Sampling temperature.", "type": "number", "minimum": 0, "maximum": 2 },
         "top_p": { "description": "Nucleus sampling probability.", "type": "number", "minimum": 0, "maximum": 1 },
-        "max_output_tokens": { "description": "Maximum output tokens. Anthropic requests use 1024 when omitted, except budget thinking requires an explicit value greater than budget_tokens.", "type": "integer", "minimum": 1, "maximum": 4294967295 },
+        "max_output_tokens": {
+          "description": "Maximum output tokens, or auto to derive it from metadata and omit to leave it out.",
+          "anyOf": [
+            { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+            { "enum": ["auto", "omit"] }
+          ]
+        },
         "reasoning_effort": {
           "type": "string",
-          "description": "none, minimal, low, medium, high, xhigh, max, or a provider specific value. When omitted, Anthropic adaptive thinking uses the provider default."
+          "description": "Reasoning level, auto, or omit. Auto inherits the provider setting, then uses the official model default when allowed by reasoning_efforts. Omit leaves the level unset."
         },
         "reasoning_efforts": {
           "type": "array",
@@ -621,6 +690,11 @@
         "parallel_tool_calls": {
           "type": "boolean",
           "description": "Requires capabilities.parallel_tool_calls = true."
+        },
+        "service_tier": {
+          "type": "string",
+          "enum": ["default", "auto", "priority", "flex", "fast", "ultrafast", "standby"],
+          "description": "Requested service tier. Omitted leaves paid tiers off."
         }
       }
     },

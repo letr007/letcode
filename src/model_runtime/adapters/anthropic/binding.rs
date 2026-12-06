@@ -110,7 +110,7 @@ impl ProtocolAdapter for AnthropicAdapter {
             reasoning_summary: false,
             text_verbosity: false,
             parallel_tool_calls: false,
-            service_tier: false,
+            service_tier: input.capabilities.service_tier && input.generation_support.service_tier,
             structured_output: input
                 .generation_support
                 .structured_output

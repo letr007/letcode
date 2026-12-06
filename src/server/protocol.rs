@@ -620,13 +620,20 @@ pub(crate) struct ProviderModelConfigView {
     pub model_override: Option<String>,
     pub protocol: Option<String>,
     pub context_window: Option<u64>,
-    pub max_output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     pub reasoning_efforts: Vec<String>,
-    pub supports_tools: bool,
-    pub supports_reasoning: bool,
-    pub supports_input_images: bool,
-    pub parallel_tool_calls: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_tools: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_reasoning: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_input_images: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallel_tool_calls: Option<bool>,
+    pub resolved: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -696,17 +703,17 @@ pub(crate) struct UpsertModelRequest {
     #[serde(default, deserialize_with = "deserialize_some_option")]
     pub context_window: Option<Option<u64>>,
     #[serde(default, deserialize_with = "deserialize_some_option")]
-    pub max_output_tokens: Option<Option<u64>>,
+    pub max_output_tokens: Option<Option<serde_json::Value>>,
     #[serde(default, deserialize_with = "deserialize_some_option")]
     pub reasoning_effort: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_some_option")]
     pub reasoning_efforts: Option<Option<Vec<String>>>,
     #[serde(default, deserialize_with = "deserialize_some_option")]
-    pub supports_tools: Option<Option<bool>>,
+    pub supports_tools: Option<Option<serde_json::Value>>,
     #[serde(default, deserialize_with = "deserialize_some_option")]
-    pub supports_reasoning: Option<Option<bool>>,
+    pub supports_reasoning: Option<Option<serde_json::Value>>,
     #[serde(default, deserialize_with = "deserialize_some_option")]
-    pub supports_input_images: Option<Option<bool>>,
+    pub supports_input_images: Option<Option<serde_json::Value>>,
     #[serde(default, deserialize_with = "deserialize_some_option")]
     pub parallel_tool_calls: Option<Option<bool>>,
     #[serde(default)]

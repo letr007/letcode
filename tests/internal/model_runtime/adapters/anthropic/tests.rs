@@ -39,6 +39,7 @@ fn anthropic_replay_filter_preserves_cache_boundary_and_origins() {
         ],
     );
     input.segments = vec![ControlSegment::system("rules")];
+    input.generation.max_output_tokens = Some(2048);
     input.segment_origins = vec!["system".into()];
     input.message_origins = [
         "question",
@@ -181,6 +182,7 @@ fn anthropic_adapter_settings_and_capability_guards() {
     );
     let binding_without_thinking = anthropic_binding("").unwrap();
     let mut reasoning = ModelRequestInput::new("claude", Vec::new());
+    reasoning.generation.max_output_tokens = Some(2048);
     reasoning.generation.reasoning.enabled = true;
     let body: Value = serde_json::from_slice(
         &binding_without_thinking
@@ -192,17 +194,13 @@ fn anthropic_adapter_settings_and_capability_guards() {
     assert_eq!(body["thinking"]["type"], "adaptive");
     assert!(body.get("output_config").is_none());
     let disabled = anthropic_binding(r#"anthropic_thinking = { mode = "disabled" }"#).unwrap();
-    let body: Value = serde_json::from_slice(
-        &disabled
-            .prepare_request(&ModelRequestInput::new("claude", Vec::new()))
-            .unwrap()
-            .body,
-    )
-    .unwrap();
+    reasoning.generation.reasoning.enabled = false;
+    let body: Value =
+        serde_json::from_slice(&disabled.prepare_request(&reasoning).unwrap().body).unwrap();
     assert_eq!(body["thinking"]["type"], "disabled");
     let unrequested: Value = serde_json::from_slice(
         &binding_without_thinking
-            .prepare_request(&ModelRequestInput::new("claude", Vec::new()))
+            .prepare_request(&reasoning)
             .unwrap()
             .body,
     )
@@ -433,7 +431,7 @@ fn anthropic_replay_preserves_signed_thinking_without_text() {
         },
         serde_json::json!([{"type":"thinking","thinking":"","signature":"encrypted"}]),
     );
-    let input = ModelRequestInput::new(
+    let mut input = ModelRequestInput::new(
         "claude-model",
         vec![ModelMessage {
             role: MessageRole::Assistant,
@@ -447,6 +445,7 @@ fn anthropic_replay_preserves_signed_thinking_without_text() {
             ],
         }],
     );
+    input.generation.max_output_tokens = Some(2048);
     let body: Value = serde_json::from_slice(
         &anthropic_binding("")
             .unwrap()
@@ -514,7 +513,7 @@ fn anthropic_decoder_replays_thinking_with_signatures() {
         serde_json::json!([{"type": "thinking", "thinking": "second", "signature": "sig-2"}])
     );
 
-    let input = ModelRequestInput::new(
+    let mut input = ModelRequestInput::new(
         "claude-model",
         vec![ModelMessage {
             role: MessageRole::Assistant,
@@ -529,6 +528,7 @@ fn anthropic_decoder_replays_thinking_with_signatures() {
                 .collect(),
         }],
     );
+    input.generation.max_output_tokens = Some(2048);
     let body: Value = serde_json::from_slice(
         &anthropic_binding("")
             .unwrap()
@@ -570,6 +570,7 @@ fn anthropic_adapter_terminal_error_and_order_guards() {
 
     let adaptive = anthropic_binding(r#"anthropic_thinking = { mode = "adaptive" }"#).unwrap();
     let mut adaptive_request = ModelRequestInput::new("claude", Vec::new());
+    adaptive_request.generation.max_output_tokens = Some(2048);
     adaptive_request.generation.reasoning.enabled = true;
     for (effort, expected) in [
         (crate::model_runtime::ReasoningEffort::Minimal, "low"),
@@ -750,6 +751,7 @@ fn anthropic_request_merges_parallel_tool_results_filters_empty_text_and_keeps_o
         stable_prefix: Some(StablePrefixMetadata { segment_count: 4 }),
     };
 
+    input.generation.max_output_tokens = Some(2048);
     let prepared = binding.prepare_request(&input).unwrap();
     let body: Value = serde_json::from_slice(&prepared.body).unwrap();
     assert_eq!(body["system"].as_array().unwrap().len(), 1);

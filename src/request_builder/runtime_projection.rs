@@ -55,7 +55,7 @@ pub(crate) fn project_model_images(frames: &mut [ProtocolFrame], model: &ModelRe
                 output_json,
                 images,
                 ..
-            } if !model.supports_tool_result_images => {
+            } if !model.supports_input_images => {
                 for image in images.iter() {
                     output_json.push('\n');
                     output_json.push_str(&image.placeholder_summary());

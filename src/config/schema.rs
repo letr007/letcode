@@ -69,19 +69,54 @@ pub fn field_enum(path: &[&str]) -> Option<Vec<String>> {
     }
     let mut values = node
         .get("enum")
-        .and_then(Value::as_array)?
-        .iter()
-        .filter_map(|value| value.as_str().map(str::to_string))
-        .collect::<Vec<_>>();
+        .and_then(Value::as_array)
+        .map(|members| {
+            members
+                .iter()
+                .filter_map(enum_member_display)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     // `solo` is a historical alias of `yolo`; the editor offers the canonical value.
     if path.len() == 2 && path[0] == "permissions" && path[1] == "mode" {
         values.retain(|value| value != "solo");
+    }
+    if values.is_empty() {
+        values = fallback_enum(path);
     }
     if values.is_empty() {
         None
     } else {
         Some(values)
     }
+}
+
+fn enum_member_display(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+fn fallback_enum(path: &[&str]) -> Vec<String> {
+    let Some((last, prefix)) = path.split_last() else {
+        return Vec::new();
+    };
+    if prefix.last() == Some(&"capabilities") && *last != "structured_output" {
+        return ["auto", "true", "false"]
+            .iter()
+            .map(|value| value.to_string())
+            .collect();
+    }
+    if prefix.last() == Some(&"generation") && *last == "max_output_tokens" {
+        return ["auto", "omit"]
+            .iter()
+            .map(|value| value.to_string())
+            .collect();
+    }
+    Vec::new()
 }
 
 pub fn entry_tables(path: &[&str]) -> Vec<String> {

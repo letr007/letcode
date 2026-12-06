@@ -232,10 +232,11 @@ mod integration_tests {
             std::fs::write(
                 &config_path,
                 r#"
+config_version = 1
 active_provider = "test"
 [providers.test]
 protocol = "responses"
-default_model = "current"
+model = "current"
 [providers.test.auth]
 type = "bearer"
 credential = "test-key"

@@ -557,7 +557,7 @@ fn retry_delay_includes_bounded_jitter() {
 #[test]
 fn gpt_overload_uses_fixed_interval_without_exponential_growth() {
     let mut route = route("responses");
-    route.model = "gpt-5.5".into();
+    route.model_override = "gpt-5.5".into();
     let config = RuntimeRetryConfig {
         enabled: true,
         max_attempts: 5,
@@ -574,7 +574,7 @@ fn gpt_overload_uses_fixed_interval_without_exponential_growth() {
         overload_fixed_retry_delay(&route, &config, &failure),
         Some(Duration::from_secs(2))
     );
-    route.model = "claude-4".into();
+    route.model_override = "claude-4".into();
     assert_eq!(overload_fixed_retry_delay(&route, &config, &failure), None);
 }
 
@@ -585,8 +585,10 @@ mod integration_tests {
     async fn completed_stream_survives_an_unterminated_chunked_close() {
         let route = route("anthropic");
         let runtime = ModelRuntime::new(anthropic_stream_attempt(true));
+        let mut input = ModelRequestInput::new("model", Vec::new());
+        input.generation.max_output_tokens = Some(1024);
         let result = runtime
-            .execute_attempt(&route, &ModelRequestInput::new("model", Vec::new()))
+            .execute_attempt(&route, &input)
             .await
             .expect("a completed stream must not fail on the chunked close");
         assert_eq!(result.terminal, TerminalStatus::Completed);
@@ -597,8 +599,10 @@ mod integration_tests {
     async fn stream_without_terminal_still_fails_on_the_chunk_error() {
         let route = route("anthropic");
         let runtime = ModelRuntime::new(anthropic_stream_attempt(false));
+        let mut input = ModelRequestInput::new("model", Vec::new());
+        input.generation.max_output_tokens = Some(1024);
         let failure = runtime
-            .execute_attempt(&route, &ModelRequestInput::new("model", Vec::new()))
+            .execute_attempt(&route, &input)
             .await
             .expect_err("a stream without message_stop must still fail");
         assert_eq!(

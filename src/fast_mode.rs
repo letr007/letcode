@@ -1,4 +1,3 @@
-use anyhow::Result;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,9 +23,11 @@ impl FastModeTier {
     }
 }
 
+/// `None` means the session never chose a tier; `Some(None)` is an explicit off
+/// that overrides the model's configured default.
 #[derive(Debug)]
 pub struct FastMode {
-    state: Mutex<Option<FastModeTier>>,
+    state: Mutex<Option<Option<FastModeTier>>>,
 }
 
 pub(crate) struct PreparedFastModeDisable {
@@ -34,15 +35,37 @@ pub(crate) struct PreparedFastModeDisable {
 }
 
 impl FastMode {
-    pub fn load(_config_path: impl Into<std::path::PathBuf>, enabled: bool) -> Arc<Self> {
+    pub fn restore(
+        saved: Option<&str>,
+        enabled: bool,
+        route: Option<&crate::model_runtime::ResolvedModelRoute>,
+    ) -> Arc<Self> {
+        let requested = match saved {
+            Some(name) => FastModeTier::parse(name),
+            None => enabled.then_some(FastModeTier::Fast),
+        };
+        let tier = requested.filter(|&tier| {
+            route.is_some_and(|route| {
+                crate::model_runtime::service_tier::supports_fast_mode(route, tier)
+            })
+        });
+        Self::new(tier)
+    }
+
+    pub fn new(tier: Option<FastModeTier>) -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new(enabled.then_some(FastModeTier::Fast)),
+            state: Mutex::new(tier.map(Some)),
         })
+    }
+
+    #[cfg(test)]
+    pub fn load(_config_path: impl Into<std::path::PathBuf>, enabled: bool) -> Arc<Self> {
+        Self::new(enabled.then_some(FastModeTier::Fast))
     }
 
     pub(crate) fn fork(&self) -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new(self.tier()),
+            state: Mutex::new(*self.state()),
         })
     }
 
@@ -52,60 +75,46 @@ impl FastMode {
     }
 
     pub fn tier(&self) -> Option<FastModeTier> {
-        *self.state.lock().expect("Fast Mode state poisoned")
+        self.tier_override().flatten()
     }
 
-    pub fn set(&self, model_id: &str, tier: Option<FastModeTier>) -> Result<bool> {
-        if let Some(tier) = tier
-            && !is_tier_capable_model(model_id, tier)
-        {
-            return Ok(false);
-        }
-        *self.state.lock().expect("Fast Mode state poisoned") = tier;
-        Ok(true)
+    pub fn tier_override(&self) -> Option<Option<FastModeTier>> {
+        *self.state()
     }
 
-    pub fn toggle(&self, model_id: &str) -> Result<FastModeToggle> {
-        let mut state = self.state.lock().expect("Fast Mode state poisoned");
-        let enabled = state.is_none();
-        if enabled && !is_fast_capable_model(model_id) {
-            return Ok(FastModeToggle::Unavailable);
-        }
-        *state = enabled.then_some(FastModeTier::Fast);
-        Ok(if enabled {
-            FastModeToggle::Enabled
-        } else {
+    pub fn set(&self, tier: Option<FastModeTier>) -> bool {
+        *self.state() = Some(tier);
+        true
+    }
+
+    pub fn toggle(&self) -> FastModeToggle {
+        let mut state = self.state();
+        if state.flatten().is_some() {
+            *state = Some(None);
             FastModeToggle::Disabled
+        } else {
+            *state = Some(Some(FastModeTier::Fast));
+            FastModeToggle::Enabled
+        }
+    }
+
+    pub(crate) fn prepare_disable(self: &Arc<Self>) -> Option<PreparedFastModeDisable> {
+        self.tier().map(|_| PreparedFastModeDisable {
+            mode: Arc::clone(self),
         })
     }
 
-    pub fn auto_disable_for_model(&self, model_id: &str) -> Result<bool> {
-        let mut state = self.state.lock().expect("Fast Mode state poisoned");
-        if state.is_some_and(|tier| !is_tier_capable_model(model_id, tier)) {
-            *state = None;
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    pub(crate) fn prepare_auto_disable_for_model(
-        self: &Arc<Self>,
-        model_id: &str,
-    ) -> Result<Option<PreparedFastModeDisable>> {
-        let state = self.state.lock().expect("Fast Mode state poisoned");
-        if state.is_none_or(|tier| is_tier_capable_model(model_id, tier)) {
-            return Ok(None);
-        }
-        Ok(Some(PreparedFastModeDisable {
-            mode: Arc::clone(self),
-        }))
+    fn state(&self) -> std::sync::MutexGuard<'_, Option<Option<FastModeTier>>> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
 impl PreparedFastModeDisable {
     pub(crate) fn commit(self) {
-        let mut state = self.mode.state.lock().expect("Fast Mode state poisoned");
-        *state = None;
+        let mut state = self.mode.state();
+        *state = Some(None);
     }
 }
 
@@ -114,25 +123,6 @@ pub enum FastModeToggle {
     Enabled,
     Disabled,
     Unavailable,
-}
-
-pub fn is_tier_capable_model(model_id: &str, tier: FastModeTier) -> bool {
-    match tier {
-        FastModeTier::Fast => is_fast_capable_model(model_id),
-        FastModeTier::Ultrafast => is_ultrafast_capable_model(model_id),
-    }
-}
-
-pub fn is_ultrafast_capable_model(model_id: &str) -> bool {
-    matches!(
-        model_id.trim().to_ascii_lowercase().as_str(),
-        "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6-astra" | "gpt-6.1-sol"
-    )
-}
-
-pub fn is_fast_capable_model(model_id: &str) -> bool {
-    let id = model_id.trim().to_ascii_lowercase();
-    id.starts_with("gpt-") && !id.starts_with("gpt-image")
 }
 
 #[cfg(test)]

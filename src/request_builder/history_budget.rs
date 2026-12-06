@@ -24,6 +24,16 @@ pub(super) fn ensure_protected_context_within_budget(
 }
 
 pub(super) fn validate_model_metadata(model: ModelRequestMetadata) -> Result<()> {
+    if let Some(input_limit) = model.input_limit
+        && input_limit == 0
+    {
+        anyhow::bail!("model.input_limit must be greater than 0");
+    }
+    if let Some(output_limit) = model.output_limit
+        && output_limit == 0
+    {
+        anyhow::bail!("model.output_limit must be greater than 0");
+    }
     if let Some(effective_input_limit_tokens) = model.effective_input_limit_tokens
         && effective_input_limit_tokens == 0
     {

@@ -280,6 +280,21 @@ impl PreparedRestoredRoute {
     }
 }
 
+pub(crate) fn prepare_restored_fast_mode(
+    agent: &Agent,
+    route: Option<&PreparedRestoredRoute>,
+) -> Option<crate::fast_mode::PreparedFastModeDisable> {
+    match route {
+        Some(PreparedRestoredRoute::Prepared { route, .. }) => {
+            agent.prepare_fast_disable_for_route(route.resolved_route())
+        }
+        Some(PreparedRestoredRoute::ModelOnly(_)) => None,
+        None => {
+            agent.prepare_fast_disable_for_route(agent.resolved_model_route().map(AsRef::as_ref))
+        }
+    }
+}
+
 pub(crate) fn prepare_restored_model_route(
     agent: &Agent,
     latest_model: Option<&str>,
@@ -450,9 +465,7 @@ pub fn prepare_routed_resume_install(
     };
     let prepared_scope = prepare_context_scope(&prepared.recorder)
         .map_err(|error| ResumeInstallError::new(error, false))?;
-    let prepared_fast_mode_disable = agent
-        .prepare_fast_mode_auto_disable(target_model)
-        .map_err(|error| ResumeInstallError::new(error, false))?;
+    let prepared_fast_mode_disable = prepare_restored_fast_mode(agent, route.as_ref());
     let old_path = live
         .lock()
         .map_err(|_| {

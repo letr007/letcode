@@ -1,5 +1,8 @@
 import { For, Show, createSignal } from "solid-js";
 import { t } from "../i18n";
+import type { TriState } from "./providerModelConfig";
+
+export type { TriState } from "./providerModelConfig";
 
 export interface ModelConfigDraft {
   modelId: string;
@@ -7,13 +10,13 @@ export interface ModelConfigDraft {
   modelOverride: string;
   contextWindow: string;
   maxOutputTokens: string;
-  supportsTools: boolean;
-  supportsReasoning: boolean;
-  supportsInputImages: boolean;
+  supportsTools: TriState;
+  supportsReasoning: TriState;
+  supportsInputImages: TriState;
   protocol: string;
   reasoningEffort: string;
   reasoningEfforts: string;
-  parallelToolCalls: boolean;
+  parallelToolCalls: TriState;
 }
 
 export interface ModelConfigEditorProps {
@@ -27,10 +30,17 @@ export interface ModelConfigEditorProps {
 
 const PROTOCOL_OPTIONS = ["responses", "completions", "anthropic", "google"] as const;
 
+const TRI_STATE_OPTIONS = [
+  { value: "auto", labelKey: "settings.providers.capabilityAuto" },
+  { value: "true", labelKey: "settings.providers.capabilityOn" },
+  { value: "false", labelKey: "settings.providers.capabilityOff" },
+] as const;
+
 const inputClass =
   "w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1 font-mono text-[11.5px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none disabled:opacity-50";
 const labelClass = "mb-1 block text-[11px] text-[var(--text-muted)]";
-const checkboxClass = "h-3.5 w-3.5 accent-[var(--btn-primary-bg)]";
+const selectClass =
+  "rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] px-1.5 py-1 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none disabled:opacity-50";
 const clearButtonClass =
   "press-scale shrink-0 rounded px-1.5 py-1 text-[10.5px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]";
 
@@ -52,8 +62,38 @@ export function validatePositiveInt(raw: string): { ok: boolean; value: number |
   return { ok: true, value };
 }
 
+export type MaxOutputTokensValue = number | "auto" | "omit" | null;
+
+export function validateMaxOutputTokens(raw: string): {
+  ok: boolean;
+  value: MaxOutputTokensValue;
+} {
+  const text = raw.trim();
+  if (text === "auto" || text === "omit") return { ok: true, value: text };
+  return validatePositiveInt(text);
+}
+
 function positiveIntError(raw: string): string | null {
   return validatePositiveInt(raw).ok ? null : t("settings.providers.invalidPositiveInt");
+}
+
+function TriStateSelect(props: {
+  value: TriState;
+  disabled?: boolean;
+  onChange: (value: TriState) => void;
+}) {
+  return (
+    <select
+      value={props.value}
+      disabled={props.disabled}
+      onChange={(event) => props.onChange(event.currentTarget.value as TriState)}
+      class={selectClass}
+    >
+      <For each={TRI_STATE_OPTIONS}>
+        {(option) => <option value={option.value}>{t(option.labelKey)}</option>}
+      </For>
+    </select>
+  );
 }
 
 export function ModelConfigEditor(props: ModelConfigEditorProps) {
@@ -69,9 +109,12 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
       ? t("settings.providers.modelIdRequired")
       : null;
   const contextError = () => positiveIntError(draft().contextWindow);
-  const maxOutputError = () => positiveIntError(draft().maxOutputTokens);
+  const maxOutputError = () =>
+    validateMaxOutputTokens(draft().maxOutputTokens).ok
+      ? null
+      : t("settings.providers.invalidMaxOutputTokens");
   const reasoningWillClear = () =>
-    !draft().supportsReasoning &&
+    draft().supportsReasoning === "false" &&
     (draft().reasoningEffort.trim() !== "" || draft().reasoningEfforts.trim() !== "");
 
   function clearField(field: OptionalTextKey) {
@@ -196,10 +239,10 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
             <div class="flex items-center gap-1">
               <input
                 type="text"
-                inputmode="numeric"
+                inputmode="text"
                 value={draft().maxOutputTokens}
                 onInput={(event) => patch({ maxOutputTokens: event.currentTarget.value })}
-                placeholder="32000"
+                placeholder="auto | omit | 32000"
                 class={inputClass}
               />
               <Show when={draft().maxOutputTokens !== ""}>
@@ -226,31 +269,25 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
           </legend>
           <div class="flex flex-wrap gap-4">
             <label class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                class={checkboxClass}
-                checked={draft().supportsTools}
-                onChange={(event) => patch({ supportsTools: event.currentTarget.checked })}
-              />
               {t("settings.providers.supportsTools")}
+              <TriStateSelect
+                value={draft().supportsTools}
+                onChange={(value) => patch({ supportsTools: value })}
+              />
             </label>
             <label class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                class={checkboxClass}
-                checked={draft().supportsReasoning}
-                onChange={(event) => patch({ supportsReasoning: event.currentTarget.checked })}
-              />
               {t("settings.providers.supportsReasoning")}
+              <TriStateSelect
+                value={draft().supportsReasoning}
+                onChange={(value) => patch({ supportsReasoning: value })}
+              />
             </label>
             <label class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                class={checkboxClass}
-                checked={draft().supportsInputImages}
-                onChange={(event) => patch({ supportsInputImages: event.currentTarget.checked })}
-              />
               {t("settings.providers.supportsInputImages")}
+              <TriStateSelect
+                value={draft().supportsInputImages}
+                onChange={(value) => patch({ supportsInputImages: value })}
+              />
             </label>
           </div>
         </fieldset>
@@ -303,13 +340,13 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                 <div class="flex items-center gap-1">
                   <input
                     type="text"
-                    disabled={!draft().supportsReasoning}
+                    disabled={draft().supportsReasoning === "false"}
                     value={draft().reasoningEffort}
                     onInput={(event) => patch({ reasoningEffort: event.currentTarget.value })}
-                    placeholder="medium"
+                    placeholder="low, medium, high, auto, omit"
                     class={inputClass}
                   />
-                  <Show when={draft().supportsReasoning && draft().reasoningEffort !== ""}>
+                  <Show when={draft().supportsReasoning !== "false" && draft().reasoningEffort !== ""}>
                     <button
                       type="button"
                       onClick={() => clearField("reasoningEffort")}
@@ -326,13 +363,13 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                 <div class="flex items-center gap-1">
                   <input
                     type="text"
-                    disabled={!draft().supportsReasoning}
+                    disabled={draft().supportsReasoning === "false"}
                     value={draft().reasoningEfforts}
                     onInput={(event) => patch({ reasoningEfforts: event.currentTarget.value })}
-                    placeholder="low, medium, high"
+                    placeholder="low, medium, high, auto, omit"
                     class={inputClass}
                   />
-                  <Show when={draft().supportsReasoning && draft().reasoningEfforts !== ""}>
+                  <Show when={draft().supportsReasoning !== "false" && draft().reasoningEfforts !== ""}>
                     <button
                       type="button"
                       onClick={() => clearField("reasoningEfforts")}
@@ -345,13 +382,11 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
               </div>
 
               <label class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)] sm:col-span-2">
-                <input
-                  type="checkbox"
-                  class={checkboxClass}
-                  checked={draft().parallelToolCalls}
-                  onChange={(event) => patch({ parallelToolCalls: event.currentTarget.checked })}
-                />
                 {t("settings.providers.parallelToolCalls")}
+                <TriStateSelect
+                  value={draft().parallelToolCalls}
+                  onChange={(value) => patch({ parallelToolCalls: value })}
+                />
               </label>
             </div>
           </div>

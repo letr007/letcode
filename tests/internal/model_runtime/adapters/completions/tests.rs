@@ -106,7 +106,7 @@ fn completions_adapter_standard_and_deepseek_request_goldens() {
         },
         verbosity: Some(Verbosity::Low),
         parallel_tool_calls: Some(true),
-        service_tier: Some(crate::fast_mode::FastModeTier::Fast),
+        service_tier: Some(crate::model_runtime::service_tier::ServiceTier::Priority),
         ..GenerationSettings::default()
     };
     request.cache = CacheIntent {
@@ -130,7 +130,7 @@ fn completions_adapter_standard_and_deepseek_request_goldens() {
             .as_str()
             .is_some_and(|key| key.starts_with("chat:standard:route:"))
     );
-    assert_eq!(body["service_tier"], "fast");
+    assert_eq!(body["service_tier"], "priority");
 
     let deepseek = completions_binding("deepseek");
     let mut request = ModelRequestInput::new("deepseek", Vec::new());

@@ -82,7 +82,8 @@ impl Sandbox {
 
     fn configure(&self, address: SocketAddr) {
         let config = format!(
-            r#"active_provider = "local"
+            r#"config_version = 1
+active_provider = "local"
 
 [global]
 sessions_dir = {sessions}
@@ -99,8 +100,7 @@ mode = "yolo"
 
 [providers.local]
 protocol = "responses"
-default_model = "fixture-model"
-flavor = "standard"
+model = "fixture-model"
 
 [providers.local.auth]
 type = "bearer"

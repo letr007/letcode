@@ -133,6 +133,7 @@ async fn harness(
         &config_path,
         format!(
             r#"
+config_version = 1
 active_provider = "test"
 
 [global]
@@ -141,7 +142,7 @@ sessions_dir = "{}"
 
 [providers.test]
 protocol = "responses"
-default_model = "model"
+model = "model"
 [providers.test.auth]
 type = "bearer"
 credential = "test-key"

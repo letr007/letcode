@@ -101,7 +101,8 @@ impl Sandbox {
 
     fn configure_with(&self, server: &ModelServer, mode: &str, auth: &str) {
         let config = format!(
-            r#"active_provider = "local"
+            r#"config_version = 1
+active_provider = "local"
 
 [global]
 sessions_dir = {sessions}
@@ -118,8 +119,7 @@ mode = {mode}
 
 [providers.local]
 protocol = "responses"
-default_model = "fixture-model"
-flavor = "standard"
+model = "fixture-model"
 
 [providers.local.auth]
 type = "bearer"

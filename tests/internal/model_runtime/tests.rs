@@ -27,19 +27,7 @@ fn default_route_capabilities_are_all_off() {
     assert!(!capabilities.parallel_tool_calls);
     assert!(!capabilities.reasoning);
     assert!(!capabilities.input_images);
-    assert!(!capabilities.tool_result_images);
     assert!(!capabilities.service_tier);
-}
-
-#[test]
-fn legacy_priority_service_capability_alias_is_accepted() {
-    let legacy: RuntimeCapabilities =
-        toml::from_str("priority_service = true").expect("legacy capability");
-    assert!(legacy.service_tier);
-
-    let current: RuntimeCapabilities =
-        toml::from_str("service_tier = true").expect("current capability");
-    assert!(current.service_tier);
 }
 
 #[test]
@@ -100,11 +88,16 @@ fn builtins_register_responses_and_validation_only_adapters() {
             ProfileSettings::default(),
             ProtocolSettings::default(),
             RouteCapabilities::default(),
-            GenerationSupport::default(),
+            GenerationSupport {
+                max_output_tokens: true,
+                ..Default::default()
+            },
         ))
         .expect("Anthropic adapter binds supported flavor");
     assert_eq!(anthropic_binding.protocol_id().as_str(), "anthropic");
-    assert!(anthropic_binding.prepare_request(&model).is_ok());
+    let mut anthropic_model = model.clone();
+    anthropic_model.generation.max_output_tokens = Some(1024);
+    assert!(anthropic_binding.prepare_request(&anthropic_model).is_ok());
 
     let google = registry.lookup_str("google").expect("built-in adapter");
     let google_binding = google

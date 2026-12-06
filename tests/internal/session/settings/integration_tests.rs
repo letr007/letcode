@@ -176,7 +176,8 @@ fn model_route_fast_mode_auto_disable_is_memory_only() {
     let fast_mode_path = base_dir.join("letcode.toml");
     std::fs::write(
         &fast_mode_path,
-        r#"active_provider = "primary"
+        r#"config_version = 1
+active_provider = "primary"
 
 [providers.primary]
 base_url = "https://primary.invalid/v1"
@@ -187,8 +188,7 @@ protocol = "responses"
     )
     .expect("write Fast Mode config");
     let before = std::fs::read_to_string(&fast_mode_path).expect("read config before apply");
-    let mut agent = test_agent();
-    agent.set_primary_route(ModelRoute::new("primary", "gpt-5.5"));
+    let mut agent = crate::session::service_tier_fixture::routed_agent();
     agent.set_fast_mode(crate::fast_mode::FastMode::load(&fast_mode_path, true));
     let cloned = Arc::clone(&transcript);
     let join = std::thread::spawn(move || {
@@ -197,13 +197,12 @@ protocol = "responses"
     });
     let _ = join.join();
 
-    let error = apply_model_route_with(
-        &mut agent,
-        &transcript,
-        ModelRoute::new("expert", "claude-4"),
-        prepared_route(ModelRoute::new("expert", "claude-4")),
-    )
-    .expect_err("poisoned transcript must prevent route application");
+    let target = ModelRoute::new("expert", "gpt-5.5");
+    let resolved = agent.resolved_model_route_for(&target).unwrap();
+    let prepared = agent.prepare_primary_route(target.clone()).unwrap();
+    let error =
+        apply_model_route_with_authority(&mut agent, &transcript, target, resolved, prepared)
+            .expect_err("poisoned transcript must prevent route application");
 
     assert!(error.fast_mode_auto_disabled());
     assert!(!agent.fast_mode_enabled());

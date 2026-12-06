@@ -69,11 +69,13 @@ pub struct PromptCacheConfig {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ModelRequestMetadata {
     pub context_window: Option<u64>,
+    pub input_limit: Option<u64>,
+    pub output_limit: Option<u64>,
     pub effective_input_limit_tokens: Option<u64>,
     pub max_output_tokens: Option<u64>,
+    pub output_auto: bool,
     pub supports_tools: bool,
     pub supports_input_images: bool,
-    pub supports_tool_result_images: bool,
     pub supports_reasoning: bool,
     pub reasoning_effort: Option<ModelReasoningEffort>,
     pub reasoning_efforts: Vec<ModelReasoningEffort>,
@@ -83,7 +85,7 @@ pub struct ModelRequestMetadata {
     pub top_p: Option<f32>,
     pub prompt_cache: PromptCacheConfig,
     pub parallel_tool_calls: bool,
-    pub service_tier: Option<crate::fast_mode::FastModeTier>,
+    pub service_tier: Option<crate::model_runtime::service_tier::ServiceTier>,
     pub anthropic_thinking: AnthropicThinkingConfig,
     pub anthropic_betas: Vec<String>,
 }
@@ -105,15 +107,52 @@ impl ModelRequestMetadata {
             .max(MIN_CONTEXT_WINDOW_TOKENS)
     }
 
-    pub fn output_reserve_tokens(&self) -> u64 {
-        self.max_output_tokens
-            .filter(|v| *v > 0)
-            .unwrap_or(DEFAULT_FALLBACK_OUTPUT_RESERVE_TOKENS)
-            .max(MIN_OUTPUT_RESERVE_TOKENS)
+    pub fn history_output_reserve_tokens(&self) -> u64 {
+        let context_window = self.context_window_tokens();
+        let reserve = if self.output_auto {
+            self.max_output_tokens
+                .or(self.output_limit)
+                .filter(|v| *v > 0)
+                .unwrap_or(context_window)
+                .min(context_window / 4)
+        } else {
+            self.max_output_tokens
+                .filter(|v| *v > 0)
+                .unwrap_or(DEFAULT_FALLBACK_OUTPUT_RESERVE_TOKENS)
+                .max(MIN_OUTPUT_RESERVE_TOKENS)
+        };
+        reserve.max(1)
+    }
+
+    pub fn input_limit_tokens(&self) -> Option<u64> {
+        self.input_limit.filter(|v| *v > 0)
     }
 
     pub fn effective_input_limit_tokens(&self) -> Option<u64> {
         self.effective_input_limit_tokens.filter(|v| *v > 0)
+    }
+
+    pub fn output_tokens_for_input(&self, estimated_input: u64) -> Result<Option<u64>> {
+        if !self.output_auto {
+            return Ok(self.max_output_tokens.filter(|v| *v > 0));
+        }
+
+        let available = self
+            .context_window_tokens()
+            .saturating_sub(estimated_input)
+            .saturating_sub(SAFETY_OVERHEAD_TOKENS);
+        if available == 0 {
+            anyhow::bail!(
+                "estimated input tokens ({estimated_input}) leave no output budget in context window ({})",
+                self.context_window_tokens()
+            );
+        }
+        let ceiling = self
+            .max_output_tokens
+            .filter(|v| *v > 0)
+            .or_else(|| self.output_limit.filter(|v| *v > 0))
+            .unwrap_or(available);
+        Ok(Some(available.min(ceiling)))
     }
 
     pub fn selectable_reasoning_efforts(&self) -> Vec<ModelReasoningEffort> {
@@ -571,14 +610,17 @@ fn effective_input_budget_tokens_for_tool_tokens(
     model: ModelRequestMetadata,
     tools_tokens: u64,
 ) -> u64 {
-    let configured_input_budget = model
+    let mut capped_input_budget = model
         .context_window_tokens()
-        .saturating_sub(model.output_reserve_tokens())
-        .saturating_sub(SAFETY_OVERHEAD_TOKENS);
-    let capped_input_budget = match model.effective_input_limit_tokens() {
-        Some(cap) => configured_input_budget.min(cap.max(1)),
-        None => configured_input_budget,
-    };
+        .saturating_sub(model.history_output_reserve_tokens())
+        .saturating_sub(SAFETY_OVERHEAD_TOKENS)
+        .max(1);
+    if let Some(limit) = model.input_limit_tokens() {
+        capped_input_budget = capped_input_budget.min(limit);
+    }
+    if let Some(cap) = model.effective_input_limit_tokens() {
+        capped_input_budget = capped_input_budget.min(cap);
+    }
     capped_input_budget.saturating_sub(tools_tokens).max(1)
 }
 
@@ -887,7 +929,7 @@ fn estimate_prelude_tokens(items: &[PromptMessage]) -> u64 {
         .sum()
 }
 
-fn estimate_tools_tokens(tools: &[ToolSpec]) -> u64 {
+pub(crate) fn estimate_tools_tokens(tools: &[ToolSpec]) -> u64 {
     if tools.is_empty() {
         return 0;
     }

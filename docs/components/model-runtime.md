@@ -36,9 +36,9 @@ flowchart LR
 
 ## 配置
 
-`protocol` 可省略，模型设置优先于 Provider；二者都省略时使用 OpenAI Chat Completions（`completions`）。`endpoints.base_url` 必填，协议端点的 `path` 可省略。Provider 和模型的 `protocol_settings` 均可省略，模型设置覆盖 Provider 的同名设置。
+`protocol` 可省略，模型设置优先于 Provider；二者都省略时使用 OpenAI Chat Completions（`completions`）。`base_url` 或 `endpoints.base_url` 必填，协议端点的 `path` 可省略。Provider 和模型的 `protocol_settings` 均可省略，模型设置覆盖 Provider 的同名设置。
 
-`protocol_settings.variant` 的显式设置优先，模型设置覆盖 Provider 设置；省略时仅按实际发送的模型标识（`model_override` 或配置键名）匹配家族前缀。Completions 中 `deepseek-`、`qwen`（可带数字后缀）、`qwq-`、`kimi-`、`glm-`、`doubao-`、`minimax-` 分别映射已有变体，未知名称使用 `standard`。模型标识可带命名空间前缀，取最后一个 `/` 之后的家族标识，大小写不敏感。Responses 只有 DeepSeek 家族推导 `deepseek`，其余使用 `standard`；Anthropic 与 Google 使用 `standard`。显式 `standard` 始终覆盖推导结果。其余设置由对应协议解释。旧 `flavor` 配置在读取时迁移，文件配置通过现有原子写入机制保存迁移结果。迁移不增加必填项。
+`protocol_settings.variant` 的显式设置优先，模型设置覆盖 Provider 设置；省略时仅按实际发送的模型标识（`model_override` 或配置键名）匹配家族前缀。Completions 中 `deepseek-`、`qwen`（可带数字后缀）、`qwq-`、`kimi-`、`glm-`、`doubao-`、`minimax-` 分别映射已有变体，未知名称使用 `standard`。模型标识可带命名空间前缀，取最后一个 `/` 之后的家族标识，大小写不敏感。Responses 只有 DeepSeek 家族推导 `deepseek`，其余使用 `standard`；Anthropic 与 Google 使用 `standard`。显式 `standard` 始终覆盖推导结果。其余设置由对应协议解释。协议字段写入各自的子表，例如 `protocol_settings.responses.store`。
 
 模型策略负责提示词与交互偏好，不决定接口字段的含义。有效生成参数支持信息由协议绑定提供，路由和请求准备使用同一个结果。
 

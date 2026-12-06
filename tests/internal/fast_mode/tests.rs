@@ -1,45 +1,63 @@
 use super::*;
+
 #[test]
-fn toggle_updates_session_fast_mode() {
+fn toggle_switches_between_fast_and_explicit_off() {
     let mode = FastMode::load("letcode.toml", false);
-    assert!(!mode.enabled());
-    assert_eq!(
-        mode.toggle("gpt-5.5").expect("enable fast mode"),
-        FastModeToggle::Enabled
-    );
-    assert!(mode.enabled());
+    assert_eq!(mode.tier_override(), None);
+    assert_eq!(mode.toggle(), FastModeToggle::Enabled);
+    assert_eq!(mode.tier_override(), Some(Some(FastModeTier::Fast)));
+    assert_eq!(mode.toggle(), FastModeToggle::Disabled);
+    assert_eq!(mode.tier_override(), Some(None));
+    assert_eq!(mode.toggle(), FastModeToggle::Enabled);
+    assert_eq!(mode.tier_override(), Some(Some(FastModeTier::Fast)));
 }
 
 #[test]
-fn unsupported_model_disables_session_fast_mode() {
-    let mode = FastMode::load("letcode.toml", true);
-    assert!(mode.auto_disable_for_model("claude-4").expect("disable"));
-    assert!(!mode.enabled());
-}
-
-#[test]
-fn ultrafast_is_limited_to_supported_models() {
+fn set_stores_requested_tier_verbatim() {
     let mode = FastMode::load("letcode.toml", false);
-    assert!(
-        !mode
-            .set("gpt-5.5", Some(FastModeTier::Ultrafast))
-            .expect("set tier")
-    );
-    assert!(
-        mode.set("gpt-6-astra", Some(FastModeTier::Ultrafast))
-            .expect("set tier")
-    );
+    assert!(mode.set(Some(FastModeTier::Ultrafast)));
     assert_eq!(mode.tier(), Some(FastModeTier::Ultrafast));
-    assert!(
-        mode.auto_disable_for_model("gpt-5.5")
-            .expect("disable unsupported tier")
-    );
-    assert_eq!(mode.tier(), None);
+    assert!(mode.set(None));
+    assert_eq!(mode.tier_override(), Some(None));
 }
 
 #[test]
-fn set_none_disables_fast_mode_regardless_of_model() {
+fn prepared_disable_commits_an_explicit_off() {
     let mode = FastMode::load("letcode.toml", true);
-    assert!(mode.set("claude-4", None).expect("disable fast mode"));
-    assert_eq!(mode.tier(), None);
+    let prepared = mode
+        .prepare_disable()
+        .expect("active tier prepares a disable");
+    assert_eq!(mode.tier(), Some(FastModeTier::Fast));
+    prepared.commit();
+    assert_eq!(mode.tier_override(), Some(None));
+    assert!(mode.prepare_disable().is_none());
+}
+
+#[test]
+fn startup_restores_only_the_exact_supported_tier() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = crate::config::AppConfig::load_from_str_at_path(
+        &dir.path().join("letcode.toml"),
+        r#"config_version = 1
+[providers.test]
+base_url = "https://example.invalid/v1"
+auth.type = "none"
+model = "gpt-5.5"
+"#,
+    )
+    .unwrap();
+    let route = config.runtime_catalog.route("test", "gpt-5.5");
+    assert_eq!(
+        FastMode::restore(None, true, route).tier(),
+        Some(FastModeTier::Fast)
+    );
+    assert_eq!(
+        FastMode::restore(Some("fast"), true, route).tier(),
+        Some(FastModeTier::Fast)
+    );
+    assert_eq!(
+        FastMode::restore(Some("ultrafast"), true, route).tier_override(),
+        None
+    );
+    assert_eq!(FastMode::restore(None, true, None).tier_override(), None);
 }
