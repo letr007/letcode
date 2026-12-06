@@ -5,6 +5,7 @@ mod errors;
 mod google;
 mod inspection;
 mod json;
+mod model_id;
 mod responses;
 mod sse;
 #[cfg(test)]

@@ -87,7 +87,6 @@ fn targets() -> Result<Vec<Target>> {
         },
         Target {
             pointer: &["definitions", "protocol"],
-            // An omitted protocol resolves to completions at load time.
             injection: Injection::Default(wire(&ApiProtocol::Completions)?),
         },
         Target {

@@ -187,20 +187,40 @@ fn subagents_rejects_invalid_fields_and_limits() {
 }
 
 #[test]
-fn unspecified_protocol_defaults_to_completions_for_every_strategy() {
-    for model in ["model", "deepseek-chat", "gpt-6-astra"] {
-        let text = config("openai", model, "").replace("protocol = \"responses\"\n", "");
-        let loaded = AppConfig::load_from_path(write_temp_config(text))
-            .expect("config without protocol should load");
+fn protocol_defaults_to_completions_and_honors_explicit_settings() {
+    for model in [
+        "model",
+        "deepseek-chat",
+        "gpt-6-astra",
+        "claude-opus-5-5",
+        "gemini-4-neon",
+    ] {
+        let text = config("gateway", model, "").replace("protocol = \"responses\"\n", "");
+        let loaded = AppConfig::load_from_str_at_path(Path::new("letcode.toml"), &text).unwrap();
+        let route = loaded.runtime_catalog.route("gateway", model).unwrap();
+        assert_eq!(route.protocol_id.as_str(), "completions");
         assert_eq!(
-            loaded
-                .runtime_catalog
-                .route("openai", model)
-                .unwrap()
-                .protocol_id
-                .as_str(),
-            "completions"
+            route.binding_flavor.as_str(),
+            if model == "deepseek-chat" {
+                "deepseek"
+            } else {
+                "standard"
+            }
         );
+        for protocol in ["responses", "completions", "anthropic", "google"] {
+            let explicit = format!("{text}\nprotocol = \"{protocol}\"\n");
+            let loaded =
+                AppConfig::load_from_str_at_path(Path::new("letcode.toml"), &explicit).unwrap();
+            assert_eq!(
+                loaded
+                    .runtime_catalog
+                    .route("gateway", model)
+                    .unwrap()
+                    .protocol_id
+                    .as_str(),
+                protocol
+            );
+        }
     }
 }
 
@@ -490,7 +510,7 @@ base_url = "https://example.invalid/v1"
 [providers.openai.models.gpt-6-astra]
 "#;
     let loaded = AppConfig::load_from_path(write_temp_config(inferred))
-        .expect("strategy defaults should supply the protocol");
+        .expect("default protocol should load");
     let route = loaded
         .runtime_catalog
         .route("openai", "gpt-6-astra")
@@ -2034,4 +2054,104 @@ fn write_temp_config(contents: impl AsRef<str>) -> PathBuf {
     let path = base.join("letcode.toml");
     fs::write(&path, contents.as_ref()).unwrap();
     path
+}
+
+#[test]
+fn protocol_variants_follow_wire_model_ids_and_explicit_overrides() {
+    for (protocol, model, wire_model, expected) in [
+        ("completions", "deepseek-flash", None, "deepseek"),
+        (
+            "completions",
+            "alias",
+            Some("deepseek-ai/DeepSeek-V4-Pro"),
+            "deepseek",
+        ),
+        ("completions", "alias", Some("Qwen/Qwen4-Max"), "qwen"),
+        ("completions", "alias", Some("moonshotai/kimi-k3"), "kimi"),
+        ("completions", "alias", Some("z-ai/GLM-5.4"), "glm"),
+        ("completions", "alias", Some("doubao-seed-2-1"), "doubao"),
+        (
+            "completions",
+            "alias",
+            Some("MiniMaxAI/MiniMax-M4"),
+            "minimax",
+        ),
+        (
+            "completions",
+            "deepseek-chat",
+            Some("gateway-alias"),
+            "standard",
+        ),
+        (
+            "responses",
+            "alias",
+            Some("deepseek-ai/DeepSeek-V4-Pro"),
+            "deepseek",
+        ),
+        ("responses", "alias", Some("qwen4-max"), "standard"),
+        ("anthropic", "alias", Some("deepseek-flash"), "standard"),
+        ("google", "alias", Some("deepseek-flash"), "standard"),
+    ] {
+        let wire_setting = wire_model
+            .map(|id| format!("model_override = \"{id}\"\n"))
+            .unwrap_or_default();
+        let text = config(
+            "gateway",
+            model,
+            &format!("{wire_setting}[capabilities]\nreasoning = true"),
+        )
+        .replace(
+            "protocol = \"responses\"",
+            &format!("protocol = \"{protocol}\""),
+        );
+        let loaded = AppConfig::load_from_str_at_path(Path::new("letcode.toml"), &text).unwrap();
+        let route = loaded.runtime_catalog.route("gateway", model).unwrap();
+        assert_eq!(route.protocol_id.as_str(), protocol);
+        assert_eq!(
+            route.binding_flavor.as_str(),
+            expected,
+            "{protocol}/{model}/{wire_model:?}"
+        );
+        let mut input =
+            crate::model_runtime::ModelRequestInput::new(&route.model_override, Vec::new());
+        if expected == "kimi" {
+            input.generation.reasoning.effort = Some(crate::model_runtime::ReasoningEffort::High);
+        }
+        let body: serde_json::Value =
+            serde_json::from_slice(&route.binding.prepare_request(&input).unwrap().body).unwrap();
+        if protocol != "google" {
+            assert_eq!(body["model"], wire_model.unwrap_or(model));
+        }
+        if expected == "kimi" {
+            assert_eq!(body["reasoning_effort"], "high");
+            assert!(body.get("thinking").is_none());
+        }
+    }
+
+    for (provider_variant, model_variant, expected) in [
+        (None, None, "deepseek"),
+        (Some("standard"), None, "standard"),
+        (Some("standard"), Some("deepseek"), "deepseek"),
+        (Some("deepseek"), Some("standard"), "standard"),
+    ] {
+        let model_settings = model_variant
+            .map(|value| format!("\n[protocol_settings]\nvariant = \"{value}\"\n"))
+            .unwrap_or_default();
+        let mut text = config("gateway", "deepseek-flash", &model_settings);
+        if let Some(value) = provider_variant {
+            text.push_str(&format!(
+                "\n[providers.gateway.protocol_settings]\nvariant = \"{value}\"\n"
+            ));
+        }
+        let loaded = AppConfig::load_from_str_at_path(Path::new("letcode.toml"), &text).unwrap();
+        assert_eq!(
+            loaded
+                .runtime_catalog
+                .route("gateway", "deepseek-flash")
+                .unwrap()
+                .binding_flavor
+                .as_str(),
+            expected
+        );
+    }
 }

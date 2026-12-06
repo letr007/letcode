@@ -1033,33 +1033,25 @@ fn doubao_completions_replays_encrypted_reasoning_only() {
 }
 
 #[test]
-fn completions_default_variant_maps_official_hosts() {
+fn completions_default_variant_matches_model_families() {
     let adapter = CompletionsAdapter::new();
-    for (endpoint, expected) in [
-        ("https://api.deepseek.com/v1/chat/completions", "deepseek"),
-        ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen"),
-        (
-            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-            "qwen",
-        ),
-        (
-            "https://dashscope-us.aliyuncs.com/compatible-mode/v1",
-            "qwen",
-        ),
-        ("https://api.moonshot.cn/v1/chat/completions", "kimi"),
-        ("https://api.moonshot.ai/v1/chat/completions", "kimi"),
-        ("https://open.bigmodel.cn/api/paas/v4", "glm"),
-        ("https://api.z.ai/api/paas/v4", "glm"),
-        ("https://ark.cn-beijing.volces.com/api/v3", "doubao"),
-        ("https://api.minimax.io/v1", "minimax"),
-        ("https://api.minimaxi.com/v1", "minimax"),
-        ("https://api.openai.com/v1/chat/completions", "standard"),
+    for (model, expected) in [
+        ("deepseek-flash", "deepseek"),
+        ("deepseek-ai/DeepSeek-V4-Pro", "deepseek"),
+        ("Qwen/Qwen2.5-72B-Instruct", "qwen"),
+        ("qwen4-max", "qwen"),
+        ("qwq-32b", "qwen"),
+        ("moonshotai/kimi-k3", "kimi"),
+        ("z-ai/GLM-5.4", "glm"),
+        ("doubao-seed-2-1", "doubao"),
+        ("MiniMaxAI/MiniMax-M4", "minimax"),
+        ("ep-1234", "standard"),
+        ("custom-deepseek-chat", "standard"),
+        ("qwenish", "standard"),
+        ("gpt-5.5", "standard"),
+        ("claude-opus-5-5", "standard"),
     ] {
-        assert_eq!(
-            crate::model_runtime::ProtocolAdapter::default_variant(&adapter, endpoint).as_str(),
-            expected,
-            "{endpoint}"
-        );
+        assert_eq!(adapter.default_variant(model).as_str(), expected, "{model}");
     }
 }
 

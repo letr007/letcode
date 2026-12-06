@@ -56,6 +56,16 @@ impl ProtocolAdapter for ResponsesAdapter {
         "/responses"
     }
 
+    fn default_variant(&self, model: &str) -> BindingFlavor {
+        let model = super::super::model_id::normalize(model);
+        BindingFlavor::new(if model == "deepseek" || model.starts_with("deepseek-") {
+            "deepseek"
+        } else {
+            "standard"
+        })
+        .expect("valid built-in variant")
+    }
+
     fn bind(&self, input: ProtocolBindInput) -> Result<Arc<dyn ProtocolBinding>, ModelFailure> {
         let flavor = ResponsesFlavor::parse(&input.flavor).ok_or_else(|| {
             ModelFailure::new(FailurePhase::Bind, FailureKind::InvalidRequest)

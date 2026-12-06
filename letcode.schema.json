@@ -442,7 +442,7 @@
       "additionalProperties": false,
       "description": "Optional settings interpreted by the selected protocol. Model keys override provider keys. Each protocol accepts only its own fields.",
       "properties": {
-        "variant": { "type": "string", "description": "Optional interface override. Completions recognizes known official endpoints, otherwise uses standard. Variants: standard, deepseek, qwen, kimi, glm, doubao, minimax. Responses accepts standard and deepseek." },
+        "variant": { "type": "string", "description": "Optional interface override; model setting overrides provider. When omitted, Completions picks the variant by the actual model id (model_override or model key) family prefix; unknown names use standard. Responses uses deepseek for the DeepSeek family and standard otherwise. Namespace-prefixed ids match the segment after the last slash, case-insensitively. Variants: standard, deepseek, qwen, kimi, glm, doubao, minimax." },
         "include_usage": { "type": "boolean", "default": true, "description": "Completions: request streaming usage with the selected interface's stream_options field." },
         "max_tokens_field": { "enum": ["max_tokens", "max_completion_tokens"], "description": "Completions: override the token-limit field. The selected interface supplies its default." },
         "developer_role": { "enum": ["developer", "system"], "description": "Completions: role for developer instructions. Standard uses developer; vendor variants use system." },
@@ -468,7 +468,7 @@
     "protocol": {
       "enum": ["responses", "completions", "anthropic", "google"],
       "default": "completions",
-      "description": "Wire protocol. Adapter defaults apply when omitted."
+      "description": "Wire protocol. Model settings override provider settings. When both are omitted, use OpenAI Chat Completions."
     },
     "auth": {
       "description": "Request authentication for this provider.",

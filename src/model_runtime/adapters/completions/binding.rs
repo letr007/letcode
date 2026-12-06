@@ -135,8 +135,8 @@ impl ProtocolAdapter for CompletionsAdapter {
         "/chat/completions"
     }
 
-    fn default_variant(&self, endpoint: &str) -> BindingFlavor {
-        BindingFlavor::new(CompletionsFlavor::for_endpoint(endpoint).as_str())
+    fn default_variant(&self, model: &str) -> BindingFlavor {
+        BindingFlavor::new(CompletionsFlavor::for_model(model).as_str())
             .expect("built-in completions flavor id is valid")
     }
 

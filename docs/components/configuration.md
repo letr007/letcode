@@ -208,7 +208,7 @@ credential_env = "OPENAI_API_KEY"
 base_url = "https://api.openai.com/v1"
 ```
 
-- `protocol`：传输协议类型，支持 `responses`、`completions`、`anthropic` 与 `google`。`google` 使用 Gemini `generateContent` 原生接口。
+- `protocol`：传输协议类型，支持 `responses`、`completions`、`anthropic` 与 `google`。`google` 使用 Gemini `generateContent` 原生接口。模型设置优先于服务商设置；两处都省略时使用 OpenAI Chat Completions（`completions`）。
 - `protocol_settings`：可选协议设置，模型继承 Provider 的设置并覆盖同名键。
 - `default_model`：未显式指定模型时的默认模型标识。必须是该服务商 `[models]` 下已定义的键。
 - `reviewer`：旧版 Jev 标记，仅用于兼容已有配置。新配置改用 `[agents.reviewer] backend`。
@@ -254,7 +254,7 @@ path = "responses"
 query = { api_version = "2026-01-01" }
 ```
 
-- `base_url`：服务商 API 基础网关地址。
+- `base_url`：必填，服务商 API 基础网关地址。协议端点的 `path` 可省略。
 - 子表重写：支持配置 `responses`、`completions`、`anthropic`、`google` 与 `jev`（别名 `reviewer`）子表。Gemini 路径把模型名写在地址里，`google` 子表的 `path` 只需给到模型集合（默认 `/v1beta/models`）；`base_url` 以 `/v1` 结尾时，`v1beta` 路径会落在主机根上。每个子表支持 `path`（覆盖默认协议路径，可为绝对路径）与 `query`（追加查询参数）。
 
 ## 模型配置 `[providers.<name>.models."<model>"]`
@@ -286,7 +286,7 @@ reasoning_efforts = ["none", "low", "medium", "high", "max"]
 - `strategy`：模型请求封装策略，省略时根据模型名自动推断。
 - `context_window`：总上下文窗口 Token 容量。
 - `effective_input_limit_tokens`：有效输入上限 Token 预算。超过该限制后系统启动上下文整理。
-- `protocol`：单独覆盖该模型所用的传输协议。
+- `protocol`：单独覆盖该模型所用的传输协议。省略时继承服务商设置；两处都省略时使用 `completions`。
 - `protocol_settings`：覆盖 Provider 的同名协议设置。
 - `transport.websocket`：对于 Responses 协议，是否启用全双工 WebSocket 流式传输。
 
@@ -345,7 +345,7 @@ namespace = "openai"
 variant = "deepseek"
 ```
 
-Completions 根据已知官方端点选择 `deepseek`、`qwen`、`kimi`、`glm`、`doubao` 或 `minimax`；其他端点默认 `standard`。自定义网关可显式设置 `variant`，覆盖默认选择。Responses 支持 `standard` 和 `deepseek`。模型名不用于选择接口变体。
+`variant` 显式设置优先，模型设置覆盖服务商设置。省略时按实际发送的模型标识（`model_override` 或配置键名）匹配家族前缀：`deepseek-`、`qwen`（可带数字后缀）、`qwq-`、`kimi-`、`glm-`、`doubao-`、`minimax-` 分别选择已有变体。标识可带命名空间前缀，取最后一个 `/` 之后的家族标识，大小写不敏感；其他名称使用 `standard`。Responses 仅 DeepSeek 家族选择 `deepseek`，其余使用 `standard`。Anthropic 与 Google 使用 `standard`。显式 `standard` 始终覆盖推导结果。
 
 | 协议 | 可选设置 |
 | --- | --- |

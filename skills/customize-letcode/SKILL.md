@@ -133,7 +133,7 @@ url = "https://example.com/mcp"
 # oauth = false                   # true 会被拒绝（暂不支持 OAuth）
 
 [providers.openai]
-protocol = "responses" # responses | completions | anthropic | google
+protocol = "responses" # 可选；responses | completions | anthropic | google，默认 completions
 default_model = "gpt-5.5" # 当前必需，且必须引用已配置的 model
 
 # 可选：provider 级协议设置，被所有 model 继承。
@@ -276,7 +276,7 @@ namespace = "my-cache"
 - `run_timeout_secs` 是 swarm run 在请求与模板均未指定超时时的默认秒数，取值须在运行时截止期限范围内。
 - Provider 认证配置在 `[providers.<name>.auth]`。设置 `credential_env` 后只读取指定环境变量；未指定时先读取按 provider 名生成的 `<PROVIDER>_API_KEY`，非空值优先于 `credential`。endpoint 不再通过 `<PROVIDER>_BASE_URL` 覆盖，必须配置在 `[providers.<name>.endpoints]`。
 - `type = "bearer"` 使用 `Authorization: Bearer ...`；`header` / `query` 必须配置合法的 `name`；`none` 不能携带 credential。
-- Provider 和 model 都可配置 `protocol`。`protocol` 支持 `responses`、`completions`、`anthropic`、`google`（Gemini `generateContent`，端点子表为 `[providers.<name>.endpoints.google]`，默认路径 `/v1beta/models`）。`protocol_settings` 可在 provider 级声明并由所有 model 继承，model 级同名键覆盖 provider 级键。Completions 按已知官方端点选择 `deepseek`、`qwen`、`kimi`、`glm`、`doubao` 或 `minimax`，未知端点默认 `standard`。`variant` 可覆盖这个选择，适用于自定义网关。Responses 接受 `standard` 和 `deepseek`。接口变体不按 provider/model 名猜测。旧配置的 `flavor` 键在首次加载时迁移为对应层级的 `protocol_settings.variant`。
+- `protocol` 可省略，model 设置优先于 provider；二者都省略时使用 OpenAI Chat Completions（`completions`）。`protocol` 支持 `responses`、`completions`、`anthropic`、`google`（Gemini `generateContent`，端点子表为 `[providers.<name>.endpoints.google]`，默认路径 `/v1beta/models`）。`protocol_settings` 可在 provider 级声明并由所有 model 继承，model 级同名键覆盖 provider 级键。`variant` 显式设置优先；省略时仅按实际发送的模型标识（`model_override` 或配置键名）匹配家族前缀：Completions 的 `deepseek-`、`qwen`（可带数字后缀）、`qwq-`、`kimi-`、`glm-`、`doubao-`、`minimax-` 分别映射已有变体，未知名称使用 `standard`；标识可带命名空间前缀，取最后一个 `/` 之后的家族标识，大小写不敏感。Responses 只有 DeepSeek 家族推导 `deepseek`，其余使用 `standard`；Anthropic 与 Google 使用 `standard`。显式 `standard` 始终覆盖推导结果。旧配置的 `flavor` 键在首次加载时迁移为对应层级的 `protocol_settings.variant`。
 - capability 中 `tools` 默认 true，其他开关默认 false。`.generation` 中出现某个参数时，由协议和模型能力校验；Anthropic 非 budget 思考模式未配置 `.generation.max_output_tokens` 时请求使用 1024；reasoning 参数要求 `.capabilities.reasoning = true`，并行工具调用要求 `.capabilities.parallel_tool_calls = true`。
 - `generation.reasoning_efforts` 省略时由协议适配器按实际模型和协议设置提供选项，实际模型取 `model_override` 或配置模型名。派生列表保留已配置的默认强度。显式列表覆盖默认选项，仍须符合服务端约束；未提供档位的路由不显示推理强度选择。
 - `.cache.enabled = true` 是缓存的唯一开关：它同时声明该路由支持 provider-native prompt cache hint 并发送它。`.cache.retention` 仅适用于 Responses，并要求 `enabled = true`。

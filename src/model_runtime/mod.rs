@@ -316,7 +316,7 @@ impl std::error::Error for LookupError {}
 pub trait ProtocolAdapter: Send + Sync {
     fn protocol_id(&self) -> ProtocolId;
     fn default_endpoint_path(&self) -> &str;
-    fn default_variant(&self, _endpoint: &str) -> BindingFlavor {
+    fn default_variant(&self, _model: &str) -> BindingFlavor {
         BindingFlavor::new("standard").expect("valid built-in variant")
     }
     fn bind(&self, input: ProtocolBindInput) -> Result<Arc<dyn ProtocolBinding>, ModelFailure>;
@@ -1703,14 +1703,13 @@ fn resolved_model_strategy(
 
 fn resolved_model_protocol<'a>(
     provider: &'a RuntimeProviderConfig,
-    model_name: &str,
     model: &'a RuntimeModelConfig,
 ) -> &'a str {
     model
         .protocol
         .as_deref()
         .or(provider.protocol.as_deref())
-        .unwrap_or_else(|| resolved_model_strategy(model_name, model).default_protocol())
+        .unwrap_or("completions")
 }
 
 fn effective_protocol_settings(
@@ -1941,7 +1940,7 @@ impl RuntimeConfig {
             }
             for (model_name, model) in &provider.models {
                 let strategy = resolved_model_strategy(model_name, model);
-                let protocol = resolved_model_protocol(provider, model_name, model);
+                let protocol = resolved_model_protocol(provider, model);
                 let settings = effective_protocol_settings(provider, model);
                 protocol_variant(&settings).map_err(|reason| RuntimeConfigError::InvalidValue {
                     field: format!(
@@ -2740,7 +2739,7 @@ impl ResolvedProvider {
                 .model_override
                 .clone()
                 .unwrap_or_else(|| model_name.clone());
-            let protocol_name = resolved_model_protocol(config, model_name, model);
+            let protocol_name = resolved_model_protocol(config, model);
             let settings = effective_protocol_settings(config, model);
             let protocol_settings = without_variant(&settings);
             let protocol = ProtocolId::new(protocol_name)
@@ -2761,7 +2760,7 @@ impl ResolvedProvider {
                     ),
                     reason,
                 })?
-                .unwrap_or_else(|| adapter.default_variant(&endpoint));
+                .unwrap_or_else(|| adapter.default_variant(&model_override));
             let capabilities: RouteCapabilities = model.capabilities.clone().into();
             let declared_generation = model.capabilities.declared_generation();
             let binding = adapter

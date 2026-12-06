@@ -40,7 +40,7 @@ pub(super) fn contains_anthropic_cache_marker(value: &Value) -> bool {
 const ANTHROPIC_REASONING_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 pub(super) fn anthropic_legacy_thinking_model(model: &str) -> bool {
-    let model = model.to_ascii_lowercase();
+    let model = super::super::model_id::normalize(model);
     [
         "claude-opus-4-5",
         "claude-sonnet-4-5",
@@ -165,7 +165,7 @@ impl ProtocolBinding for AnthropicBinding {
         if anthropic_legacy_thinking_model(model) {
             return &[];
         }
-        let model = model.to_ascii_lowercase();
+        let model = super::super::model_id::normalize(model);
         if [
             "claude-opus-4-6",
             "claude-sonnet-4-6",

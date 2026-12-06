@@ -32,13 +32,13 @@ flowchart LR
 
 各接口拥有请求类型、编码逻辑、响应状态和原生数据回传规则。字段差异使用协议内的局部设置；消息结构和事件语义不同的部分分别实现。公共代码只处理共享的分帧、请求检查等操作。
 
-协议行为以官方文档为依据，SDK 用于辅助理解实现。自定义端点按照所选协议处理，不能仅凭端点地址或模型名保证识别未声明的接口差异。
+协议行为以官方文档为依据，SDK 用于辅助理解实现。自定义端点按照所选协议处理，不能保证覆盖未声明的接口差异。
 
 ## 配置
 
-`protocol` 的选择方式保持不变。Provider 和模型的 `protocol_settings` 都可省略；模型设置覆盖 Provider 的同名设置。
+`protocol` 可省略，模型设置优先于 Provider；二者都省略时使用 OpenAI Chat Completions（`completions`）。`endpoints.base_url` 必填，协议端点的 `path` 可省略。Provider 和模型的 `protocol_settings` 均可省略，模型设置覆盖 Provider 的同名设置。
 
-Completions 按已知官方端点选择接口变体；未知端点默认 `standard`。`protocol_settings.variant` 可显式覆盖为 `standard`、`deepseek`、`qwen`、`kimi`、`glm`、`doubao` 或 `minimax`。Responses 接受 `standard` 和 `deepseek`。其余设置由对应协议解释。旧 `flavor` 配置在读取时迁移，文件配置通过现有原子写入机制保存迁移结果。迁移不增加必填项。
+`protocol_settings.variant` 的显式设置优先，模型设置覆盖 Provider 设置；省略时仅按实际发送的模型标识（`model_override` 或配置键名）匹配家族前缀。Completions 中 `deepseek-`、`qwen`（可带数字后缀）、`qwq-`、`kimi-`、`glm-`、`doubao-`、`minimax-` 分别映射已有变体，未知名称使用 `standard`。模型标识可带命名空间前缀，取最后一个 `/` 之后的家族标识，大小写不敏感。Responses 只有 DeepSeek 家族推导 `deepseek`，其余使用 `standard`；Anthropic 与 Google 使用 `standard`。显式 `standard` 始终覆盖推导结果。其余设置由对应协议解释。旧 `flavor` 配置在读取时迁移，文件配置通过现有原子写入机制保存迁移结果。迁移不增加必填项。
 
 模型策略负责提示词与交互偏好，不决定接口字段的含义。有效生成参数支持信息由协议绑定提供，路由和请求准备使用同一个结果。
 

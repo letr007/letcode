@@ -42,20 +42,28 @@ impl CompletionsFlavor {
         }
     }
 
-    pub(super) fn for_endpoint(endpoint: &str) -> Self {
-        let url = reqwest::Url::parse(endpoint).ok();
-        match url.as_ref().and_then(|url| url.host_str()) {
-            Some("api.deepseek.com") => Self::DeepSeek,
-            Some(
-                "dashscope.aliyuncs.com"
-                | "dashscope-intl.aliyuncs.com"
-                | "dashscope-us.aliyuncs.com",
-            ) => Self::Qwen,
-            Some("api.moonshot.cn" | "api.moonshot.ai") => Self::Kimi,
-            Some("open.bigmodel.cn" | "api.z.ai") => Self::Glm,
-            Some("ark.cn-beijing.volces.com") => Self::Doubao,
-            Some("api.minimax.io" | "api.minimaxi.com") => Self::Minimax,
-            _ => Self::Standard,
+    pub(super) fn for_model(model: &str) -> Self {
+        let model = super::super::model_id::normalize(model);
+        if model == "deepseek" || model.starts_with("deepseek-") {
+            Self::DeepSeek
+        } else if model == "qwen"
+            || model.strip_prefix("qwen").is_some_and(|suffix| {
+                suffix.starts_with('-') || suffix.starts_with(|ch: char| ch.is_ascii_digit())
+            })
+            || model == "qwq"
+            || model.starts_with("qwq-")
+        {
+            Self::Qwen
+        } else if model == "kimi" || model.starts_with("kimi-") {
+            Self::Kimi
+        } else if model == "glm" || model.starts_with("glm-") {
+            Self::Glm
+        } else if model == "doubao" || model.starts_with("doubao-") {
+            Self::Doubao
+        } else if model == "minimax" || model.starts_with("minimax-") {
+            Self::Minimax
+        } else {
+            Self::Standard
         }
     }
 
@@ -76,7 +84,7 @@ impl CompletionsFlavor {
         model: &str,
         settings: &CompletionsSettings,
     ) -> &'static [&'static str] {
-        let model = model.to_ascii_lowercase();
+        let model = super::super::model_id::normalize(model);
         match self {
             Self::Standard => REASONING_EFFORTS_DEFAULT,
             Self::DeepSeek | Self::Doubao => REASONING_EFFORTS_FULL,
@@ -136,7 +144,7 @@ impl CompletionsFlavor {
             .map(|effort| reasoning_effort(Some(effort)));
         let disabled = effort.as_deref() == Some("none");
         let requested = intent.enabled || effort.is_some();
-        let model = input.control.model.to_ascii_lowercase();
+        let model = super::super::model_id::normalize(&input.control.model);
         let mut options = VariantOptions::default();
         match self {
             Self::Standard => options.reasoning_effort = effort,

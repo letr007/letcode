@@ -96,7 +96,7 @@ impl ProtocolBinding for GoogleBinding {
         &self.generation_support
     }
     fn default_reasoning_efforts(&self, model: &str) -> &'static [&'static str] {
-        let model = model.to_ascii_lowercase();
+        let model = super::super::model_id::normalize(model);
         if self.settings.thinking_budget.is_some() || model.starts_with("gemini-2.5-") {
             return &[];
         }

@@ -51,10 +51,6 @@ impl ModelStrategyId {
         })
     }
 
-    pub const fn default_protocol(self) -> &'static str {
-        "completions"
-    }
-
     pub fn validate_generation(self, generation: &RuntimeGenerationDefaults) -> Result<(), String> {
         if self == Self::Astra
             && (generation.reasoning_effort.as_deref() == Some("none")
