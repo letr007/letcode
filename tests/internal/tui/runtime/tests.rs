@@ -4965,7 +4965,6 @@ fn output_token_rate_anchors_buffered_first_chunk_to_request_start() {
         };
 
         runtime.observe_output_rate_transport_event(&prepared_event, started_at);
-        // Proxy buffers 10s then emits a 30KB chunk (10,000 est. tokens) + tiny follow-up 500ms later.
         runtime.observe_output_rate_transport_event(
             &burst_event,
             started_at + Duration::from_secs(10),
@@ -4975,7 +4974,6 @@ fn output_token_rate_anchors_buffered_first_chunk_to_request_start() {
         } else {
             runtime.state().output_token_rate
         };
-        // Anchored to request start (10s), NOT post-burst 500ms (which would spike to 20,000+ t/s).
         assert_eq!(rate_at_burst, Some(1_000));
 
         runtime.observe_output_rate_transport_event(

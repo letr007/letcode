@@ -130,8 +130,6 @@ async fn output_duration_measures_full_attempt_through_hidden_reasoning_and_shor
     driver.prepare_iteration(0).await.unwrap();
     driver.attempt_started(0, 1).await.unwrap();
 
-    // 8s of silent/hidden reasoning (no ReasoningStarted, no reasoning_tokens),
-    // followed by a 600ms visible tail and 5s of post-stream work before persistence.
     tokio::time::advance(Duration::from_secs(8)).await;
     driver
         .observe_event(&ModelEvent::TextDelta {
@@ -209,7 +207,6 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
         .await
         .unwrap();
 
-    // Retry resets the attempt clock so attempt 1's 30s does not leak into attempt 2.
     driver.attempt_started(0, 2).await.unwrap();
     tokio::time::advance(Duration::from_secs(2)).await;
     driver
