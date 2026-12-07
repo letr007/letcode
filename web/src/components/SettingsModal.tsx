@@ -518,6 +518,7 @@ export function SettingsModal(props: SettingsModalProps) {
   });
 
   const mcpServers = () => settings()?.mcp_servers ?? [];
+  const mcpSwitchesLocked = () => store.snapshot?.session.status !== "idle";
   const onlineMcpCount = () =>
     mcpServers().filter((srv) => srv.status === "online").length;
 
@@ -1121,6 +1122,9 @@ export function SettingsModal(props: SettingsModalProps) {
                         </div>
                       }
                     >
+                      <p class="text-[11.5px] text-[var(--text-muted)]">
+                        {t(mcpSwitchesLocked() ? "settings.mcpBusyHint" : "settings.mcpRestartHint")}
+                      </p>
                       <For each={mcpServers()}>
                         {(srv) => {
                           const statusText = () => {
@@ -1185,7 +1189,9 @@ export function SettingsModal(props: SettingsModalProps) {
                                 </button>
                                 <ToggleSwitch
                                   checked={srv.enabled}
-                                  disabled={srv.updating || settingPending(`mcp:${srv.name}`)}
+                                  disabled={
+                                    mcpSwitchesLocked() || srv.updating || settingPending(`mcp:${srv.name}`)
+                                  }
                                   onChange={() => void toggleMcpServer(srv.name)}
                                   ariaLabel={srv.name}
                                 />
