@@ -126,7 +126,7 @@ letcode update
 
 ### 6. HTTP / SSE 与 Web 服务
 
-`letcode serve` 启动绑定当前工作区的 HTTP / SSE 接口服务，`letcode web` 额外挂载内嵌 SolidJS Web/PWA 前端并打印 60 秒一次性扫码配对链接与二维码。
+`letcode serve` 启动当前工作区的 HTTP / SSE 服务。`letcode web` 还会提供内嵌 Web/PWA 界面，并打印有效期 60 秒的一次性配对链接。有供其他设备访问的地址时，终端也会显示二维码。
 
 ```sh
 # 仅启动 API 服务

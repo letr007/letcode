@@ -24,6 +24,7 @@ use super::routes::{
     AppState, AttachmentStore, GlobalState, build_global_router, build_router, build_worker_router,
     project_history_messages, project_shell_views,
 };
+use super::{can_show_pairing_qr, local_access_url};
 use crate::fast_mode::FastModeTier;
 use crate::permission::PermissionMode;
 use crate::request_builder::{HistoryToolCall, ModelReasoningEffort};
@@ -36,6 +37,39 @@ use crate::session::{
 use crate::tool::{QuestionOption, QuestionRequest, QuestionSpec};
 use crate::transcript::{TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord};
 use crate::user_content::UserMessageContent;
+
+#[test]
+fn pairing_qr_requires_an_address_for_other_devices() {
+    for addr in ["127.0.0.1:8765", "[::1]:8765", "0.0.0.0:8765", "[::]:8765"] {
+        let addr = addr.parse().unwrap();
+        assert!(!can_show_pairing_qr(addr, None));
+        assert!(can_show_pairing_qr(
+            addr,
+            Some("https://letcode.example.test")
+        ));
+    }
+    let lan = "192.168.1.50:8765".parse().unwrap();
+    assert!(can_show_pairing_qr(lan, None));
+    for url in [
+        "http://localhost:8765",
+        "http://[::1]:8765",
+        "http://0.0.0.0:8765",
+    ] {
+        assert!(!can_show_pairing_qr(lan, Some(url)));
+    }
+}
+
+#[test]
+fn wildcard_listeners_provide_a_loopback_url_for_local_access() {
+    assert_eq!(
+        local_access_url("0.0.0.0:8765".parse().unwrap()),
+        "http://127.0.0.1:8765"
+    );
+    assert_eq!(
+        local_access_url("[::]:8765".parse().unwrap()),
+        "http://[::1]:8765"
+    );
+}
 
 struct TestHarness {
     base_url: String,

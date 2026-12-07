@@ -481,6 +481,15 @@ action_continue = "Send a message to continue the task."
 stream_recovering = "The model response was interrupted. Partial output was preserved; continuing generation."
 output_length_limit = "The model output reached its length limit. Partial output was preserved. Send a message to continue."
 
+[server]
+listening = "letcode {mode} listening on {url}"
+public_url = "public url: {url}"
+token_ephemeral = "access token (ephemeral): {token}"
+token_configured = "access token: configured"
+missing_web_assets = "note: embedded web assets are not present; run `pnpm --dir web build` and rebuild."
+pairing_link = "pairing link (valid 60s, single-use): {url}"
+pairing_address_hint = "The address for pairing from another device can be set with --public-url."
+
 [cli]
 banner = "session {session} · /help for commands · Ctrl+C interrupts · Ctrl+D exits"
 language_current = "language: {language}"

@@ -1,5 +1,5 @@
 use std::future::IntoFuture;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +16,9 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+
+use crate::tui::i18n::{Translator, system_language};
+use crate::tui::preferences::TuiPreferences;
 
 use super::ResolvedServerSettings;
 use super::auth::AuthManager;
@@ -44,12 +47,7 @@ pub(crate) async fn run(
         .await
         .with_context(|| format!("failed to bind server on {}", settings.bind))?;
     let local_addr = listener.local_addr()?;
-    let callback_ip = match local_addr.ip() {
-        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
-        ip => ip,
-    };
-    let callback_url = format!("http://{}", SocketAddr::new(callback_ip, local_addr.port()));
+    let local_url = super::local_access_url(local_addr);
     let auth = Arc::new(AuthManager::new(
         settings.token.clone(),
         settings.cors_origins.clone(),
@@ -63,7 +61,7 @@ pub(crate) async fn run(
         &config.config_dir,
         config.config_path.clone(),
         installation_id,
-        callback_url,
+        local_url.clone(),
         std::env::current_dir()?,
     )?);
     let global = GlobalState {
@@ -85,19 +83,20 @@ pub(crate) async fn run(
     };
     workspaces.start(workspaces.default_id()).await?;
     let router = build_router(state, global, settings.web_enabled);
+    let translator = Translator::new(
+        TuiPreferences::load_from_dir(&config.config_dir)
+            .explicit_language()
+            .unwrap_or_else(system_language),
+    );
     super::print_startup_banner(
         local_addr,
         settings.public_url.as_deref(),
         &auth,
         settings.web_enabled,
+        &translator,
     );
     if settings.web_enabled && settings.open_browser {
-        super::open_in_browser(
-            settings
-                .public_url
-                .as_deref()
-                .unwrap_or(&format!("http://{local_addr}")),
-        );
+        super::open_in_browser(settings.public_url.as_deref().unwrap_or(&local_url));
     }
     let (stop_tx, mut stop_rx) = watch::channel(false);
     let server = axum::serve(

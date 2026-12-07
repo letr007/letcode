@@ -241,8 +241,11 @@ async fn read_banner(
                 String::from_utf8_lossy(&stderr.lock().unwrap())
             ));
         }
-        if let Some(index) = line.find("listening on http://") {
-            let address = line[index + "listening on http://".len()..].trim();
+        if let Some((_, address)) = line
+            .strip_prefix("letcode serve ")
+            .and_then(|banner| banner.rsplit_once(" http://"))
+        {
+            let address = address.trim();
             return SocketAddr::from_str(address)
                 .map_err(|error| format!("invalid supervisor address {address:?}: {error}"));
         }

@@ -48,7 +48,7 @@ flowchart LR
 
 - **主 Token**。未通过命令行、环境变量或 `[server]` 配置主 Token 时，进程启动随机生成 32 字节临时 Token 并打印到终端。所有 Token 与兑换码校验使用常量时间比对。
 - **双通道鉴权**。除 `/v1/health`、`/v1/auth/pair` 与 `/v1/auth/login` 外，其余 `/v1/*` 接口均需鉴权。API 客户端携带 `Authorization: Bearer <token>`；浏览器登录或扫码兑换后获得 `letcode_session` Cookie（`HttpOnly`、`SameSite=Strict`，有效期 7 天并随请求滑动续期，单进程最多保留 64 个活跃会话）。检测到 `X-Forwarded-Proto: https` 或 `Forwarded: proto=https` 时，Cookie 自动附加 `Secure` 标志。
-- **60 秒一次性扫码配对**。`letcode web` 启动时生成有效期 60 秒的单次兑换码，在终端打印配对链接（`<base_url>/pair?code=<code>`）和二维码。客户端调用 `POST /v1/auth/pair` 换取会话 Cookie 后，兑换码立即作废。
+- **60 秒一次性配对**。`letcode web` 启动时打印一次性配对链接。配置了其他设备可访问的外部地址，或绑定了具体的局域网 IP 时，也会打印二维码。只监听本机时可直接打开链接。若监听所有接口，且要从其他设备扫码，请设置 `--public-url`。客户端调用 `POST /v1/auth/pair` 换取会话 Cookie 后，兑换码立即作废。
 - **限流与跨源保护**。登录与兑换接口按来源 IP 限流，60 秒内失败满 10 次返回 `429 Too Many Requests`。所有 `POST`、`PUT`、`PATCH`、`DELETE` 请求校验 `Origin` 头，未在 `[server].cors_origins` 中显式放行的跨源写请求返回 `403 Forbidden`。
 
 登录用户可直接执行 shell 命令，执行权限与服务进程一致。

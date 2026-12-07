@@ -12,11 +12,12 @@ mod worker;
 mod workspace;
 
 use std::env;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use anyhow::{Context, Result, bail};
 
 use crate::config::ServerConfig;
+use crate::tui::i18n::Translator;
 
 pub use manager::{ServerSessionFactory, SpawnedServerSession};
 pub(crate) use protocol::{
@@ -102,37 +103,84 @@ impl ResolvedServerSettings {
     }
 }
 
+fn local_access_url(addr: SocketAddr) -> String {
+    let ip = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    format!("http://{}", SocketAddr::new(ip, addr.port()))
+}
+
+fn can_show_pairing_qr(local_addr: SocketAddr, public_url: Option<&str>) -> bool {
+    let is_device_address = |ip: IpAddr| {
+        let ip = ip.to_canonical();
+        !ip.is_loopback() && !ip.is_unspecified()
+    };
+    match public_url {
+        None => is_device_address(local_addr.ip()),
+        Some(url) => reqwest::Url::parse(url).is_ok_and(|url| {
+            url.host_str().is_some_and(|host| {
+                let host = host.trim_end_matches('.');
+                if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+                    return is_device_address(ip);
+                }
+                host != "localhost" && !host.ends_with(".localhost")
+            })
+        }),
+    }
+}
+
 fn print_startup_banner(
     local_addr: SocketAddr,
     public_url: Option<&str>,
     auth: &AuthManager,
     web_enabled: bool,
+    translator: &Translator,
 ) {
     let base_url = public_url
         .map(str::to_string)
-        .unwrap_or_else(|| format!("http://{local_addr}"));
+        .unwrap_or_else(|| local_access_url(local_addr));
     let mode = if web_enabled { "web" } else { "serve" };
-    println!("letcode {mode} listening on http://{local_addr}");
+    let listening_url = format!("http://{local_addr}");
+    println!(
+        "{}",
+        translator.t_fmt(
+            "server.listening",
+            &[("mode", mode), ("url", &listening_url)]
+        )
+    );
     if public_url.is_some() {
-        println!("public url: {base_url}");
+        println!(
+            "{}",
+            translator.t_fmt("server.public_url", &[("url", &base_url)])
+        );
     }
     if auth.is_generated() {
-        println!("access token (ephemeral): {}", auth.master_token());
+        println!(
+            "{}",
+            translator.t_fmt("server.token_ephemeral", &[("token", auth.master_token())])
+        );
     } else {
-        println!("access token: configured");
+        println!("{}", translator.t("server.token_configured"));
     }
 
     if web_enabled {
         if !assets::has_embedded_assets() {
-            println!(
-                "note: embedded web assets are not present; run `pnpm --dir web build` and rebuild."
-            );
+            println!("{}", translator.t("server.missing_web_assets"));
         }
         if let Ok(code) = auth.issue_pair_code() {
             let pair_url = format!("{base_url}/pair?code={code}");
-            println!("\npairing link (valid 60s, single-use): {pair_url}");
-            if let Ok(qr) = render_qr_terminal(&pair_url) {
-                println!("\n{qr}");
+            println!(
+                "\n{}",
+                translator.t_fmt("server.pairing_link", &[("url", &pair_url)])
+            );
+            if can_show_pairing_qr(local_addr, public_url) {
+                if let Ok(qr) = render_qr_terminal(&pair_url) {
+                    println!("\n{qr}");
+                }
+            } else if public_url.is_none() && local_addr.ip().is_unspecified() {
+                println!("{}", translator.t("server.pairing_address_hint"));
             }
         }
     }

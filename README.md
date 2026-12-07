@@ -107,7 +107,7 @@ TUI 界面支持 English（`en`）与简体中文（`zh-CN`）。进入界面后
 | **脚本批处理** | `letcode -p "审查当前 git diff" --json` | 单次执行提示词，输出结构化 JSON 数据流并自动退出 |
 | **恢复既有会话** | `letcode resume <session-id>` | 读取指定历史日志，恢复分支上下文并进入 TUI |
 | **ACP 协议服务** | `letcode acp` | 启动标准输入输出协议服务，供 Zed 等外部编辑器接入 |
-| **Web / PWA 界面** | `letcode web --open` | 启动 HTTP / SSE 服务与内嵌 Web/PWA 前端，并打印扫码配对二维码 |
+| **Web / PWA 界面** | `letcode web --open` | 启动 HTTP / SSE 服务和内嵌 Web/PWA 界面，打印一次性配对链接 |
 | **HTTP / SSE 接口** | `letcode serve` | 启动无界面的 HTTP / SSE 服务，供外部脚本或自定义客户端调用 |
 | **脱机配置校验** | `letcode config validate` | 校验 `letcode.toml` 格式与模型参数合法性 |
 | **版本检查与升级** | `letcode update check`<br/>`letcode update` | 检查 GitHub Release 新版本并执行安全原子升级 |
