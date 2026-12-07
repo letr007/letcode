@@ -447,3 +447,52 @@ fn normalized_subagent_input_enforces_write_scope_paths() {
         assert!(!input.permits_write_path("tests/outside.rs"));
     }
 }
+
+#[test]
+fn subagent_external_workspace_access_allows_canonical_in_workspace_paths() {
+    let root = super::paths::workspace_root().expect("workspace root");
+    let dir_name = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("workspace dir name");
+    let parent_roundtrip = format!("../{dir_name}/src");
+    assert!(
+        super::external_workspace_access_for_tool(
+            crate::tool_names::TOOL_AGENT_EXPLORE,
+            &json!({
+                "objective": "inspect workspace",
+                "allowed_paths": [parent_roundtrip, "src/nonexistent_future_file.rs"],
+            }),
+        )
+        .is_none()
+    );
+
+    #[cfg(unix)]
+    {
+        let alias_dir = tempfile::tempdir().expect("tempdir");
+        let alias = alias_dir.path().join("workspace-src");
+        std::os::unix::fs::symlink(root.join("src"), &alias).expect("symlink to workspace");
+        assert!(
+            super::external_workspace_access_for_tool(
+                crate::tool_names::TOOL_AGENT_EXPLORE,
+                &json!({
+                    "objective": "inspect via alias",
+                    "allowed_paths": [alias],
+                }),
+            )
+            .is_none()
+        );
+    }
+
+    let outside = tempfile::tempdir().expect("outside tempdir");
+    let missing_outside = outside.path().join("future.txt");
+    let access = super::external_workspace_access_for_tool(
+        crate::tool_names::TOOL_AGENT_FIXER,
+        &json!({
+            "objective": "write outside",
+            "owned_paths": [missing_outside],
+        }),
+    )
+    .expect("missing external path should still require approval");
+    assert_eq!(access.paths.len(), 1);
+}
