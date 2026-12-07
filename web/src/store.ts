@@ -104,6 +104,7 @@ const stream = new SessionStream();
 let workspaceRevision = 0;
 let pendingDeepLink: WorkspaceLoadOptions | null = null;
 let recovery: { generation: number; promise: Promise<void> } | null = null;
+let reconnectingGeneration: number | null = null;
 let deferredRecoveryGeneration: number | null = null;
 let wakeLockSentinel: WakeLockSentinel | null = null;
 let listenersBound = false;
@@ -1247,7 +1248,7 @@ function applySessionStatusChange(change: SessionStatusChange): void {
   );
 }
 
-function openEventStream(sessionId: string, afterSeq: number): void {
+function openEventStream(sessionId: string, afterSeq: number, resuming = false): void {
   if (store.authStatus !== "authenticated") return;
   stream.connect(sessionId, afterSeq, (event: SessionStreamEvent) => {
     switch (event.type) {
@@ -1267,17 +1268,67 @@ function openEventStream(sessionId: string, afterSeq: number): void {
           applyEnvelope(event.envelope);
         }
         break;
+      case "caught_up":
+        if (resuming) {
+          void refreshSessions();
+          void refreshChildSessions();
+        }
+        break;
       case "resync_required":
-      case "reconnect":
         void verifyAuthAndReconnect();
+        break;
+      case "reconnect":
+        void reconnectSelectedStream();
         break;
     }
   });
 }
 
+function canReconnect(): boolean {
+  return store.authStatus === "authenticated"
+    && store.workspaces.some((item) => item.id === store.activeWorkspaceId && item.status === "running");
+}
+
+async function reconnectSelectedStream(): Promise<void> {
+  const generation = selection.generation;
+  if (!canReconnect() || stream.hasConnection() || recovery?.generation === generation
+    || reconnectingGeneration === generation || store.sessionTransition) return;
+
+  const sid = currentSessionId();
+  const cursor = sid ? stream.cursorFor(sid) : undefined;
+  if (!sid || cursor === undefined || store.snapshot?.session.id !== sid) {
+    await verifyAuthAndReconnect();
+    return;
+  }
+
+  reconnectingGeneration = generation;
+  const isCurrent = () => selection.isCurrent(generation) && currentSessionId() === sid
+    && canReconnect() && !stream.hasConnection() && recovery?.generation !== generation;
+  try {
+    // The state request exposes HTTP errors that EventSource does not report.
+    const snapshot = await api.fetchState(sid);
+    if (!isCurrent()) return;
+    if (snapshot.session.id !== sid || snapshot.latest_seq < cursor) {
+      await verifyAuthAndReconnect();
+      return;
+    }
+    openEventStream(sid, cursor, true);
+  } catch (err) {
+    if (!isCurrent()) return;
+    if (err instanceof ApiClientError && err.status === 401) {
+      handleUnauthorized();
+    } else if (err instanceof ApiClientError && err.status === 404) {
+      await verifyAuthAndReconnect();
+    } else {
+      openEventStream(sid, cursor, true);
+    }
+  } finally {
+    if (reconnectingGeneration === generation) reconnectingGeneration = null;
+  }
+}
+
 async function verifyAuthAndReconnect(): Promise<void> {
-  if (store.authStatus !== "authenticated"
-    || !store.workspaces.some((item) => item.id === store.activeWorkspaceId && item.status === "running")) return;
+  if (!canReconnect()) return;
   const generation = selection.generation;
   if (store.sessionTransition) {
     deferredRecoveryGeneration = generation;
@@ -1303,6 +1354,8 @@ function finishSessionTransition(generation: number): void {
   if (deferredRecoveryGeneration === generation) {
     deferredRecoveryGeneration = null;
     void verifyAuthAndReconnect();
+  } else if (store.connectionStatus === "reconnecting" && !stream.hasConnection()) {
+    void reconnectSelectedStream();
   }
 }
 
@@ -1729,9 +1782,9 @@ function bindGlobalListeners(): void {
       if (store.snapshot?.session.status === "running") {
         void acquireWakeLock();
       }
-      if (store.connectionStatus !== "connected") {
+      if (!stream.hasConnection()) {
         stream.resetBackoff();
-        void verifyAuthAndReconnect();
+        void reconnectSelectedStream();
       }
     } else if (document.hidden) {
       releaseWakeLock();
@@ -1739,9 +1792,9 @@ function bindGlobalListeners(): void {
   });
 
   window.addEventListener("online", () => {
-    if (store.authStatus === "authenticated" && store.connectionStatus !== "connected") {
+    if (!stream.hasConnection()) {
       stream.resetBackoff();
-      void verifyAuthAndReconnect();
+      void reconnectSelectedStream();
     }
   });
 }
@@ -2277,6 +2330,7 @@ export async function switchSession(sessionId: string): Promise<void> {
   setStore("sessionTransition", { kind: "switch", sessionId });
   stream.stop();
   if (!restoreCachedSession(sessionId)) {
+    stream.reset("", 0);
     setStore(
       produce((s) => {
         s.messages = [];

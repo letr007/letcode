@@ -4,6 +4,7 @@ import { createRoot } from "solid-js";
 
 const saved = new Map([["letcode.activeSessionId:ws1", "A"]]);
 const windowListeners = new Map();
+const documentListeners = new Map();
 const storage = {
   getItem: (key) => saved.get(key) ?? null,
   setItem: (key, value) => saved.set(key, value),
@@ -20,7 +21,10 @@ globalThis.window = {
   setTimeout,
   clearTimeout,
 };
-globalThis.document = { hidden: false, addEventListener() {} };
+globalThis.document = {
+  hidden: false,
+  addEventListener(name, listener) { documentListeners.set(name, listener); },
+};
 
 class FakeEventSource {
   static all = [];
@@ -128,6 +132,8 @@ beforeEach(async () => {
   saved.clear();
   saved.set("letcode.activeSessionId:ws1", "A");
   windowListeners.clear();
+  documentListeners.clear();
+  document.hidden = false;
   FakeEventSource.all.length = 0;
   app = await import(`../src/store.ts?instance=${++instance}`);
   await createRoot((cleanup) => {
@@ -143,6 +149,61 @@ afterEach(async () => {
   } finally {
     dispose();
   }
+});
+
+test("returning to the foreground resumes a lost stream without replacing the timeline", async () => {
+  const source = latestSource();
+  const emit = (stream, seq, type, payload) => stream.emit(type, { seq, session_id: "A", type, payload });
+  emit(source, 101, "user_message", { submission_id: "original", text: "Original prompt" });
+  const original = app.store.messages[0];
+  const visibility = documentListeners.get("visibilitychange");
+  document.hidden = true;
+  visibility();
+  document.hidden = false;
+  visibility();
+  assert.equal(latestSource(), source);
+  assert.equal(source.closed, false);
+  assert.deepEqual(calls, []);
+
+  document.hidden = true;
+  visibility();
+  source.onerror();
+  snapshots.set("A", makeSnapshot("A", 102));
+  document.hidden = false;
+  visibility();
+  windowListeners.get("online")();
+  await until(() => latestSource() !== source);
+  const resumed = latestSource();
+  assert.equal(resumed.url.searchParams.get("after_seq"), "101");
+  emit(resumed, 101, "user_message", { submission_id: "original", text: "Duplicate replay" });
+  emit(resumed, 102, "user_message", { submission_id: "next", text: "Replayed prompt" });
+  resumed.emit("connected", { latest_seq: 102 });
+  await tick();
+  assert.equal(app.store.messages[0], original);
+  assert.deepEqual(app.store.messages.map((message) => message.text), ["Original prompt", "Replayed prompt"]);
+  assert.equal(app.store.connectionStatus, "connected");
+  assert.equal(FakeEventSource.all.length, 2);
+  assert.equal(calls.filter((path) => path.includes("/v1/state")).length, 1);
+  assert.equal(calls.some((path) => path.split("?")[0].endsWith("/messages")), false);
+  assert.ok(calls.some((path) => path.includes("/v1/sessions?")));
+  assert.ok(calls.some((path) => path.endsWith("/children")));
+
+  snapshots.set("A", makeSnapshot("A", 150));
+  resumed.emit("resync_required", { reason: "cursor_evicted_from_buffer" });
+  await until(() => latestSource() !== resumed);
+  assert.equal(latestSource().url.searchParams.get("after_seq"), "150");
+  assert.ok(calls.some((path) => path.split("?")[0].endsWith("/messages")));
+});
+
+test("a lost stream with expired authentication does not reconnect", async () => {
+  override = (url) => url.pathname === "/v1/state"
+    ? Response.json({ error: { message: "expired" } }, { status: 401 }) : undefined;
+  const source = latestSource();
+  source.onerror();
+  documentListeners.get("visibilitychange")();
+  await until(() => app.store.authStatus === "unauthenticated");
+  assert.equal(latestSource(), source);
+  assert.equal(source.closed, true);
 });
 
 test("switching sessions discards an older recovery and uses the new session cursor", async () => {

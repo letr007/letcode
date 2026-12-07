@@ -47,6 +47,7 @@ export type SessionStreamEvent =
   | { type: "connection"; status: ConnectionStatus }
   | { type: "envelope"; envelope: ServerEventEnvelope }
   | { type: "session_status"; change: SessionStatusChange }
+  | { type: "caught_up" }
   | { type: "resync_required" }
   | { type: "reconnect" };
 
@@ -57,6 +58,10 @@ export class SessionStream {
   private seqValue = 0;
   private sessionId = "";
   private listener: ((event: SessionStreamEvent) => void) | null = null;
+
+  hasConnection(): boolean {
+    return this.source !== null;
+  }
 
   cursorFor(sessionId: string): number | undefined {
     return this.sessionId === sessionId ? this.seqValue : undefined;
@@ -106,6 +111,7 @@ export class SessionStream {
       } catch {}
       this.resetBackoff();
       this.emit({ type: "connection", status: "connected" });
+      this.emit({ type: "caught_up" });
     });
 
     es.addEventListener("resync_required", () => {
