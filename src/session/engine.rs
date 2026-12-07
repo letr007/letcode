@@ -1706,6 +1706,22 @@ async fn run_engine_loop(
                                     SessionTransportEvent::ReasoningEffortChanged { effort },
                                 );
                             }
+                            if let Ok(Some((usage, prompt_composition))) =
+                                agent.active_session_token_usage_with_composition()
+                            {
+                                let _ = session_transport_tx.send(
+                                    SessionTransportEvent::SessionTokenUsage(
+                                        TokenUsageEvent::with_breakdown(
+                                            usage.used_tokens,
+                                            usage.context_window_tokens,
+                                            usage.input_tokens,
+                                            0,
+                                            0,
+                                        )
+                                        .with_prompt_composition(prompt_composition),
+                                    ),
+                                );
+                            }
                             let route_api_keys = route_api_key_configured
                                 .lock()
                                 .unwrap_or_else(|error| error.into_inner());

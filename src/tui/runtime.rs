@@ -1110,6 +1110,7 @@ impl TuiRuntime {
                 self.persist_fast_mode_tier(tier.map(|value| value.as_str().to_string()));
             }
             SessionTransportEvent::ModelChanged { model_id } => {
+                self.current_turn_output_tokens = 0;
                 self.apply_restored_model(model_id.clone());
                 self.state.set_provider_label_from_model_route(model_id);
                 self.state.clear_pending_model_if(model_id);
@@ -1329,8 +1330,8 @@ impl TuiRuntime {
                 }
             }
             SessionTransportEvent::SessionTokenUsage(token_usage) => {
-                // A committed manual compaction replaces the request snapshot.
-                // Its local estimate has no provider response/cache accounting.
+                // A committed manual compaction or model switch replaces the request
+                // snapshot. Its local estimate has no provider response/cache accounting.
                 self.current_turn_output_tokens = 0;
                 self.state
                     .apply_event(SessionEvent::TokenUsage(token_usage.clone()));

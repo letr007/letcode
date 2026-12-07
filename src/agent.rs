@@ -21,8 +21,8 @@ use crate::permission::{
 use crate::request_builder::{
     HistoryItem, HistoryToolCall, ModelReasoningEffort, ModelRequestMetadata, PromptMessage,
     PromptMessageOrigin, ProtectedContextPolicy, RequestBuilderInput, SelectedPromptRequestInput,
-    build_request_from_selected_prompt, build_request_with_policy, effective_input_budget_tokens,
-    observe_logical_request,
+    build_request_for_usage_estimate, build_request_from_selected_prompt,
+    build_request_with_policy, effective_input_budget_tokens, observe_logical_request,
 };
 use crate::runtime_context::{
     FrameVisibility, RuntimeFrame, RuntimeFrameIdSeed, RuntimeFrameKind, RuntimeFrameProvenance,
@@ -2076,6 +2076,42 @@ impl Agent {
         self.candidate_session_token_usage(&self.model, &self.runtime_snapshot)
     }
 
+    /// Estimate the live session's context usage and prompt composition for UI display
+    /// without rejecting over-budget target models (e.g. switching from a larger window
+    /// to a smaller one before compacting). Returns `Ok(None)` for empty sessions.
+    pub(crate) fn active_session_token_usage_with_composition(
+        &self,
+    ) -> Result<Option<(TokenUsageEstimate, Vec<PromptCompositionEntry>)>> {
+        if !self
+            .runtime_snapshot
+            .frames
+            .iter()
+            .any(|frame| frame.visibility == FrameVisibility::Active && frame.protocol.is_some())
+        {
+            return Ok(None);
+        }
+        let build = self.build_candidate_session_request_with_route(
+            &self.model,
+            &self.model_catalog,
+            self.resolved_model_route
+                .as_deref()
+                .filter(|route| route.model == self.model),
+            &self.runtime_snapshot,
+            false,
+        )?;
+        let usage = TokenUsageEstimate {
+            used_tokens: build.budget.estimated_request_tokens,
+            context_window_tokens: build.budget.context_window_tokens,
+            input_tokens: build.budget.estimated_request_tokens,
+            output_tokens: 0,
+            cached_tokens: 0,
+        };
+        let composition = build
+            .prompt_plan
+            .composition(build.budget.estimated_tools_tokens);
+        Ok(Some((usage, composition)))
+    }
+
     /// Estimate selected content without decoding attachments or validating a
     /// wire request. Those checks belong to actual request preparation.
     pub(crate) fn candidate_session_usage_with_composition(
@@ -2120,6 +2156,7 @@ impl Agent {
             model_catalog,
             runtime_route,
             runtime_snapshot,
+            true,
         )?;
         let usage = TokenUsageEstimate {
             used_tokens: build.budget.estimated_request_tokens,
@@ -2146,6 +2183,7 @@ impl Agent {
                 .as_deref()
                 .filter(|route| route.model == model_id),
             runtime_snapshot,
+            true,
         )
     }
 
@@ -2155,6 +2193,7 @@ impl Agent {
         model_catalog: &HashMap<String, ModelRequestMetadata>,
         runtime_route: Option<&ResolvedModelRoute>,
         runtime_snapshot: &RuntimeSnapshot,
+        enforce_budget: bool,
     ) -> Result<crate::request_builder::BuildResult> {
         let mut model = model_catalog
             .get(model_id)
@@ -2199,16 +2238,18 @@ impl Agent {
         if let Some(message) = skill_message {
             prelude.push(message);
         }
-        let build = build_request_with_policy(
-            RequestBuilderInput {
-                model_id,
-                model,
-                prelude: &prelude,
-                snapshot: runtime_snapshot,
-                tools: &tools,
-            },
-            Some(policy),
-        )?;
+        let input = RequestBuilderInput {
+            model_id,
+            model,
+            prelude: &prelude,
+            snapshot: runtime_snapshot,
+            tools: &tools,
+        };
+        let build = if enforce_budget {
+            build_request_with_policy(input, Some(policy))?
+        } else {
+            build_request_for_usage_estimate(input, Some(policy))?
+        };
         Ok(build)
     }
 

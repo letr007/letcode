@@ -633,6 +633,21 @@ pub(crate) fn build_request_with_policy(
     input: RequestBuilderInput<'_>,
     policy: Option<ProtectedContextPolicy>,
 ) -> Result<BuildResult> {
+    build_request_with_budget_enforcement(input, policy, true)
+}
+
+pub(crate) fn build_request_for_usage_estimate(
+    input: RequestBuilderInput<'_>,
+    policy: Option<ProtectedContextPolicy>,
+) -> Result<BuildResult> {
+    build_request_with_budget_enforcement(input, policy, false)
+}
+
+fn build_request_with_budget_enforcement(
+    input: RequestBuilderInput<'_>,
+    policy: Option<ProtectedContextPolicy>,
+    enforce_budget: bool,
+) -> Result<BuildResult> {
     let protected_context_policy = policy.unwrap_or_else(|| {
         ProtectedContextPolicy::from_configured_reserve(
             None,
@@ -650,12 +665,19 @@ pub(crate) fn build_request_with_policy(
     let PlannedPrompt {
         prompt_plan,
         budget,
-    } = PromptPlanner::plan(planner_input)?;
+    } = if enforce_budget {
+        PromptPlanner::plan(planner_input)?
+    } else {
+        PromptPlanner::plan_for_usage_estimate(planner_input)?
+    };
     let prompt_plan = prompt_plan::canonicalize_prompt_plan(prompt_plan);
-    build_request_from_selected_prompt(SelectedPromptRequestInput {
-        prompt_plan,
-        budget,
-    })
+    finalize_selected_prompt(
+        SelectedPromptRequestInput {
+            prompt_plan,
+            budget,
+        },
+        enforce_budget,
+    )
 }
 
 /// Test-only fixture adapter. It always delegates to the canonical runtime path.
@@ -715,7 +737,14 @@ fn runtime_frame_kind(item: &ProtocolFrameItem) -> RuntimeFrameKind {
 }
 
 pub(crate) fn build_request_from_selected_prompt(
+    input: SelectedPromptRequestInput,
+) -> Result<BuildResult> {
+    finalize_selected_prompt(input, true)
+}
+
+fn finalize_selected_prompt(
     mut input: SelectedPromptRequestInput,
+    enforce_budget: bool,
 ) -> Result<BuildResult> {
     let plan_tokens = input.prompt_plan.token_report();
     input.budget.plan_total_prompt_tokens = plan_tokens.total_prompt_tokens;
@@ -726,11 +755,12 @@ pub(crate) fn build_request_from_selected_prompt(
     input.budget.estimated_request_tokens = plan_tokens
         .total_prompt_tokens
         .saturating_add(input.budget.estimated_tools_tokens);
-    if input.budget.estimated_request_tokens
-        > input
-            .budget
-            .input_budget_tokens
-            .saturating_add(input.budget.estimated_tools_tokens)
+    if enforce_budget
+        && input.budget.estimated_request_tokens
+            > input
+                .budget
+                .input_budget_tokens
+                .saturating_add(input.budget.estimated_tools_tokens)
     {
         anyhow::bail!("final prompt and tools exceed selected input budget");
     }

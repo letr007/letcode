@@ -3838,4 +3838,245 @@ max_output_tokens = 4096
         .await
         .expect("queued inputs timed out");
     }
+
+    #[tokio::test]
+    async fn set_model_refreshes_session_token_usage_only_when_session_has_history() {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let directory = tempfile::tempdir().unwrap();
+            let config_path = directory.path().join("letcode.toml");
+            let sessions_dir = directory.path().join("sessions");
+            fs::write(
+                &config_path,
+                format!(
+                    r#"
+config_version = 1
+active_provider = "primary"
+
+[global]
+redact = false
+sessions_dir = "{}"
+
+[providers.primary]
+protocol = "responses"
+model = "model-a"
+[providers.primary.auth]
+type = "bearer"
+credential = "primary-key"
+[providers.primary.endpoints]
+base_url = "https://primary.example.invalid/v1"
+[providers.primary.models.model-a]
+context_window = 200000
+
+[providers.secondary]
+protocol = "responses"
+model = "model-b"
+[providers.secondary.auth]
+type = "bearer"
+credential = "secondary-key"
+[providers.secondary.endpoints]
+base_url = "https://secondary.example.invalid/v1"
+[providers.secondary.models.model-b]
+context_window = 64000
+
+[providers.tiny]
+protocol = "responses"
+model = "model-tiny"
+[providers.tiny.auth]
+type = "bearer"
+credential = "tiny-key"
+[providers.tiny.endpoints]
+base_url = "https://tiny.example.invalid/v1"
+[providers.tiny.models.model-tiny]
+context_window = 2048
+effective_input_limit_tokens = 16
+"#,
+                    toml_path(&sessions_dir)
+                ),
+            )
+            .unwrap();
+            let config = AppConfig::load_from_path(&config_path).expect("config");
+
+            // 1. Empty session: switching model should not emit a non-zero SessionTokenUsage.
+            {
+                let mut recorder = TranscriptRecorder::create(&sessions_dir).unwrap();
+                recorder.record_session_started("primary/model-a").unwrap();
+                let transcript = Arc::new(StdMutex::new(recorder));
+
+                let primary_factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
+                    config.providers.clone(),
+                    config.global.retry.clone(),
+                    config.runtime_catalog.clone(),
+                ));
+                let mut agent = Agent::new("model-a", None, None);
+                agent.apply_prepared_route(
+                    primary_factory
+                        .prepare_route(ModelRoute::new("primary", "model-a"))
+                        .unwrap(),
+                );
+                agent.set_primary_route_factory(primary_factory);
+                agent.set_resolved_runtime_catalog(Some(config.runtime_catalog.clone()));
+
+                let settings =
+                    crate::session_engine_config(&config, Default::default(), String::new(), None);
+                let (mut engine, _) =
+                    SessionEngine::start(agent, transcript, "model-a".into(), settings).unwrap();
+                let ingress = engine.take_ingress();
+                let mut events = engine.take_event_egress().into_receiver();
+
+                ingress
+                    .submit(SessionCommand::SetModel("secondary/model-b".into()))
+                    .unwrap();
+                let (reply, barrier) = tokio::sync::oneshot::channel();
+                ingress
+                    .submit_transitional(SessionEngineCommand::InspectHistory(reply))
+                    .unwrap();
+                barrier.await.unwrap();
+
+                let emitted = std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
+                assert!(emitted.iter().any(|event| matches!(
+                    event,
+                    SessionTransportEvent::ModelChanged { model_id } if model_id == "secondary/model-b"
+                )));
+                assert!(
+                    !emitted
+                        .iter()
+                        .any(|event| matches!(event, SessionTransportEvent::SessionTokenUsage(_))),
+                    "empty session should not emit SessionTokenUsage on model switch"
+                );
+
+                ingress.shutdown().unwrap();
+                engine.join().await.unwrap();
+            }
+
+            // 2. Active session with history: switching provider/model emits refreshed
+            //    SessionTokenUsage with prompt_composition, and an over-budget target
+            //    model still completes ModelChanged without failing SetModel.
+            {
+                let mut recorder = TranscriptRecorder::create(&sessions_dir).unwrap();
+                recorder.record_session_started("primary/model-a").unwrap();
+                recorder.record_user_message("hello from active session").unwrap();
+                recorder
+                    .record_assistant_message("response from active session")
+                    .unwrap();
+                let transcript = Arc::new(StdMutex::new(recorder));
+
+                let primary_factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
+                    config.providers.clone(),
+                    config.global.retry.clone(),
+                    config.runtime_catalog.clone(),
+                ));
+                let mut agent = Agent::new("model-a", None, None);
+                agent.apply_prepared_route(
+                    primary_factory
+                        .prepare_route(ModelRoute::new("primary", "model-a"))
+                        .unwrap(),
+                );
+                agent.set_primary_route_factory(primary_factory);
+                agent.set_resolved_runtime_catalog(Some(config.runtime_catalog.clone()));
+                rehydrate_agent_from_transcript(&mut agent, &transcript).unwrap();
+
+                let settings =
+                    crate::session_engine_config(&config, Default::default(), String::new(), None);
+                let (mut engine, _) =
+                    SessionEngine::start(agent, transcript, "model-a".into(), settings).unwrap();
+                let ingress = engine.take_ingress();
+                let mut events = engine.take_event_egress().into_receiver();
+
+                ingress
+                    .submit(SessionCommand::SetModel("secondary/model-b".into()))
+                    .unwrap();
+                let (reply, barrier) = tokio::sync::oneshot::channel();
+                ingress
+                    .submit_transitional(SessionEngineCommand::InspectHistory(reply))
+                    .unwrap();
+                barrier.await.unwrap();
+
+                let emitted = std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
+                let model_changed_pos = emitted
+                    .iter()
+                    .position(|event| matches!(
+                        event,
+                        SessionTransportEvent::ModelChanged { model_id } if model_id == "secondary/model-b"
+                    ))
+                    .expect("ModelChanged emitted for secondary/model-b");
+                let usage_pos = emitted
+                    .iter()
+                    .position(|event| matches!(event, SessionTransportEvent::SessionTokenUsage(_)))
+                    .expect("SessionTokenUsage emitted after ModelChanged");
+                assert!(usage_pos > model_changed_pos);
+                let SessionTransportEvent::SessionTokenUsage(usage) = &emitted[usage_pos] else {
+                    unreachable!();
+                };
+                assert_eq!(usage.context_window_tokens, 64_000);
+                assert!(usage.used_tokens > 0);
+                assert_eq!(usage.input_tokens, usage.used_tokens);
+                assert_eq!(usage.output_tokens, 0);
+                assert_eq!(usage.cached_tokens, 0);
+                assert!(usage.cache_report.is_none());
+                assert!(
+                    usage
+                        .prompt_composition
+                        .iter()
+                        .any(|entry| entry.category == "messages" && entry.estimated_tokens > 0),
+                    "refreshed SessionTokenUsage should carry prompt composition"
+                );
+
+                // Switching to a model whose budget cannot fit the protected context must
+                // still succeed and emit refreshed SessionTokenUsage for the smaller window
+                // (so TUI, Web, and ACP all show the new window instead of stale data).
+                ingress
+                    .submit(SessionCommand::SetModel("tiny/model-tiny".into()))
+                    .unwrap();
+                let (reply, barrier) = tokio::sync::oneshot::channel();
+                ingress
+                    .submit_transitional(SessionEngineCommand::InspectHistory(reply))
+                    .unwrap();
+                barrier.await.unwrap();
+
+                let emitted = std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
+                let tiny_model_pos = emitted
+                    .iter()
+                    .position(|event| matches!(
+                        event,
+                        SessionTransportEvent::ModelChanged { model_id } if model_id == "tiny/model-tiny"
+                    ))
+                    .expect("ModelChanged emitted for tiny/model-tiny");
+                let tiny_usage_pos = emitted
+                    .iter()
+                    .position(|event| matches!(event, SessionTransportEvent::SessionTokenUsage(_)))
+                    .expect("SessionTokenUsage emitted even when over target model budget");
+                assert!(tiny_usage_pos > tiny_model_pos);
+                let SessionTransportEvent::SessionTokenUsage(tiny_usage) = &emitted[tiny_usage_pos]
+                else {
+                    unreachable!();
+                };
+                assert_eq!(tiny_usage.context_window_tokens, 2_048);
+                assert!(tiny_usage.used_tokens > 0);
+                assert_eq!(tiny_usage.input_tokens, tiny_usage.used_tokens);
+                assert_eq!(tiny_usage.output_tokens, 0);
+                assert_eq!(tiny_usage.cached_tokens, 0);
+                assert!(tiny_usage.cache_report.is_none());
+                assert!(
+                    tiny_usage
+                        .prompt_composition
+                        .iter()
+                        .any(|entry| entry.category == "messages" && entry.estimated_tokens > 0),
+                    "over-budget SessionTokenUsage should still include prompt composition"
+                );
+                assert!(
+                    !emitted.iter().any(|event| matches!(
+                        event,
+                        SessionTransportEvent::Error(_)
+                            | SessionTransportEvent::SettingChangeFailed { .. }
+                    )),
+                    "over-budget target window must not fail SetModel: {emitted:?}"
+                );
+
+                ingress.shutdown().unwrap();
+                engine.join().await.unwrap();
+            }
+        })
+        .await
+        .expect("set_model session token usage test timed out");
+    }
 }
