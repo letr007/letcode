@@ -364,6 +364,36 @@ test("a deleted activation target releases its transition before selecting a rep
   assert.equal(latestSource().url.searchParams.get("session_id"), "A");
 });
 
+test("queued prompts stay out of the timeline until dispatched", async () => {
+  const source = latestSource();
+  const emit = (seq, type, payload) => source.emit(type, { seq, session_id: "A", type, payload });
+  const submissions = [];
+  override = (url, init) => {
+    if (url.pathname !== "/v1/prompts") return undefined;
+    submissions.push(JSON.parse(init.body));
+    return new Response(null, { status: 202 });
+  };
+  emit(101, "turn_started", {});
+  for (const [index, text] of ["Cancel me", "Send me later"].entries()) {
+    const sending = app.sendPrompt(text, []);
+    assert.deepEqual(app.store.messages, []);
+    assert.equal(await sending, true);
+    emit(102 + index, "queued_prompt_accepted", { ...submissions[index], attachment_count: 0 });
+  }
+  const [cancelled, sent] = submissions;
+  assert.deepEqual(app.store.snapshot.queued_prompts.map((prompt) => prompt.text), ["Cancel me", "Send me later"]);
+  assert.deepEqual(app.store.messages, []);
+
+  emit(104, "prompt_cancelled", { submission_id: cancelled.submission_id });
+  assert.deepEqual(app.store.snapshot.queued_prompts.map((prompt) => prompt.text), ["Send me later"]);
+  assert.deepEqual(app.store.messages, []);
+
+  emit(105, "user_message", sent);
+  emit(106, "user_message", { ...sent, message_id: "seq-106" });
+  assert.deepEqual(app.store.snapshot.queued_prompts, []);
+  assert.deepEqual(app.store.messages.map(({ id, text }) => [id, text]), [["seq-106", "Send me later"]]);
+});
+
 test("persisted user messages acquire their history id without moving or duplicating", () => {
   const source = latestSource();
   const user = (seq, submissionId, messageId, text) => source.emit("user_message", {

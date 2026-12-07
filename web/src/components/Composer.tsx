@@ -790,16 +790,7 @@ export function Composer(props: ComposerProps) {
     }
     try {
       const ids = currentAttachments.map((item) => item.attachment_id);
-      const ok = await sendPrompt(
-        trimmed,
-        ids,
-        skills,
-        currentAttachments.map((item) => ({
-          id: item.attachment_id,
-          label: item.label,
-          mime: item.mime,
-        })),
-      );
+      const ok = await sendPrompt(trimmed, ids, skills);
       if (ok) {
         if (trimmed) {
           setPromptHistory((prev) =>
