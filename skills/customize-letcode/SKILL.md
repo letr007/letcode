@@ -50,7 +50,7 @@ CLI 与 TUI 均支持 `/lang [en|zh-CN]` 和 `/language [en|zh-CN]`。无参数�
 | 项目 skills | `.letcode/skills/<name>/SKILL.md`（从 git 根到 cwd） |
 | 项目 AGENTS.md | 从仓库根到 cwd 的 `AGENTS.md`（后面的追加并优先） |
 
-新建 skill 放在上面的 letcode skill 目录里。同名 skill：后发现的根覆盖先发现的。
+上表中的 `~` 优先取非空 `HOME`，未设置或为空时回退到非空 `USERPROFILE`。新建 skill 放在上面的 letcode skill 目录里。同名 skill：后发现的根覆盖先发现的。
 
 ## 编辑器补全
 

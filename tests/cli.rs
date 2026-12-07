@@ -179,7 +179,18 @@ tools = true
     }
 
     async fn run(&self, args: &[&str], input: &str, requests: Option<&Requests>) -> Output {
-        let mut child = self.command(args).spawn().unwrap();
+        self.run_command(self.command(args), args, input, requests)
+            .await
+    }
+
+    async fn run_command(
+        &self,
+        mut command: Command,
+        args: &[&str],
+        input: &str,
+        requests: Option<&Requests>,
+    ) -> Output {
+        let mut child = command.spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
         let mut stdout = child.stdout.take().unwrap().take(MAX_BYTES as u64);
         let mut stderr = child.stderr.take().unwrap().take(MAX_BYTES as u64);
@@ -1182,4 +1193,117 @@ async fn repl_language_selection_persists_across_processes() {
     assert!(text.contains("permission mode: default"), "{text}");
     let saved: Value = serde_json::from_slice(&std::fs::read(&preferences).unwrap()).unwrap();
     assert_eq!(saved["language"], "en");
+}
+
+#[tokio::test]
+async fn cli_resolves_user_global_skills_from_home_or_userprofile() {
+    fn write_home_config(home: &std::path::Path, sessions: &std::path::Path, model_name: &str) {
+        let path = home.join(".config/letcode/letcode.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let config = format!(
+            "config_version = 1\nactive_provider = \"local\"\n\n[global]\nsessions_dir = {sessions}\nlog_file = {log}\nredact = false\n\n[providers.local]\nprotocol = \"responses\"\nmodel = {model}\n[providers.local.auth]\ntype = \"bearer\"\ncredential = {credential}\n[providers.local.endpoints]\nbase_url = \"http://127.0.0.1:9/v1\"\n[providers.local.models.{model}.capabilities]\ntools = true\n",
+            sessions = json!(sessions.to_str().unwrap()),
+            log = json!(home.join("letcode.log").to_str().unwrap()),
+            model = json!(model_name),
+            credential = json!(CREDENTIAL),
+        );
+        std::fs::write(path, config).unwrap();
+    }
+
+    fn write_home_skills(home: &std::path::Path, prefix: &str) -> [(String, &'static str); 3] {
+        let entries = [
+            (
+                format!("{prefix}-opencode"),
+                ".config/opencode/skills",
+                "~/.config/opencode/skills",
+            ),
+            (
+                format!("{prefix}-agents"),
+                ".agents/skills",
+                "~/.agents/skills",
+            ),
+            (
+                format!("{prefix}-claude"),
+                ".claude/skills",
+                "~/.claude/skills",
+            ),
+        ];
+        for (name, rel_root, _) in &entries {
+            let dir = home.join(rel_root).join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: {name} desc\n---\n# {name}\n"),
+            )
+            .unwrap();
+        }
+        entries.map(|(name, _, label)| (name, label))
+    }
+
+    let sandbox = Sandbox::new();
+    let profile_home = sandbox._root.path().join("User Profile 技能");
+    let unix_home = sandbox._root.path().join("unix-home");
+    write_home_config(&profile_home, &sandbox.sessions, "profile-model");
+    write_home_config(&unix_home, &sandbox.sessions, "unix-model");
+    let profile_skills = write_home_skills(&profile_home, "profile");
+    let unix_skills = write_home_skills(&unix_home, "unix");
+
+    for (home_env, profile_env, expected_model, expected, unexpected) in [
+        (
+            None,
+            Some(profile_home.as_path()),
+            "profile-model",
+            &profile_skills[..],
+            &unix_skills[..],
+        ),
+        (
+            Some(unix_home.as_path()),
+            Some(profile_home.as_path()),
+            "unix-model",
+            &unix_skills[..],
+            &profile_skills[..],
+        ),
+        (
+            Some(std::path::Path::new("")),
+            Some(profile_home.as_path()),
+            "profile-model",
+            &profile_skills[..],
+            &unix_skills[..],
+        ),
+    ] {
+        let mut command = sandbox.command(&["--cli"]);
+        match home_env {
+            Some(path) => {
+                command.env("HOME", path);
+            }
+            None => {
+                command.env_remove("HOME");
+            }
+        }
+        if let Some(path) = profile_env {
+            command.env("USERPROFILE", path);
+        }
+        let output = sandbox
+            .run_command(command, &["--cli"], "/skill\n/exit\n", None)
+            .await;
+        assert_success(&output);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(expected_model), "{text}");
+        for (name, location) in expected {
+            assert!(text.contains(&format!("  {name}  {location}")), "{text}");
+        }
+        for (name, _) in unexpected {
+            assert!(!text.contains(name), "{text}");
+        }
+    }
+
+    write_home_config(&sandbox.workspace, &sandbox.sessions, "cwd-decoy-model");
+    let mut validate = sandbox.command(&["config", "validate"]);
+    validate.env("HOME", "").env("USERPROFILE", "");
+    let output = sandbox
+        .run_command(validate, &["config", "validate"], "", None)
+        .await;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("neither HOME nor USERPROFILE"), "{stderr}");
 }
