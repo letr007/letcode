@@ -175,6 +175,8 @@ pub struct TokenUsageEvent {
     pub context_window_tokens: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub output_duration_ms: Option<u64>,
+    pub prepared: bool,
     pub cached_tokens: u64,
     pub cache_report: Option<CacheUsageReport>,
     pub prompt_composition: Vec<PromptCompositionEntry>,
@@ -198,10 +200,22 @@ impl TokenUsageEvent {
             context_window_tokens,
             input_tokens,
             output_tokens,
+            output_duration_ms: None,
+            prepared: false,
             cached_tokens,
             cache_report: None,
             prompt_composition: Vec::new(),
         }
+    }
+
+    pub fn with_output_duration_ms(mut self, output_duration_ms: Option<u64>) -> Self {
+        self.output_duration_ms = output_duration_ms;
+        self
+    }
+
+    pub fn with_prepared(mut self, prepared: bool) -> Self {
+        self.prepared = prepared;
+        self
     }
 
     pub fn with_cache_report(mut self, cache_report: Option<CacheUsageReport>) -> Self {

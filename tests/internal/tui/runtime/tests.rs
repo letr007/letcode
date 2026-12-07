@@ -4786,6 +4786,209 @@ fn output_token_rate_ignores_short_tool_call_spikes() {
     );
 
     assert_eq!(runtime.state().active_output_token_rate(), Some(60));
+    runtime.observe_output_rate_transport_event(
+        &SessionTransportEvent::TokenUsage(TokenUsageEvent::with_breakdown(500, 1_000, 0, 500, 0)),
+        started_at + Duration::from_millis(20),
+    );
+    assert_eq!(runtime.state().active_output_token_rate(), Some(60));
+    assert!(runtime.output_rate_samples.is_empty());
+
+    for duration_ms in [0, 20, 499] {
+        runtime.update_output_rate_sample(None, "a", started_at);
+        runtime.observe_output_rate_transport_event(
+            &SessionTransportEvent::TokenUsage(
+                TokenUsageEvent::with_breakdown(500, 1_000, 0, 500, 0)
+                    .with_output_duration_ms(Some(duration_ms)),
+            ),
+            started_at + Duration::from_secs(2),
+        );
+        assert_eq!(runtime.state().active_output_token_rate(), Some(60));
+        assert!(runtime.output_rate_samples.is_empty());
+    }
+
+    runtime.observe_output_rate_transport_event(
+        &SessionTransportEvent::TokenUsage(
+            TokenUsageEvent::with_breakdown(50, 1_000, 0, 50, 0).with_output_duration_ms(Some(500)),
+        ),
+        started_at + Duration::from_secs(2),
+    );
+    assert_eq!(runtime.state().active_output_token_rate(), Some(100));
+}
+
+#[test]
+fn output_token_rate_uses_source_duration_with_or_without_visible_output() {
+    for child_session_id in [None, Some("child")] {
+        for visible_output in [false, true] {
+            let mut runtime = runtime();
+            let started_at = Instant::now();
+            if visible_output {
+                runtime.update_output_rate_sample(child_session_id, "a", started_at);
+            }
+            let usage = TokenUsageEvent::with_breakdown(800, 1_000, 0, 800, 0)
+                .with_output_duration_ms(Some(8_000));
+            let event = if let Some(child_session_id) = child_session_id {
+                SessionTransportEvent::ChildSessionEvent {
+                    child_session_id: child_session_id.into(),
+                    agent_name: None,
+                    parent_tool_call_id: None,
+                    event: SessionEvent::TokenUsage(usage),
+                }
+            } else {
+                SessionTransportEvent::TokenUsage(usage)
+            };
+
+            runtime
+                .observe_output_rate_transport_event(&event, started_at + Duration::from_millis(5));
+
+            let rate = if let Some(child_session_id) = child_session_id {
+                runtime.state().child_output_token_rate(child_session_id)
+            } else {
+                runtime.state().output_token_rate
+            };
+            assert_eq!(rate, Some(100));
+            assert!(runtime.output_rate_samples.is_empty());
+        }
+    }
+}
+
+#[test]
+fn output_token_rate_clears_request_samples_before_applying_a_batch() {
+    let events = [
+        SessionTransportEvent::TokenUsage(TokenUsageEvent::with_breakdown(0, 1_000, 0, 0, 0)),
+        SessionTransportEvent::RetryScheduled(crate::session::RetryLifecycleEvent {
+            attempt: 1,
+            max_attempts: 3,
+            delay_secs: 1,
+            failure: crate::model_runtime::ModelFailure::new(
+                crate::model_runtime::FailurePhase::Transport,
+                crate::model_runtime::FailureKind::Timeout,
+            ),
+        }),
+        SessionTransportEvent::TurnFinished {
+            outcome: TurnOutcome::Completed,
+        },
+        SessionTransportEvent::TurnFinished {
+            outcome: TurnOutcome::Interrupted,
+        },
+        SessionTransportEvent::Error(ErrorEvent::new("request failed")),
+        SessionTransportEvent::Done,
+    ];
+    for event in events {
+        for child_session_id in [None, Some("child")] {
+            let mut runtime = runtime();
+            let started_at = Instant::now();
+            runtime.update_output_rate_sample(None, "old parent", started_at);
+            runtime.update_output_rate_sample(Some("child"), "old child", started_at);
+            let event = if let Some(child_session_id) = child_session_id {
+                SessionTransportEvent::ChildSessionEvent {
+                    child_session_id: child_session_id.into(),
+                    agent_name: None,
+                    parent_tool_call_id: None,
+                    event: event.session_event().expect("scoped session event"),
+                }
+            } else {
+                event.clone()
+            };
+
+            runtime
+                .observe_output_rate_transport_event(&event, started_at + Duration::from_secs(1));
+            assert_eq!(runtime.output_rate_samples.len(), 1);
+            assert_ne!(
+                runtime.output_rate_samples[0].child_session_id.as_deref(),
+                child_session_id
+            );
+
+            runtime.update_output_rate_sample(
+                child_session_id,
+                "next request",
+                started_at + Duration::from_secs(2),
+            );
+            runtime.apply_session_transport_event(event);
+            runtime.finish_output_rate_sample(
+                child_session_id,
+                100,
+                None,
+                started_at + Duration::from_millis(2_500),
+            );
+
+            let rate = if let Some(child_session_id) = child_session_id {
+                runtime.state().child_output_token_rate(child_session_id)
+            } else {
+                runtime.state().output_token_rate
+            };
+            assert_eq!(rate, Some(200));
+            assert_eq!(runtime.output_rate_samples.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn output_token_rate_anchors_buffered_first_chunk_to_request_start() {
+    for child_session_id in [None, Some("child")] {
+        let mut runtime = runtime();
+        let started_at = Instant::now();
+        let prepared =
+            TokenUsageEvent::with_breakdown(1_000, 100_000, 1_000, 0, 0).with_prepared(true);
+        let prepared_event = if let Some(child_session_id) = child_session_id {
+            SessionTransportEvent::ChildSessionEvent {
+                child_session_id: child_session_id.into(),
+                agent_name: None,
+                parent_tool_call_id: None,
+                event: SessionEvent::TokenUsage(prepared),
+            }
+        } else {
+            SessionTransportEvent::PreparedTokenUsage(prepared)
+        };
+        let burst_event = if let Some(child_session_id) = child_session_id {
+            SessionTransportEvent::ChildSessionEvent {
+                child_session_id: child_session_id.into(),
+                agent_name: None,
+                parent_tool_call_id: None,
+                event: SessionEvent::AssistantDelta(crate::session::AssistantDeltaEvent::new(
+                    "x".repeat(30_000),
+                )),
+            }
+        } else {
+            SessionTransportEvent::AssistantDelta(crate::session::AssistantDeltaEvent::new(
+                "x".repeat(30_000),
+            ))
+        };
+        let tail_event = if let Some(child_session_id) = child_session_id {
+            SessionTransportEvent::ChildSessionEvent {
+                child_session_id: child_session_id.into(),
+                agent_name: None,
+                parent_tool_call_id: None,
+                event: SessionEvent::AssistantDelta(crate::session::AssistantDeltaEvent::new("!")),
+            }
+        } else {
+            SessionTransportEvent::AssistantDelta(crate::session::AssistantDeltaEvent::new("!"))
+        };
+
+        runtime.observe_output_rate_transport_event(&prepared_event, started_at);
+        // Proxy buffers 10s then emits a 30KB chunk (10,000 est. tokens) + tiny follow-up 500ms later.
+        runtime.observe_output_rate_transport_event(
+            &burst_event,
+            started_at + Duration::from_secs(10),
+        );
+        let rate_at_burst = if let Some(child_session_id) = child_session_id {
+            runtime.state().child_output_token_rate(child_session_id)
+        } else {
+            runtime.state().output_token_rate
+        };
+        // Anchored to request start (10s), NOT post-burst 500ms (which would spike to 20,000+ t/s).
+        assert_eq!(rate_at_burst, Some(1_000));
+
+        runtime.observe_output_rate_transport_event(
+            &tail_event,
+            started_at + Duration::from_millis(10_500),
+        );
+        let rate_at_tail = if let Some(child_session_id) = child_session_id {
+            runtime.state().child_output_token_rate(child_session_id)
+        } else {
+            runtime.state().output_token_rate
+        };
+        assert_eq!(rate_at_tail, Some(988));
+    }
 }
 
 #[test]

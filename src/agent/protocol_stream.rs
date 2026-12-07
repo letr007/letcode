@@ -9,6 +9,7 @@ use crate::model_runtime::{
 };
 use crate::user_content::UserMessageContent;
 use std::collections::{BTreeMap, BTreeSet};
+use tokio::time::Instant;
 
 const STREAM_INTERRUPT_MESSAGE: &str = "Model stream interrupted";
 const STREAM_INTERRUPT_ACTION: &str = "Continuing with a fresh model iteration";
@@ -281,6 +282,8 @@ where
         final_text: String::new(),
         prepared: None,
         usage: None,
+        attempt_started_at: None,
+        response_finished_at: None,
         response_id: None,
         cache_read_tokens: None,
         cache_write_tokens: None,
@@ -342,6 +345,8 @@ struct ResolvedTurnDriver<'a, F, E, A> {
     final_text: String,
     prepared: Option<PreparedResolvedIteration>,
     usage: Option<TokenUsageEstimate>,
+    attempt_started_at: Option<Instant>,
+    response_finished_at: Option<Instant>,
     response_id: Option<String>,
     cache_read_tokens: Option<u64>,
     cache_write_tokens: Option<u64>,
@@ -889,6 +894,8 @@ where
         _iteration: usize,
         attempt: usize,
     ) -> std::result::Result<(), ModelFailure> {
+        self.attempt_started_at = Some(Instant::now());
+        self.response_finished_at = None;
         let Some(prepared) = &self.prepared else {
             return Ok(());
         };
@@ -1015,6 +1022,12 @@ where
     }
 
     async fn observe_event(&mut self, event: &ModelEvent) -> std::result::Result<(), ModelFailure> {
+        if matches!(
+            event,
+            ModelEvent::Usage { .. } | ModelEvent::Terminal { .. }
+        ) {
+            self.response_finished_at = Some(Instant::now());
+        }
         match event {
             ModelEvent::TextDelta { text } => {
                 (self.on_delta)(text).await.map_err(|error| {
@@ -1262,6 +1275,15 @@ where
         }
         if let Some(prepared) = &self.prepared {
             if let Some(usage) = self.usage {
+                let finished_at = self.response_finished_at.unwrap_or_else(Instant::now);
+                let output_duration_ms = self.attempt_started_at.and_then(|started_at| {
+                    u64::try_from(
+                        finished_at
+                            .saturating_duration_since(started_at)
+                            .as_millis(),
+                    )
+                    .ok()
+                });
                 let mut cache_report = CacheUsageReport::from_build(&prepared.build);
                 if self.cache_details_present {
                     cache_report = cache_report.with_actual_cached_tokens(usage.cached_tokens);
@@ -1279,6 +1301,7 @@ where
                     context_window_tokens: usage.context_window_tokens,
                     input_tokens: usage.input_tokens,
                     output_tokens: usage.output_tokens,
+                    output_duration_ms,
                     cached_tokens: usage.cached_tokens,
                     cache_report: Some(cache_report),
                 })

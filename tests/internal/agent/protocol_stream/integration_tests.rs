@@ -69,6 +69,8 @@ where
         final_text: String::new(),
         prepared: None,
         usage: None,
+        attempt_started_at: None,
+        response_finished_at: None,
         response_id: None,
         cache_read_tokens: None,
         cache_write_tokens: None,
@@ -90,6 +92,155 @@ where
         reconciled_async_tool_ids: BTreeSet::new(),
         attempt_assistant_persisted: false,
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn output_duration_measures_full_attempt_through_hidden_reasoning_and_short_tail() {
+    use std::time::Duration;
+    let route = recovery_route();
+    let mut agent = Agent::new("model", 4, 4);
+    agent.set_primary_route(crate::config::ModelRoute::new("test", "model"));
+    agent.set_resolved_model_route(Some(route.clone()));
+    agent.runtime_snapshot.current_turn_id = Some(1);
+    agent.turn.turn_id = 1;
+    agent
+        .append_history_item(HistoryItem::user("hello"))
+        .unwrap();
+    let mut durations = Vec::new();
+    let mut on_delta = |_text: &str| std::future::ready(Ok::<(), anyhow::Error>(()));
+    let mut on_event = |event: AgentEvent| {
+        if let AgentEvent::TokenUsageUpdated {
+            output_duration_ms, ..
+        } = event
+        {
+            durations.push(output_duration_ms);
+        }
+        std::future::ready(Ok::<(), anyhow::Error>(()))
+    };
+    let mut approve = |_request: PermissionRequest| {
+        std::future::ready(Ok::<_, anyhow::Error>(PermissionApproval::AllowOnce))
+    };
+    let mut driver = resolved_driver(
+        &mut agent,
+        route,
+        &mut on_delta,
+        &mut on_event,
+        &mut approve,
+    );
+    driver.prepare_iteration(0).await.unwrap();
+    driver.attempt_started(0, 1).await.unwrap();
+
+    // 8s of silent/hidden reasoning (no ReasoningStarted, no reasoning_tokens),
+    // followed by a 600ms visible tail and 5s of post-stream work before persistence.
+    tokio::time::advance(Duration::from_secs(8)).await;
+    driver
+        .observe_event(&ModelEvent::TextDelta {
+            text: "answer".into(),
+        })
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_millis(600)).await;
+    driver
+        .observe_event(&ModelEvent::Usage {
+            input_tokens: 100,
+            output_tokens: 1_200,
+            total_tokens: 1_300,
+            reasoning_tokens: None,
+            cached_input_tokens: None,
+        })
+        .await
+        .unwrap();
+    driver
+        .observe_event(&ModelEvent::Terminal {
+            status: TerminalStatus::Completed,
+        })
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(5)).await;
+    driver
+        .persist_assistant(&ModelMessage::text(MessageRole::Assistant, "answer"))
+        .await
+        .unwrap();
+    drop(driver);
+
+    assert_eq!(durations, vec![Some(8_600)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
+    use std::time::Duration;
+    let route = recovery_route();
+    let mut agent = Agent::new("model", 4, 4);
+    agent.set_primary_route(crate::config::ModelRoute::new("test", "model"));
+    agent.set_resolved_model_route(Some(route.clone()));
+    agent.runtime_snapshot.current_turn_id = Some(1);
+    agent.turn.turn_id = 1;
+    agent
+        .append_history_item(HistoryItem::user("hello"))
+        .unwrap();
+    let mut durations = Vec::new();
+    let mut on_delta = |_text: &str| std::future::ready(Ok::<(), anyhow::Error>(()));
+    let mut on_event = |event: AgentEvent| {
+        if let AgentEvent::TokenUsageUpdated {
+            output_duration_ms, ..
+        } = event
+        {
+            durations.push(output_duration_ms);
+        }
+        std::future::ready(Ok::<(), anyhow::Error>(()))
+    };
+    let mut approve = |_request: PermissionRequest| {
+        std::future::ready(Ok::<_, anyhow::Error>(PermissionApproval::AllowOnce))
+    };
+    let mut driver = resolved_driver(
+        &mut agent,
+        route,
+        &mut on_delta,
+        &mut on_event,
+        &mut approve,
+    );
+    driver.prepare_iteration(0).await.unwrap();
+    driver.attempt_started(0, 1).await.unwrap();
+    tokio::time::advance(Duration::from_secs(30)).await;
+    driver
+        .observe_event(&ModelEvent::ReasoningStarted {
+            item_id: "r1".into(),
+        })
+        .await
+        .unwrap();
+
+    // Retry resets the attempt clock so attempt 1's 30s does not leak into attempt 2.
+    driver.attempt_started(0, 2).await.unwrap();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    driver
+        .observe_event(&ModelEvent::TextDelta {
+            text: "recovered".into(),
+        })
+        .await
+        .unwrap();
+    driver
+        .observe_event(&ModelEvent::Usage {
+            input_tokens: 100,
+            output_tokens: 200,
+            total_tokens: 300,
+            reasoning_tokens: None,
+            cached_input_tokens: None,
+        })
+        .await
+        .unwrap();
+    driver
+        .observe_event(&ModelEvent::Terminal {
+            status: TerminalStatus::Completed,
+        })
+        .await
+        .unwrap();
+    driver
+        .persist_assistant(&ModelMessage::text(MessageRole::Assistant, "recovered"))
+        .await
+        .unwrap();
+    drop(driver);
+
+    assert_eq!(durations, vec![Some(2_000)]);
 }
 
 #[tokio::test]

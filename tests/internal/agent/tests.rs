@@ -3445,6 +3445,7 @@ mod integration_tests {
                 used_tokens,
                 input_tokens,
                 output_tokens,
+                output_duration_ms: None,
                 cache_report,
                 ..
             } if *used_tokens == 100 + expected_delta

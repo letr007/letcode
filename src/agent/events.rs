@@ -245,6 +245,7 @@ pub enum AgentEvent {
         context_window_tokens: u64,
         input_tokens: u64,
         output_tokens: u64,
+        output_duration_ms: Option<u64>,
         cached_tokens: u64,
         cache_report: Option<CacheUsageReport>,
     },
