@@ -3981,6 +3981,7 @@ impl Agent {
                 // This is a projection refresh, not a new provider response.
                 // The TUI already accumulates the response's output tokens.
                 output_tokens: 0,
+                output_duration_ms: None,
                 cached_tokens: usage.cached_tokens,
                 cache_report: None,
             })

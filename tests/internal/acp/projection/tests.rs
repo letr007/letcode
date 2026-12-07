@@ -12,6 +12,8 @@ fn usage(used: u64, size: u64) -> TokenUsageEvent {
         context_window_tokens: size,
         input_tokens: 0,
         output_tokens: 0,
+        output_duration_ms: None,
+        prepared: false,
         cached_tokens: 0,
         cache_report: None,
         prompt_composition: Vec::new(),

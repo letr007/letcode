@@ -1068,8 +1068,6 @@ impl TuiRuntime {
                 {
                     self.state.toast = None;
                 }
-                self.output_rate_samples
-                    .retain(|sample| sample.child_session_id.is_some());
                 self.permission_lifecycle.clear_if_parent();
                 match outcome {
                     crate::session::TurnOutcome::Completed
@@ -1095,8 +1093,6 @@ impl TuiRuntime {
                 self.session_turn_active = false;
             }
             SessionTransportEvent::Error(_) => {
-                self.output_rate_samples
-                    .retain(|sample| sample.child_session_id.is_some());
                 self.interrupt_confirmation_pending = false;
                 self.session_resume_pending = false;
             }
@@ -1601,14 +1597,6 @@ impl TuiRuntime {
                 event,
             } => {
                 let mut event = event.clone();
-                if matches!(
-                    event,
-                    SessionEvent::Error(_) | SessionEvent::Done | SessionEvent::Interrupted
-                ) {
-                    self.output_rate_samples.retain(|sample| {
-                        sample.child_session_id.as_deref() != Some(child_session_id)
-                    });
-                }
                 self.state
                     .merge_child_prompt_composition(child_session_id, &mut event);
                 if self.child_event_clears_pending_permission(child_session_id, &event) {

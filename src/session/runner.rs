@@ -854,6 +854,7 @@ where {
                                     context_window_tokens,
                                     input_tokens,
                                     output_tokens,
+                                    output_duration_ms,
                                     cached_tokens,
                                     cache_report,
                                 } => {
@@ -868,7 +869,7 @@ where {
                                             input_tokens,
                                             output_tokens,
                                             cached_tokens,
-                                        ).with_cache_report(cache_report)),
+                                        ).with_output_duration_ms(output_duration_ms).with_cache_report(cache_report)),
                                     )?;
                                 }
                                 AgentEvent::LlmRequestTelemetry(telemetry) => {
@@ -886,6 +887,7 @@ where {
                                                     0,
                                                     0,
                                                 )
+                                                .with_prepared(true)
                                                 .with_prompt_composition(telemetry.prompt_composition.clone()),
                                             ),
                                         )?;
