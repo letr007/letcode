@@ -2235,12 +2235,17 @@ fn missing_config_message(path: &Path) -> String {
     )
 }
 
-pub fn default_config_path() -> Result<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     // Unix shells set HOME; Windows typically only has USERPROFILE.
-    let home = env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
-        .ok_or_else(|| anyhow!("neither HOME nor USERPROFILE is set"))?;
-    Ok(PathBuf::from(home).join(DEFAULT_CONFIG_HOME_RELATIVE_PATH))
+    env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .or_else(|| env::var_os("USERPROFILE").filter(|value| !value.is_empty()))
+        .map(PathBuf::from)
+}
+
+pub fn default_config_path() -> Result<PathBuf> {
+    let home = home_dir().ok_or_else(|| anyhow!("neither HOME nor USERPROFILE is set"))?;
+    Ok(home.join(DEFAULT_CONFIG_HOME_RELATIVE_PATH))
 }
 
 #[cfg(test)]

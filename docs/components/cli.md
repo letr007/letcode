@@ -151,7 +151,7 @@ letcode 在启动时读取以下环境变量：
 
 | 环境变量 | 作用说明 |
 | --- | --- |
-| `HOME` | 定位用户主目录，用于解析默认配置文件与全局技能路径 |
+| `HOME` / `USERPROFILE` | 定位用户主目录，用于解析默认配置文件与全局技能路径；优先读取非空 `HOME`，未设置或为空时回退到非空 `USERPROFILE` |
 | `OPENAI_API_KEY` | OpenAI 服务商默认读取的凭据变量（可在配置中自定义） |
 | `ANTHROPIC_API_KEY` | Anthropic 服务商默认读取的凭据变量 |
 | `LETCODE_SERVER_BIND` | 覆盖 `[server].bind` 的默认监听地址 |
