@@ -181,6 +181,7 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
 
   return (
     <div
+      data-tool-flip
       data-activity-id={props.message.id}
       data-agent-activity={result() ? "completion" : "message"}
       class="anim-fade-up overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
