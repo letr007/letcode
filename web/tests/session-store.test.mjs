@@ -164,6 +164,25 @@ afterEach(async () => {
   }
 });
 
+test("title events update the selected heading and session rows without replacing the rows", () => {
+  const source = latestSource();
+  const row = app.store.sessions.find((session) => session.id === "A");
+  for (const [seq, title] of [[101, "First user message"], [102, "Generated title"]]) {
+    source.emit("session_title_updated", {
+      seq, session_id: "A", type: "session_title_updated", payload: { session_id: "A", title },
+    });
+    assert.equal(app.store.snapshot.session.title, title);
+    assert.equal(row.title, title);
+    assert.equal(app.store.sessions.find((session) => session.id === "A"), row);
+  }
+  source.emit("session_status_changed", {
+    session_id: "B", title: "Background title", status: "idle",
+    pending_permissions_count: 0, pending_questions_count: 0,
+  });
+  assert.equal(app.store.sessions.find((session) => session.id === "B").title, "Background title");
+  assert.equal(app.store.snapshot.session.title, "Generated title");
+});
+
 test("returning to the foreground resumes a lost stream without replacing the timeline", async () => {
   const source = latestSource();
   const emit = (stream, seq, type, payload) => stream.emit(type, { seq, session_id: "A", type, payload });

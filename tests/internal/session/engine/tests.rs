@@ -1038,6 +1038,107 @@ base_url = "http://{address}"
     }
 
     #[tokio::test]
+    async fn first_message_title_is_kept_until_a_generated_title_succeeds() {
+        use axum::response::IntoResponse;
+
+        let long_prompt = format!("\n{}\nLater line", " 检查   会话锁 ".repeat(20));
+        let truncated_title = format!("{}检查", "检查 会话锁 ".repeat(11));
+        for (succeed, prompt, expected_initial) in [
+            (false, long_prompt.clone(), truncated_title.clone()),
+            (true, long_prompt, truncated_title),
+            (false, "\n “  ” \nLater line".into(), "“ ”".into()),
+        ] {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = listener.local_addr().unwrap();
+                let (started_tx, mut started_rx) = mpsc::unbounded_channel();
+                let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+                let stub = tokio::spawn(async move {
+                    let app = axum::Router::new().fallback(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                        let started_tx = started_tx.clone();
+                        let mut release_rx = release_rx.clone();
+                        async move {
+                            if body.to_string().contains("为用户的第一条消息生成简洁的会话标题") {
+                                started_tx.send(()).unwrap();
+                                let _ = release_rx.changed().await;
+                                if !succeed {
+                                    return axum::http::StatusCode::BAD_REQUEST.into_response();
+                                }
+                                return ([("content-type", "text/event-stream")], stub_text_sse().replace(STUB_ANSWER, "Generated title")).into_response();
+                            }
+                            ([("content-type", "text/event-stream")], stub_text_sse()).into_response()
+                        }
+                    });
+                    axum::serve(listener, app).await.unwrap();
+                });
+                let directory = tempfile::tempdir().unwrap();
+                let config_path = directory.path().join("letcode.toml");
+                let sessions_dir = directory.path().join("sessions");
+                fs::write(&config_path, format!(r#"
+config_version = 1
+active_provider = "test"
+[global]
+redact = false
+sessions_dir = "{}"
+[providers.test]
+protocol = "responses"
+model = "model"
+[providers.test.auth]
+type = "bearer"
+credential = "test-key"
+[providers.test.endpoints]
+base_url = "http://{address}"
+[providers.test.models.model]
+"#, toml_path(&sessions_dir))).unwrap();
+                let config = AppConfig::load_from_path(&config_path).unwrap();
+                let mut recorder = TranscriptRecorder::create(&sessions_dir).unwrap();
+                recorder.record_session_started("test/model").unwrap();
+                let session_id = recorder.session_id().to_string();
+                let transcript = Arc::new(StdMutex::new(recorder));
+                let factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
+                    config.providers.clone(), config.global.retry.clone(), config.runtime_catalog.clone(),
+                ));
+                let mut agent = Agent::new("model", 1, 1);
+                agent.apply_prepared_route(factory.prepare_route(ModelRoute::new("test", "model")).unwrap());
+                agent.set_primary_route_factory(factory);
+                let (title_tx, mut title_rx) = mpsc::unbounded_channel();
+                let runner = AgentRunner::silent_with_transcript(transcript.clone())
+                    .with_session_title_event_sender(title_tx);
+                let turn = tokio::spawn(async move {
+                    runner.run_prompt(&mut agent, crate::user_content::UserMessageSubmission::new("first", prompt.into())).await.unwrap();
+                    (agent, runner)
+                });
+                let initial = title_rx.recv().await.unwrap();
+                assert!(matches!(initial, SessionTransportEvent::SessionTitleUpdated { session_id: id, title } if id == session_id && title == expected_initial));
+                let titles = || {
+                    transcript.lock().unwrap().records().iter().filter_map(|record| match &record.event {
+                        crate::transcript::TranscriptEvent::SessionTitle { title } => Some(title.clone()),
+                        _ => None,
+                    }).collect::<Vec<_>>()
+                };
+                assert_eq!(titles(), vec![expected_initial.clone()]);
+                started_rx.recv().await.unwrap();
+                let (mut agent, runner) = turn.await.unwrap();
+                runner.run_prompt(&mut agent, crate::user_content::UserMessageSubmission::new("second", "Second message".into())).await.unwrap();
+                assert_eq!(titles(), vec![expected_initial.clone()]);
+                drop(runner);
+                drop(agent);
+                release_tx.send(true).unwrap();
+                let updated = title_rx.recv().await;
+                if succeed {
+                    assert!(matches!(updated, Some(SessionTransportEvent::SessionTitleUpdated { session_id: id, title }) if id == session_id && title == "Generated title"));
+                    assert_eq!(titles(), vec![expected_initial, "Generated title".into()]);
+                    assert!(title_rx.recv().await.is_none());
+                } else {
+                    assert!(updated.is_none());
+                    assert_eq!(titles(), vec![expected_initial]);
+                }
+                stub.abort();
+            }).await.expect("session title lifecycle timed out");
+        }
+    }
+
+    #[tokio::test]
     async fn stopped_session_can_be_deleted_while_its_title_request_is_pending() {
         tokio::time::timeout(Duration::from_secs(10), async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

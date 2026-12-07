@@ -810,6 +810,10 @@
   }
 }
 
+.session-title-caret {
+  animation: caret-blink 650ms steps(1) infinite;
+}
+
 .stream-caret {
   display: inline-block;
   width: 2px;
@@ -832,6 +836,7 @@
   .tui-scanner-cell,
   .session-progress-bar,
   .stream-caret,
+  .session-title-caret,
   .stream-token-fade,
   .tool-enter {
     animation: none;

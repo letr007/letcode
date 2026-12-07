@@ -1,5 +1,6 @@
 import { createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { store } from "../store";
+import { SessionTitle } from "./SessionTitle";
 
 interface SessionTitleCapture {
   sessionId: string;
@@ -22,7 +23,7 @@ export function SessionHeading() {
     const pick = selection();
     return change?.kind === "switch" && change.sessionId === pick?.sessionId ? pick : null;
   };
-  const displayed = () => requested()?.title || title();
+  const displayed = () => requested()?.title || store.snapshot?.session.title;
   const cancel = () => { flight?.cancel(); flight = undefined; heading?.style.removeProperty("z-index"); };
 
   createEffect(() => {
@@ -60,5 +61,11 @@ export function SessionHeading() {
     window.visualViewport?.addEventListener("resize", reset);
     onCleanup(() => { window.removeEventListener("resize", reset); window.visualViewport?.removeEventListener("resize", reset); reset(); });
   });
-  return <h1 ref={heading} tabindex="-1" class="relative origin-left truncate font-mono text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">{displayed()}</h1>;
+  return <h1 ref={heading} tabindex="-1" class="relative origin-left truncate font-mono text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+    <SessionTitle
+      sessionId={requested()?.sessionId ?? store.snapshot?.session.id}
+      title={displayed()}
+      placeholder={store.snapshot?.workspace_name || "letcode"}
+    />
+  </h1>;
 }

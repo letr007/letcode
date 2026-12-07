@@ -681,6 +681,25 @@ fn sidebar_scroll_actions_update_independent_offset() {
 }
 
 #[test]
+fn session_title_updates_replace_the_current_terminal_title() {
+    let mut runtime = runtime();
+    runtime.state_mut().session_id = Some("session".into());
+    for title in ["First user message", "Generated title"] {
+        runtime.apply_session_transport_event(SessionTransportEvent::SessionTitleUpdated {
+            session_id: "session".into(),
+            title: title.into(),
+        });
+        assert_eq!(runtime.session_title.as_deref(), Some(title));
+        assert!(runtime.terminal_title().ends_with(title));
+    }
+    runtime.apply_session_transport_event(SessionTransportEvent::SessionTitleUpdated {
+        session_id: "another-session".into(),
+        title: "Other title".into(),
+    });
+    assert_eq!(runtime.session_title.as_deref(), Some("Generated title"));
+}
+
+#[test]
 fn pending_approval_terminal_title_marks_attention_before_session_title() {
     let mut runtime = runtime();
     runtime.session_title = Some("Review plan".into());

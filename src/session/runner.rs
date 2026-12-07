@@ -661,6 +661,12 @@ where {
             self.emit(SessionTransportEvent::UserMessage(user_event))?;
         }
         if let Some((session_id, mut title_agent)) = pending_title {
+            if let Err(error) = self
+                .record_initial_session_title(&session_id, &prompt.content.text, redaction_enabled)
+                .await
+            {
+                warn!(error = %error, session_id, "failed to record initial session title");
+            }
             let transcript = self.transcript.as_ref().map(Arc::downgrade);
             let event_tx = self
                 .session_title_event_tx
@@ -1340,7 +1346,33 @@ where {
         }
     }
 
-    #[cfg(test)]
+    async fn record_initial_session_title(
+        &self,
+        session_id: &str,
+        text: &str,
+        redaction_enabled: bool,
+    ) -> Result<()> {
+        let title = text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(80)
+            .collect::<String>()
+            .trim()
+            .to_string();
+        if title.is_empty() {
+            return Ok(());
+        }
+        let title = mask_session_title(title, redaction_enabled, session_id).await?;
+        self.record(|recorder| recorder.record_session_title(title.clone()))?;
+        self.emit_session_title_updated(session_id.to_string(), title)
+    }
+
     fn emit_session_title_updated(&self, session_id: String, title: String) -> Result<()> {
         send_optional_event(
             &self

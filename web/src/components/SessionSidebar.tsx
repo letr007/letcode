@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
+import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 import { type I18nKey, formatRelativeTime, t } from "../i18n";
 import {
@@ -12,6 +12,7 @@ import {
 } from "../store";
 import type { SessionSummaryView } from "../types";
 import { captureSessionTitleTransition } from "./SessionHeading";
+import { SessionTitle } from "./SessionTitle";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 interface SessionSidebarProps {
@@ -275,7 +276,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
     const style = window.getComputedStyle(el);
     captureSessionTitleTransition({
       sessionId,
-      title: el.textContent ?? "",
+      title: el.dataset.sessionTitle ?? el.textContent ?? "",
       rect,
       fontSize: Number.parseFloat(style.fontSize),
       keyboard,
@@ -427,15 +428,15 @@ export function SessionSidebar(props: SessionSidebarProps) {
             }
           >
             <div class="space-y-3.5">
-              <For each={filteredGroups()}>
+              <Index each={filteredGroups()}>
                 {(group) => (
                   <div>
                     <div class="flex items-center gap-2 px-2 pb-1.5 font-mono text-[10px] font-medium uppercase tracking-[0.04em] text-[var(--text-muted)]">
-                      <span>{t(group.labelKey)}</span>
+                      <span>{t(group().labelKey)}</span>
                       <span class="h-px flex-1 bg-[var(--border-subtle)]" aria-hidden="true" />
                     </div>
                     <div class="space-y-0.5">
-                      <For each={group.items}>
+                      <For each={group().items}>
                         {(item) => {
                           let titleEl: HTMLSpanElement | undefined;
                           const isActive = () => item.id === currentId();
@@ -515,14 +516,15 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                         <Show when={isTargetPending() || isItemBusy()}>
                                           <span class="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-[1.5px] border-current/25 border-t-current" />
                                         </Show>
-                                        <span
+                                        <SessionTitle
                                           ref={(el) => {
                                             titleEl = el;
                                           }}
-                                          class="truncate text-[12.5px] font-medium leading-snug"
-                                        >
-                                          {item.title || t("sidebar.untitled")}
-                                        </span>
+                                          sessionId={item.id}
+                                          title={item.title}
+                                          placeholder={t("sidebar.untitled")}
+                                          class="text-[12.5px] font-medium leading-snug"
+                                        />
                                         <Show when={!isActive() && pendingCount() > 0}>
                                           <span class="ml-auto shrink-0 rounded-full border border-[var(--warn-border)] bg-[var(--warn-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-[var(--warn)]">
                                             {pendingCount()}
@@ -579,7 +581,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                     </div>
                   </div>
                 )}
-              </For>
+              </Index>
             </div>
           </Show>
         </Show>
