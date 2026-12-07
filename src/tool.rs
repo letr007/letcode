@@ -21,7 +21,7 @@ use crate::tool_names;
 use paths::{
     canonical_destination_path, canonical_existing_path, ensure_inside_workspace,
     join_workspace_path, outside_existing_workspace_path, outside_new_workspace_path,
-    workspace_root,
+    outside_workspace_path, workspace_root,
 };
 
 pub use crate::config::ToolParallelism;
@@ -571,8 +571,7 @@ pub fn external_workspace_access_for_tool(
                 if let Some(entries) = args.get(field).and_then(Value::as_array) {
                     for entry in entries {
                         if let Some(path) = entry.as_str()
-                            && let Some(outside) = outside_existing_workspace_path(path)
-                                .or_else(|| outside_new_workspace_path(path))
+                            && let Some(outside) = outside_workspace_path(path)
                         {
                             paths.insert(outside);
                         }
