@@ -89,20 +89,7 @@ async fn main() -> Result<()> {
     match options.entry_mode {
         EntryMode::ValidateConfig { path } => return run_config_validate(path),
         EntryMode::GenerateSchema { check } => return run_generate_schema(check),
-        EntryMode::UpdateModels => {
-            let config_path = config::default_config_path()?;
-            let directory = config_path
-                .parent()
-                .context("config directory missing")?
-                .to_owned();
-            tokio::task::spawn_blocking(move || {
-                model_runtime::catalog::Catalog::update(&directory)
-            })
-            .await
-            .context("model metadata update task failed")??;
-            println!("Official model metadata updated. Reload configuration to apply.");
-            return Ok(());
-        }
+        EntryMode::UpdateModels => return run_update_models().await,
         EntryMode::Version => {
             println!("letcode {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
@@ -942,6 +929,46 @@ impl CliOptions {
 
 fn run_generate_schema(check: bool) -> Result<()> {
     config::generate_schema(std::path::Path::new(config::SCHEMA_FILE), check)
+}
+
+async fn run_update_models() -> Result<()> {
+    use std::io::{IsTerminal, Write};
+
+    let config_path = config::default_config_path()?;
+    let directory = config_path
+        .parent()
+        .context("config directory missing")?
+        .to_owned();
+    let is_tty = std::io::stderr().is_terminal();
+    let result = model_runtime::catalog::Catalog::update(&directory, |progress| {
+        if !is_tty {
+            return;
+        }
+        const BAR_WIDTH: usize = 20;
+        let filled = progress
+            .completed
+            .saturating_mul(BAR_WIDTH)
+            .checked_div(progress.total)
+            .unwrap_or(0)
+            .min(BAR_WIDTH);
+        let bar = format!("{}{}", "█".repeat(filled), "░".repeat(BAR_WIDTH - filled));
+        let mut stderr = std::io::stderr().lock();
+        let _ = write!(
+            stderr,
+            "\r\x1b[2KUpdating model metadata [{bar}] {}/{} {}",
+            progress.completed, progress.total, progress.item
+        );
+        let _ = stderr.flush();
+    })
+    .await;
+    if is_tty {
+        let mut stderr = std::io::stderr().lock();
+        let _ = write!(stderr, "\r\x1b[2K");
+        let _ = stderr.flush();
+    }
+    let count = result?;
+    println!("Official model metadata updated ({count} models). Reload configuration to apply.");
+    Ok(())
 }
 
 fn run_config_validate(path: Option<String>) -> Result<()> {
