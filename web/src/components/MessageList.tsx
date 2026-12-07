@@ -11,34 +11,37 @@ import { agentActivityKind } from "./agentActivity";
 import { QuestionPanels } from "./InteractionCards";
 import { LIST_EXIT_MS } from "./useLeavingList";
 import { MarkdownBlock } from "./MarkdownBlock";
+import { compactReasoningRows, splitReasoning } from "./reasoning";
 import { ShellBlock } from "./ShellBlock";
 import { ToolList } from "./ToolCard";
 import { streamRevision } from "./streamText";
 import { useStreamText } from "./useStreamText";
 import { UserMessageActions } from "./UserMessageActions";
 
-function cleanReasoningLine(raw: string): string {
-  let text = raw.trim();
-  while (text.startsWith("#")) {
-    text = text.slice(1).trimStart();
-  }
-  for (const marker of ["**", "__", "`"]) {
-    text = text.split(marker).join("");
-  }
-  return text;
-}
-
-function splitReasoning(text: string): { title: string; body: string } {
-  const lines = text.split("\n");
-  for (let index = 0; index < lines.length; index += 1) {
-    const title = cleanReasoningLine(lines[index]);
-    if (!title) continue;
-    return {
-      title: title.slice(0, 80),
-      body: lines.slice(index + 1).join("\n").trim(),
-    };
-  }
-  return { title: "", body: "" };
+function MessageReasoning(props: { text?: string | null; compactTitle?: string; streaming?: boolean }) {
+  return (
+    <Show
+      when={thoughtsMode() === "compact"}
+      fallback={
+        <Show when={props.text}>
+          {(text) => <ReasoningBlock text={text()} streaming={props.streaming} />}
+        </Show>
+      }
+    >
+      <Show when={props.compactTitle !== undefined}>
+        <div class="flex min-w-0 items-center gap-1.5 border-l-2 border-[var(--border-strong)] py-1 pl-3 text-xs">
+          <span class="shrink-0 font-medium text-[var(--text-secondary)]">
+            {t("messages.reasoning")}
+          </span>
+          <Show when={props.compactTitle}>
+            <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-muted)]">
+              · {props.compactTitle}
+            </span>
+          </Show>
+        </div>
+      </Show>
+    </Show>
+  );
 }
 
 function ReasoningBlock(props: { text: string; streaming?: boolean }) {
@@ -187,6 +190,7 @@ function CopyButton(props: { text: string }) {
 
 function MessageRow(props: {
   message: HistoryMessageView;
+  compactTitle?: string;
   onInspectSubagent?: (id: string) => void;
 }) {
   const tools = () => props.message.tools ?? [];
@@ -227,9 +231,7 @@ function MessageRow(props: {
         when={props.message.role === "user"}
         fallback={
           <div data-tool-flip class="anim-fade-up group space-y-3">
-            <Show when={props.message.reasoning}>
-              {(reasoning) => <ReasoningBlock text={reasoning()} />}
-            </Show>
+            <MessageReasoning text={props.message.reasoning} compactTitle={props.compactTitle} />
             <Show when={stream.text().trim().length > 0}>
               <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
                 <MarkdownBlock content={stream.text()} streaming={stream.pending()} />
@@ -440,6 +442,12 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
 
   const activeTurn = () => store.snapshot?.active_turn ?? null;
   const activeSteps = () => activeTurn()?.steps ?? [];
+  const compactHistory = createMemo(() =>
+    thoughtsMode() === "compact" ? compactReasoningRows(store.messages) : undefined,
+  );
+  const compactActive = createMemo(() =>
+    thoughtsMode() === "compact" ? compactReasoningRows(activeSteps()) : undefined,
+  );
   const hasMessages = () => store.messages.length > 0 || activeTurn() !== null;
   const scrollButton = useModalExit(() => !pinnedToBottom() && hasMessages(), LIST_EXIT_MS);
   const showWaitingIndicator = () => {
@@ -490,10 +498,11 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
             </div>
           </Show>
 
-          <For each={store.messages}>
+          <For each={compactHistory()?.rows ?? store.messages}>
             {(message) => (
               <MessageRow
                 message={message}
+                compactTitle={compactHistory()?.titles.get(message)}
                 onInspectSubagent={props.onInspectSubagent}
               />
             )}
@@ -507,21 +516,20 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
 
           <Show when={activeTurn()}>
             <div class="space-y-5">
-              <For each={activeSteps()}>
-                {(step, index) => {
-                  const isLastStep = () => index() === activeSteps().length - 1;
+              <For each={compactActive()?.rows ?? activeSteps()}>
+                {(step) => {
+                  const isLastStep = () => step === activeSteps().at(-1);
                   const stream = useStreamText(
                     () => step.stream_key ?? null,
                     () => step.assistant_text ?? "",
                   );
                   return (
                     <div data-tool-flip class="anim-fade-up space-y-3">
-                      <Show when={(step.reasoning ?? "").length > 0}>
-                        <ReasoningBlock
-                          text={step.reasoning}
-                          streaming={!step.reasoning_done}
-                        />
-                      </Show>
+                      <MessageReasoning
+                        text={step.reasoning}
+                        compactTitle={compactActive()?.titles.get(step)}
+                        streaming={!step.reasoning_done}
+                      />
                       <Show when={stream.text().length > 0}>
                         <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
                           <MarkdownBlock content={stream.text()} streaming={stream.pending() || (isLastStep() && (step.tools ?? []).length === 0)} />
