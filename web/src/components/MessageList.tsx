@@ -31,8 +31,14 @@ function MessageReasoning(props: { text?: string | null; compactTitle?: string; 
     >
       <Show when={props.compactTitle !== undefined}>
         <div class="flex min-w-0 items-center gap-1.5 border-l-2 border-[var(--border-strong)] py-1 pl-3 text-xs">
-          <span class="shrink-0 font-medium text-[var(--text-secondary)]">
-            {t("messages.reasoning")}
+          <span
+            class={`shrink-0 font-medium ${
+              props.streaming ? "shimmer-text" : "text-[var(--text-secondary)]"
+            }`}
+          >
+            {props.streaming
+              ? t("messages.reasoningStreaming")
+              : t("messages.reasoning")}
           </span>
           <Show when={props.compactTitle}>
             <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-muted)]">
