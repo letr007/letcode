@@ -120,6 +120,26 @@ function currentSessionId(): string | undefined {
   return selection.id;
 }
 
+type SessionSettingsToInherit = {
+  model_id: string;
+  reasoning_effort?: string | null;
+  permission_mode: string;
+  fast_mode?: string | null;
+  fake_client?: string | null;
+  mcp_servers: Array<{ name: string; enabled: boolean }>;
+};
+
+function sessionSettingsToInherit(settings: SettingsSnapshotView): SessionSettingsToInherit {
+  return {
+    model_id: settings.model_id,
+    reasoning_effort: settings.reasoning_effort,
+    permission_mode: settings.permission_mode,
+    fast_mode: settings.fast_mode,
+    fake_client: settings.fake_client,
+    mcp_servers: (settings.mcp_servers ?? []).map(({ name, enabled }) => ({ name, enabled })),
+  };
+}
+
 const SESSION_CACHE_LIMIT = 8;
 
 interface SessionCacheEntry {
@@ -2284,6 +2304,33 @@ export async function dismissQuestion(
   }
 }
 
+async function inheritSessionSettings(
+  settings: SessionSettingsToInherit,
+  generation: number,
+): Promise<void> {
+  if (!selection.isCurrent(generation)) return;
+  const patch: UpdateSettingsRequest = {
+    model_id: settings.model_id,
+    permission_mode: settings.permission_mode,
+    fast_mode: settings.fast_mode ?? null,
+    fake_client: settings.fake_client ?? null,
+  };
+  if (settings.reasoning_effort != null) {
+    patch.reasoning_effort = settings.reasoning_effort;
+  }
+  await patchSettings(patch);
+  if (!selection.isCurrent(generation)) return;
+
+  const desiredMcp = new Map(settings.mcp_servers.map((server) => [server.name, server.enabled]));
+  for (const server of store.snapshot?.settings.mcp_servers ?? []) {
+    if (!selection.isCurrent(generation)) return;
+    if (desiredMcp.get(server.name) === undefined || desiredMcp.get(server.name) === server.enabled) {
+      continue;
+    }
+    await patchSettings({ toggle_mcp_server: server.name });
+  }
+}
+
 export async function startNewSession(): Promise<void> {
   if (store.sessionTransition || !store.activeWorkspaceId || !store.snapshot) return;
   const generation = selection.begin();
@@ -2303,6 +2350,7 @@ export async function startNewSession(): Promise<void> {
         return;
       }
     }
+    const inheritedSettings = sessionSettingsToInherit(store.snapshot.settings);
     const activated = await api.createSession();
     if (activated && store.authStatus === "authenticated") lastDraftSessionId = activated.session_id;
     if (generation !== selection.generation) {
@@ -2310,6 +2358,9 @@ export async function startNewSession(): Promise<void> {
     }
     if (activated?.snapshot) {
       await activateSessionSnapshot(activated.snapshot, generation);
+      if (generation === selection.generation) {
+        await inheritSessionSettings(inheritedSettings, generation);
+      }
     }
   } catch (err) {
     if (generation === selection.generation) {

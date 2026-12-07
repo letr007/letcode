@@ -44,10 +44,20 @@ let override;
 let calls;
 let snapshots;
 let defaultId;
-const makeSnapshot = (id, seq) => ({
+const makeSnapshot = (id, seq, settings = {}) => ({
   latest_seq: seq,
   session: { id, title: id, status: "idle" },
-  settings: { models: [] },
+  settings: {
+    model_id: "openai/gpt-5",
+    model_label: "GPT-5",
+    reasoning_effort: "medium",
+    permission_mode: "default",
+    fast_mode: null,
+    fake_client: null,
+    mcp_servers: [],
+    models: [],
+    ...settings,
+  },
   active_turn: null,
   queued_prompts: [],
   shells: [],
@@ -127,7 +137,10 @@ function deferred() {
 beforeEach(async () => {
   override = undefined;
   calls = [];
-  snapshots = new Map([["A", makeSnapshot("A", 100)], ["B", makeSnapshot("B", 5)]]);
+  snapshots = new Map([
+    ["A", makeSnapshot("A", 100, { mcp_servers: [{ name: "docs", enabled: true }] })],
+    ["B", makeSnapshot("B", 5)],
+  ]);
   defaultId = "A";
   saved.clear();
   saved.set("letcode.activeSessionId:ws1", "A");
@@ -299,6 +312,51 @@ test("reusing the current empty draft keeps receiving session events", async () 
   assert.equal(app.store.sessionTransition, null);
   latestSource().emit("turn_started", { seq: 101, session_id: "A", type: "turn_started", payload: {} });
   assert.equal(app.store.snapshot.session.status, "running");
+});
+
+test("creating a session inherits the previous session settings", async () => {
+  app.store.messages.push({ id: "old", role: "user", text: "previous" });
+  for (const session of app.store.sessions) session.is_empty_draft = false;
+  const created = makeSnapshot("B", 6, {
+    model_id: "openai/gpt-4",
+    model_label: "GPT-4",
+    reasoning_effort: "low",
+    permission_mode: "safe",
+    fast_mode: null,
+    fake_client: null,
+    mcp_servers: [{ name: "docs", enabled: false }],
+  });
+  const settingsRequests = [];
+  override = (url, init) => {
+    if (url.pathname === "/v1/sessions" && init?.method === "POST") {
+      return Response.json({ session_id: "B", snapshot: created });
+    }
+    if (url.pathname === "/v1/sessions" && init?.method !== "POST") {
+      return Response.json({ sessions: [{ id: "A", is_empty_draft: false }] });
+    }
+    if (url.pathname === "/v1/settings" && init?.method === "PATCH") {
+      settingsRequests.push(JSON.parse(init.body));
+      return new Response(null, { status: 202 });
+    }
+    return undefined;
+  };
+
+  await app.startNewSession();
+
+  assert.equal(app.store.snapshot.session.id, "B");
+  assert.deepEqual(settingsRequests, [
+    {
+      model_id: "openai/gpt-5",
+      permission_mode: "default",
+      fast_mode: null,
+      fake_client: null,
+      reasoning_effort: "medium",
+    },
+    { toggle_mcp_server: "docs" },
+  ]);
+  assert.equal(app.store.snapshot.settings.model_id, "openai/gpt-5");
+  assert.equal(app.store.snapshot.settings.permission_mode, "default");
+  assert.equal(app.store.snapshot.settings.reasoning_effort, "medium");
 });
 
 test("a remote session switch selects and reconnects the effective session", async () => {
