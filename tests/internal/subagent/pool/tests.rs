@@ -103,6 +103,41 @@ fn resume(
     }
 }
 
+#[tokio::test]
+async fn swarm_runs_honor_optional_time_limits() {
+    tokio::time::pause();
+    for (configured, requested, expected) in [
+        (None, None, SubagentStatus::Completed),
+        (Some(5), None, SubagentStatus::TimedOut),
+        (None, Some(5), SubagentStatus::TimedOut),
+    ] {
+        let (dir, runtime, parent, recorder) = fixture(crate::config::SubagentsConfig {
+            mode: crate::config::SubagentMode::Swarm,
+            run_timeout_secs: configured,
+            ..Default::default()
+        });
+        let started = start(
+            &runtime,
+            &parent,
+            dir.path(),
+            &recorder,
+            serde_json::json!({"objective":"inspect", "timeout_secs":requested}),
+        )
+        .unwrap();
+        let result = runtime
+            .complete_started_run_with_executor(started, |_, _, _, _, _, _| {
+                async {
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                    Ok("done".into())
+                }
+                .boxed()
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.status, expected);
+    }
+}
+
 #[test]
 fn shared_admission_reserves_the_last_slot_atomically() {
     let pool = SubagentPool::new();
@@ -412,7 +447,7 @@ mod integration_tests {
         let (dir, runtime, parent, recorder) = fixture(crate::config::SubagentsConfig {
             mode: crate::config::SubagentMode::Swarm,
             max_depth: 2,
-            run_timeout_secs: 10,
+            run_timeout_secs: Some(10),
             ..Default::default()
         });
         let root_tools = parent.tool_definitions_for_test();

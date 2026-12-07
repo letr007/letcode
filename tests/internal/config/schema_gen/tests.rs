@@ -31,12 +31,15 @@ fn subagents_editor_schema_exposes_modes_and_defaults() {
         schema["definitions"]["subagents"]["not"],
         json!({ "required": ["max_concurrent", "max_descendants"] })
     );
+    let timeout = &schema["definitions"]["subagents"]["properties"]["run_timeout_secs"];
+    assert!(timeout.get("default").is_none());
+    assert_eq!(timeout["type"], "integer");
+    assert_eq!(timeout["minimum"], 1);
     for (field, expected) in [
         ("max_depth", 3),
         ("max_concurrent", 16),
         ("max_pending_messages", 16),
         ("max_message_bytes", 16384),
-        ("run_timeout_secs", 600),
     ] {
         assert_eq!(
             super::super::default_value(&["subagents", field])

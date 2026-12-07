@@ -82,10 +82,6 @@ fn targets() -> Result<Vec<Target>> {
             injection: Injection::Default(json!(subagents.max_message_bytes)),
         },
         Target {
-            pointer: &["definitions", "subagents", "properties", "run_timeout_secs"],
-            injection: Injection::Default(json!(subagents.run_timeout_secs)),
-        },
-        Target {
             pointer: &["definitions", "protocol"],
             injection: Injection::Default(wire(&ApiProtocol::Completions)?),
         },

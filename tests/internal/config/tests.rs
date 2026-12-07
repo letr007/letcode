@@ -87,7 +87,7 @@ fn subagents_defaults_to_expert_and_preserves_expert_routing() {
         max_concurrent: 16,
         max_pending_messages: 16,
         max_message_bytes: 16384,
-        run_timeout_secs: 600,
+        run_timeout_secs: None,
     };
     for section in ["", "[subagents]", "[subagents]\nmode = \"expert\""] {
         let text = format!("{}\n{section}\n", config("openai", "model", ""));
@@ -123,7 +123,7 @@ fn subagents_parses_swarm_and_numeric_overrides() {
                 max_concurrent: 2,
                 max_pending_messages: 3,
                 max_message_bytes: 4,
-                run_timeout_secs: 5,
+                run_timeout_secs: Some(5),
             },
         ),
     ] {

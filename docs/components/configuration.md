@@ -326,7 +326,7 @@ max_depth = 3
 max_concurrent = 16
 max_pending_messages = 16
 max_message_bytes = 16384
-run_timeout_secs = 600
+# run_timeout_secs = 600 # 可选，省略则不限时
 ```
 
 | 配置项 | 默认值 | 说明 |
@@ -336,7 +336,7 @@ run_timeout_secs = 600
 | `max_concurrent` | `16` | 同一根会话的子代理并发上限，包含启动预约、执行中和消息恢复预约；结束后释放名额 |
 | `max_pending_messages` | `16` | 每会话待处理消息数上限，跨 run 交接保留 |
 | `max_message_bytes` | `16,384` | 单条消息正文的 UTF-8 字节数上限 |
-| `run_timeout_secs` | `600` | swarm 子 run 未指定请求或模板超时时的默认秒数 |
+| `run_timeout_secs` | 不限时 | 可选的 swarm 子 run 总时限秒数，请求与模板均未指定超时时使用 |
 
 数值字段必须为正整数，超时还须在运行时可表示的期限范围内。非法模式、未知字段与无效数值会报错。swarm 限制不改变 `expert` 的运行行为。
 

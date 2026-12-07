@@ -353,8 +353,7 @@
         "run_timeout_secs": {
           "type": "integer",
           "minimum": 1,
-          "default": 600,
-          "description": "Default timeout for a swarm run in seconds when not specified by the request or template. Must fit the platform deadline range."
+          "description": "Optional timeout for a swarm run in seconds when not specified by the request or template. Omit for no time limit. Must fit the platform deadline range."
         }
       },
       "not": { "required": ["max_concurrent", "max_descendants"] }

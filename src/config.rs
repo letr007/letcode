@@ -498,7 +498,7 @@ pub struct SubagentsConfig {
     pub max_concurrent: usize,
     pub max_pending_messages: usize,
     pub max_message_bytes: usize,
-    pub run_timeout_secs: u64,
+    pub run_timeout_secs: Option<u64>,
 }
 
 impl SubagentsConfig {
@@ -507,12 +507,14 @@ impl SubagentsConfig {
         positive_usize("subagents.max_concurrent", self.max_concurrent)?;
         positive_usize("subagents.max_pending_messages", self.max_pending_messages)?;
         positive_usize("subagents.max_message_bytes", self.max_message_bytes)?;
-        positive_u64("subagents.run_timeout_secs", self.run_timeout_secs)?;
-        if std::time::Instant::now()
-            .checked_add(std::time::Duration::from_secs(self.run_timeout_secs))
-            .is_none()
-        {
-            bail!("subagents.run_timeout_secs exceeds the supported deadline range");
+        if let Some(timeout_secs) = self.run_timeout_secs {
+            positive_u64("subagents.run_timeout_secs", timeout_secs)?;
+            if std::time::Instant::now()
+                .checked_add(std::time::Duration::from_secs(timeout_secs))
+                .is_none()
+            {
+                bail!("subagents.run_timeout_secs exceeds the supported deadline range");
+            }
         }
         Ok(())
     }
@@ -526,7 +528,7 @@ impl Default for SubagentsConfig {
             max_concurrent: 16,
             max_pending_messages: 16,
             max_message_bytes: 16384,
-            run_timeout_secs: 600,
+            run_timeout_secs: None,
         }
     }
 }
@@ -1904,7 +1906,7 @@ fn build_subagents_config(raw: RawSubagentsConfig) -> Result<SubagentsConfig> {
             .max_pending_messages
             .unwrap_or(defaults.max_pending_messages),
         max_message_bytes: raw.max_message_bytes.unwrap_or(defaults.max_message_bytes),
-        run_timeout_secs: raw.run_timeout_secs.unwrap_or(defaults.run_timeout_secs),
+        run_timeout_secs: raw.run_timeout_secs,
     };
     config.validate()?;
     Ok(config)

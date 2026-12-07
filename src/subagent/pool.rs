@@ -1353,7 +1353,7 @@ impl SubagentPool {
         let effective_timeout_secs = governance
             .timeout_secs
             .or(template.timeout_secs)
-            .or_else(|| swarm_parent.as_ref().map(|_| policy.run_timeout_secs));
+            .or_else(|| swarm_parent.as_ref().and(policy.run_timeout_secs));
         if swarm_parent.is_some() {
             policy.validate()?;
             if let Some(secs) = effective_timeout_secs {

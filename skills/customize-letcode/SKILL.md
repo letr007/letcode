@@ -97,7 +97,7 @@ max_depth = 3                    # swarm 最大深度，根为 0，包含上限
 max_concurrent = 16              # 整树并发子代理上限（兼容别名 max_descendants）
 max_pending_messages = 16        # 每会话待处理消息队列容量
 max_message_bytes = 16384        # 单条消息 UTF-8 字节数上限
-run_timeout_secs = 600           # swarm run 默认超时秒数
+# run_timeout_secs = 600         # 可选的 swarm run 总时限秒数，省略则不限时
 
 # 可选 expert 路由。省略 provider 则跟随 active_provider。
 # [agents.explorer]
@@ -203,7 +203,7 @@ protocol = "responses"
 - `subagents.mode` 支持 `expert`（默认）与 `swarm`。`expert` 仅由父代理委派；`swarm` 允许成员继续委派，并支持同树会话消息。数值限制字段必须为正整数，且不改变 `expert` 模式的运行行为。
 - `max_concurrent` 为整树共享的并发子代理上限，包含启动预约与消息恢复预约；主脑不占名额，run 结束后释放。`max_descendants` 是其兼容别名，两者不可同时填写。
 - `max_pending_messages` 限制每个会话（含根会话与成员）的待处理消息队列容量。单条消息正文字节数由 `max_message_bytes` 约束。
-- `run_timeout_secs` 是 swarm run 在请求与模板均未指定超时时的默认秒数，取值须在运行时截止期限范围内。
+- `run_timeout_secs` 是可选的 swarm run 总时限，请求与模板均未指定超时时使用。省略则不限时；显式配置须为正整数，且在运行时截止期限范围内。配置只影响新根会话，恢复会话沿用保存的值。
 - 根表必须声明 `config_version = 1`。单模型使用 `base_url`、`api_key` 或 `api_key_env`、`model`。只有一个 `models` 表项时可省略 `model`；有多个表项时必须用 `model` 指定默认项。高级连接参数仍可写在 `auth`、`endpoints`、`transport`、`headers` 和 `query` 中，不要重复设置同一项。
 - 模型与服务商均可设置 `capabilities`、`generation`、`cache` 和 `protocol_settings`。按字段取值：模型显式设置优先，其次是服务商设置、models.dev 原厂记录、内置默认值。同名模型只查原厂，不采用网关提供的不同参数。内置快照可离线使用；`letcode config update-models` 可更新配置目录里的 `model_catalog.json`。
 - 可用 `metadata_model` 指定查询 ID，`model_override` 改写请求的模型 ID。总上下文、输入与输出上限分别是 `context_window`、`input_limit`、`output_limit`。

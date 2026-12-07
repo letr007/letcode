@@ -1708,7 +1708,7 @@ base_url = "http://127.0.0.1:1/v1"
         changed.subagents = crate::config::SubagentsConfig {
             mode: crate::config::SubagentMode::Swarm,
             max_depth: 6,
-            run_timeout_secs: 20,
+            run_timeout_secs: Some(20),
             ..Default::default()
         };
         let expected = changed.subagents.clone();

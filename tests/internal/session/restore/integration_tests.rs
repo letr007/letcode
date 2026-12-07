@@ -727,9 +727,16 @@ fn subagents_policy_resumes_saved_values_and_defaults_legacy_sessions() {
         max_concurrent: 20,
         max_pending_messages: 8,
         max_message_bytes: 1000,
-        run_timeout_secs: 200,
+        run_timeout_secs: Some(200),
     };
-    for policy in [Some(saved.clone()), None] {
+    for policy in [
+        Some(saved.clone()),
+        Some(crate::config::SubagentsConfig {
+            run_timeout_secs: None,
+            ..saved
+        }),
+        None,
+    ] {
         let mut target = TranscriptRecorder::create(dir.path()).unwrap();
         target.record_session_started("gpt-5.5").unwrap();
         if let Some(policy) = &policy {
