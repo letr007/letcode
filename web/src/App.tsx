@@ -21,7 +21,7 @@ import { TodoTray } from "./components/TodoTray";
 import { TaskTray } from "./components/TaskTray";
 import { initLocale, locale, setLocale, t } from "./i18n";
 import { initApp, store } from "./store";
-import { initTheme, setTheme, theme } from "./theme";
+import { initTheme, resolvedTheme, toggleTheme } from "./theme";
 
 const SIDEBAR_STORAGE_KEY = "letcode.sidebarCollapsed";
 
@@ -119,11 +119,6 @@ export function App() {
     }
   }
 
-  function toggleThemeQuick() {
-    const current = document.documentElement.dataset.theme;
-    setTheme(current === "dark" ? "light" : "dark");
-  }
-
   onMount(() => {
     void initApp();
 
@@ -142,16 +137,6 @@ export function App() {
     }
     onCleanup(() => clearFirstSendMotion());
   });
-
-  const isDarkResolved = () => {
-    const mode = theme();
-    if (mode === "dark") return true;
-    if (mode === "light") return false;
-    return (
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches
-    );
-  };
 
   const [showSessionProgress, setShowSessionProgress] = createSignal(false);
 
@@ -404,13 +389,13 @@ export function App() {
               </Show>
               <button
                 type="button"
-                onClick={toggleThemeQuick}
+                onClick={toggleTheme}
                 title={t("app.toggleTheme")}
                 aria-label={t("app.toggleTheme")}
                 class="press-scale flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
               >
                 <Show
-                  when={isDarkResolved()}
+                  when={resolvedTheme() === "dark"}
                   fallback={
                     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" class="h-4 w-4">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M16.2 12.6A6.5 6.5 0 0 1 7.4 3.8a6.8 6.8 0 1 0 8.8 8.8Z" />

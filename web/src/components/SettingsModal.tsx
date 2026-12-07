@@ -1234,7 +1234,7 @@ export function SettingsModal(props: SettingsModalProps) {
                           return (
                             <button
                               type="button"
-                              onClick={() => setTheme(mode)}
+                              onClick={(event) => setTheme(mode, event)}
                               class={`press-scale flex flex-col gap-2 rounded-xl border p-2.5 text-left transition ${
                                 active()
                                   ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"

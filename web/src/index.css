@@ -545,6 +545,35 @@
   transition: width 220ms cubic-bezier(0.2, 0, 0, 1), opacity 180ms ease;
 }
 
+:root[data-theme-reveal]::view-transition {
+  pointer-events: none;
+}
+
+:root[data-theme-reveal]::view-transition-group(root) {
+  animation: none;
+}
+
+:root[data-theme-reveal]::view-transition-old(root),
+:root[data-theme-reveal]::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+:root[data-theme-reveal="expand"]::view-transition-new(root),
+:root[data-theme-reveal="contract"]::view-transition-old(root) {
+  z-index: 1;
+  animation: theme-reveal 500ms ease-in-out both;
+}
+
+:root[data-theme-reveal="contract"]::view-transition-old(root) {
+  animation-direction: reverse;
+}
+
+@keyframes theme-reveal {
+  from { clip-path: circle(0px at var(--theme-reveal-origin)); }
+  to { clip-path: circle(var(--theme-reveal-radius) at var(--theme-reveal-origin)); }
+}
+
 .accordion-grid {
   display: grid;
   grid-template-rows: 0fr;
