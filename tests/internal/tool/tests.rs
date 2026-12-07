@@ -456,12 +456,17 @@ fn subagent_external_workspace_access_allows_canonical_in_workspace_paths() {
         .and_then(|name| name.to_str())
         .expect("workspace dir name");
     let parent_roundtrip = format!("../{dir_name}/src");
+    let missing_parent_roundtrip = format!("../{dir_name}/src/nonexistent_future_file.rs");
     assert!(
         super::external_workspace_access_for_tool(
             crate::tool_names::TOOL_AGENT_EXPLORE,
             &json!({
                 "objective": "inspect workspace",
-                "allowed_paths": [parent_roundtrip, "src/nonexistent_future_file.rs"],
+                "allowed_paths": [
+                    parent_roundtrip,
+                    missing_parent_roundtrip,
+                    "src/nonexistent_future_file.rs",
+                ],
             }),
         )
         .is_none()
@@ -477,7 +482,7 @@ fn subagent_external_workspace_access_allows_canonical_in_workspace_paths() {
                 crate::tool_names::TOOL_AGENT_EXPLORE,
                 &json!({
                     "objective": "inspect via alias",
-                    "allowed_paths": [alias],
+                    "allowed_paths": [&alias, alias.join("nonexistent_future_file.rs")],
                 }),
             )
             .is_none()
@@ -495,4 +500,15 @@ fn subagent_external_workspace_access_allows_canonical_in_workspace_paths() {
     )
     .expect("missing external path should still require approval");
     assert_eq!(access.paths.len(), 1);
+
+    assert!(
+        super::external_workspace_access_for_tool(
+            crate::tool_names::TOOL_AGENT_FIXER,
+            &json!({
+                "objective": "escape via missing dir",
+                "owned_paths": ["nonexistent_dir/../../outside-nonexistent/secret.txt"],
+            }),
+        )
+        .is_some()
+    );
 }

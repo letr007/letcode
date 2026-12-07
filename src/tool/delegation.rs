@@ -8,7 +8,10 @@ use serde_json::{Value, json};
 use crate::permission::path_preview;
 use crate::tool_names;
 
-use super::paths::{canonical_existing_path, join_workspace_path, workspace_root};
+use super::paths::{
+    canonical_existing_path, join_workspace_path, outside_new_workspace_path,
+    outside_workspace_label, workspace_root,
+};
 use super::{
     MAX_SUBAGENT_LIST_ITEMS, MAX_SUBAGENT_TEXT_FIELD_CHARS, PreparedApplyPatch,
     PreparedWritableLeaf,
@@ -364,6 +367,15 @@ pub(crate) fn delegation_scope_denial(
         ));
     }
     None
+}
+
+pub(crate) fn outside_delegation_workspace_path(path: &str) -> Option<String> {
+    let root = workspace_root().ok()?;
+    if let Ok(resolved) = resolve_scope_destination(path) {
+        return outside_workspace_label(&root, &resolved);
+    }
+
+    outside_new_workspace_path(path)
 }
 
 fn resolve_scope_destination(path: &str) -> Result<PathBuf> {

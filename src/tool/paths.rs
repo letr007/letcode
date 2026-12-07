@@ -23,23 +23,6 @@ pub(crate) fn outside_existing_workspace_path(path: &str) -> Option<String> {
     syntactic_outside_workspace_label(&root, path, &candidate)
 }
 
-pub(crate) fn outside_workspace_path(path: &str) -> Option<String> {
-    let root = workspace_root().ok()?;
-    let candidate = join_workspace_path(&root, path);
-
-    if let Ok(canonical) = candidate.canonicalize() {
-        return outside_workspace_label(&root, &canonical);
-    }
-
-    if let Some(canonical_ancestor) = canonical_existing_ancestor(&candidate)
-        && let Some(label) = outside_workspace_label(&root, &canonical_ancestor)
-    {
-        return Some(label);
-    }
-
-    syntactic_outside_workspace_label(&root, path, &candidate)
-}
-
 pub(crate) fn outside_new_workspace_path(path: &str) -> Option<String> {
     let root = workspace_root().ok()?;
     let candidate = join_workspace_path(&root, path);
