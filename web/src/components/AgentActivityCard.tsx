@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { type I18nKey, t } from "../i18n";
+import { copyText } from "../clipboard";
 import { store } from "../store";
 import type { ChildSessionView, HistoryMessageView } from "../types";
 import { MarkdownBlock } from "./MarkdownBlock";
@@ -61,7 +62,8 @@ function CopyFullButton(props: { text: string }) {
 
   function copy() {
     if (!props.text) return;
-    void navigator.clipboard?.writeText(props.text).then(() => {
+    void copyText(props.text).then((copied) => {
+      if (!copied) return;
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     });

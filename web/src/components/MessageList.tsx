@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 import { t } from "../i18n";
+import { copyText } from "../clipboard";
 import { useModalExit } from "./useModalExit";
 import { thoughtsMode } from "../preferences";
 import { loadEarlierMessages, store } from "../store";
@@ -153,7 +154,8 @@ function CopyButton(props: { text: string }) {
     if (!props.text) {
       return;
     }
-    void navigator.clipboard?.writeText(props.text).then(() => {
+    void copyText(props.text).then((copied) => {
+      if (!copied) return;
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     });

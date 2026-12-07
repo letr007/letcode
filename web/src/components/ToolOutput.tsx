@@ -1,5 +1,6 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, type JSX } from "solid-js";
 import { t } from "../i18n";
+import { copyText } from "../clipboard";
 
 const RAW_PREVIEW_LIMIT = 20 * 1024;
 const FORMAT_ROW_LIMIT = 400;
@@ -534,7 +535,8 @@ export function ToolOutput(props: { toolName: string; output: string; diff?: (te
 
   function copy() {
     if (!props.output) return;
-    void navigator.clipboard?.writeText(props.output).then(() => {
+    void copyText(props.output).then((copied) => {
+      if (!copied) return;
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     });

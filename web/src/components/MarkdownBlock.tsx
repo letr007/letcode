@@ -2,6 +2,7 @@ import { Index, createEffect, createMemo, on } from "solid-js";
 import { t } from "../i18n";
 import { renderMarkdownBlock, splitMarkdownBlocks } from "../markdown";
 import { scopedPath } from "../workspace/scope";
+import { copyText } from "../clipboard";
 import { splitGraphemes } from "./streamText";
 
 interface MarkdownBlockProps {
@@ -110,7 +111,8 @@ function handleCodeCopyClick(e: MouseEvent) {
   if (!text) {
     return;
   }
-  void navigator.clipboard?.writeText(text).then(() => {
+  void copyText(text).then((copied) => {
+    if (!copied) return;
     const prev = t("messages.copy");
     button.textContent = t("messages.copied");
     button.dataset.copied = "true";

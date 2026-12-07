@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { copyText } from "../clipboard";
 import { useModalExit } from "./useModalExit";
 import { useCommandGrow } from "./useCommandGrow";
 import { setCommandOrigin } from "./commandOrigin";
@@ -524,7 +525,8 @@ export function SettingsModal(props: SettingsModalProps) {
 
   function copyMeta(key: string, value: string) {
     if (!value) return;
-    void navigator.clipboard?.writeText(value).then(() => {
+    void copyText(value).then((copied) => {
+      if (!copied) return;
       setCopiedField(key);
       window.setTimeout(() => setCopiedField(null), 1400);
     });

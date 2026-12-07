@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 import { t } from "../i18n";
+import { copyText } from "../clipboard";
 import { store } from "../store";
 import type { TokenUsageView } from "../types";
 import type { SettingsTab } from "./SettingsModal";
@@ -472,7 +473,8 @@ export function StatusLine(props: StatusLineProps) {
   function copySessionId() {
     const id = snapshot()?.session.id;
     if (!id) return;
-    void navigator.clipboard?.writeText(id).then(() => {
+    void copyText(id).then((copied) => {
+      if (!copied) return;
       setCopiedId(true);
       window.setTimeout(() => setCopiedId(false), 1400);
     });
