@@ -367,7 +367,7 @@ export function SettingsModal(props: SettingsModalProps) {
   createEffect(() => {
     if (!props.open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented) {
         e.preventDefault();
         props.onClose();
       }
@@ -615,7 +615,7 @@ export function SettingsModal(props: SettingsModalProps) {
             </nav>
           </aside>
 
-          <div class="flex min-h-0 flex-1 flex-col">
+          <div class="flex min-h-0 min-w-0 flex-1 flex-col">
             <div class="shrink-0 border-b border-[var(--border-subtle)] px-5 py-3.5 sm:px-6 sm:py-4">
               <div class="flex items-start justify-between gap-3">
                 <div class="min-w-0">
@@ -683,7 +683,8 @@ export function SettingsModal(props: SettingsModalProps) {
               ref={(el) => {
                 contentEl = el;
               }}
-              class="flex-1 overflow-y-auto px-5 py-4 sm:px-6 sm:py-5"
+              data-settings-scroll
+              class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 [scrollbar-gutter:stable] sm:px-6 sm:py-5"
             >
               <Show when={configError()}>
                 {(error) => (

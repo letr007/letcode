@@ -1,6 +1,7 @@
-import { For, Show, createSignal } from "solid-js";
+import { Show, createMemo, createSignal, createUniqueId, type JSX } from "solid-js";
 import { t } from "../i18n";
 import type { TriState } from "./providerModelConfig";
+import { SegmentedControl, SelectMenu, type SelectOption } from "./SelectMenu";
 
 export type { TriState } from "./providerModelConfig";
 
@@ -30,19 +31,21 @@ export interface ModelConfigEditorProps {
 
 const PROTOCOL_OPTIONS = ["responses", "completions", "anthropic", "google"] as const;
 
-const TRI_STATE_OPTIONS = [
+const TRI_STATE_KEYS = [
   { value: "auto", labelKey: "settings.providers.capabilityAuto" },
   { value: "true", labelKey: "settings.providers.capabilityOn" },
   { value: "false", labelKey: "settings.providers.capabilityOff" },
 ] as const;
 
 const inputClass =
-  "w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1 font-mono text-[11.5px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none disabled:opacity-50";
-const labelClass = "mb-1 block text-[11px] text-[var(--text-muted)]";
-const selectClass =
-  "rounded border border-[var(--border-subtle)] bg-[var(--bg-input)] px-1.5 py-1 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none disabled:opacity-50";
+  "w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-[12.5px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none disabled:opacity-50";
+const readOnlyInputClass =
+  "w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 font-mono text-[12.5px] text-[var(--text-secondary)] focus:outline-none";
+const labelClass = "mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]";
+const hintClass = "mt-1 text-[11px] text-[var(--text-muted)]";
+const errorClass = "mt-1 text-[11px] text-[var(--danger)]";
 const clearButtonClass =
-  "press-scale shrink-0 rounded px-1.5 py-1 text-[10.5px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]";
+  "press-scale absolute inset-y-px end-px rounded-md px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-auto";
 
 type OptionalTextKey =
   | "displayName"
@@ -77,32 +80,136 @@ function positiveIntError(raw: string): string | null {
   return validatePositiveInt(raw).ok ? null : t("settings.providers.invalidPositiveInt");
 }
 
-function TriStateSelect(props: {
+function Field(props: {
+  id: string;
+  label: string;
+  hint?: string;
+  error?: string | null;
+  children: JSX.Element;
+}) {
+  return (
+    <div class="min-w-0">
+      <label for={props.id} class={labelClass}>
+        {props.label}
+      </label>
+      {props.children}
+      <Show when={props.hint}>{(hint) => <p class={hintClass}>{hint()}</p>}</Show>
+      <Show when={props.error}>
+        {(message) => (
+          <p id={`${props.id}-error`} class={errorClass}>
+            {message()}
+          </p>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+function ClearButton(props: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label={`${t("settings.providers.optionalClear")}: ${props.label}`}
+      onClick={props.onClick}
+      class={clearButtonClass}
+    >
+      {t("settings.providers.optionalClear")}
+    </button>
+  );
+}
+
+function TextField(props: {
+  id: string;
+  label: string;
+  value: string;
+  placeholder?: string;
+  mono?: boolean;
+  inputmode?: "numeric" | "text";
+  disabled?: boolean;
+  hint?: string;
+  error?: string | null;
+  onInput: (value: string) => void;
+  onClear?: () => void;
+}) {
+  return (
+    <Field id={props.id} label={props.label} hint={props.hint} error={props.error}>
+      <div class="relative">
+        <input
+          id={props.id}
+          type="text"
+          inputmode={props.inputmode}
+          value={props.value}
+          disabled={props.disabled}
+          placeholder={props.placeholder}
+          onInput={(event) => props.onInput(event.currentTarget.value)}
+          aria-invalid={props.error ? true : undefined}
+          aria-describedby={props.error ? `${props.id}-error` : undefined}
+          class={`${inputClass} ${props.mono ? "font-mono" : ""} ${props.onClear ? "pe-14" : ""}`}
+        />
+        <Show when={props.onClear && props.value !== ""}>
+          <ClearButton
+            label={props.label}
+            onClick={() => {
+              props.onClear?.();
+              document.getElementById(props.id)?.focus({ preventScroll: true });
+            }}
+          />
+        </Show>
+      </div>
+    </Field>
+  );
+}
+
+function TriStateField(props: {
+  id: string;
+  label: string;
+  description: string;
   value: TriState;
   disabled?: boolean;
   onChange: (value: TriState) => void;
 }) {
+  const options = createMemo(() =>
+    TRI_STATE_KEYS.map((option) => ({
+      value: option.value as TriState,
+      label: t(option.labelKey),
+    })),
+  );
   return (
-    <select
-      value={props.value}
-      disabled={props.disabled}
-      onChange={(event) => props.onChange(event.currentTarget.value as TriState)}
-      class={selectClass}
-    >
-      <For each={TRI_STATE_OPTIONS}>
-        {(option) => <option value={option.value}>{t(option.labelKey)}</option>}
-      </For>
-    </select>
+    <div class="min-w-0">
+      <div id={`${props.id}-label`} class={labelClass}>
+        {props.label}
+      </div>
+      <SegmentedControl
+        id={props.id}
+        ariaLabelledBy={`${props.id}-label`}
+        ariaDescribedBy={`${props.id}-desc`}
+        value={props.value}
+        options={options()}
+        disabled={props.disabled}
+        onChange={props.onChange}
+      />
+      <p id={`${props.id}-desc`} class="mt-1.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+        {props.description}
+      </p>
+    </div>
   );
 }
 
 export function ModelConfigEditor(props: ModelConfigEditorProps) {
+  const seed = `model-config-${createUniqueId()}`;
+  const fieldId = (name: string) => `${seed}-${name}`;
+
   const [draft, setDraft] = createSignal<ModelConfigDraft>({ ...props.initial });
-  const [advancedOpen, setAdvancedOpen] = createSignal(false);
   const [attempted, setAttempted] = createSignal(false);
+  const [advancedOpen, setAdvancedOpen] = createSignal(false);
 
   const patch = (change: Partial<ModelConfigDraft>) =>
     setDraft((current) => ({ ...current, ...change }));
+
+  const protocolOptions = createMemo<SelectOption[]>(() => [
+    { value: "", label: t("settings.providers.inherit") },
+    ...PROTOCOL_OPTIONS.map((proto) => ({ value: proto, label: proto })),
+  ]);
 
   const idError = () =>
     props.mode === "create" && !draft().modelId.trim()
@@ -113,6 +220,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
     validateMaxOutputTokens(draft().maxOutputTokens).ok
       ? null
       : t("settings.providers.invalidMaxOutputTokens");
+  const reasoningAvailable = () => draft().supportsReasoning !== "false";
   const reasoningWillClear = () =>
     draft().supportsReasoning === "false" &&
     (draft().reasoningEffort.trim() !== "" || draft().reasoningEfforts.trim() !== "");
@@ -124,306 +232,260 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
   function submit(event: Event) {
     event.preventDefault();
     setAttempted(true);
-    if (idError() || contextError() || maxOutputError()) return;
+    if (contextError() || maxOutputError()) {
+      setAdvancedOpen(true);
+      queueMicrotask(() =>
+        document
+          .getElementById(fieldId(contextError() ? "context-window" : "max-output-tokens"))
+          ?.focus(),
+      );
+      return;
+    }
+    if (idError()) return;
     props.onSubmit({ ...draft(), modelId: draft().modelId.trim() });
   }
 
   return (
     <form
       onSubmit={submit}
-      class="anim-fade-up mb-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-xs"
+      class="@container min-w-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-xs sm:p-5"
     >
-      <fieldset disabled={props.busy} class="m-0 min-w-0 space-y-2.5 border-0 p-0">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-[11.5px] font-semibold text-[var(--text-primary)]">
+      <fieldset disabled={props.busy} class="m-0 min-w-0 border-0 p-0">
+        <div class="mb-4 grid gap-1">
+          <span
+            data-editor-title
+            class="inline-block w-fit max-w-full text-base font-semibold text-[var(--text-primary)]"
+          >
             {props.mode === "create"
               ? t("settings.providers.newModel")
-              : t("settings.providers.editModelTitle")}
+              : t("settings.providers.editOverrides")}
           </span>
-          <button
-            type="button"
-            aria-expanded={advancedOpen()}
-            onClick={() => setAdvancedOpen((value) => !value)}
-            class="press-scale inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
-          >
-            <span>{t("settings.providers.advancedOptions")}</span>
-            <svg
-              viewBox="0 0 16 16"
-              fill="currentColor"
-              class={`h-3 w-3 transition-transform duration-200 ${advancedOpen() ? "rotate-90" : ""}`}
-            >
-              <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
-            </svg>
-          </button>
+          <span class="text-xs text-[var(--text-muted)]">
+            {t("settings.providers.inheritHint")}
+          </span>
         </div>
 
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <div>
-            <label class={labelClass}>{t("settings.providers.modelId")}</label>
+        <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+          <Field
+            id={fieldId("model-id")}
+            label={t("settings.providers.modelId")}
+            error={attempted() ? idError() : null}
+          >
             <Show
               when={props.mode === "edit"}
               fallback={
                 <input
+                  id={fieldId("model-id")}
                   type="text"
                   required
                   value={draft().modelId}
                   onInput={(event) => patch({ modelId: event.currentTarget.value })}
                   placeholder="gpt-5"
-                  class={inputClass}
+                  class={`${inputClass} font-mono`}
                 />
               }
             >
-              <span class="block truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 font-mono text-[11.5px] text-[var(--text-secondary)]">
-                {draft().modelId}
-              </span>
-            </Show>
-            <Show when={attempted() && idError()}>
-              <p class="mt-1 text-[10.5px] text-[var(--danger)]">{idError()}</p>
-            </Show>
-          </div>
-
-          <div>
-            <label class={labelClass}>{t("settings.providers.displayName")}</label>
-            <div class="flex items-center gap-1">
               <input
+                id={fieldId("model-id")}
                 type="text"
-                value={draft().displayName}
-                onInput={(event) => patch({ displayName: event.currentTarget.value })}
-                class={inputClass}
+                readOnly
+                value={draft().modelId}
+                class={readOnlyInputClass}
               />
-              <Show when={draft().displayName !== ""}>
-                <button
-                  type="button"
-                  onClick={() => clearField("displayName")}
-                  class={clearButtonClass}
-                >
-                  {t("settings.providers.optionalClear")}
-                </button>
-              </Show>
-            </div>
-            <p class="mt-1 text-[10.5px] text-[var(--text-muted)]">
-              {t("settings.providers.inheritHint")}
-            </p>
-          </div>
-
-          <div>
-            <label class={labelClass}>{t("settings.providers.contextWindow")}</label>
-            <div class="flex items-center gap-1">
-              <input
-                type="text"
-                inputmode="numeric"
-                value={draft().contextWindow}
-                onInput={(event) => patch({ contextWindow: event.currentTarget.value })}
-                placeholder="128000"
-                class={inputClass}
-              />
-              <Show when={draft().contextWindow !== ""}>
-                <button
-                  type="button"
-                  onClick={() => clearField("contextWindow")}
-                  class={clearButtonClass}
-                >
-                  {t("settings.providers.optionalClear")}
-                </button>
-              </Show>
-            </div>
-            <Show when={contextError()}>
-              {(message) => (
-                <p class="mt-1 text-[10.5px] text-[var(--danger)]">{message()}</p>
-              )}
             </Show>
-          </div>
+          </Field>
 
-          <div>
-            <label class={labelClass}>{t("settings.providers.maxOutputTokens")}</label>
-            <div class="flex items-center gap-1">
-              <input
-                type="text"
-                inputmode="text"
-                value={draft().maxOutputTokens}
-                onInput={(event) => patch({ maxOutputTokens: event.currentTarget.value })}
-                placeholder="auto | omit | 32000"
-                class={inputClass}
-              />
-              <Show when={draft().maxOutputTokens !== ""}>
-                <button
-                  type="button"
-                  onClick={() => clearField("maxOutputTokens")}
-                  class={clearButtonClass}
-                >
-                  {t("settings.providers.optionalClear")}
-                </button>
-              </Show>
-            </div>
-            <Show when={maxOutputError()}>
-              {(message) => (
-                <p class="mt-1 text-[10.5px] text-[var(--danger)]">{message()}</p>
-              )}
-            </Show>
-          </div>
+          <TextField
+            id={fieldId("display-name")}
+            label={t("settings.providers.displayName")}
+            value={draft().displayName}
+            onInput={(value) => patch({ displayName: value })}
+            onClear={() => clearField("displayName")}
+          />
         </div>
 
-        <fieldset class="rounded border border-[var(--border-subtle)] p-2">
-          <legend class="px-1 text-[10.5px] text-[var(--text-muted)]">
-            {t("settings.providers.capabilities")}
-          </legend>
-          <div class="flex flex-wrap gap-4">
-            <label class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
-              {t("settings.providers.supportsTools")}
-              <TriStateSelect
-                value={draft().supportsTools}
-                onChange={(value) => patch({ supportsTools: value })}
-              />
-            </label>
-            <label class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
-              {t("settings.providers.supportsReasoning")}
-              <TriStateSelect
-                value={draft().supportsReasoning}
-                onChange={(value) => patch({
-                  supportsReasoning: value,
-                  ...(draft().supportsReasoning === "false" && value !== "false" && draft().reasoningEffort === "omit"
-                    ? { reasoningEffort: "" }
-                    : {}),
-                })}
-              />
-            </label>
-            <label class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
-              {t("settings.providers.supportsInputImages")}
-              <TriStateSelect
-                value={draft().supportsInputImages}
-                onChange={(value) => patch({ supportsInputImages: value })}
-              />
-            </label>
-          </div>
-        </fieldset>
+        <div class="mt-4 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/35">
+          <button
+            type="button"
+            aria-expanded={advancedOpen()}
+            onClick={() => setAdvancedOpen((v) => !v)}
+            class="flex min-h-10 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)]/50 hover:text-[var(--text-primary)]"
+          >
+            <span>{t("settings.providers.advancedOptions")}</span>
+            <svg
+              viewBox="0 0 16 16"
+              fill="currentColor"
+              aria-hidden="true"
+              class={`h-3 w-3 text-[var(--text-muted)] transition-transform duration-200 motion-reduce:transition-none ${
+                advancedOpen() ? "rotate-90" : ""
+              }`}
+            >
+              <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
+            </svg>
+          </button>
 
-        <div
-          class="accordion-grid"
-          data-open={advancedOpen() ? "true" : "false"}
-          inert={!advancedOpen() ? true : undefined}
-        >
-          <div class="accordion-inner">
-            <div class="grid grid-cols-1 gap-2 rounded border border-[var(--border-subtle)] p-2 sm:grid-cols-2">
-              <div>
-                <label class={labelClass}>{t("settings.providers.protocolOverride")}</label>
-                <select
-                  value={draft().protocol}
-                  onChange={(event) => patch({ protocol: event.currentTarget.value })}
-                  class={inputClass}
-                >
-                  <option value="">{t("settings.providers.inherit")}</option>
-                  <For each={PROTOCOL_OPTIONS}>
-                    {(proto) => <option value={proto}>{proto}</option>}
-                  </For>
-                </select>
-              </div>
+          <div
+            class="accordion-grid"
+            data-open={advancedOpen() ? "true" : "false"}
+            inert={!advancedOpen() ? true : undefined}
+          >
+            <div class="accordion-inner">
+              <div class="space-y-4 border-t border-[var(--border-subtle)] p-3.5">
+                <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+                  <Field id={fieldId("protocol")} label={t("settings.providers.protocolOverride")}>
+                    <SelectMenu
+                      id={fieldId("protocol")}
+                      value={draft().protocol}
+                      options={protocolOptions()}
+                      disabled={props.busy}
+                      mono={Boolean(draft().protocol)}
+                      onChange={(value) => patch({ protocol: value })}
+                    />
+                  </Field>
 
-              <div>
-                <label class={labelClass}>{t("settings.providers.modelOverride")}</label>
-                <div class="flex items-center gap-1">
-                  <input
-                    type="text"
+                  <TextField
+                    id={fieldId("model-override")}
+                    label={t("settings.providers.modelOverride")}
                     value={draft().modelOverride}
-                    onInput={(event) => patch({ modelOverride: event.currentTarget.value })}
+                    mono
+                    onInput={(value) => patch({ modelOverride: value })}
+                    onClear={() => clearField("modelOverride")}
                     placeholder="openai/gpt-5"
-                    class={inputClass}
                   />
-                  <Show when={draft().modelOverride !== ""}>
-                    <button
-                      type="button"
-                      onClick={() => clearField("modelOverride")}
-                      class={clearButtonClass}
-                    >
-                      {t("settings.providers.optionalClear")}
-                    </button>
-                  </Show>
                 </div>
-              </div>
 
-              <div>
-                <label class={labelClass}>{t("settings.providers.reasoningEffort")}</label>
-                <div class="flex items-center gap-1">
-                  <input
-                    type="text"
-                    disabled={draft().supportsReasoning === "false"}
+                <div class="grid grid-cols-1 gap-3.5 border-t border-[var(--border-subtle)] pt-3.5 @min-[24rem]:grid-cols-2">
+                  <TextField
+                    id={fieldId("context-window")}
+                    label={t("settings.providers.contextWindow")}
+                    value={draft().contextWindow}
+                    inputmode="numeric"
+                    onInput={(value) => patch({ contextWindow: value })}
+                    onClear={() => clearField("contextWindow")}
+                    placeholder="128000"
+                    error={contextError()}
+                  />
+
+                  <TextField
+                    id={fieldId("max-output-tokens")}
+                    label={t("settings.providers.maxOutputTokens")}
+                    value={draft().maxOutputTokens}
+                    onInput={(value) => patch({ maxOutputTokens: value })}
+                    onClear={() => clearField("maxOutputTokens")}
+                    placeholder="auto | omit | 32000"
+                    error={maxOutputError()}
+                  />
+                </div>
+
+                <div
+                  role="group"
+                  aria-labelledby={fieldId("capabilities")}
+                  class="border-t border-[var(--border-subtle)] pt-3.5"
+                >
+                  <div
+                    id={fieldId("capabilities")}
+                    class="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]"
+                  >
+                    {t("settings.providers.capabilities")}
+                  </div>
+                  <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+                    <TriStateField
+                      id={fieldId("supports-tools")}
+                      label={t("settings.providers.supportsTools")}
+                      description={t(`settings.providers.supportsToolsDesc.${draft().supportsTools}`)}
+                      value={draft().supportsTools}
+                      disabled={props.busy}
+                      onChange={(value) => patch({ supportsTools: value })}
+                    />
+                    <TriStateField
+                      id={fieldId("supports-reasoning")}
+                      label={t("settings.providers.supportsReasoning")}
+                      description={t(`settings.providers.supportsReasoningDesc.${draft().supportsReasoning}`)}
+                      value={draft().supportsReasoning}
+                      disabled={props.busy}
+                      onChange={(value) =>
+                        patch({
+                          supportsReasoning: value,
+                          ...(draft().supportsReasoning === "false" &&
+                          value !== "false" &&
+                          draft().reasoningEffort === "omit"
+                            ? { reasoningEffort: "" }
+                            : {}),
+                        })
+                      }
+                    />
+                    <TriStateField
+                      id={fieldId("supports-input-images")}
+                      label={t("settings.providers.supportsInputImages")}
+                      description={t(`settings.providers.supportsInputImagesDesc.${draft().supportsInputImages}`)}
+                      value={draft().supportsInputImages}
+                      disabled={props.busy}
+                      onChange={(value) => patch({ supportsInputImages: value })}
+                    />
+                    <TriStateField
+                      id={fieldId("parallel-tool-calls")}
+                      label={t("settings.providers.parallelToolCalls")}
+                      description={t(`settings.providers.parallelToolCallsDesc.${draft().parallelToolCalls}`)}
+                      value={draft().parallelToolCalls}
+                      disabled={props.busy}
+                      onChange={(value) => patch({ parallelToolCalls: value })}
+                    />
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 gap-3.5 border-t border-[var(--border-subtle)] pt-3.5 @min-[24rem]:grid-cols-2">
+                  <TextField
+                    id={fieldId("reasoning-effort")}
+                    label={t("settings.providers.reasoningEffort")}
                     value={draft().reasoningEffort}
-                    onInput={(event) => patch({ reasoningEffort: event.currentTarget.value })}
+                    disabled={!reasoningAvailable()}
                     placeholder="low, medium, high, auto, omit"
-                    class={inputClass}
+                    onInput={(value) => patch({ reasoningEffort: value })}
+                    onClear={reasoningAvailable() ? () => clearField("reasoningEffort") : undefined}
                   />
-                  <Show when={draft().supportsReasoning !== "false" && draft().reasoningEffort !== ""}>
-                    <button
-                      type="button"
-                      onClick={() => clearField("reasoningEffort")}
-                      class={clearButtonClass}
-                    >
-                      {t("settings.providers.optionalClear")}
-                    </button>
-                  </Show>
-                </div>
-              </div>
 
-              <div class="sm:col-span-2">
-                <label class={labelClass}>{t("settings.providers.reasoningEfforts")}</label>
-                <div class="flex items-center gap-1">
-                  <input
-                    type="text"
-                    disabled={draft().supportsReasoning === "false"}
+                  <TextField
+                    id={fieldId("reasoning-efforts")}
+                    label={t("settings.providers.reasoningEfforts")}
                     value={draft().reasoningEfforts}
-                    onInput={(event) => patch({ reasoningEfforts: event.currentTarget.value })}
-                    placeholder="low, medium, high, auto, omit"
-                    class={inputClass}
+                    disabled={!reasoningAvailable()}
+                    placeholder="low, high, max"
+                    onInput={(value) => patch({ reasoningEfforts: value })}
+                    onClear={reasoningAvailable() ? () => clearField("reasoningEfforts") : undefined}
                   />
-                  <Show when={draft().supportsReasoning !== "false" && draft().reasoningEfforts !== ""}>
-                    <button
-                      type="button"
-                      onClick={() => clearField("reasoningEfforts")}
-                      class={clearButtonClass}
-                    >
-                      {t("settings.providers.optionalClear")}
-                    </button>
-                  </Show>
                 </div>
-              </div>
 
-              <label class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)] sm:col-span-2">
-                {t("settings.providers.parallelToolCalls")}
-                <TriStateSelect
-                  value={draft().parallelToolCalls}
-                  onChange={(value) => patch({ parallelToolCalls: value })}
-                />
-              </label>
+                <Show when={reasoningWillClear()}>
+                  <p class="anim-inline-in rounded-lg bg-[var(--danger-soft)] px-2.5 py-1.5 text-xs text-[var(--danger)]">
+                    {t("settings.providers.reasoningDisabledNote")}
+                  </p>
+                </Show>
+              </div>
             </div>
           </div>
         </div>
-
-        <Show when={reasoningWillClear()}>
-          <p class="anim-inline-in rounded bg-[var(--danger-soft)] px-2 py-1 text-[10.5px] text-[var(--danger)]">
-            {t("settings.providers.reasoningDisabledNote")}
-          </p>
-        </Show>
 
         <Show when={props.error}>
           {(message) => (
-            <div class="anim-inline-in rounded border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2 py-1 text-[11px] text-[var(--danger)]">
+            <div class="anim-inline-in mt-3 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1.5 text-xs text-[var(--danger)]">
               {message()}
             </div>
           )}
         </Show>
 
-        <div class="flex justify-end gap-2">
+        <div class="mt-4 flex flex-wrap justify-end gap-2">
           <button
             type="button"
             disabled={props.busy}
             onClick={props.onCancel}
-            class="press-scale rounded px-2.5 py-1 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            class="press-scale rounded-lg px-3 py-1.5 text-xs text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
             {t("sidebar.cancel")}
           </button>
           <button
             type="submit"
             disabled={props.busy}
-            class="press-scale inline-flex items-center gap-1.5 rounded bg-[var(--btn-primary-bg)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-40"
+            class="press-scale inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-xs font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-40"
           >
             <Show when={props.busy}>
               <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
