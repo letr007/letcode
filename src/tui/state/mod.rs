@@ -1732,16 +1732,28 @@ impl TuiState {
     }
 
     pub fn set_model_context_window(&mut self, context_window_tokens: Option<u64>) {
-        self.model_token_usage =
-            context_window_tokens.map(|context_window_tokens| ModelTokenUsage {
-                used_tokens: 0,
+        let existing = self.model_token_usage.take();
+        let has_existing_usage = existing
+            .as_ref()
+            .is_some_and(|usage| usage.input_tokens > 0 || !usage.prompt_composition.is_empty());
+        let resolved_window = context_window_tokens.or_else(|| {
+            has_existing_usage
+                .then_some(crate::request_builder::DEFAULT_FALLBACK_CONTEXT_WINDOW_TOKENS)
+        });
+        self.model_token_usage = resolved_window.map(|context_window_tokens| {
+            let (input_tokens, prompt_composition) = existing
+                .map(|usage| (usage.input_tokens, usage.prompt_composition))
+                .unwrap_or_default();
+            ModelTokenUsage {
+                used_tokens: input_tokens,
                 context_window_tokens,
-                input_tokens: 0,
+                input_tokens,
                 output_tokens: 0,
                 cached_tokens: 0,
                 cache_report: None,
-                prompt_composition: Vec::new(),
-            });
+                prompt_composition,
+            }
+        });
         self.sidebar_model_token_usage = self.model_token_usage.clone();
     }
 

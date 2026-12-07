@@ -10155,3 +10155,198 @@ fn config_editor_extends_the_model_list_without_replacing_existing_settings() {
     assert_eq!(config.providers["edge"].default_model, "one");
     assert_eq!(config.providers["edge"].model_label("two"), "Two");
 }
+
+#[test]
+fn model_changed_preserves_context_usage_without_zeroing_and_session_transitions_still_reset() {
+    let (_tx, rx) = mpsc::unbounded_channel();
+    let mut runtime = TuiRuntime::new(
+        TuiState::new("primary/gpt-6", "GPT-6", "default"),
+        rx,
+        vec![
+            AvailableModel::with_context_window("primary/gpt-6", "GPT-6", Some(200_000)),
+            AvailableModel::with_context_window("secondary/gpt-6", "GPT-6", Some(128_000)),
+            AvailableModel::with_context_window("custom/unconfigured", "Unconfigured", None),
+        ],
+        Vec::new(),
+        std::env::temp_dir(),
+        std::env::temp_dir(),
+    );
+
+    let initial_composition = vec![
+        crate::agent::PromptCompositionEntry {
+            category: "system".into(),
+            estimated_tokens: 4_000,
+            segments: 1,
+        },
+        crate::agent::PromptCompositionEntry {
+            category: "messages".into(),
+            estimated_tokens: 38_000,
+            segments: 4,
+        },
+    ];
+    runtime.apply_session_transport_event(SessionTransportEvent::TokenUsage(
+        TokenUsageEvent::with_breakdown(45_000, 200_000, 42_000, 3_000, 30_000)
+            .with_cache_report(Some(cache_report(Some(30_000))))
+            .with_prompt_composition(initial_composition.clone()),
+    ));
+
+    // Switching provider/model must not zero footer or sidebar context usage even
+    // before the follow-up SessionTokenUsage arrives, while clearing stale cache/output.
+    runtime.apply_session_transport_event(SessionTransportEvent::ModelChanged {
+        model_id: "secondary/gpt-6".into(),
+    });
+    for usage in [
+        runtime
+            .state()
+            .model_token_usage
+            .as_ref()
+            .expect("footer usage"),
+        runtime
+            .state()
+            .sidebar_model_token_usage
+            .as_ref()
+            .expect("sidebar usage"),
+    ] {
+        assert_eq!(usage.context_window_tokens, 128_000);
+        assert_eq!(usage.input_tokens, 42_000);
+        assert_eq!(usage.used_tokens, 42_000);
+        assert_eq!(usage.output_tokens, 0);
+        assert_eq!(usage.cached_tokens, 0);
+        assert!(usage.cache_report.is_none());
+        assert_eq!(usage.prompt_composition, initial_composition);
+    }
+
+    // Backend SessionTokenUsage replaces both footer and sidebar with the fresh estimate.
+    let refreshed_composition = vec![
+        crate::agent::PromptCompositionEntry {
+            category: "system".into(),
+            estimated_tokens: 3_500,
+            segments: 1,
+        },
+        crate::agent::PromptCompositionEntry {
+            category: "messages".into(),
+            estimated_tokens: 37_700,
+            segments: 4,
+        },
+    ];
+    runtime.apply_session_transport_event(SessionTransportEvent::SessionTokenUsage(
+        TokenUsageEvent::with_breakdown(41_200, 128_000, 41_200, 0, 0)
+            .with_prompt_composition(refreshed_composition.clone()),
+    ));
+    for usage in [
+        runtime
+            .state()
+            .model_token_usage
+            .as_ref()
+            .expect("footer usage"),
+        runtime
+            .state()
+            .sidebar_model_token_usage
+            .as_ref()
+            .expect("sidebar usage"),
+    ] {
+        assert_eq!(usage.context_window_tokens, 128_000);
+        assert_eq!(usage.used_tokens, 41_200);
+        assert_eq!(usage.input_tokens, 41_200);
+        assert_eq!(usage.output_tokens, 0);
+        assert_eq!(usage.cached_tokens, 0);
+        assert!(usage.cache_report.is_none());
+        assert_eq!(usage.prompt_composition, refreshed_composition);
+    }
+
+    // Switching an active session to a model without an explicit context_window
+    // retains usage under the request builder's fallback window instead of dropping it.
+    runtime.apply_session_transport_event(SessionTransportEvent::ModelChanged {
+        model_id: "custom/unconfigured".into(),
+    });
+    for usage in [
+        runtime
+            .state()
+            .model_token_usage
+            .as_ref()
+            .expect("footer usage"),
+        runtime
+            .state()
+            .sidebar_model_token_usage
+            .as_ref()
+            .expect("sidebar usage"),
+    ] {
+        assert_eq!(
+            usage.context_window_tokens,
+            crate::request_builder::DEFAULT_FALLBACK_CONTEXT_WINDOW_TOKENS
+        );
+        assert_eq!(usage.used_tokens, 41_200);
+        assert_eq!(usage.input_tokens, 41_200);
+        assert_eq!(usage.output_tokens, 0);
+        assert_eq!(usage.cached_tokens, 0);
+        assert!(usage.cache_report.is_none());
+        assert_eq!(usage.prompt_composition, refreshed_composition);
+    }
+
+    // `/new` emits SessionStarted followed by ModelChanged and must still reset to 0.
+    runtime.apply_session_transport_event(SessionTransportEvent::SessionStarted {
+        session_id: "new-session".into(),
+        records: Vec::new(),
+        runtime_context: event_context("new-session", 0),
+        expert_models: indexmap::IndexMap::new(),
+    });
+    runtime.apply_session_transport_event(SessionTransportEvent::ModelChanged {
+        model_id: "secondary/gpt-6".into(),
+    });
+    for usage in [
+        runtime
+            .state()
+            .model_token_usage
+            .as_ref()
+            .expect("footer usage"),
+        runtime
+            .state()
+            .sidebar_model_token_usage
+            .as_ref()
+            .expect("sidebar usage"),
+    ] {
+        assert_eq!(usage.context_window_tokens, 128_000);
+        assert_eq!(usage.used_tokens, 0);
+        assert_eq!(usage.input_tokens, 0);
+        assert!(usage.prompt_composition.is_empty());
+    }
+
+    // Empty session switching to a model with `context_window: None` stays cleared.
+    runtime.apply_session_transport_event(SessionTransportEvent::ModelChanged {
+        model_id: "custom/unconfigured".into(),
+    });
+    assert!(runtime.state().model_token_usage.is_none());
+    assert!(runtime.state().sidebar_model_token_usage.is_none());
+
+    // Resuming a session with `token_usage: None` must also not leak prior session usage.
+    runtime.apply_session_transport_event(SessionTransportEvent::TokenUsage(
+        TokenUsageEvent::with_breakdown(12_000, 128_000, 10_000, 2_000, 5_000),
+    ));
+    runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
+        session_id: "resumed-session".into(),
+        branch_id: ROOT_CONTEXT_BRANCH_ID.into(),
+        messages: Vec::new(),
+        records: Vec::new(),
+        model_id: Some("primary/gpt-6".into()),
+        token_usage: None,
+        runtime_context: event_context("resumed-session", 0),
+        expert_models: indexmap::IndexMap::new(),
+    });
+    for usage in [
+        runtime
+            .state()
+            .model_token_usage
+            .as_ref()
+            .expect("footer usage"),
+        runtime
+            .state()
+            .sidebar_model_token_usage
+            .as_ref()
+            .expect("sidebar usage"),
+    ] {
+        assert_eq!(usage.context_window_tokens, 200_000);
+        assert_eq!(usage.used_tokens, 0);
+        assert_eq!(usage.input_tokens, 0);
+        assert!(usage.prompt_composition.is_empty());
+    }
+}

@@ -163,6 +163,19 @@ pub(crate) struct PlannedPrompt {
 
 impl PromptPlanner {
     pub(crate) fn plan(input: PromptPlannerInput<'_>) -> anyhow::Result<PlannedPrompt> {
+        Self::plan_with_budget_enforcement(input, true)
+    }
+
+    pub(crate) fn plan_for_usage_estimate(
+        input: PromptPlannerInput<'_>,
+    ) -> anyhow::Result<PlannedPrompt> {
+        Self::plan_with_budget_enforcement(input, false)
+    }
+
+    fn plan_with_budget_enforcement(
+        input: PromptPlannerInput<'_>,
+        enforce_budget: bool,
+    ) -> anyhow::Result<PlannedPrompt> {
         input.snapshot.validate_references()?;
         let mut active_history_frames = super::provider_visible_protocol_frames(input.snapshot);
         super::project_model_images(&mut active_history_frames, &input.model);
@@ -197,6 +210,7 @@ impl PromptPlanner {
             input.model.clone(),
             input.tools,
             input.protected_context_policy,
+            enforce_budget,
         )?;
         super::validate_history_items_complete(
             &super::history_items_from_frames(&frames),
@@ -240,6 +254,7 @@ fn select_history_with_required_fallbacks(
     model: ModelRequestMetadata,
     tools: &[ToolSpec],
     protected_context_policy: ProtectedContextPolicy,
+    enforce_budget: bool,
 ) -> anyhow::Result<(Vec<ProtocolFrame>, BudgetReport, u64)> {
     let contributors = snapshot.active_prompt_payload_contributors();
     let mut fallback_tokens = 0u64;
@@ -302,13 +317,15 @@ fn select_history_with_required_fallbacks(
     } else {
         hard_protected_ceiling
     };
-    super::ensure_protected_context_within_budget(
-        budget.input_budget_tokens,
-        budget
-            .estimated_prelude_tokens
-            .saturating_add(budget.estimated_required_fallback_tokens),
-        budget.estimated_protected_tokens,
-    )?;
+    if enforce_budget {
+        super::ensure_protected_context_within_budget(
+            budget.input_budget_tokens,
+            budget
+                .estimated_prelude_tokens
+                .saturating_add(budget.estimated_required_fallback_tokens),
+            budget.estimated_protected_tokens,
+        )?;
+    }
     Ok((frames, budget, protected_ceiling))
 }
 
