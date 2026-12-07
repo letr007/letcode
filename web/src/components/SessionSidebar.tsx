@@ -15,6 +15,7 @@ import { captureSessionTitleTransition } from "./SessionHeading";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 interface SessionSidebarProps {
+  open: boolean;
   onCloseMobile?: () => void;
   onCollapseDesktop?: () => void;
   onOpenHistory: () => void;
@@ -51,6 +52,30 @@ export function SessionSidebar(props: SessionSidebarProps) {
   const [query, setQuery] = createSignal("");
   let listRef: HTMLDivElement | undefined;
   let newSessionButton: HTMLButtonElement | undefined;
+
+  createEffect(
+    on(() => props.open, (open, previous) => {
+      if (!open || (previous === undefined && !props.onCloseMobile) || !listRef ||
+          matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      const bounds = listRef.getBoundingClientRect();
+      if (bounds.height === 0) return;
+      const rows = Array.from(listRef.querySelectorAll<HTMLElement>("[data-session-row]")).filter((row) => {
+        const rect = row.getBoundingClientRect();
+        return rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom;
+      });
+      const baseDelay = props.onCloseMobile ? 80 : 0;
+      const animations = rows.map((row, index) => row.animate(
+        [{ opacity: 0, transform: "translateX(-10px)" }, { opacity: 1, transform: "translateX(0)" }],
+        {
+          duration: 180,
+          delay: baseDelay + Math.min(index * 20, 100),
+          easing: "cubic-bezier(0.2, 0, 0, 1)",
+          fill: "backwards",
+        },
+      ));
+      onCleanup(() => animations.forEach((animation) => animation.cancel()));
+    }),
+  );
 
   createEffect(
     on(
@@ -431,6 +456,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                 (item.pending_questions_count ?? 0);
                           return (
                             <div
+                              data-session-row
                               onContextMenu={(event) => {
                                 event.preventDefault();
                                 openContextMenu(event.clientX, event.clientY, item);

@@ -294,7 +294,7 @@ export function App() {
           }`}
         >
           <div class="h-full w-[264px]">
-            <SessionSidebar onCollapseDesktop={toggleDesktopSidebar} onOpenHistory={openHistory} />
+            <SessionSidebar open={!sidebarCollapsed()} onCollapseDesktop={toggleDesktopSidebar} onOpenHistory={openHistory} />
           </div>
         </aside>
 
@@ -304,7 +304,7 @@ export function App() {
           trigger={() => drawerTrigger}
           onOpenChange={setDrawerOpen}
         >
-          {(close) => <SessionSidebar onCloseMobile={close} onOpenHistory={openHistory} />}
+          {(close) => <SessionSidebar open={drawerOpen()} onCloseMobile={close} onOpenHistory={openHistory} />}
         </MobileSessions>
 
         <div class="flex min-w-0 flex-1 flex-col">
