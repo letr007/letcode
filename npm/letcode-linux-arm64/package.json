@@ -1,6 +1,6 @@
 {
   "name": "@letr/letcode-linux-arm64",
-  "version": "0.32.0",
+  "version": "0.33.0",
   "description": "letcode binary for Linux ARM64 (glibc)",
   "license": "MIT OR Apache-2.0",
   "repository": {

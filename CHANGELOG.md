@@ -7,6 +7,29 @@
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-07
+
+### Added
+
+- TUI、REPL 和 Web 输入框支持以 `!` 前缀直接执行本地 shell 命令，输出自动进入后续对话上下文。
+- 新增 `letcode config update-models` 命令和内置官方模型元数据快照，支持离线解析模型上下文容量、最大输出 token、默认推理强度和能力字段。
+- README 改为默认简体中文，并新增 9 种语言版本。
+
+### Changed
+
+- 配置文件升级为 `config_version = 1`（**不兼容变更**）。顶层需声明 `config_version = 1`，服务商支持简写 `base_url`、`api_key`、`api_key_env` 和 `model`，默认协议为 `completions`。能力与生成参数按模型覆盖、服务商设置、官方元数据和内置默认值的顺序解析，`max_output_tokens` 和 `reasoning_effort` 支持设为 `omit`。
+- 协议变体改为按实际发送的模型 ID 自动推断，输入预算与输出容量分开计算。服务档位改由模型能力驱动，`/fast` 保留为会话内快捷切换。
+- 改版 Web 设置页的提供商与模型管理界面，新增全提供商搜索、生效配置与来源表、下拉选择器、能力三态分段控件与说明，以及视图切换与列表重排的连续过渡动效。
+
+### Fixed
+
+- 修复 Anthropic 协议适配问题，支持完整内置工具目录，在 `max_tokens` 截断工具调用时进入长度终止，接受重复 `message_delta` 并跳过未知流事件，未配置推理强度时省略 `effort`，预算思考缺少 `max_output_tokens` 时显式报错，并重放空文本思考块。
+- 修复 Google 协议适配中结构化输出 schema 字段过时，以及尾随 `thoughtSignature` 覆写思考文本、后续无签名推理块丢失 `replay` 的问题。
+- 修复 OpenAI Responses 协议重放推理项时缺失必需 `summary` 字段的问题。
+- 修复配额不足和 404 错误仍持续重试的问题，遇到此类错误立即停止重试。
+- 修复 `git blame` 携带无效 `--no-color` 参数报错，以及工具输出按 UTF-8 字符边界截断越界的问题。
+- 修复配置解析忽略推理强度覆盖和模型采样能力，以及 Web 界面无法关闭继承推理档位的问题。
+
 ## [0.32.0] - 2026-12-05
 
 ### Added

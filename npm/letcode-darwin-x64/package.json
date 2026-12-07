@@ -1,6 +1,6 @@
 {
   "name": "@letr/letcode-darwin-x64",
-  "version": "0.32.0",
+  "version": "0.33.0",
   "description": "letcode binary for macOS Intel",
   "license": "MIT OR Apache-2.0",
   "repository": {
