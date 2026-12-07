@@ -1038,6 +1038,109 @@ base_url = "http://{address}"
     }
 
     #[tokio::test]
+    async fn stopped_session_can_be_deleted_while_its_title_request_is_pending() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (connected_tx, mut connected_rx) = mpsc::unbounded_channel();
+            let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+            let stub = tokio::spawn(async move {
+                let app = axum::Router::new().fallback(move || {
+                    let connected_tx = connected_tx.clone();
+                    let mut release_rx = release_rx.clone();
+                    async move {
+                        connected_tx.send(()).unwrap();
+                        let _ = release_rx.changed().await;
+                        ([("content-type", "text/event-stream")], stub_text_sse())
+                    }
+                });
+                axum::serve(listener, app).await.unwrap();
+            });
+            let directory = tempfile::tempdir().unwrap();
+            let config_path = directory.path().join("letcode.toml");
+            let sessions_dir = directory.path().join("sessions");
+            fs::write(
+                &config_path,
+                format!(
+                    r#"
+config_version = 1
+active_provider = "test"
+[global]
+redact = false
+sessions_dir = "{}"
+[providers.test]
+protocol = "responses"
+model = "model"
+[providers.test.auth]
+type = "bearer"
+credential = "test-key"
+[providers.test.endpoints]
+base_url = "http://{address}"
+[providers.test.models.model]
+"#,
+                    toml_path(&sessions_dir)
+                ),
+            )
+            .unwrap();
+            let config = AppConfig::load_from_path(&config_path).unwrap();
+            let mut recorder = TranscriptRecorder::create(&sessions_dir).unwrap();
+            recorder.record_session_started("test/model").unwrap();
+            let session_id = recorder.session_id().to_string();
+            let transcript = Arc::new(StdMutex::new(recorder));
+            let weak = Arc::downgrade(&transcript);
+            let factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
+                config.providers.clone(),
+                config.global.retry.clone(),
+                config.runtime_catalog.clone(),
+            ));
+            let mut agent = Agent::new("model", 1, 1);
+            agent.apply_prepared_route(
+                factory
+                    .prepare_route(ModelRoute::new("test", "model"))
+                    .unwrap(),
+            );
+            agent.set_primary_route_factory(factory);
+            crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
+            let settings =
+                crate::session_engine_config(&config, Default::default(), String::new(), None);
+            let (mut engine, _) =
+                SessionEngine::start(agent, transcript, "model".into(), settings).unwrap();
+            let ingress = engine.take_ingress();
+            let mut events = engine.take_event_egress().into_receiver();
+            ingress
+                .submit(SessionCommand::SubmitPrompt(
+                    crate::user_content::UserMessageSubmission::new("prompt", "hello".into()),
+                ))
+                .unwrap();
+            connected_rx.recv().await.unwrap();
+            connected_rx.recv().await.unwrap();
+            ingress.request_interrupt().unwrap();
+            loop {
+                if let SessionTransportEvent::TurnFinished { outcome } =
+                    events.recv().await.unwrap()
+                {
+                    assert_eq!(outcome, TurnOutcome::Interrupted);
+                    break;
+                }
+            }
+            ingress.shutdown().unwrap();
+            engine.join().await.unwrap();
+            assert!(
+                weak.upgrade().is_none(),
+                "closed session must release its recorder"
+            );
+            assert_eq!(
+                crate::session::archive::delete_session_family(&sessions_dir, &session_id).unwrap(),
+                1
+            );
+            release_tx.send(true).unwrap();
+            stub.abort();
+        })
+        .await
+        .expect("stopped session deletion timed out");
+    }
+
+    #[tokio::test]
     async fn interrupted_manual_compaction_reports_cancelled() {
         tokio::time::timeout(Duration::from_secs(10), async {
             let directory = tempfile::tempdir().unwrap();

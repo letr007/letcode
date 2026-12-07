@@ -661,7 +661,7 @@ where {
             self.emit(SessionTransportEvent::UserMessage(user_event))?;
         }
         if let Some((session_id, mut title_agent)) = pending_title {
-            let transcript = self.transcript.clone();
+            let transcript = self.transcript.as_ref().map(Arc::downgrade);
             let event_tx = self
                 .session_title_event_tx
                 .clone()
@@ -672,9 +672,6 @@ where {
             tokio::spawn(async move {
                 match title_agent.generate_session_title(&prompt).await {
                     Ok(title) => {
-                        let Some(transcript) = transcript else {
-                            return;
-                        };
                         let title = match mask_session_title(
                             title,
                             title_redaction_enabled,
@@ -687,6 +684,11 @@ where {
                                 warn!(error = %error, session_id, "failed to mask generated session title");
                                 return;
                             }
+                        };
+                        let Some(transcript) =
+                            transcript.and_then(|transcript| transcript.upgrade())
+                        else {
+                            return;
                         };
                         let mut recorder = match transcript.lock() {
                             Ok(recorder) => recorder,
