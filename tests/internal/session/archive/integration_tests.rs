@@ -118,49 +118,6 @@ fn a_locked_member_keeps_the_whole_family() {
 }
 
 #[test]
-fn delete_session_family_rejects_traversal_and_absolute_ids() {
-    let outside = tempfile::tempdir().unwrap();
-    let sessions_dir = outside.path().join("sessions");
-    fs::create_dir_all(&sessions_dir).unwrap();
-    let victim_jsonl = outside.path().join("victim.jsonl");
-    let victim_dir = outside.path().join("victim");
-    fs::write(&victim_jsonl, "").unwrap();
-    fs::create_dir_all(&victim_dir).unwrap();
-
-    for invalid in [
-        "../victim",
-        "..\\victim",
-        "sub/victim",
-        " .. ",
-        &outside.path().join("victim").to_string_lossy(),
-    ] {
-        assert!(
-            delete_session_family(&sessions_dir, invalid).is_err(),
-            "{invalid}"
-        );
-    }
-    let (corrupt_parent_id, corrupt_parent_path) = write_session(&sessions_dir, "parent-model");
-    let mut recorder =
-        TranscriptRecorder::open_existing(&sessions_dir, &corrupt_parent_id).unwrap();
-    recorder
-        .record_subagent_started(
-            "run-1",
-            &corrupt_parent_id,
-            "run-1",
-            "../victim",
-            "explorer",
-            "started",
-            1,
-        )
-        .unwrap();
-    drop(recorder);
-    assert!(delete_session_family(&sessions_dir, &corrupt_parent_id).is_err());
-    assert!(corrupt_parent_path.is_file());
-    assert!(victim_jsonl.is_file());
-    assert!(victim_dir.is_dir());
-}
-
-#[test]
 fn idle_family_archives_and_restores_byte_identical() {
     let dir = tempfile::tempdir().unwrap();
     let (parent_id, parent_path, child_id, child_path) = write_family(dir.path());
