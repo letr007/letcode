@@ -1,6 +1,6 @@
 {
   "name": "@letr/letcode-win32-x64",
-  "version": "0.33.1",
+  "version": "0.34.0",
   "description": "letcode binary for Windows x64",
   "license": "MIT OR Apache-2.0",
   "repository": {
