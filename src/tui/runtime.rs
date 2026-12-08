@@ -1164,6 +1164,7 @@ impl TuiRuntime {
                 id,
                 session_id,
                 command,
+                ..
             } => {
                 if self
                     .state

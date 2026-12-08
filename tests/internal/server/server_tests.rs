@@ -1666,6 +1666,14 @@ async fn active_turn_preserves_interleaved_reasoning_text_and_tools_order() {
         ))
         .unwrap();
     h.event_tx
+        .send(SessionTransportEvent::UserShellStarted {
+            id: "user-shell".into(),
+            session_id: "sess-test-1".into(),
+            command: "printf ok".into(),
+            sequence: 42,
+        })
+        .unwrap();
+    h.event_tx
         .send(SessionTransportEvent::ReasoningDelta(
             crate::session::ReasoningDeltaEvent::new("r2", "think 2"),
         ))
@@ -1701,6 +1709,11 @@ async fn active_turn_preserves_interleaved_reasoning_text_and_tools_order() {
     assert_eq!(steps[1]["reasoning_done"], true);
     assert_eq!(steps[1]["assistant_text"], "final answer");
     assert_eq!(steps[1]["tools"].as_array().unwrap().len(), 0);
+    let shell = &state["shells"][0];
+    assert_eq!(shell["sequence"], 42);
+    let shell_event_seq = shell["event_seq"].as_u64().unwrap();
+    assert!(steps[0]["event_seq"].as_u64().unwrap() < shell_event_seq);
+    assert!(shell_event_seq < steps[1]["event_seq"].as_u64().unwrap());
 }
 
 #[tokio::test]
@@ -1748,6 +1761,21 @@ async fn history_tree_preserves_branches_and_messages_follow_checkout() {
                 content: "Alternate continuation".into(),
             },
         ),
+        (
+            Some("alternate"),
+            TranscriptEvent::UserShellStarted {
+                id: "shell-1".into(),
+                command: "printf ok".into(),
+            },
+        ),
+        (
+            Some("alternate"),
+            TranscriptEvent::UserShellFinished {
+                id: "shell-1".into(),
+                command: "printf ok".into(),
+                result: Err("test shell failure".into()),
+            },
+        ),
     ];
     let journal = events
         .into_iter()
@@ -1775,8 +1803,12 @@ async fn history_tree_preserves_branches_and_messages_follow_checkout() {
     let status = response.status();
     let history: Value = response.json().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{history}");
-    assert_eq!(history["current_entry_id"], "entry-6");
-    assert_eq!(history["entries"].as_array().unwrap().len(), 4);
+    assert_eq!(history["current_entry_id"], "entry-8");
+    assert_eq!(history["entries"].as_array().unwrap().len(), 5);
+    let shell = &history["entries"][4];
+    assert_eq!(shell["id"], "entry-8");
+    assert_eq!(shell["parent_id"], "entry-6");
+    assert_eq!(shell["label"], "User shell: printf ok");
     assert_eq!(history["entries"][2]["parent_id"], "entry-2");
     assert_eq!(history["entries"][3]["parent_id"], "entry-2");
     assert_eq!(history["entries"][3]["branch_id"], "alternate");
@@ -3626,6 +3658,7 @@ async fn shell_api_runs_cancels_and_rejects_duplicate_ids() {
     let _ = harness
         .event_tx
         .send(SessionTransportEvent::UserShellStarted {
+            sequence: 42,
             id: "shell-1".to_string(),
             session_id: "sess-test-1".to_string(),
             command: "echo hi".to_string(),
@@ -3756,6 +3789,8 @@ fn shell_history_projection_marks_unfinished_commands_as_interrupted() {
 
     let shells = project_shell_views(&records);
     assert_eq!(shells.len(), 2);
+    assert_eq!(shells[0].sequence, Some(1));
+    assert_eq!(shells[1].sequence, Some(2));
     assert_eq!(shells[0].id, "shell-1");
     assert_eq!(shells[0].status, super::protocol::ShellStatus::Error);
     assert!(

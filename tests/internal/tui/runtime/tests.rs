@@ -10256,6 +10256,7 @@ fn cancel_user_shell_targets_latest_shell_without_interrupting_the_model() {
     let mut runtime = runtime();
     for id in ["shell-1", "shell-2"] {
         runtime.apply_session_transport_event(SessionTransportEvent::UserShellStarted {
+            sequence: 1,
             id: id.into(),
             session_id: "s".into(),
             command: "sleep 1".into(),
@@ -10279,6 +10280,7 @@ fn cancel_user_shell_targets_latest_shell_without_interrupting_the_model() {
 fn user_shell_transport_events_drive_timeline_lifecycle() {
     let mut runtime = runtime();
     runtime.apply_session_transport_event(SessionTransportEvent::UserShellStarted {
+        sequence: 1,
         id: "shell-1".into(),
         session_id: "s".into(),
         command: "cargo test".into(),

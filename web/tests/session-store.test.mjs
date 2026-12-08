@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, afterEach, test } from "node:test";
 import { createRoot } from "solid-js";
+import { timelineRows } from "../src/components/timelineRows.ts";
 
 const saved = new Map([["letcode.activeSessionId:ws1", "A"]]);
 const windowListeners = new Map();
@@ -797,6 +798,60 @@ test("shell events update an independent shell list without user or tool message
   assert.equal(shell.exit_code, 0);
   assert.equal(app.store.messages.length, 0);
   assert.equal(app.store.snapshot.active_turn, null);
+});
+
+test("shell stays between the same model steps through output and turn completion", () => {
+  const source = latestSource();
+  let seq = 100;
+  const emit = (type, payload = {}) => source.emit(type, { seq: ++seq, session_id: "A", type, payload });
+  const rows = () => timelineRows(
+    app.store.messages,
+    app.store.snapshot.active_turn?.steps ?? [],
+    app.store.snapshot.shells,
+  ).map((row) => row.command ?? row.assistant_text ?? row.text);
+
+  emit("turn_started");
+  emit("user_message", { message_id: "seq-1", submission_id: "prompt-1", text: "prompt" });
+  emit("assistant_delta", { delta: "before" });
+  emit("tool_started", { call_id: "tool-1", name: "tool", summary: "tool" });
+  emit("user_shell_started", { id: "shell-1", session_id: "A", command: "printf ok", sequence: 3 });
+  assert.deepEqual(rows(), ["prompt", "before", "printf ok"]);
+
+  emit("tool_finished", { call_id: "tool-1", outcome: "success", summary: "tool" });
+  emit("assistant_delta", { delta: "after" });
+  emit("user_shell_output", { id: "shell-1", session_id: "A", stream: "stdout", chunk: "ok" });
+  const expected = ["prompt", "before", "printf ok", "after"];
+  assert.deepEqual(rows(), expected);
+
+  emit("turn_finished", { outcome: "completed" });
+  assert.deepEqual(rows(), expected);
+  emit("user_shell_finished", { id: "shell-1", session_id: "A", status: "finished", stdout: "ok" });
+  assert.deepEqual(rows(), expected);
+  assert.equal(app.store.snapshot.shells[0].status, "finished");
+
+  emit("turn_started");
+  emit("user_message", { message_id: "seq-5", submission_id: "prompt-2", text: "next prompt" });
+  assert.deepEqual(rows(), [...expected, "next prompt"]);
+});
+
+test("timeline merges restored journal rows and snapshot steps without comparing unrelated sequences", () => {
+  const messages = [
+    { role: "user", text: "prompt", sequence: 100 },
+    { role: "assistant", text: "persisted reply", sequence: 103 },
+  ];
+  const steps = [
+    { assistant_text: "first live step", event_seq: 2 },
+    { assistant_text: "last live step", event_seq: 4 },
+  ];
+  const shells = [
+    { command: "restored shell", sequence: 102 },
+    { command: "live shell", sequence: 104, event_seq: 3 },
+  ];
+  const rows = () => timelineRows(messages, steps, shells).map((row) => row.text ?? row.assistant_text ?? row.command);
+  assert.deepEqual(rows(), ["prompt", "restored shell", "persisted reply", "first live step", "live shell", "last live step"]);
+
+  messages.unshift({ role: "assistant", text: "earlier page", sequence: 99 });
+  assert.deepEqual(rows(), ["earlier page", "prompt", "restored shell", "persisted reply", "first live step", "live shell", "last live step"]);
 });
 
 test("shell rejection keeps an already started shell running", async () => {

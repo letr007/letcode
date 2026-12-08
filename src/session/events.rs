@@ -206,6 +206,7 @@ pub(crate) enum SessionTransportEvent {
         id: String,
         session_id: String,
         command: String,
+        sequence: u64,
     },
     UserShellOutput {
         id: String,

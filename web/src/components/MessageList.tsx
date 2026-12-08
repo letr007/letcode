@@ -6,7 +6,7 @@ import { useModalExit } from "./useModalExit";
 import { thoughtsMode } from "../preferences";
 import { loadEarlierMessages, store } from "../store";
 import { scopedPath } from "../workspace/scope";
-import type { HistoryAttachmentView, HistoryMessageView } from "../types";
+import type { ActiveTurnStepView, HistoryAttachmentView, HistoryMessageView } from "../types";
 import { AgentActivityCard } from "./AgentActivityCard";
 import { agentActivityKind } from "./agentActivity";
 import { QuestionPanels } from "./InteractionCards";
@@ -17,6 +17,7 @@ import { compactReasoningRows } from "./reasoning";
 import { ShellBlock } from "./ShellBlock";
 import { ToolList } from "./ToolCard";
 import { streamRevision } from "./streamText";
+import { timelineRows } from "./timelineRows";
 import { useStreamText } from "./useStreamText";
 import { UserMessageActions } from "./UserMessageActions";
 
@@ -225,6 +226,31 @@ function MessageRow(props: {
   );
 }
 
+function ActiveStepRow(props: { step: ActiveTurnStepView; last: boolean; compactTitle?: string }) {
+  const stream = useStreamText(() => props.step.stream_key ?? null, () => props.step.assistant_text);
+  const showCaret = () => props.last && props.step.tools.length === 0;
+  return (
+    <div data-tool-flip class="anim-fade-up space-y-3">
+      <MessageReasoning
+        text={props.step.reasoning}
+        compactTitle={props.compactTitle}
+        streaming={!props.step.reasoning_done}
+      />
+      <Show when={stream.text().length > 0}>
+        <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
+          <MarkdownBlock content={stream.text()} streaming={stream.pending() || showCaret()} />
+          <Show when={showCaret()}>
+            <span class="stream-caret" aria-hidden="true" />
+          </Show>
+        </div>
+      </Show>
+      <Show when={props.step.tools.length > 0}>
+        <ToolList tools={props.step.tools} />
+      </Show>
+    </div>
+  );
+}
+
 export function MessageList(props: { onInspectSubagent?: (id: string) => void }) {
   let containerRef: HTMLDivElement | undefined;
   let lastSessionId: string | undefined;
@@ -309,6 +335,9 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
         progress += tool.output.length;
       }
     }
+    for (const shell of shells()) {
+      progress += shell.stdout.length + shell.stderr.length;
+    }
     void count;
     void progress;
     void pendingQuestions;
@@ -329,8 +358,16 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
   const compactActive = createMemo(() =>
     thoughtsMode() === "compact" ? compactReasoningRows(activeSteps()) : undefined,
   );
-  const hasMessages = () => store.messages.length > 0 || activeTurn() !== null;
-  const scrollButton = useModalExit(() => !pinnedToBottom() && hasMessages(), LIST_EXIT_MS);
+  const shells = () => store.snapshot?.shells ?? [];
+  const rows = createMemo(() => timelineRows(
+    compactHistory()?.rows ?? store.messages,
+    compactActive()?.rows ?? activeSteps(),
+    shells(),
+  ));
+  const scrollButton = useModalExit(
+    () => !pinnedToBottom() && (rows().length > 0 || activeTurn() !== null),
+    LIST_EXIT_MS,
+  );
   const showWaitingIndicator = () => {
     const turn = activeTurn();
     if (!turn || (store.snapshot?.pending_questions.length ?? 0) > 0) return false;
@@ -379,67 +416,39 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
             </div>
           </Show>
 
-          <For each={compactHistory()?.rows ?? store.messages}>
-            {(message) => (
-              <MessageRow
-                message={message}
-                compactTitle={compactHistory()?.titles.get(message)}
-                onInspectSubagent={props.onInspectSubagent}
-              />
-            )}
+          <For each={rows()}>
+            {(row) => {
+              if ("command" in row) return <ShellBlock shell={row} />;
+              if ("role" in row) {
+                return (
+                  <MessageRow
+                    message={row}
+                    compactTitle={compactHistory()?.titles.get(row)}
+                    onInspectSubagent={props.onInspectSubagent}
+                  />
+                );
+              }
+              return (
+                <ActiveStepRow
+                  step={row}
+                  last={row === activeSteps().at(-1)}
+                  compactTitle={compactActive()?.titles.get(row)}
+                />
+              );
+            }}
           </For>
 
-          <Show when={(store.snapshot?.shells ?? []).length > 0}>
-            <div class="space-y-4">
-              <For each={store.snapshot?.shells ?? []}>{(shell) => <ShellBlock shell={shell} />}</For>
-            </div>
-          </Show>
-
-          <Show when={activeTurn()}>
-            <div class="space-y-5">
-              <For each={compactActive()?.rows ?? activeSteps()}>
-                {(step) => {
-                  const isLastStep = () => step === activeSteps().at(-1);
-                  const stream = useStreamText(
-                    () => step.stream_key ?? null,
-                    () => step.assistant_text ?? "",
-                  );
-                  return (
-                    <div data-tool-flip class="anim-fade-up space-y-3">
-                      <MessageReasoning
-                        text={step.reasoning}
-                        compactTitle={compactActive()?.titles.get(step)}
-                        streaming={!step.reasoning_done}
-                      />
-                      <Show when={stream.text().length > 0}>
-                        <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
-                          <MarkdownBlock content={stream.text()} streaming={stream.pending() || (isLastStep() && (step.tools ?? []).length === 0)} />
-                          <Show when={isLastStep() && (step.tools ?? []).length === 0}>
-                            <span class="stream-caret" aria-hidden="true" />
-                          </Show>
-                        </div>
-                      </Show>
-                      <Show when={(step.tools ?? []).length > 0}>
-                        <ToolList tools={step.tools ?? []} />
-                      </Show>
-                    </div>
-                  );
-                }}
-              </For>
-
-              <Show when={showWaitingIndicator()}>
-                <div class="inline-flex items-center gap-2.5 py-1 text-xs">
-                  <span class="tui-scanner inline-flex items-center gap-[2px]" aria-hidden="true">
-                    <span class="tui-scanner-cell" style={{ "--i": "0" }} />
-                    <span class="tui-scanner-cell" style={{ "--i": "1" }} />
-                    <span class="tui-scanner-cell" style={{ "--i": "2" }} />
-                    <span class="tui-scanner-cell" style={{ "--i": "3" }} />
-                  </span>
-                  <span class="font-mono text-[11.5px] text-[var(--text-muted)]">
-                    {t("messages.running")}
-                  </span>
-                </div>
-              </Show>
+          <Show when={showWaitingIndicator()}>
+            <div class="inline-flex items-center gap-2.5 py-1 text-xs">
+              <span class="tui-scanner inline-flex items-center gap-[2px]" aria-hidden="true">
+                <span class="tui-scanner-cell" style={{ "--i": "0" }} />
+                <span class="tui-scanner-cell" style={{ "--i": "1" }} />
+                <span class="tui-scanner-cell" style={{ "--i": "2" }} />
+                <span class="tui-scanner-cell" style={{ "--i": "3" }} />
+              </span>
+              <span class="font-mono text-[11.5px] text-[var(--text-muted)]">
+                {t("messages.running")}
+              </span>
             </div>
           </Show>
 

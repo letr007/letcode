@@ -2569,6 +2569,8 @@ pub(crate) fn project_shell_views(records: &[TranscriptRecord]) -> Vec<ShellView
                         id: id.clone(),
                         session_id: record.session_id.clone(),
                         command: command.clone(),
+                        sequence: Some(record.sequence),
+                        event_seq: None,
                         status: ShellStatus::Running,
                         stdout: String::new(),
                         stderr: String::new(),
@@ -2585,7 +2587,12 @@ pub(crate) fn project_shell_views(records: &[TranscriptRecord]) -> Vec<ShellView
                 command,
                 result,
             } => {
-                let view = shell_view_from_result(id, command, result, &record.session_id);
+                let sequence = indices
+                    .get(id)
+                    .and_then(|&index| shells[index].sequence)
+                    .unwrap_or(record.sequence);
+                let view =
+                    shell_view_from_result(id, command, result, &record.session_id, sequence);
                 if let Some(&index) = indices.get(id) {
                     shells[index] = view;
                 } else {
@@ -2610,12 +2617,15 @@ fn shell_view_from_result(
     command: &str,
     result: &std::result::Result<crate::tool::command::ShellResult, String>,
     session_id: &str,
+    sequence: u64,
 ) -> ShellView {
     match result {
         Ok(shell) => ShellView {
             id: id.to_string(),
             session_id: session_id.to_string(),
             command: command.to_string(),
+            sequence: Some(sequence),
+            event_seq: None,
             status: if shell.cancelled {
                 ShellStatus::Cancelled
             } else {
@@ -2633,6 +2643,8 @@ fn shell_view_from_result(
             id: id.to_string(),
             session_id: session_id.to_string(),
             command: command.to_string(),
+            sequence: Some(sequence),
+            event_seq: None,
             status: ShellStatus::Error,
             stdout: String::new(),
             stderr: String::new(),
@@ -2900,6 +2912,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     })
                     .collect();
                 messages.push(HistoryMessageView {
+                    sequence: record.sequence,
                     id: format!("seq-{}", record.sequence),
                     role: "user".to_string(),
                     text: content.text.clone(),
@@ -2941,6 +2954,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                 }
                 if !text.is_empty() || reasoning.is_some() || !tools.is_empty() {
                     messages.push(HistoryMessageView {
+                        sequence: record.sequence,
                         id: format!("seq-{}", record.sequence),
                         role: "assistant".to_string(),
                         text,
@@ -2954,6 +2968,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
             TranscriptEvent::AssistantMessage { content } => {
                 let reasoning = pending_reasoning.take();
                 messages.push(HistoryMessageView {
+                    sequence: record.sequence,
                     id: format!("seq-{}", record.sequence),
                     role: "assistant".to_string(),
                     text: content.clone(),
@@ -2986,6 +3001,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     });
                 }
                 messages.push(HistoryMessageView {
+                    sequence: record.sequence,
                     id: format!("seq-{}", record.sequence),
                     role: "assistant".to_string(),
                     text: text.clone().unwrap_or_default(),
@@ -3014,6 +3030,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     let msg_idx = messages.len();
                     tool_index.insert(call_id.clone(), (msg_idx, 0));
                     messages.push(HistoryMessageView {
+                        sequence: record.sequence,
                         id: format!("seq-{}", record.sequence),
                         role: "assistant".to_string(),
                         text: String::new(),
@@ -3058,6 +3075,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
             TranscriptEvent::ContextCompaction(compaction) => {
                 pending_reasoning = None;
                 messages.push(HistoryMessageView {
+                    sequence: record.sequence,
                     id: format!("seq-{}", record.sequence),
                     role: "summary".to_string(),
                     text: compaction.summary.clone(),
@@ -3079,6 +3097,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
             } => {
                 let id = format!("subagent-result-{run_id}");
                 let view = HistoryMessageView {
+                    sequence: record.sequence,
                     id: id.clone(),
                     role: "activity".to_string(),
                     text: summary.clone(),
@@ -3095,7 +3114,12 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     }),
                 };
                 match messages.iter_mut().find(|message| message.id == id) {
-                    Some(existing) => *existing = view,
+                    Some(existing) => {
+                        *existing = HistoryMessageView {
+                            sequence: existing.sequence,
+                            ..view
+                        }
+                    }
                     None => messages.push(view),
                 }
             }

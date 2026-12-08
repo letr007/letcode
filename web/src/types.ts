@@ -78,6 +78,7 @@ export interface ActiveToolView {
 }
 
 export interface ActiveTurnStepView {
+  event_seq?: number;
   message_id?: string | null;
   stream_key?: string | null;
   reasoning_item_id?: string | null;
@@ -94,6 +95,8 @@ export interface ActiveTurnView {
 export type ShellStatus = "running" | "finished" | "cancelled" | "error";
 
 export interface ShellView {
+  sequence?: number;
+  event_seq?: number;
   id: string;
   session_id: string;
   command: string;
@@ -303,6 +306,8 @@ export interface SubagentResultView {
 }
 
 export interface HistoryMessageView {
+  sequence?: number;
+  event_seq?: number;
   id: string;
   role: string;
   text: string;

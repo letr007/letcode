@@ -1126,10 +1126,11 @@ impl ServerBridge {
         let envelope = match batch {
             CoalescedBatch::Assistant { message_id, delta } => {
                 let mut state = self.state.write().expect("bridge state lock poisoned");
+                let event_seq = Some(state.latest_seq + 1);
                 let active = state
                     .active_turn
                     .get_or_insert_with(ActiveTurnView::default);
-                push_assistant_delta(active, message_id.as_deref(), &delta);
+                push_assistant_delta(active, message_id.as_deref(), &delta, event_seq);
                 state.push_event(
                     "assistant_delta",
                     json!({ "message_id": message_id, "delta": delta }),
@@ -1137,11 +1138,12 @@ impl ServerBridge {
             }
             CoalescedBatch::Reasoning { item_id, delta } => {
                 let mut state = self.state.write().expect("bridge state lock poisoned");
+                let event_seq = Some(state.latest_seq + 1);
                 let active = state
                     .active_turn
                     .get_or_insert_with(ActiveTurnView::default);
                 let item_id_opt = (!item_id.is_empty()).then_some(item_id.as_str());
-                push_reasoning_delta(active, item_id_opt, &delta);
+                push_reasoning_delta(active, item_id_opt, &delta, event_seq);
                 state.push_event(
                     "reasoning_delta",
                     json!({ "item_id": item_id, "delta": delta }),
@@ -1224,12 +1226,16 @@ impl ServerBridge {
                 id,
                 session_id,
                 command,
+                sequence,
             } => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     state.pending_shells.remove(&id);
+                    let event_seq = Some(state.latest_seq + 1);
                     if let Some(shell) = state.shells.iter_mut().find(|shell| shell.id == id) {
                         shell.command = command.clone();
+                        shell.sequence.get_or_insert(sequence);
+                        shell.event_seq = shell.event_seq.or(event_seq);
                         shell.status = ShellStatus::Running;
                         shell.error = None;
                     } else {
@@ -1237,6 +1243,8 @@ impl ServerBridge {
                             id: id.clone(),
                             session_id: session_id.clone(),
                             command: command.clone(),
+                            sequence: Some(sequence),
+                            event_seq,
                             status: ShellStatus::Running,
                             stdout: String::new(),
                             stderr: String::new(),
@@ -1253,6 +1261,7 @@ impl ServerBridge {
                             "id": id,
                             "session_id": session_id,
                             "command": command,
+                            "sequence": sequence,
                         }),
                     )
                 };
@@ -1300,6 +1309,7 @@ impl ServerBridge {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     state.pending_shells.remove(&id);
+                    let event_seq = Some(state.latest_seq + 1);
                     let (
                         status,
                         stdout,
@@ -1349,6 +1359,8 @@ impl ServerBridge {
                             id: id.clone(),
                             session_id: session_id.clone(),
                             command: String::new(),
+                            sequence: None,
+                            event_seq,
                             status,
                             stdout: stdout.clone(),
                             stderr: stderr.clone(),
@@ -1380,11 +1392,12 @@ impl ServerBridge {
             SessionTransportEvent::ReasoningDone(ev) => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
+                    let event_seq = Some(state.latest_seq + 1);
                     let active = state
                         .active_turn
                         .get_or_insert_with(ActiveTurnView::default);
                     let item_id_opt = (!ev.item_id.is_empty()).then_some(ev.item_id.as_str());
-                    finish_reasoning(active, item_id_opt, &ev.text);
+                    finish_reasoning(active, item_id_opt, &ev.text, event_seq);
                     state.push_event(
                         "reasoning_done",
                         json!({ "item_id": ev.item_id, "text": ev.text }),
@@ -1408,11 +1421,12 @@ impl ServerBridge {
             SessionTransportEvent::ToolPending(ev) => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
+                    let event_seq = Some(state.latest_seq + 1);
                     let active = state
                         .active_turn
                         .get_or_insert_with(ActiveTurnView::default);
                     if find_active_tool_mut(active, &ev.call_id).is_none() {
-                        let step = current_step_for_tool_mut(active);
+                        let step = current_step_for_tool_mut(active, event_seq);
                         step.tools.push(ActiveToolView {
                             call_id: ev.call_id.clone(),
                             name: ev.name.clone(),
@@ -1438,6 +1452,7 @@ impl ServerBridge {
                         .arguments
                         .as_deref()
                         .map(|raw| crate::redact::restore_session_text(&session_id, raw));
+                    let event_seq = Some(state.latest_seq + 1);
                     let active = state
                         .active_turn
                         .get_or_insert_with(ActiveTurnView::default);
@@ -1447,7 +1462,7 @@ impl ServerBridge {
                         tool.arguments = arguments.clone();
                         tool.status = "running".to_string();
                     } else {
-                        let step = current_step_for_tool_mut(active);
+                        let step = current_step_for_tool_mut(active, event_seq);
                         step.tools.push(ActiveToolView {
                             call_id: ev.call_id.clone(),
                             name: ev.name.clone(),
@@ -2170,21 +2185,21 @@ impl ServerBridge {
                             let active = entry
                                 .active_turn
                                 .get_or_insert_with(ActiveTurnView::default);
-                            push_assistant_delta(active, ev.message_id.as_deref(), &ev.delta);
+                            push_assistant_delta(active, ev.message_id.as_deref(), &ev.delta, None);
                         }
                         SessionEvent::ReasoningDelta(ev) => {
                             let active = entry
                                 .active_turn
                                 .get_or_insert_with(ActiveTurnView::default);
                             let item_id = (!ev.item_id.is_empty()).then_some(ev.item_id.as_str());
-                            push_reasoning_delta(active, item_id, &ev.delta);
+                            push_reasoning_delta(active, item_id, &ev.delta, None);
                         }
                         SessionEvent::ReasoningDone(ev) => {
                             let active = entry
                                 .active_turn
                                 .get_or_insert_with(ActiveTurnView::default);
                             let item_id = (!ev.item_id.is_empty()).then_some(ev.item_id.as_str());
-                            finish_reasoning(active, item_id, &restore(&ev.text));
+                            finish_reasoning(active, item_id, &restore(&ev.text), None);
                             notify = true;
                         }
                         SessionEvent::UserMessage(_) => {
@@ -2204,7 +2219,7 @@ impl ServerBridge {
                                 .active_turn
                                 .get_or_insert_with(ActiveTurnView::default);
                             if find_active_tool_mut(active, &ev.call_id).is_none() {
-                                let step = current_step_for_tool_mut(active);
+                                let step = current_step_for_tool_mut(active, None);
                                 step.tools.push(ActiveToolView {
                                     call_id: ev.call_id,
                                     name: ev.name.clone(),
@@ -2227,7 +2242,7 @@ impl ServerBridge {
                                 tool.arguments = arguments;
                                 tool.status = "running".to_string();
                             } else {
-                                let step = current_step_for_tool_mut(active);
+                                let step = current_step_for_tool_mut(active, None);
                                 step.tools.push(ActiveToolView {
                                     call_id: ev.call_id,
                                     name: ev.name,
@@ -2407,11 +2422,14 @@ impl ServerBridge {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     state.pending_shells.remove(&id);
+                    let event_seq = Some(state.latest_seq + 1);
                     if !state.shells.iter().any(|shell| shell.id == id) {
                         state.shells.push(ShellView {
                             id: id.clone(),
                             session_id: session_id.clone(),
                             command: command.clone(),
+                            sequence: None,
+                            event_seq,
                             status: ShellStatus::Error,
                             stdout: String::new(),
                             stderr: String::new(),
@@ -2826,7 +2844,12 @@ impl DeltaCoalescer {
     }
 }
 
-fn push_reasoning_delta(active: &mut ActiveTurnView, item_id: Option<&str>, delta: &str) {
+fn push_reasoning_delta(
+    active: &mut ActiveTurnView,
+    item_id: Option<&str>,
+    delta: &str,
+    event_seq: Option<u64>,
+) {
     if delta.is_empty() {
         return;
     }
@@ -2839,7 +2862,10 @@ fn push_reasoning_delta(active: &mut ActiveTurnView, item_id: Option<&str>, delt
                 || step.reasoning_item_id.as_deref() == item_id)
     });
     if !reuse {
-        active.steps.push(ActiveTurnStepView::default());
+        active.steps.push(ActiveTurnStepView {
+            event_seq,
+            ..ActiveTurnStepView::default()
+        });
     }
     let step = active.steps.last_mut().expect("step inserted");
     if let Some(id) = item_id {
@@ -2848,7 +2874,12 @@ fn push_reasoning_delta(active: &mut ActiveTurnView, item_id: Option<&str>, delt
     step.reasoning.push_str(delta);
 }
 
-fn finish_reasoning(active: &mut ActiveTurnView, item_id: Option<&str>, text: &str) {
+fn finish_reasoning(
+    active: &mut ActiveTurnView,
+    item_id: Option<&str>,
+    text: &str,
+    event_seq: Option<u64>,
+) {
     let target_idx = if let Some(id) = item_id {
         active
             .steps
@@ -2867,7 +2898,10 @@ fn finish_reasoning(active: &mut ActiveTurnView, item_id: Option<&str>, text: &s
     let step = match target_idx {
         Some(idx) => &mut active.steps[idx],
         None => {
-            active.steps.push(ActiveTurnStepView::default());
+            active.steps.push(ActiveTurnStepView {
+                event_seq,
+                ..ActiveTurnStepView::default()
+            });
             active.steps.last_mut().expect("step inserted")
         }
     };
@@ -2880,7 +2914,12 @@ fn finish_reasoning(active: &mut ActiveTurnView, item_id: Option<&str>, text: &s
     step.reasoning_done = true;
 }
 
-fn push_assistant_delta(active: &mut ActiveTurnView, message_id: Option<&str>, delta: &str) {
+fn push_assistant_delta(
+    active: &mut ActiveTurnView,
+    message_id: Option<&str>,
+    delta: &str,
+    event_seq: Option<u64>,
+) {
     if delta.is_empty() {
         return;
     }
@@ -2891,7 +2930,10 @@ fn push_assistant_delta(active: &mut ActiveTurnView, message_id: Option<&str>, d
                 || step.message_id.as_deref() == message_id)
     });
     if !reuse {
-        active.steps.push(ActiveTurnStepView::default());
+        active.steps.push(ActiveTurnStepView {
+            event_seq,
+            ..ActiveTurnStepView::default()
+        });
     }
     let step = active.steps.last_mut().expect("step inserted");
     if !step.reasoning.is_empty() {
@@ -2903,9 +2945,15 @@ fn push_assistant_delta(active: &mut ActiveTurnView, message_id: Option<&str>, d
     step.assistant_text.push_str(delta);
 }
 
-fn current_step_for_tool_mut(active: &mut ActiveTurnView) -> &mut ActiveTurnStepView {
+fn current_step_for_tool_mut(
+    active: &mut ActiveTurnView,
+    event_seq: Option<u64>,
+) -> &mut ActiveTurnStepView {
     if active.steps.is_empty() {
-        active.steps.push(ActiveTurnStepView::default());
+        active.steps.push(ActiveTurnStepView {
+            event_seq,
+            ..ActiveTurnStepView::default()
+        });
     }
     let step = active.steps.last_mut().expect("step inserted");
     if !step.reasoning.is_empty() {

@@ -283,6 +283,7 @@ function notifyIfHidden(title: string, body: string, tag: string): void {
 function normalizeHistoryMessage(raw: HistoryMessageView): HistoryMessageView {
   return {
     id: raw.id,
+    sequence: raw.sequence,
     role: raw.role,
     text: raw.text ?? "",
     reasoning: raw.reasoning ?? null,
@@ -305,8 +306,9 @@ function ensureActiveTurn(s: AppStoreState): ActiveTurnView {
   return s.snapshot.active_turn;
 }
 
-function emptyTurnStep(): ActiveTurnStepView {
+function emptyTurnStep(eventSeq: number): ActiveTurnStepView {
   return {
+    event_seq: eventSeq,
     message_id: null,
     stream_key: null,
     reasoning_item_id: null,
@@ -330,9 +332,9 @@ function findActiveTool(
   return undefined;
 }
 
-function currentStepForTool(active: ActiveTurnView): ActiveTurnStepView {
+function currentStepForTool(active: ActiveTurnView, eventSeq: number): ActiveTurnStepView {
   if (active.steps.length === 0) {
-    active.steps.push(emptyTurnStep());
+    active.steps.push(emptyTurnStep(eventSeq));
   }
   const step = active.steps[active.steps.length - 1];
   if (step.reasoning.length > 0) {
@@ -362,6 +364,7 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string): void 
     }
     s.messages.push({
       id: msgId,
+      event_seq: step.event_seq,
       role: "assistant",
       text: step.assistant_text,
       stream_key: step.stream_key ?? null,
@@ -457,6 +460,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
             }
             s.messages.push({
               id,
+              event_seq: envelope.seq,
               role: "user",
               text: p.text ?? "",
               reasoning: null,
@@ -474,6 +478,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         id: string;
         session_id: string;
         command: string;
+        sequence?: number;
       };
       setStore(
         produce((s) => {
@@ -482,6 +487,8 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
           const existing = shells.find((shell) => shell.id === p.id);
           if (existing) {
             existing.command = p.command;
+            existing.sequence ??= p.sequence;
+            existing.event_seq ??= envelope.seq;
             existing.status = "running";
             existing.error = null;
             return;
@@ -490,6 +497,8 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
             id: p.id,
             session_id: p.session_id,
             command: p.command,
+            sequence: p.sequence,
+            event_seq: envelope.seq,
             status: "running",
             stdout: "",
             stderr: "",
@@ -521,6 +530,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
               id: p.id,
               session_id: p.session_id,
               command: "",
+              event_seq: envelope.seq,
               status: "running",
               stdout: "",
               stderr: "",
@@ -543,7 +553,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
     }
 
     case "user_shell_finished": {
-      const p = envelope.payload as ShellView;
+      const p = envelope.payload as Omit<ShellView, "command" | "sequence" | "event_seq">;
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
@@ -552,7 +562,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
           if (existing) {
             Object.assign(existing, p);
           } else {
-            shells.push(p);
+            shells.push({ ...p, command: "", event_seq: envelope.seq });
           }
         }),
       );
@@ -575,6 +585,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
             id: p.id,
             session_id: p.session_id,
             command: p.command ?? "",
+            event_seq: envelope.seq,
             status: "error",
             stdout: "",
             stderr: "",
@@ -608,7 +619,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
             last.tools.length === 0 &&
             last.assistant_text.length === 0 &&
             (!itemId || !last.reasoning_item_id || last.reasoning_item_id === itemId);
-          const step = reuse ? last : emptyTurnStep();
+          const step = reuse ? last : emptyTurnStep(envelope.seq);
           if (!reuse) {
             active.steps.push(step);
           }
@@ -649,7 +660,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
             }
           }
           if (!target) {
-            target = emptyTurnStep();
+            target = emptyTurnStep(envelope.seq);
             active.steps.push(target);
           }
           if (itemId) {
@@ -681,7 +692,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
             last !== undefined &&
             last.tools.length === 0 &&
             (!messageId || !last.message_id || last.message_id === messageId);
-          const step = reuse ? last : emptyTurnStep();
+          const step = reuse ? last : emptyTurnStep(envelope.seq);
           if (!reuse) {
             active.steps.push(step);
           }
@@ -725,7 +736,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
           clearRetryAfterRecovery(s);
           const active = ensureActiveTurn(s);
           if (!findActiveTool(active, p.call_id)) {
-            const step = currentStepForTool(active);
+            const step = currentStepForTool(active, envelope.seq);
             step.tools.push({
               call_id: p.call_id,
               name: p.name,
@@ -760,7 +771,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
             existing.arguments = p.arguments ?? null;
             existing.status = "running";
           } else {
-            const step = currentStepForTool(active);
+            const step = currentStepForTool(active, envelope.seq);
             step.tools.push({
               call_id: p.call_id,
               name: p.name,
@@ -985,6 +996,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
             if (p.summary) {
               s.messages.push({
                 id: `compact-${envelope.seq}`,
+                event_seq: envelope.seq,
                 role: "summary",
                 text: p.summary,
                 reasoning: null,
@@ -1087,6 +1099,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
             } else {
               s.messages.push({
                 id,
+                event_seq: envelope.seq,
                 role: "activity",
                 text: result.summary,
                 subagent_result: result,

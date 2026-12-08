@@ -49,7 +49,7 @@ impl UserShells {
         };
         let command = crate::redact::restore_session_text(&session_id, &command);
         let stored_command = mask_text(&session_id, &command)?;
-        transcript
+        let sequence = transcript
             .lock()
             .map_err(|_| anyhow!("transcript recorder poisoned"))?
             .record_user_shell_started(id.clone(), stored_command.clone(), branch_id.clone())?;
@@ -63,6 +63,7 @@ impl UserShells {
             id: id.clone(),
             session_id: session_id.clone(),
             command,
+            sequence,
         });
         let (cancel, receiver) = oneshot::channel();
         let transcript = Arc::clone(transcript);

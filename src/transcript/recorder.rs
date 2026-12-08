@@ -1189,8 +1189,12 @@ impl TranscriptRecorder {
         id: String,
         command: String,
         branch_id: Option<String>,
-    ) -> Result<()> {
-        self.append_durable_on_branch(TranscriptEvent::UserShellStarted { id, command }, branch_id)
+    ) -> Result<u64> {
+        self.append_durable_on_branch(
+            TranscriptEvent::UserShellStarted { id, command },
+            branch_id,
+        )?;
+        Ok(self.sequence)
     }
 
     pub(crate) fn record_user_shell_finished(

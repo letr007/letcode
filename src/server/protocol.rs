@@ -296,6 +296,8 @@ pub(crate) struct ActiveToolView {
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct ActiveTurnStepView {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_item_id: Option<String>,
@@ -409,6 +411,10 @@ pub(crate) enum ShellStatus {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ShellView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_seq: Option<u64>,
     pub id: String,
     pub session_id: String,
     pub command: String,
@@ -538,6 +544,7 @@ pub(crate) struct SubagentResultView {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct HistoryMessageView {
+    pub sequence: u64,
     pub id: String,
     pub role: String,
     pub text: String,
