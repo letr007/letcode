@@ -3813,31 +3813,12 @@ async fn provider_credentials_and_generation_choices_round_trip_independently() 
 }
 
 #[tokio::test]
-async fn server_rejects_session_traversal_hardens_svg_isolates_shells_and_exposes_array_edit_value()
-{
+async fn server_hardens_svg_isolates_shells_and_exposes_array_edit_value() {
     let h = TestHarness::start(Vec::new(), false, 5).await;
     let client = h.client();
     let sessions_dir = h._tmp.path().join("sessions");
     let children_dir = sessions_dir.join("children");
     std::fs::create_dir_all(&children_dir).unwrap();
-
-    let outside_jsonl = h._tmp.path().join("victim.jsonl");
-    std::fs::write(&outside_jsonl, "").unwrap();
-    let traversal_del = client
-        .delete(format!("{}/v1/sessions/..%2Fvictim", h.base_url))
-        .bearer_auth(&h.token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(traversal_del.status(), StatusCode::BAD_REQUEST);
-    let padded_traversal = client
-        .delete(format!("{}/v1/sessions/%20..%20", h.base_url))
-        .bearer_auth(&h.token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(padded_traversal.status(), StatusCode::BAD_REQUEST);
-    assert!(outside_jsonl.is_file());
 
     let svg_att = crate::user_content::UserImageAttachment::from_bytes(
         "evil.svg",

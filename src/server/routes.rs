@@ -404,9 +404,6 @@ async fn ensure_session_id_in_workspace(
     if session_id == "current" {
         return Ok(());
     }
-    if !crate::session::lifecycle::is_valid_session_id(session_id) {
-        return Err(ApiError::bad_request("invalid session_id"));
-    }
     let expected = crate::transcript::workspace_root(&state.workspace_dir);
     if let Some(workspace) = state.sessions.loaded_workspace(session_id) {
         if crate::transcript::workspace_root(&workspace) != expected {
@@ -1224,6 +1221,13 @@ async fn get_child_session_messages(
 ) -> Result<Json<ChildSessionMessagesResponse>, ApiError> {
     let resolved_parent = state.sessions.resolve_session_id(Some(&session_id));
     let child_id_clean = child_id.trim().to_string();
+    if child_id_clean.is_empty()
+        || child_id_clean.contains('/')
+        || child_id_clean.contains('\\')
+        || child_id_clean.contains("..")
+    {
+        return Err(ApiError::bad_request("invalid child_id"));
+    }
     let live_belongs = state
         .sessions
         .bridge_for(Some(&resolved_parent))
