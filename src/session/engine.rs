@@ -1428,13 +1428,6 @@ async fn run_engine_loop(
         session_transport_tx.clone(),
         child_live_text.clone(),
     )));
-    let mut memory_worker = crate::project_memory::MemoryWorker::default();
-    let memory_refresh_period = std::time::Duration::from_secs(30);
-    let mut memory_refresh = tokio::time::interval_at(
-        tokio::time::Instant::now() + memory_refresh_period,
-        memory_refresh_period,
-    );
-    memory_refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut deferred_commands = VecDeque::new();
     let mut parked_commands = VecDeque::new();
     let mut boundary_prompts = VecDeque::new();
@@ -3180,17 +3173,6 @@ async fn run_engine_loop(
                     let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!("failed to refresh user shell context after turn: {error}"))));
                     break;
                 }
-                // A terminal turn is now durable. Record its journal frontier;
-                // the periodic worker batches pending turns without adding a model
-                // call to every turn boundary.
-                match transcript.lock() {
-                    Ok(recorder) => {
-                        if let Err(error) = crate::project_memory::enroll(&recorder) {
-                            tracing::warn!(error = %error, "could not update project memory source");
-                        }
-                    }
-                    Err(_) => tracing::warn!("could not update poisoned project memory source"),
-                }
                 flush_parked_commands(&mut deferred_commands, &mut parked_commands);
                 if let Some(prompt) = inserted_prompt {
                     deferred_commands.push_front(prompt);
@@ -3200,17 +3182,6 @@ async fn run_engine_loop(
                     }
                 }
                 change_notice_sent = false;
-            }
-            _ = memory_refresh.tick() => {
-                if let Err(error) = memory_worker.tick(&agent).await {
-                    tracing::warn!(error = %error, "project memory worker unavailable");
-                    let _ = session_transport_tx.send(SessionTransportEvent::Notice(
-                        NoticeEvent::info(
-                            "Background memory processing is unavailable; see the application log",
-                        )
-                        .with_message_id(NoticeId::BackgroundMemoryUnavailable),
-                    ));
-                }
             }
             _ = child_refresh.tick(), if visible_child_session_id.is_some() => {
                 refresh_visible_child_session_view(
@@ -3304,9 +3275,6 @@ async fn run_engine_loop(
     }
     for (_, session) in std::mem::take(&mut mcp_sessions) {
         session.shutdown().await;
-    }
-    if let Err(error) = memory_worker.shutdown().await {
-        tracing::warn!(error = %error, "project memory worker shutdown failed");
     }
 }
 

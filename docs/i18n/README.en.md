@@ -27,7 +27,7 @@ letcode is a terminal coding Agent built for developer productivity. Powered by 
 - **Embedded Web/PWA & Remote Service**: Launch `letcode web` or `letcode serve` to expose an HTTP/SSE API with an embedded SolidJS Web/PWA frontend. Supports concurrent multi-session management, 60-second single-use QR code pairing, parent/subagent approval handoff, online configuration editing, and VAPID Web Push notifications. See [Server / Web](../components/server.md).
 - **Native Multi-Protocol Support**: Full native support for OpenAI Responses, Chat Completions, and Anthropic Messages protocols, including full-duplex WebSocket streaming for Responses.
 - **Layered Security & Permission Model**: Four operational modes (`safe`, `default`, `auto`, `yolo`) with session-scoped grant tables and parameter fingerprinting.
-- **Intelligent Compaction & Long-Term Memory**: Three-tier incremental history compaction via the internal `historian` expert, paired with a workspace-scoped SQLite store for long-term project memory.
+- **Session History**: The built-in `historian` compacts context incrementally in three tiers. Original records remain available for lookup by session.
 - **Extensible Ecosystem**: Supports local stdio and remote HTTP Model Context Protocol (MCP) tool servers, alongside a native ACP server for seamless integration with modern editors like Zed.
 
 ## Quick Start

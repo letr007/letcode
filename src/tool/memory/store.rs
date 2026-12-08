@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -7,77 +7,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SCHEMA_VERSION: u32 = 4;
 
-/// Consecutive failures spent on one unchanged frontier. A later frontier starts a new series.
-const MAX_SOURCE_FAILURES: u32 = 8;
-const SOURCE_RETRY_DELAYS_MS: [u64; 5] = [
-    60_000,
-    5 * 60_000,
-    30 * 60_000,
-    2 * 60 * 60_000,
-    6 * 60 * 60_000,
-];
-
 #[derive(Clone)]
 pub(crate) struct MemoryStore {
     path: PathBuf,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct Source {
-    pub session_id: String,
-    pub path: PathBuf,
-    pub cursor: u64,
-    pub observed_sequence: u64,
-    pub failure_count: u32,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct MemoryDraft {
-    pub kind: String,
-    pub title: String,
-    pub summary: String,
-    #[serde(default = "default_status")]
-    pub status: String,
-    pub source_ids: Vec<String>,
-    #[serde(default)]
-    pub paths: Vec<String>,
-    #[serde(default)]
-    pub supersedes: Vec<String>,
-}
-
-fn default_status() -> String {
-    "useful".into()
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub(crate) struct MemoryUpdate {
-    #[serde(default)]
-    pub memories: Vec<MemoryDraft>,
-    #[serde(default)]
-    pub withdrawn_ids: Vec<String>,
-}
-
-/// 巩固层对已有记忆的改动，只允许把冗余项合并进幸存者，或改写幸存者的正文。
-/// 退休必须指名覆盖者（`into`），不允许无覆盖地删除。
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub(crate) struct CurationUpdate {
-    #[serde(default)]
-    pub merges: Vec<CurationMerge>,
-    #[serde(default)]
-    pub rewrites: Vec<CurationRewrite>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct CurationMerge {
-    pub retire: String,
-    pub into: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct CurationRewrite {
-    pub id: String,
-    pub title: String,
-    pub summary: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,12 +25,10 @@ pub(crate) struct MemoryRecord {
     pub paths: Vec<String>,
     pub created_at_ms: u64,
     pub state: String,
-    /// 被 memory__recall 返回过的次数与最近一次时间；读取路径记账，供巩固层判断哪些记忆真被用到。
     #[serde(default)]
     pub recall_count: u64,
     #[serde(default)]
     pub last_recalled_at: Option<u64>,
-    /// 最近一次被巩固层改写的时刻；未被改写过则为 None。
     #[serde(default)]
     pub curated_at_ms: Option<u64>,
 }
@@ -208,174 +138,6 @@ impl MemoryStore {
         Ok(connection)
     }
 
-    pub(crate) fn worker_lock_path(&self) -> PathBuf {
-        self.path.with_extension("lock")
-    }
-
-    pub(crate) fn register_source(
-        &self,
-        session_id: &str,
-        path: &Path,
-        start_sequence: u64,
-    ) -> Result<()> {
-        ensure!(
-            !session_id.trim().is_empty(),
-            "memory source session is empty"
-        );
-        let path = path
-            .canonicalize()
-            .context("failed to resolve memory source journal")?;
-        self.connect()?.execute(
-            "INSERT INTO sources(session_id, path, cursor, observed_sequence)
-             VALUES (?1, ?2, ?3, ?3)
-             ON CONFLICT(session_id) DO UPDATE SET
-                path=excluded.path,
-                observed_sequence=MAX(sources.observed_sequence, excluded.observed_sequence),
-                failure_count=CASE
-                    WHEN excluded.observed_sequence > sources.observed_sequence THEN 0
-                    ELSE sources.failure_count
-                END,
-                retry_at_ms=CASE
-                    WHEN excluded.observed_sequence > sources.observed_sequence THEN 0
-                    ELSE sources.retry_at_ms
-                END,
-                last_error=CASE
-                    WHEN excluded.observed_sequence > sources.observed_sequence THEN NULL
-                    ELSE sources.last_error
-                END",
-            params![session_id, path.to_string_lossy(), start_sequence],
-        )?;
-        Ok(())
-    }
-
-    pub(crate) fn sources(&self) -> Result<Vec<Source>> {
-        let connection = self.connect()?;
-        let mut statement = connection.prepare(
-            "SELECT session_id, path, cursor, observed_sequence, failure_count FROM sources
-             WHERE cursor < observed_sequence
-               AND failure_count < ?1
-               AND retry_at_ms <= ?2
-             ORDER BY failure_count, retry_at_ms, session_id",
-        )?;
-        Ok(statement
-            .query_map(params![MAX_SOURCE_FAILURES, now_ms()], |row| {
-                Ok(Source {
-                    session_id: row.get(0)?,
-                    path: PathBuf::from(row.get::<_, String>(1)?),
-                    cursor: row.get(2)?,
-                    observed_sequence: row.get(3)?,
-                    failure_count: row.get(4)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
-    }
-
-    pub(crate) fn complete(
-        &self,
-        source: &Source,
-        end_sequence: u64,
-        branch_id: &str,
-        update: &MemoryUpdate,
-        known_ids: &[String],
-    ) -> Result<()> {
-        ensure!(
-            end_sequence > source.cursor && end_sequence <= source.observed_sequence,
-            "memory source cursor did not advance within its observed frontier"
-        );
-        ensure!(
-            update.memories.len() <= 20 && update.withdrawn_ids.len() <= 20,
-            "memory update is too large"
-        );
-        let mut connection = self.connect()?;
-        let transaction =
-            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let actual_cursor: u64 = transaction.query_row(
-            "SELECT cursor FROM sources WHERE session_id=?1",
-            [&source.session_id],
-            |row| row.get(0),
-        )?;
-        ensure!(
-            actual_cursor == source.cursor,
-            "memory source advanced concurrently"
-        );
-        for draft in &update.memories {
-            validate_draft(draft)?;
-        }
-        let mut revised = std::collections::BTreeSet::new();
-        for target in update
-            .withdrawn_ids
-            .iter()
-            .chain(update.memories.iter().flat_map(|memory| &memory.supersedes))
-        {
-            ensure!(
-                known_ids.contains(target),
-                "memory revision references unseen memory"
-            );
-            ensure!(revised.insert(target), "memory is revised more than once");
-            let changed = transaction.execute(
-                "UPDATE memories SET state='retired' WHERE id=?1 AND state='active'",
-                [target],
-            )?;
-            ensure!(changed == 1, "memory revision target is not active");
-        }
-        let created_at_ms = now_ms();
-        for (ordinal, draft) in update.memories.iter().enumerate() {
-            let id = format!("memory:{}:{end_sequence}:{ordinal}", source.session_id);
-            transaction.execute(
-                "INSERT INTO memories(
-                    id, kind, title, summary, status, session_id, branch_id,
-                    source_ids_json, paths_json, created_at_ms, state
-                ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'active')",
-                params![
-                    id,
-                    draft.kind,
-                    draft.title,
-                    draft.summary,
-                    draft.status,
-                    source.session_id,
-                    branch_id,
-                    serde_json::to_string(&draft.source_ids)?,
-                    serde_json::to_string(&draft.paths)?,
-                    created_at_ms,
-                ],
-            )?;
-        }
-        let changed = transaction.execute(
-            "UPDATE sources SET cursor=?2,
-                    observed_sequence=MAX(observed_sequence, ?2),
-                    retry_at_ms=0, last_error=NULL, failure_count=0
-             WHERE session_id=?1 AND cursor=?3",
-            params![source.session_id, end_sequence, source.cursor],
-        )?;
-        ensure!(changed == 1, "memory source changed before commit");
-        transaction.commit()?;
-        Ok(())
-    }
-
-    pub(crate) fn fail_source(&self, source: &Source, error: &str) -> Result<()> {
-        let error = error.chars().take(400).collect::<String>();
-        let delay = SOURCE_RETRY_DELAYS_MS[usize::try_from(source.failure_count)
-            .unwrap_or(SOURCE_RETRY_DELAYS_MS.len() - 1)
-            .min(SOURCE_RETRY_DELAYS_MS.len() - 1)];
-        self.connect()?.execute(
-            "UPDATE sources
-             SET failure_count=failure_count+1, retry_at_ms=?2, last_error=?3
-             WHERE session_id=?1 AND cursor=?4 AND observed_sequence=?5",
-            params![
-                source.session_id,
-                now_ms().saturating_add(delay),
-                error,
-                source.cursor,
-                source.observed_sequence
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub(crate) fn known_memories(&self, limit: usize) -> Result<Vec<MemoryRecord>> {
-        self.read_active(limit.min(10_000))
-    }
-
     /// 记录这些记忆刚被 memory__recall 返回过。失败只影响统计，不影响检索结果。
     pub(crate) fn record_recall(&self, ids: &[String]) -> Result<()> {
         if ids.is_empty() {
@@ -391,36 +153,6 @@ impl MemoryStore {
                  WHERE id=?1 AND state='active'",
                 params![id, now],
             )?;
-        }
-        transaction.commit()?;
-        Ok(())
-    }
-
-    /// 应用一次巩固结果。整批在一个事务里，任一目标已不再是 active 就整体失败，
-    /// 避免按已经过期的视图改动记忆。
-    pub(crate) fn apply_curation(&self, update: &CurationUpdate) -> Result<()> {
-        if update.merges.is_empty() && update.rewrites.is_empty() {
-            return Ok(());
-        }
-        let mut connection = self.connect()?;
-        let transaction =
-            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let now = now_ms();
-        for merge in &update.merges {
-            let changed = transaction.execute(
-                "UPDATE memories SET state='retired', curated_at_ms=?2
-                 WHERE id=?1 AND state='active'",
-                params![merge.retire, now],
-            )?;
-            ensure!(changed == 1, "memory curation target is no longer active");
-        }
-        for rewrite in &update.rewrites {
-            let changed = transaction.execute(
-                "UPDATE memories SET title=?2, summary=?3, curated_at_ms=?4
-                 WHERE id=?1 AND state='active'",
-                params![rewrite.id, rewrite.title, rewrite.summary, now],
-            )?;
-            ensure!(changed == 1, "memory curation target is no longer active");
         }
         transaction.commit()?;
         Ok(())
@@ -493,36 +225,19 @@ impl MemoryStore {
         )?;
         let tracked_sources =
             connection.query_row("SELECT COUNT(*) FROM sources", [], |row| row.get(0))?;
-        let pending_sources = connection.query_row(
-            "SELECT COUNT(*) FROM sources WHERE cursor < observed_sequence",
-            [],
-            |row| row.get(0),
-        )?;
-        let last_error = connection
-            .query_row(
-                "SELECT last_error FROM sources WHERE last_error IS NOT NULL
-                 ORDER BY retry_at_ms DESC LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let state = if last_error.is_some() {
-            "failed"
+        let state = if active_memories > 0 {
+            "ready"
         } else if tracked_sources == 0 {
             "missing"
-        } else if pending_sources > 0 {
-            "synchronizing"
-        } else if active_memories == 0 {
-            "empty"
         } else {
-            "ready"
+            "empty"
         };
         Ok(StoreStatus {
             state: state.into(),
             active_memories,
             tracked_sources,
-            pending_sources,
-            last_error,
+            pending_sources: 0,
+            last_error: None,
         })
     }
 
@@ -598,33 +313,6 @@ fn now_ms() -> u64 {
         .as_millis()
         .try_into()
         .unwrap_or(u64::MAX)
-}
-
-pub(crate) fn validate_draft(draft: &MemoryDraft) -> Result<()> {
-    ensure!(
-        ["decision", "validation", "diagnostic", "experiment_result"]
-            .contains(&draft.kind.as_str()),
-        "invalid memory kind"
-    );
-    ensure!(
-        ["useful", "active", "blocked", "dead_end"].contains(&draft.status.as_str()),
-        "invalid memory status"
-    );
-    ensure!(
-        !draft.title.trim().is_empty()
-            && draft.title.chars().count() <= 512
-            && !draft.summary.trim().is_empty()
-            && draft.summary.chars().count() <= 8192,
-        "invalid memory text"
-    );
-    ensure!(
-        !draft.source_ids.is_empty()
-            && draft.source_ids.len() <= 128
-            && draft.paths.len() <= 20
-            && draft.paths.iter().all(|path| path.chars().count() <= 1024),
-        "invalid memory sources or paths"
-    );
-    Ok(())
 }
 
 fn kind_name(kind: crate::memory::MemoryKind) -> &'static str {

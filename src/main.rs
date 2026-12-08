@@ -29,7 +29,6 @@ mod memory;
 pub(crate) mod model_runtime;
 mod peer;
 mod permission;
-mod project_memory;
 mod protocol_frames;
 mod redact;
 mod request_builder;

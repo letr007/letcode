@@ -577,22 +577,6 @@ where {
     ) -> Result<String>
 where {
         let prompt_content = prompt.content.clone();
-        if self.child_session_id.is_none()
-            && let Some(transcript) = &self.transcript
-        {
-            let recorder = transcript
-                .lock()
-                .map_err(|_| anyhow!("transcript recorder poisoned"))?;
-            if let Err(error) = crate::project_memory::enroll(&recorder) {
-                warn!(error = %error, "could not register project memory source");
-                self.emit(SessionTransportEvent::Notice(
-                    NoticeEvent::info(
-                        "Project memory recording is unavailable; see the application log",
-                    )
-                    .with_message_id(NoticeId::ProjectMemoryUnavailable),
-                ))?;
-            }
-        }
         if let Some(transcript) = self.transcript.clone() {
             agent.clear_logical_checkpoint_candidate_provider();
             agent.set_runtime_snapshot_provider(Arc::new(move || {

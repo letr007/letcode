@@ -376,7 +376,6 @@ pub struct NoticeEvent {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeId {
-    BackgroundMemoryUnavailable,
     ChangeQueued,
     FastModeAutoDisabled,
     FastModeUnavailable,
@@ -395,7 +394,6 @@ pub enum NoticeId {
     McpSettingsSaveFailed,
     McpToolRegistrationFailed,
     NoChildTranscripts,
-    ProjectMemoryUnavailable,
     TurnRunning,
     WaitForSubagentBeforeCompaction,
 }
@@ -403,7 +401,6 @@ pub enum NoticeId {
 impl NoticeId {
     #[cfg(test)]
     pub const ALL: &'static [Self] = &[
-        Self::BackgroundMemoryUnavailable,
         Self::ChangeQueued,
         Self::FastModeAutoDisabled,
         Self::FastModeUnavailable,
@@ -422,14 +419,12 @@ impl NoticeId {
         Self::McpSettingsSaveFailed,
         Self::McpToolRegistrationFailed,
         Self::NoChildTranscripts,
-        Self::ProjectMemoryUnavailable,
         Self::TurnRunning,
         Self::WaitForSubagentBeforeCompaction,
     ];
 
     pub const fn key(self) -> &'static str {
         match self {
-            Self::BackgroundMemoryUnavailable => "notice.background_memory_unavailable",
             Self::ChangeQueued => "notice.change_queued",
             Self::FastModeAutoDisabled => "notice.fast_mode_auto_disabled",
             Self::FastModeUnavailable => "notice.fast_mode_unavailable",
@@ -448,7 +443,6 @@ impl NoticeId {
             Self::McpSettingsSaveFailed => "notice.mcp_settings_save_failed",
             Self::McpToolRegistrationFailed => "notice.mcp_tool_registration_failed",
             Self::NoChildTranscripts => "notice.no_child_transcripts",
-            Self::ProjectMemoryUnavailable => "notice.project_memory_unavailable",
             Self::TurnRunning => "notice.turn_running",
             Self::WaitForSubagentBeforeCompaction => "notice.wait_for_subagent_before_compaction",
         }

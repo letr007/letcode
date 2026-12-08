@@ -70,11 +70,7 @@ letcode 采用文件驱动的存储架构。系统在本地磁盘中保存配置
 
 ## 跨会话项目记忆库
 
-独立于各会话的短期历史，系统在 `~/.config/letcode/memory/` 下为每个工作区维护持久化的项目记忆：
-
-- **工作区隔离**：系统对规范化后的工作区根路径计算 SHA-256 哈希，每个项目拥有独立的存储目录，目录权限在 Unix 环境下设为私有的 `0700`；
-- **SQLite 存储**：记忆数据保存在 `memory.sqlite` 中，启用 WAL（Write-Ahead Logging）预写日志模式，支持并发读写；
-- **异步提取**：后台任务在完整交互回合持久化后，异步提取项目关键决策、架构结论与避坑经验入库，普通会话操作无需等待写入完成。
+已有的项目记忆保存在 `~/.config/letcode/memory/<工作区哈希>/memory.sqlite`。哈希基于规范化的工作区路径。模型可用 `memory__recall` 按需查询。
 
 ## 闲置归档与维护
 
@@ -89,5 +85,5 @@ letcode 采用文件驱动的存储架构。系统在本地磁盘中保存配置
 - `src/transcript/journal.rs`：负责日志读取、模式版本校验与文件完整性指纹计算。
 - `src/transcript/session_index.rs`：维护 `sessions-index.json` 磁盘缓存与增量扫描。
 - `src/tool/fold_artifact.rs`：处理大工具输出的内容哈希计算与文件折叠转存。
-- `src/project_memory/store.rs`：实现基于 SQLite 的工作区项目记忆库初始化与数据持久化。
+- `src/tool/memory/store.rs`：读取和检索工作区的项目记忆库。
 - `src/session/archive.rs`：实现闲置会话的后台归档压缩与恢复解压。

@@ -101,7 +101,7 @@ flowchart TD
 
 ### [Context History](components/context-history.md)
 
-基于内置的 Historian 专家实现会话历史的三档增量整理与上下文压缩，配合独立后台任务维护工作区隔离的项目记忆库。
+内置的 Historian 专家按三档整理会话历史，压缩模型上下文。模型可以按会话 ID 回查原始记录。
 
 ### [Storage](components/storage.md)
 
@@ -205,7 +205,7 @@ sequenceDiagram
 | 模型请求 | `src/request_builder.rs`、`src/request_builder/prompt_plan.rs` |
 | Transcript | `src/transcript.rs`、`src/transcript/recorder.rs` |
 | 存储与持久化 | `src/transcript/recorder.rs`、`src/tool/fold_artifact.rs` |
-| 历史与记忆 | `src/context_history.rs`、`src/project_memory/` |
+| 历史与记忆 | `src/context_history.rs`、`src/tool/memory.rs` |
 | 工具系统 | `src/tool.rs`、`src/tool/registry.rs` |
 | 权限系统 | `src/permission.rs` |
 | 技能系统 | `src/skills.rs` |
