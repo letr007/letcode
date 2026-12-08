@@ -1596,15 +1596,6 @@ impl SubagentPool {
                     anyhow::ensure!(subagents_policy == policy, "takeover swarm policy mismatch");
                 }
                 child_agent.set_subagents_policy(subagents_policy);
-                if swarm_parent.is_some()
-                    && let Some(mode) =
-                        crate::transcript::restore_latest_permission_mode(&child_records)
-                {
-                    let recorded_mode = crate::permission::PermissionMode::parse(&mode)
-                        .ok_or_else(|| anyhow!("invalid recorded member permission mode"))?;
-                    child_agent
-                        .set_permission_mode(parent.permission_mode().stricter(recorded_mode));
-                }
                 child_agent.set_subagent_path_scope(scope.clone().map(Arc::new));
                 child_agent.set_context_scope_state(child_recorder.context_scope_state());
                 let snapshot = transcript_projection::project_runtime_restore_snapshot(

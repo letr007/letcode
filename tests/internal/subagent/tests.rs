@@ -2790,7 +2790,9 @@ parallel_tool_calls = true
     }
 
     #[tokio::test]
-    async fn swarm_takeover_does_not_escalate_above_parents_current_mode() {
+    async fn swarm_takeover_inherits_the_current_parent_permission_mode() {
+        use crate::permission::PermissionMode;
+
         let dir = tempfile::tempdir().unwrap();
         let mut parent_recorder = TranscriptRecorder::create(dir.path()).unwrap();
         let parent_id = parent_recorder.session_id().to_string();
@@ -2810,7 +2812,7 @@ parallel_tool_calls = true
         let mut parent = test_agent();
         use_resolved_runtime_catalog(&mut parent);
         parent.set_subagents_policy(swarm_policy);
-        parent.set_permission_mode(crate::permission::PermissionMode::Yolo);
+        parent.set_permission_mode(PermissionMode::Default);
         let factory = Arc::new(
             ExpertRouteFactory::new_with_policies(
                 [(
@@ -2863,10 +2865,7 @@ parallel_tool_calls = true
                 None,
                 None,
                 |agent, _, _, _, _, _| {
-                    assert_eq!(
-                        agent.permission_mode(),
-                        crate::permission::PermissionMode::Yolo
-                    );
+                    assert_eq!(agent.permission_mode(), PermissionMode::Default);
                     async { Ok("done".into()) }.boxed()
                 },
             )
@@ -2874,31 +2873,33 @@ parallel_tool_calls = true
             .unwrap();
         let child_id = first.child_session_id;
 
-        parent.set_permission_mode(crate::permission::PermissionMode::Safe);
-        let mut governance = test_governance();
-        governance.input.target_child_session_id = Some(child_id.clone());
-        let resumed = runtime
-            .run_with_executor(
-                &parent,
-                AgentTemplate::explorer(),
-                "follow up".into(),
-                governance,
-                dir.path().to_path_buf(),
-                parent_id,
-                "turn-2".into(),
-                Some(parent_recorder),
-                None,
-                Some(child_id),
-                |agent, _, _, _, _, _| {
-                    assert_eq!(
-                        agent.permission_mode(),
-                        crate::permission::PermissionMode::Safe
-                    );
-                    async { Ok("done".into()) }.boxed()
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(resumed.status, SubagentStatus::Completed);
+        for (index, mode) in [PermissionMode::Safe, PermissionMode::Auto]
+            .into_iter()
+            .enumerate()
+        {
+            parent.set_permission_mode(mode);
+            let mut governance = test_governance();
+            governance.input.target_child_session_id = Some(child_id.clone());
+            let resumed = runtime
+                .run_with_executor(
+                    &parent,
+                    AgentTemplate::explorer(),
+                    "follow up".into(),
+                    governance,
+                    dir.path().to_path_buf(),
+                    parent_id.clone(),
+                    format!("turn-{}", index + 2),
+                    Some(parent_recorder.clone()),
+                    None,
+                    Some(child_id.clone()),
+                    move |agent, _, _, _, _, _| {
+                        assert_eq!(agent.permission_mode(), mode);
+                        async { Ok("done".into()) }.boxed()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(resumed.status, SubagentStatus::Completed);
+        }
     }
 }

@@ -244,6 +244,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
             &records,
             crate::subagent::MessageHost {
                 seed: Mutex::new(crate::agent::AgentFactory::launch_seed(agent)),
+                current_permission_mode: agent.permission_mode_reader(),
                 sessions_dir: self.sessions_dir.clone(),
                 root_transcript: self.transcript.clone(),
                 delegate: make_delegate,

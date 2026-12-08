@@ -12,6 +12,7 @@ pub(crate) type MessageDelegateFactory = Arc<
 
 pub(crate) struct MessageHost {
     pub seed: Mutex<Agent>,
+    pub current_permission_mode: Arc<dyn Fn() -> crate::permission::PermissionMode + Send + Sync>,
     pub sessions_dir: PathBuf,
     pub root_transcript: Arc<Mutex<TranscriptRecorder>>,
     pub delegate: MessageDelegateFactory,
@@ -231,7 +232,7 @@ impl SubagentPool {
         });
     }
 
-    fn start_message_run(
+    pub(super) fn start_message_run(
         &self,
         root: &str,
         target: &str,
@@ -279,6 +280,7 @@ impl SubagentPool {
             .clone()
             .expect("frozen policy");
         parent_agent.set_subagents_policy(policy);
+        parent_agent.set_permission_mode((host.current_permission_mode)());
         parent_agent.set_subagent_path_scope(
             self.restored_member_scope(&host.sessions_dir, &member.parent_session_id, root)?
                 .map(Arc::new),

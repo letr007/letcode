@@ -1998,6 +1998,11 @@ impl Agent {
             .mode()
     }
 
+    pub(crate) fn permission_mode_reader(&self) -> Arc<dyn Fn() -> PermissionMode + Send + Sync> {
+        let session = Arc::clone(&self.permission_session);
+        Arc::new(move || session.lock().expect("permission session poisoned").mode())
+    }
+
     pub fn set_permission_mode(&mut self, mode: PermissionMode) {
         self.permission_session
             .lock()

@@ -443,6 +443,48 @@ mod integration_tests {
     }
 
     #[tokio::test]
+    async fn message_wake_inherits_the_current_parent_permission_mode() {
+        use crate::permission::PermissionMode;
+
+        let (dir, runtime, mut parent, recorder) = fixture(crate::config::SubagentsConfig {
+            mode: crate::config::SubagentMode::Swarm,
+            ..Default::default()
+        });
+        let root = recorder.lock().unwrap().session_id().to_string();
+        let host = runtime.state.lock().unwrap().swarms[&root]
+            .message_host
+            .clone()
+            .unwrap();
+        let initial = start(
+            &runtime,
+            &parent,
+            dir.path(),
+            &recorder,
+            serde_json::json!({"objective": "initial task"}),
+        )
+        .unwrap();
+        let target = initial.run.child_session_id.clone();
+        runtime
+            .complete_started_run_with_executor(initial, |_, _, _, _, _, _| {
+                Box::pin(async { Ok("done".into()) })
+            })
+            .await
+            .unwrap();
+
+        for mode in [PermissionMode::Safe, PermissionMode::Auto] {
+            parent.set_permission_mode(mode);
+            let resumed = runtime.start_message_run(&root, &target, &host).unwrap();
+            assert_eq!(resumed.run.child_agent.permission_mode(), mode);
+            runtime
+                .complete_started_run_with_executor(resumed, |_, _, _, _, _, _| {
+                    Box::pin(async { Ok("done".into()) })
+                })
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn recursive_scope_and_activation_deadline_bound_descendants() {
         let (dir, runtime, parent, recorder) = fixture(crate::config::SubagentsConfig {
             mode: crate::config::SubagentMode::Swarm,
