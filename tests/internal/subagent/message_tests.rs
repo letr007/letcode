@@ -680,6 +680,7 @@ tools = true
             .unwrap();
         let mut input = test_governance().input;
         input.allowed_paths = vec!["Cargo.toml".into()];
+        let wake_permission_mode = root_agent.permission_mode();
         root_agent.set_permission_mode(crate::permission::PermissionMode::Yolo);
         root_agent.prepare_subagent_runtime().unwrap();
         let peer = runtime
@@ -699,6 +700,7 @@ tools = true
                 None,
             )
             .unwrap();
+        root_agent.set_permission_mode(wake_permission_mode);
         let target_copy = target.clone();
         let peer_session_id = peer.receipt().child_session_id.clone();
         runtime
