@@ -5,6 +5,7 @@ import type {
   ChildSessionsResponse,
   ConfigSnapshotResponse,
   PermissionDecisionKind,
+  RunningTaskView,
   ServerSnapshot,
   ShellListResponse,
   SessionActivatedResponse,
@@ -189,6 +190,12 @@ export async function runShell(
   await request<void>("/v1/shells", {
     method: "POST",
     body: JSON.stringify({ id, command, session_id: sessionId }),
+  });
+}
+
+export async function cancelTask(kind: RunningTaskView["kind"], id: string, sessionId: string): Promise<void> {
+  await request<void>(withSessionQuery(`/v1/tasks/${kind}/${encodeURIComponent(id)}`, sessionId), {
+    method: "DELETE",
   });
 }
 

@@ -17,7 +17,7 @@ use crate::subagent::{
 use crate::tool::ToolResult;
 use crate::transcript::TranscriptRecorder;
 
-use super::events::SessionTransportEventSender;
+use super::events::{SessionTransportEvent, SessionTransportEventSender};
 use super::formatting::compact_subagent_summary;
 use super::subagent_event_sender;
 
@@ -500,6 +500,15 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                     )));
                 }
             };
+
+            if let (Some(tx), Some(call_id)) = (&self.event_tx, &parent_tool_call_id) {
+                let _ = tx.send(SessionTransportEvent::SubagentRunReady {
+                    parent_session_id: parent_session_id.clone(),
+                    call_id: call_id.clone(),
+                    run_id: started.run_id().to_string(),
+                    child_session_id: started.receipt().child_session_id.clone(),
+                });
+            }
 
             if background {
                 #[cfg(test)]

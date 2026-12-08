@@ -377,10 +377,20 @@ pub(crate) enum RunningTaskKind {
     Shell,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RunningTaskStatus {
+    Running,
+    Stopping,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct RunningTaskView {
     pub id: String,
     pub kind: RunningTaskKind,
+    pub status: RunningTaskStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_id: Option<String>,
     pub name: String,
     pub title: String,
     pub detail: String,

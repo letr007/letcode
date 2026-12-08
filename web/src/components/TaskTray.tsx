@@ -1,4 +1,6 @@
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal } from "solid-js";
+import { cancelTask } from "../api";
+import type { RunningTaskView } from "../types";
 import { setCommandOrigin } from "./commandOrigin";
 import { t } from "../i18n";
 import { store } from "../store";
@@ -12,7 +14,32 @@ export function TaskTray(props: TaskTrayProps) {
   const [open, setOpen] = createSignal(true);
   const [expandedIds, setExpandedIds] = createSignal<Record<string, boolean>>({});
   const tasks = () => store.snapshot?.tasks ?? [];
-  const rendered = useLeavingList(tasks, (task) => task.id);
+  const taskKey = (task: RunningTaskView) => `${task.kind}:${task.id}`;
+  const rendered = useLeavingList(tasks, taskKey);
+  const [requests, setRequests] = createSignal<Record<string, "pending" | "failed">>({});
+  const sessionId = () => store.snapshot?.session.id;
+  const requestKey = (id: string | undefined, task: RunningTaskView) => JSON.stringify([id, task.kind, task.stop_id]);
+
+  createEffect(() => {
+    const id = sessionId();
+    const active = new Set(tasks().filter((task) => task.status === "running").map((task) => requestKey(id, task)));
+    setRequests((current) => Object.fromEntries(Object.entries(current).filter(([key]) => active.has(key))));
+  });
+
+  async function stopTask(task: RunningTaskView) {
+    const id = sessionId();
+    const target = task.stop_id;
+    const key = requestKey(id, task);
+    if (!id || !target || task.status !== "running" || rendered.isLeaving(task) || requests()[key] === "pending") return;
+    setRequests((current) => ({ ...current, [key]: "pending" }));
+    try {
+      await cancelTask(task.kind, target, id);
+    } catch {
+      if (sessionId() === id && tasks().some((item) => requestKey(id, item) === key && item.status === "running")) {
+        setRequests((current) => ({ ...current, [key]: "failed" }));
+      }
+    }
+  }
 
   function toggleTask(id: string) {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -62,13 +89,16 @@ export function TaskTray(props: TaskTrayProps) {
             <div class="max-h-44 divide-y divide-[var(--border-subtle)] overflow-y-auto border-t border-[var(--border-subtle)]">
               <For each={rendered()}>
                 {(task) => {
-                  const isExpanded = () => Boolean(expandedIds()[task.id]);
+                  const isExpanded = () => Boolean(expandedIds()[taskKey(task)]);
+                  const request = () => requests()[requestKey(sessionId(), task)];
+                  const status = () => request() === "pending" && task.status === "running" ? "stopping" : task.status;
+                  const toggle = () => toggleTask(taskKey(task));
                   return (
                     <div class={rendered.isLeaving(task) ? "list-item-leaving" : undefined}>
                       <div class="flex items-center justify-between gap-2 px-3.5 py-1.5 transition hover:bg-[var(--bg-surface-hover)]/50">
                         <button
                           type="button"
-                          onClick={() => toggleTask(task.id)}
+                          onClick={toggle}
                           class="flex min-w-0 flex-1 items-center gap-2 text-left"
                         >
                           <span class="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
@@ -79,6 +109,9 @@ export function TaskTray(props: TaskTrayProps) {
                           </span>
                         </button>
                         <div class="flex shrink-0 items-center gap-1.5">
+                          <span role="status" class="text-[10.5px] text-[var(--text-secondary)]">
+                            {t(`tasks.state.${status()}`)}
+                          </span>
                           <Show when={task.kind === "subagent"}>
                             <button
                               type="button"
@@ -92,9 +125,23 @@ export function TaskTray(props: TaskTrayProps) {
                               {t("tasks.inspect")}
                             </button>
                           </Show>
+                          <Show when={task.stop_id && !rendered.isLeaving(task)}>
+                            <button
+                              type="button"
+                              aria-label={t("tasks.stop", { name: task.title })}
+                              aria-disabled={status() === "stopping"}
+                              onClick={() => void stopTask(task)}
+                              class="press-scale grid h-8 w-8 place-items-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--danger)] aria-disabled:opacity-60"
+                            >
+                              <Show when={status() === "stopping"} fallback={<svg viewBox="0 0 16 16" class="h-4 w-4" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.25" fill="currentColor" /></svg>}>
+                                <span class="h-3 w-3 animate-spin rounded-full border border-current border-t-transparent motion-reduce:animate-none" aria-hidden="true" />
+                              </Show>
+                            </button>
+                          </Show>
                           <button
                             type="button"
-                            onClick={() => toggleTask(task.id)}
+                            onClick={toggle}
+                            aria-expanded={isExpanded()}
                             aria-label={task.title}
                             class="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                           >
@@ -110,6 +157,9 @@ export function TaskTray(props: TaskTrayProps) {
                           </button>
                         </div>
                       </div>
+                      <Show when={request() === "failed" && task.status === "running" && !rendered.isLeaving(task)}>
+                        <p role="status" class="px-3.5 pb-2 text-[var(--danger)]">{t("tasks.stop_failed")}</p>
+                      </Show>
                       <div class="accordion-grid" data-open={isExpanded() ? "true" : "false"}>
                         <div class="accordion-inner">
                           <pre class="border-t border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/55 px-3.5 py-2 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">

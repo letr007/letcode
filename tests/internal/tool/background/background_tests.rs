@@ -60,6 +60,37 @@ fn finish(id: &str) -> TaskOutcome {
 }
 
 #[tokio::test]
+async fn session_cancellation_reaches_the_waiter_without_stopping_another_task() {
+    let (id, mut cancelled) = running_task();
+    let (other, mut untouched) = running_task();
+    let mut wait = Box::pin(wait_for_output(&id, Duration::from_secs(1), 1024));
+    assert!(futures_util::poll!(wait.as_mut()).is_pending());
+    assert!(!cancel_for_session(&id, &other));
+    assert!(futures_util::poll!(&mut cancelled).is_pending());
+    assert!(cancel_for_session(&id, &id));
+    cancelled.await.unwrap();
+    assert!(futures_util::poll!(&mut untouched).is_pending());
+    let state = TaskState::Killed {
+        reason: "cancelled".into(),
+    };
+    let outcome = complete(
+        &id,
+        state.clone(),
+        1,
+        0,
+        None,
+        String::new(),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert!(!should_deliver_completion(&outcome));
+    assert_eq!(wait.await.unwrap().state, state);
+    assert!(!cancel_for_session(&id, &id));
+    end_session(&id);
+    end_session(&other);
+}
+
+#[tokio::test]
 async fn waiting_receives_completion_without_a_second_delivery() {
     for notification_first in [true, false] {
         let (id, _cancel) = running_task();

@@ -4,21 +4,53 @@ use crate::agent::{agent_name_for_subagent_tool, is_subagent_tool_name};
 use crate::session::{SessionTransportEvent, ToolFinishedEvent, ToolStartedEvent};
 use crate::tool_names::TOOL_AGENT_WAIT;
 
-use super::protocol::{RunningTaskKind, RunningTaskView};
-
-struct RunningTask {
-    view: RunningTaskView,
-    run_id: Option<String>,
-}
+use super::protocol::{ApiError, RunningTaskKind, RunningTaskStatus, RunningTaskView};
 
 #[derive(Default)]
 pub(super) struct RunningTasks {
-    items: Vec<RunningTask>,
+    items: Vec<RunningTaskView>,
 }
 
 impl RunningTasks {
     pub(super) fn snapshot(&self) -> Vec<RunningTaskView> {
-        self.items.iter().map(|task| task.view.clone()).collect()
+        self.items.clone()
+    }
+
+    pub(super) fn request_stop(
+        &mut self,
+        kind: RunningTaskKind,
+        id: &str,
+        cancel: impl FnOnce(&str) -> bool,
+    ) -> Result<bool, ApiError> {
+        let task = self
+            .items
+            .iter_mut()
+            .find(|task| task.kind == kind && task.stop_id.as_deref() == Some(id))
+            .ok_or_else(|| ApiError::not_found("unknown task in this session"))?;
+        if task.status != RunningTaskStatus::Running {
+            return Ok(false);
+        }
+        if !cancel(id) {
+            return Err(ApiError::conflict("task is no longer running"));
+        }
+        task.status = RunningTaskStatus::Stopping;
+        Ok(true)
+    }
+
+    fn remove_matching(&mut self, matches: impl Fn(&RunningTaskView) -> bool) -> bool {
+        let count = self.items.len();
+        self.items.retain(|task| !matches(task));
+        self.items.len() != count
+    }
+
+    fn remove_subagent(&mut self, call_id: Option<&str>, run_id: Option<&str>) -> bool {
+        self.remove_matching(|task| {
+            task.kind == RunningTaskKind::Subagent
+                && (match (run_id, task.stop_id.as_deref()) {
+                    (Some(run), Some(target)) => run == target,
+                    _ => call_id == Some(task.id.as_str()),
+                })
+        })
     }
 
     pub(super) fn apply(&mut self, event: &SessionTransportEvent, session_id: &str) -> bool {
@@ -26,7 +58,15 @@ impl RunningTasks {
             SessionTransportEvent::ToolStarted(event) => self.start_subagent(event, session_id),
             SessionTransportEvent::ToolFinished(event) => self.finish_tool(event),
             SessionTransportEvent::ToolCancelled(event) => {
-                self.remove_subagent_call(&event.call_id)
+                self.remove_subagent(Some(&event.call_id), None)
+            }
+            SessionTransportEvent::SubagentRunReady {
+                parent_session_id,
+                call_id,
+                run_id,
+                child_session_id,
+            } if parent_session_id == session_id => {
+                self.bind_subagent(call_id, Some(run_id), Some(child_session_id))
             }
             SessionTransportEvent::ChildSessionEvent {
                 child_session_id,
@@ -34,11 +74,11 @@ impl RunningTasks {
                 ..
             } => {
                 if let Some(task) = self.items.iter_mut().find(|task| {
-                    task.view.kind == RunningTaskKind::Subagent
-                        && task.view.id == *call_id
-                        && task.view.child_session_id.as_deref() != Some(child_session_id.as_str())
+                    task.kind == RunningTaskKind::Subagent
+                        && task.id == *call_id
+                        && task.child_session_id.is_none()
                 }) {
-                    task.view.child_session_id = Some(child_session_id.clone());
+                    task.child_session_id = Some(child_session_id.clone());
                     return true;
                 }
                 false
@@ -46,15 +86,7 @@ impl RunningTasks {
             SessionTransportEvent::BackgroundSubagentCompleted {
                 parent_tool_call_id,
                 result,
-            } => {
-                let count = self.items.len();
-                self.items.retain(|task| {
-                    task.view.kind != RunningTaskKind::Subagent
-                        || (task.run_id.as_deref() != Some(&result.run_id)
-                            && parent_tool_call_id.as_deref() != Some(&task.view.id))
-                });
-                self.items.len() != count
-            }
+            } => self.remove_subagent(parent_tool_call_id.as_deref(), Some(&result.run_id)),
             SessionTransportEvent::BackgroundShellStarted {
                 task_id,
                 session_id: owner,
@@ -69,6 +101,8 @@ impl RunningTasks {
                 let view = RunningTaskView {
                     id: task_id.clone(),
                     kind: RunningTaskKind::Shell,
+                    status: RunningTaskStatus::Running,
+                    stop_id: owner.as_ref().map(|_| task_id.clone()),
                     name: "shell".to_string(),
                     title,
                     detail,
@@ -77,21 +111,17 @@ impl RunningTasks {
                 if let Some(existing) = self
                     .items
                     .iter_mut()
-                    .find(|t| t.view.kind == RunningTaskKind::Shell && t.view.id == *task_id)
+                    .find(|t| t.kind == RunningTaskKind::Shell && t.id == *task_id)
                 {
-                    existing.view = view;
+                    existing.title = view.title;
+                    existing.detail = view.detail;
                 } else {
-                    self.items.push(RunningTask { view, run_id: None });
+                    self.items.push(view);
                 }
                 true
             }
-            SessionTransportEvent::BackgroundShellCompleted { task_id } => {
-                let count = self.items.len();
-                self.items.retain(|task| {
-                    task.view.kind != RunningTaskKind::Shell || task.view.id != *task_id
-                });
-                self.items.len() != count
-            }
+            SessionTransportEvent::BackgroundShellCompleted { task_id } => self
+                .remove_matching(|task| task.kind == RunningTaskKind::Shell && task.id == *task_id),
             SessionTransportEvent::SessionStarted { .. }
             | SessionTransportEvent::SessionResumed { .. } => {
                 let changed = !self.items.is_empty();
@@ -129,6 +159,8 @@ impl RunningTasks {
         let view = RunningTaskView {
             id: event.call_id.clone(),
             kind: RunningTaskKind::Subagent,
+            status: RunningTaskStatus::Running,
+            stop_id: None,
             name: name.to_string(),
             title,
             detail,
@@ -137,15 +169,12 @@ impl RunningTasks {
         if let Some(existing) = self
             .items
             .iter_mut()
-            .find(|t| t.view.kind == RunningTaskKind::Subagent && t.view.id == event.call_id)
+            .find(|t| t.kind == RunningTaskKind::Subagent && t.id == event.call_id)
         {
-            let existing_child = existing.view.child_session_id.clone();
-            existing.view = RunningTaskView {
-                child_session_id: existing_child,
-                ..view
-            };
+            existing.title = view.title;
+            existing.detail = view.detail;
         } else {
-            self.items.push(RunningTask { view, run_id: None });
+            self.items.push(view);
         }
         true
     }
@@ -164,41 +193,50 @@ impl RunningTasks {
             if let Some(data) = data
                 && data.get("active").and_then(Value::as_bool) == Some(true)
             {
-                let mut changed = false;
-                if let Some(task) = self.items.iter_mut().find(|task| {
-                    task.view.kind == RunningTaskKind::Subagent && task.view.id == event.call_id
-                }) {
-                    task.run_id = data
-                        .get("run_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    if let Some(child_id) = data.get("child_session_id").and_then(Value::as_str)
-                        && task.view.child_session_id.as_deref() != Some(child_id)
-                    {
-                        task.view.child_session_id = Some(child_id.to_string());
-                        changed = true;
-                    }
-                }
-                return changed;
+                return self.bind_subagent(
+                    &event.call_id,
+                    data.get("run_id").and_then(Value::as_str),
+                    data.get("child_session_id").and_then(Value::as_str),
+                );
             }
-            return self.remove_subagent_call(&event.call_id);
-        }
-        if let Some(data) = data
-            && data.get("active").and_then(Value::as_bool) == Some(false)
-            && let Some(run_id) = data.get("run_id").and_then(Value::as_str)
+        } else if !data
+            .is_some_and(|data| data.get("active").and_then(Value::as_bool) == Some(false))
         {
-            let count = self.items.len();
-            self.items
-                .retain(|task| task.run_id.as_deref() != Some(run_id));
-            return self.items.len() != count;
+            return false;
         }
-        false
+        self.remove_subagent(
+            is_subagent.then_some(event.call_id.as_str()),
+            data.and_then(|data| data.get("run_id"))
+                .and_then(Value::as_str),
+        )
     }
 
-    fn remove_subagent_call(&mut self, call_id: &str) -> bool {
-        let count = self.items.len();
-        self.items
-            .retain(|task| task.view.kind != RunningTaskKind::Subagent || task.view.id != call_id);
-        self.items.len() != count
+    fn bind_subagent(
+        &mut self,
+        call_id: &str,
+        run_id: Option<&str>,
+        child_id: Option<&str>,
+    ) -> bool {
+        let Some(task) = self.items.iter_mut().find(|task| {
+            task.kind == RunningTaskKind::Subagent
+                && task.id == call_id
+                && task.status == RunningTaskStatus::Running
+        }) else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(run_id) = run_id
+            && task.stop_id.as_deref() != Some(run_id)
+        {
+            task.stop_id = Some(run_id.into());
+            changed = true;
+        }
+        if let Some(child_id) = child_id
+            && task.child_session_id.as_deref() != Some(child_id)
+        {
+            task.child_session_id = Some(child_id.into());
+            changed = true;
+        }
+        changed
     }
 }

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Sleep};
 
@@ -281,6 +281,7 @@ pub(crate) struct ServerBridge {
     pending_permissions: Arc<Mutex<HashMap<String, PendingPermissionEntry>>>,
     pending_questions: Arc<Mutex<HashMap<String, PendingQuestionEntry>>>,
     broadcast_tx: broadcast::Sender<Arc<ServerEventEnvelope>>,
+    tasks_changed: Notify,
     global_tx: Option<broadcast::Sender<SessionStatusChange>>,
     shutdown_tx: watch::Sender<bool>,
     active_sse_clients: Arc<AtomicUsize>,
@@ -325,6 +326,7 @@ impl ServerBridge {
             pending_permissions: Arc::new(Mutex::new(HashMap::new())),
             pending_questions: Arc::new(Mutex::new(HashMap::new())),
             broadcast_tx,
+            tasks_changed: Notify::new(),
             global_tx,
             shutdown_tx,
             active_sse_clients: Arc::new(AtomicUsize::new(0)),
@@ -709,6 +711,29 @@ impl ServerBridge {
             .map(|shell| shell.command.clone())
     }
 
+    pub(crate) fn cancel_task(
+        &self,
+        session_id: &str,
+        kind: super::protocol::RunningTaskKind,
+        id: &str,
+    ) -> Result<(), ApiError> {
+        use super::protocol::RunningTaskKind;
+        let mut state = self.state.write().expect("bridge state lock poisoned");
+        if state.session.id != session_id {
+            return Err(ApiError::not_found("session is no longer active"));
+        }
+        let changed = state.tasks.request_stop(kind, id, |target| match kind {
+            RunningTaskKind::Subagent => self.ingress.cancel_subagent_run(target),
+            RunningTaskKind::Shell => {
+                crate::tool::background::cancel_for_session(target, session_id)
+            }
+        })?;
+        if changed {
+            self.tasks_changed.notify_one();
+        }
+        Ok(())
+    }
+
     pub(crate) fn interrupt(&self) -> Result<(), ApiError> {
         self.ingress
             .request_interrupt()
@@ -1018,6 +1043,11 @@ impl ServerBridge {
                 } => {
                     self.flush_coalesced(&mut coalescer);
                     break;
+                }
+                _ = self.tasks_changed.notified() => {
+                    self.flush_coalesced(&mut coalescer);
+                    flush_timer = None;
+                    self.broadcast_tasks_snapshot();
                 }
                 maybe_event = event_rx.recv() => {
                     let Some(event) = maybe_event else {
@@ -2469,13 +2499,15 @@ impl ServerBridge {
             _ => {}
         }
         if tasks_changed {
-            let envelope = {
-                let mut state = self.state.write().expect("bridge state lock poisoned");
-                let tasks = state.tasks.snapshot();
-                state.push_event("tasks_snapshot", json!({ "tasks": tasks }))
-            };
-            let _ = self.broadcast_tx.send(envelope);
+            self.broadcast_tasks_snapshot();
         }
+    }
+
+    fn broadcast_tasks_snapshot(&self) {
+        let mut state = self.state.write().expect("bridge state lock poisoned");
+        let tasks = state.tasks.snapshot();
+        let envelope = state.push_event("tasks_snapshot", json!({ "tasks": tasks }));
+        let _ = self.broadcast_tx.send(envelope);
     }
 
     fn register_permission(

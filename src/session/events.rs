@@ -227,6 +227,12 @@ pub(crate) enum SessionTransportEvent {
     BackgroundShellCompleted {
         task_id: String,
     },
+    SubagentRunReady {
+        parent_session_id: String,
+        call_id: String,
+        run_id: String,
+        child_session_id: String,
+    },
     ModelCatalogUpdated(ModelCatalogUpdatedEvent),
     SettingChangeFailed {
         command: crate::session::SessionCommand,
@@ -399,6 +405,7 @@ impl SessionTransportEvent {
             | Self::UserShellFinished { .. }
             | Self::BackgroundShellStarted { .. }
             | Self::BackgroundShellCompleted { .. }
+            | Self::SubagentRunReady { .. }
             | Self::ModelCatalogUpdated(_)
             | Self::SettingChangeFailed { .. }
             | Self::QueuedPromptAccepted { .. }
@@ -605,6 +612,7 @@ pub(super) fn wrap_child_session_transport_event(
         | SessionTransportEvent::BackgroundSubagentCompleted { .. }
         | SessionTransportEvent::BackgroundShellStarted { .. }
         | SessionTransportEvent::BackgroundShellCompleted { .. }
+        | SessionTransportEvent::SubagentRunReady { .. }
         | SessionTransportEvent::SettingChangeFailed { .. } => event,
         SessionTransportEvent::PermissionResolved(event) => {
             SessionTransportEvent::ChildSessionEvent {

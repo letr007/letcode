@@ -932,7 +932,7 @@ export function Composer(props: ComposerProps) {
     !store.sessionTransition &&
     !store.messageActionPending &&
     (shellMode() ? text().trim().length > 0 && !shellBlocked() : hasInput());
-  const showStop = () => isRunning() && !hasInput() && !sending();
+  const showStop = () => isRunning() && !sending() && !(shellMode() && hasInput());
 
   return (
     <div

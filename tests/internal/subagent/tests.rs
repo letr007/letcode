@@ -2325,6 +2325,16 @@ parallel_tool_calls = true
     async fn wait_and_cancel_address_one_run_by_id() {
         let runtime = SubagentPool::new();
         let agent = test_agent();
+        let sessions_dir = temp_sessions_dir();
+        let parent = Arc::new(Mutex::new(
+            TranscriptRecorder::create(&sessions_dir).unwrap(),
+        ));
+        let parent_id = parent.lock().unwrap().session_id().to_string();
+        let control = crate::subagent::SubagentControl::new(
+            runtime.clone(),
+            sessions_dir.clone(),
+            parent.clone(),
+        );
         let mut invocation_input = test_governance().input;
         invocation_input.background = true;
         let started = runtime
@@ -2337,10 +2347,10 @@ parallel_tool_calls = true
                     model: None,
                     parent_tool_call_id: Some("call-1".into()),
                 },
-                temp_sessions_dir(),
-                "parent-session".into(),
+                sessions_dir.clone(),
+                parent_id.clone(),
                 "turn-1".into(),
-                None,
+                Some(parent),
                 None,
             )
             .expect("start run");
@@ -2354,17 +2364,45 @@ parallel_tool_calls = true
                 .iter()
                 .any(|job| job.run_id == run_id && job.active)
         );
-        assert!(runtime.cancel_run(&run_id));
-        let waited = runtime
-            .wait_for_result(&run_id)
+        let sibling = runtime
+            .start_named_governed(
+                &agent,
+                "explorer",
+                crate::agent::SubagentInvocation {
+                    prompt: "inspect separately".into(),
+                    input: test_governance().input,
+                    model: None,
+                    parent_tool_call_id: Some("call-2".into()),
+                },
+                sessions_dir,
+                parent_id,
+                "turn-1".into(),
+                None,
+                None,
+            )
+            .expect("start sibling");
+        let args = serde_json::json!({"run_id": run_id});
+        let mut waiting = control.control(crate::tool_names::TOOL_AGENT_WAIT, &args);
+        assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+        assert!(runtime.request_run_cancellation(&run_id));
+        let waited = waiting
             .await
-            .expect("wait succeeds")
-            .expect("terminal result available");
-        assert_eq!(waited.status, SubagentStatus::Cancelled);
+            .expect("wait tool reaches its terminal result");
+        assert!(waited.ok, "{waited:?}");
+        let data = waited.data.unwrap();
+        assert_eq!(data["status"], "cancelled");
+        assert_eq!(data["active"], false);
         assert_eq!(
             run.await.expect("join run").expect("run summary").status,
             SubagentStatus::Cancelled
         );
+        assert!(
+            runtime
+                .active_jobs()
+                .iter()
+                .any(|job| job.run_id == sibling.run_id())
+        );
+        assert!(!runtime.request_run_cancellation(&run_id));
     }
 
     #[tokio::test]

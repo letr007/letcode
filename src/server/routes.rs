@@ -204,6 +204,7 @@ fn worker_routes(settings: MethodRouter<AppState>) -> Router<AppState> {
         .route("/v1/shells", get(list_shells).post(submit_shell))
         .route("/v1/shells/{id}", delete(cancel_shell))
         .route("/v1/interrupt", post(interrupt_turn))
+        .route("/v1/tasks/{kind}/{id}", delete(cancel_task))
         .route("/v1/permissions/{request_id}", post(respond_permission))
         .route("/v1/questions/{request_id}", post(respond_question))
         .route("/v1/sessions", get(list_sessions).post(create_session))
@@ -904,6 +905,27 @@ async fn cancel_shell(
 ) -> Result<StatusCode, ApiError> {
     let bridge = state.sessions.bridge_for(query.session_id.as_deref())?;
     bridge.cancel_shell(id)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn cancel_task(
+    State(state): State<AppState>,
+    AxumPath((kind, id)): AxumPath<(String, String)>,
+    Query(query): Query<SessionQuery>,
+) -> Result<StatusCode, ApiError> {
+    use super::protocol::RunningTaskKind;
+    let kind = match kind.as_str() {
+        "subagent" => RunningTaskKind::Subagent,
+        "shell" => RunningTaskKind::Shell,
+        _ => return Err(ApiError::not_found("unknown task kind")),
+    };
+    let session_id = query
+        .session_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty() && *id != "current")
+        .ok_or_else(|| ApiError::bad_request("session_id is required"))?;
+    let bridge = state.sessions.bridge_for(Some(session_id))?;
+    bridge.cancel_task(session_id, kind, &id)?;
     Ok(StatusCode::ACCEPTED)
 }
 

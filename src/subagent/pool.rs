@@ -774,6 +774,10 @@ impl SubagentPool {
             self.stop_swarm_members(Some(run_id));
             return true;
         }
+        self.request_run_cancellation(run_id)
+    }
+
+    pub(crate) fn request_run_cancellation(&self, run_id: &str) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };

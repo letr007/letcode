@@ -448,11 +448,21 @@ pub(super) async fn wait_for_output(
 }
 
 pub(super) fn cancel(task_id: &str) -> bool {
+    request_cancel(task_id, None)
+}
+
+pub(crate) fn cancel_for_session(task_id: &str, session_id: &str) -> bool {
+    request_cancel(task_id, Some(session_id))
+}
+
+fn request_cancel(task_id: &str, session_id: Option<&str>) -> bool {
     let mut registry = lock(registry());
     let Some(task) = registry.tasks.get_mut(task_id) else {
         return false;
     };
-    if task.state.is_terminal() {
+    if task.state.is_terminal()
+        || session_id.is_some_and(|owner| task.session_id.as_deref() != Some(owner))
+    {
         return false;
     }
     if let Some(cancel) = task.cancel.take() {

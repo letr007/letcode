@@ -170,6 +170,137 @@ impl Drop for TestHarness {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_a_task_via_http_keeps_the_turn_and_returns_shell_wait_output() {
+    use crate::tool::background::{self, BackgroundEvent};
+    use crate::tool::{ToolExecutionContext, ToolRegistry};
+
+    let harness = TestHarness::start(Vec::new(), false, 5).await;
+    let session = "sess-test-1";
+    let tx = harness.event_tx.clone();
+    background::set_notifier(
+        Some(session),
+        Arc::new(move |event| {
+            let _ = tx.send(match event {
+                BackgroundEvent::Started {
+                    task_id,
+                    session_id,
+                    command,
+                    title,
+                } => SessionTransportEvent::BackgroundShellStarted {
+                    task_id,
+                    session_id,
+                    command,
+                    title,
+                },
+                BackgroundEvent::Completed(result) => {
+                    SessionTransportEvent::BackgroundShellCompleted {
+                        task_id: result.task_id,
+                    }
+                }
+            });
+        }),
+    );
+    let registry = ToolRegistry::default_tools();
+    let start = |command: &'static str| {
+        let mut context = ToolExecutionContext::default();
+        context.can_background_shell = true;
+        context.session_id = Some(session.into());
+        registry.call_with_context(
+            crate::tool_names::TOOL_SHELL_EXEC,
+            json!({ "command": command, "background": true }),
+            context,
+        )
+    };
+    harness
+        .event_tx
+        .send(SessionTransportEvent::TurnStarted)
+        .unwrap();
+    let target = start("printf kept-output; exec sleep 30").await;
+    let sibling = start("exec sleep 30").await;
+    let target = target.data.as_ref().unwrap()["task_id"].as_str().unwrap();
+    let sibling = sibling.data.as_ref().unwrap()["task_id"].as_str().unwrap();
+    let client = harness.client();
+    let state_url = format!("{}/v1/state", harness.base_url);
+    let wait_for_target = async |present: bool| {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let state: Value = client
+                    .get(&state_url)
+                    .bearer_auth(&harness.token)
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                let tasks = state["tasks"].as_array().unwrap();
+                if tasks.iter().any(|task| task["id"] == target) == present
+                    && tasks
+                        .iter()
+                        .any(|task| task["id"] == sibling && task["status"] == "running")
+                {
+                    assert_eq!(state["session"]["status"], "running");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    wait_for_target(true).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let result = registry
+                .call(
+                    crate::tool_names::TOOL_SHELL_OUTPUT,
+                    json!({"task_id": target}),
+                )
+                .await;
+            if result.data.is_some_and(|data| {
+                data["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("kept-output"))
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let url = format!("{}/v1/tasks/shell/{target}", harness.base_url);
+    let response = client
+        .delete(&url)
+        .bearer_auth(&harness.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = client
+        .delete(format!("{url}?session_id={session}"))
+        .bearer_auth(&harness.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let result = registry
+        .call(
+            crate::tool_names::TOOL_SHELL_WAIT,
+            json!({"task_id": target, "timeout_secs": 5}),
+        )
+        .await;
+    assert!(result.ok, "{result:?}");
+    let output = result.data.unwrap();
+    assert_eq!(output["state"], "killed");
+    assert_eq!(output["reason"], "cancelled");
+    assert_eq!(output["text"], "kept-output");
+    wait_for_target(false).await;
+    background::end_session(session);
+}
+
 #[tokio::test]
 async fn prompt_composition_reaches_stream_and_snapshot_with_usage_updates() {
     use crate::session::event::TokenUsageEvent;

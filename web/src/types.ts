@@ -121,6 +121,8 @@ export interface QueuedPromptView {
 export interface RunningTaskView {
   id: string;
   kind: "subagent" | "shell";
+  status: "running" | "stopping";
+  stop_id?: string;
   name: string;
   title: string;
   detail: string;

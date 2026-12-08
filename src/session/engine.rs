@@ -73,12 +73,24 @@ impl fmt::Display for SessionEngineIngressError {
 impl std::error::Error for SessionEngineIngressError {}
 
 /// Frontend-owned handle for submitting session commands and lifecycle intent.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SessionEngineIngress {
     control_tx: mpsc::UnboundedSender<SessionEngineControl>,
+    subagent_runtime: SubagentPool,
+}
+
+impl std::fmt::Debug for SessionEngineIngress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionEngineIngress")
+            .finish_non_exhaustive()
+    }
 }
 
 impl SessionEngineIngress {
+    pub(crate) fn cancel_subagent_run(&self, run_id: &str) -> bool {
+        self.subagent_runtime.request_run_cancellation(run_id)
+    }
+
     /// Submit a frontend-neutral session command.
     pub fn submit(&self, command: SessionCommand) -> Result<(), SessionEngineIngressError> {
         if matches!(command, SessionCommand::Interrupt) {
@@ -203,6 +215,7 @@ impl SessionEngine {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let ingress = SessionEngineIngress {
             control_tx: control_tx.clone(),
+            subagent_runtime: SubagentPool::new(),
         };
         (
             Self {
@@ -228,7 +241,10 @@ impl SessionEngine {
     ) {
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let ingress = SessionEngineIngress { control_tx };
+        let ingress = SessionEngineIngress {
+            control_tx,
+            subagent_runtime: SubagentPool::new(),
+        };
         (
             Self {
                 control_rx: None,
@@ -277,8 +293,10 @@ impl SessionEngine {
             &event_tx,
         );
         let title_event_tx = event_tx.clone();
+        let subagent_runtime = SubagentPool::new();
         let ingress = SessionEngineIngress {
             control_tx: control_tx.clone(),
+            subagent_runtime: subagent_runtime.clone(),
         };
         let (reload_tx, reload_rx) = mpsc::unbounded_channel();
         let config_path = config.mcp_config_path.clone();
@@ -289,7 +307,6 @@ impl SessionEngine {
             let result = mcp::discover_servers(&discovery_config).await;
             let _ = mcp_tools_tx.send(result);
         });
-        let subagent_runtime = SubagentPool::new();
         let child_live_text = crate::session::child_view::ChildLiveText::default();
         let (child_event_tx, child_event_rx) = mpsc::unbounded_channel();
         spawn_child_event_forwarder(child_event_rx, event_tx.clone());
