@@ -5,11 +5,15 @@ import { useCommandGrow } from "./useCommandGrow";
 import { animatePanelSwitch, prefersReducedMotion, useNavIndicator } from "./useNavIndicator";
 import * as api from "../api";
 import { t } from "../i18n";
+import { thoughtsMode } from "../preferences";
 import { refreshChildSessions, store } from "../store";
-import type { ActiveTurnView, ChildSessionView, HistoryMessageView, HistoryToolView } from "../types";
+import type { ChildSessionView, HistoryMessageView } from "../types";
 import { AgentActivityCard } from "./AgentActivityCard";
 import { agentActivityKind } from "./agentActivity";
+import { childTimeline, type ChildTimeline } from "./childTimeline";
 import { MarkdownBlock } from "./MarkdownBlock";
+import { MessageReasoning } from "./MessageReasoning";
+import { compactReasoningRows } from "./reasoning";
 import {
   HistorianReportCard,
   ReviewDecisionCard,
@@ -18,7 +22,7 @@ import {
   parseReviewDecision,
   parseReviewRequest,
 } from "./SubagentCards";
-import { ToolCard } from "./ToolCard";
+import { ToolList } from "./ToolCard";
 
 interface SubagentDrawerProps {
   open: boolean;
@@ -45,66 +49,14 @@ function isRunningStatus(status: string): boolean {
   return lower === "running" || lower === "in_progress";
 }
 
-interface ChildTimelineItem {
-  id: string;
-  active: boolean;
-  message?: HistoryMessageView;
-  tool?: HistoryToolView;
-}
-
-function childTimeline(
-  messages: HistoryMessageView[],
-  active: ActiveTurnView | null,
-): ChildTimelineItem[] {
-  const items: ChildTimelineItem[] = [];
-  const seenTools = new Set<string>();
-  const addTools = (tools: HistoryToolView[], live: boolean) => {
-    for (const tool of tools) {
-      if (seenTools.has(tool.call_id)) continue;
-      seenTools.add(tool.call_id);
-      items.push({ id: `tool:${tool.call_id}`, active: live, tool });
-    }
-  };
-  for (const message of messages) {
-    if (
-      message.role === "user" ||
-      message.text ||
-      message.reasoning ||
-      message.subagent_result
-    ) {
-      items.push({ id: `message:${message.id}`, active: false, message });
-    }
-    addTools(message.tools ?? [], false);
-  }
-  for (const [index, step] of (active?.steps ?? []).entries()) {
-    const id = step.message_id ?? `active-${index}`;
-    if (step.reasoning || step.assistant_text) {
-      items.push({
-        id: `active:${index}`,
-        active: true,
-        message: {
-          id,
-          role: "assistant",
-          text: step.assistant_text,
-          reasoning: step.reasoning,
-          attachments: [],
-          tools: [],
-        },
-      });
-    }
-    addTools(step.tools, true);
-  }
-  return items;
-}
-
 function ChildMessageItem(props: {
   message: HistoryMessageView;
+  compactTitle?: string;
   agentName?: string;
   currentSessionId?: string;
   onInspectSubagent?: (id: string) => void;
 }) {
   const [promptExpanded, setPromptExpanded] = createSignal(false);
-  const [reasoningOpen, setReasoningOpen] = createSignal(false);
   let promptBodyRef: HTMLDivElement | undefined;
   let promptAnimation: Animation | undefined;
 
@@ -154,38 +106,7 @@ function ChildMessageItem(props: {
           when={isUser()}
           fallback={
         <div class="space-y-2.5">
-          <Show when={props.message.reasoning}>
-            {(reasoning) => (
-              <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70">
-                <button
-                  type="button"
-                  aria-expanded={reasoningOpen()}
-                  onClick={() => setReasoningOpen((v) => !v)}
-                  class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[11.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
-                >
-                  <span class="font-mono">{t("messages.reasoning")}</span>
-                  <svg
-                    viewBox="0 0 16 16"
-                    fill="currentColor"
-                    class={`h-3 w-3 transition-transform duration-200 ${reasoningOpen() ? "rotate-90" : ""}`}
-                  >
-                    <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
-                  </svg>
-                </button>
-                <div
-                  class="accordion-grid"
-                  data-open={reasoningOpen() ? "true" : "false"}
-                  inert={!reasoningOpen() ? true : undefined}
-                >
-                  <div class="accordion-inner">
-                    <div class="max-h-60 overflow-y-auto whitespace-pre-wrap border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-                      {reasoning()}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-          </Show>
+          <MessageReasoning text={props.message.reasoning} compactTitle={props.compactTitle} />
 
           <Show
             when={historian()}
@@ -264,7 +185,14 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
   let panelAnimation: Animation | undefined;
   useCommandGrow(() => props.open, () => modalRef);
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
-  const [content, setContent] = createStore<{ items: ChildTimelineItem[] }>({ items: [] });
+  const [content, setContent] = createStore<ChildTimeline>({ messages: [], steps: [] });
+  const compactHistory = createMemo(() =>
+    thoughtsMode() === "compact" ? compactReasoningRows(content.messages) : undefined,
+  );
+  const compactActive = createMemo(() =>
+    thoughtsMode() === "compact" ? compactReasoningRows(content.steps) : undefined,
+  );
+  const hasContent = () => content.messages.length > 0 || content.steps.length > 0;
   let selectionVersion = 0;
   let requestVersion = 0;
   let appliedVersion = 0;
@@ -322,10 +250,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
       const resp = await api.fetchChildSessionMessages(sessionId, childId);
       if (!current()) return;
       appliedVersion = request;
-      setContent("items", reconcile(
-        childTimeline(resp.messages ?? [], resp.active_turn ?? null),
-        { key: "id" },
-      ));
+      setContent(reconcile(childTimeline(resp.messages ?? [], resp.active_turn ?? null)));
       setError(null);
     } catch (err) {
       if (!silent && current()) {
@@ -357,7 +282,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
     ([open, , childId]) => {
       selectionVersion += 1;
       if (!open) return;
-      setContent("items", []);
+      setContent({ messages: [], steps: [] });
       setError(null);
       setLoading(false);
       if (childId) void loadChild(childId, false);
@@ -510,53 +435,51 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                 </Show>
 
                 <Show
-                  when={!loading() || content.items.length > 0}
+                  when={!loading() || hasContent()}
                   fallback={
                     <div class="py-10 text-center text-xs text-[var(--text-muted)]">
                       {t("messages.loading")}
                     </div>
                   }
                 >
-                  <div class="space-y-4">
-                    <For each={content.items}>
-                      {(item) => (
-                        <div class="anim-fade-up">
-                          <Show when={item.tool}>
-                            {(tool) => <ToolCard tool={tool()} />}
+                  <div class="space-y-4" data-tool-flip-scope>
+                    <For each={compactHistory()?.rows ?? content.messages}>
+                      {(message) => (
+                        <div data-tool-flip class="anim-fade-up space-y-3">
+                          <ChildMessageItem
+                            message={message}
+                            compactTitle={compactHistory()?.titles.get(message)}
+                            agentName={selectedChild()?.agent_name}
+                            currentSessionId={selectedChild()?.child_session_id}
+                            onInspectSubagent={inspectChild}
+                          />
+                          <Show when={message.tools.length > 0}>
+                            <ToolList tools={message.tools} />
                           </Show>
-                          <Show when={item.message}>
-                            {(message) => (
-                              <Show
-                                when={item.active}
-                                fallback={
-                                  <ChildMessageItem
-                                    message={message()}
-                                    agentName={selectedChild()?.agent_name}
-                                    currentSessionId={selectedChild()?.child_session_id}
-                                    onInspectSubagent={inspectChild}
-                                  />
-                                }
-                              >
-                                <div class="space-y-2">
-                                  <Show when={message().reasoning}>
-                                    <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3 py-2 font-mono text-[11.5px] whitespace-pre-wrap text-[var(--text-muted)]">
-                                      {message().reasoning}
-                                    </div>
-                                  </Show>
-                                  <Show when={message().text.trim().length > 0}>
-                                    <div class="text-[13.5px] leading-relaxed text-[var(--text-primary)]">
-                                      <MarkdownBlock content={message().text} streaming />
-                                    </div>
-                                  </Show>
-                                </div>
-                              </Show>
-                            )}
+                        </div>
+                      )}
+                    </For>
+                    <For each={compactActive()?.rows ?? content.steps}>
+                      {(step) => (
+                        <div data-tool-flip class="anim-fade-up space-y-3">
+                          <MessageReasoning
+                            text={step.reasoning}
+                            compactTitle={compactActive()?.titles.get(step)}
+                            streaming={!step.reasoning_done}
+                          />
+                          <Show when={step.assistant_text.trim().length > 0}>
+                            <div class="text-[13.5px] leading-relaxed text-[var(--text-primary)]">
+                              <MarkdownBlock content={step.assistant_text} streaming />
+                            </div>
+                          </Show>
+                          <Show when={step.tools.length > 0}>
+                            <ToolList tools={step.tools} />
                           </Show>
                         </div>
                       )}
                     </For>
 
-                    <Show when={!loading() && content.items.length === 0}>
+                    <Show when={!loading() && !hasContent()}>
                       <div class="py-10 text-center text-xs text-[var(--text-muted)]">
                         {t("subagents.noActivity")}
                       </div>
