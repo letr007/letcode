@@ -6,6 +6,7 @@ import { SessionSelection } from "./session/selection";
 import { SessionStream, type SessionStreamEvent } from "./session/stream";
 import { WorkspaceSelection } from "./workspace/selection";
 import { setWorkspaceScope } from "./workspace/scope";
+import { composerDraftKey, composerDrafts } from "./composerDrafts";
 import { t } from "./i18n";
 import { ingestStreamText, resetStreamText } from "./components/streamText";
 import type {
@@ -173,6 +174,18 @@ function cacheCurrentSession(): void {
   });
 }
 
+function currentDraftKey(): string | null {
+  return composerDraftKey(
+    store.activeWorkspaceId ?? store.snapshot?.workspace_dir,
+    store.snapshot?.session.id,
+  );
+}
+
+function draftSkillsFor(workspaceId: string | null, snapshot: ServerSnapshot | null): string[] {
+  const key = composerDraftKey(workspaceId ?? snapshot?.workspace_dir, snapshot?.session.id);
+  return composerDrafts.get(key).skills;
+}
+
 function restoreCachedSession(sessionId: string): boolean {
   const entry = sessionCache.get(sessionId);
   if (!entry) return false;
@@ -182,6 +195,7 @@ function restoreCachedSession(sessionId: string): boolean {
   setStore(
     produce((s) => {
       s.snapshot = entry.snapshot;
+      s.attachedSkills = draftSkillsFor(s.activeWorkspaceId, entry.snapshot);
       s.messages = entry.messages;
       s.nextBefore = entry.nextBefore;
       s.childSessions = entry.childSessions;
@@ -1202,6 +1216,7 @@ function handleSessionSwitched(payload: SessionSwitchedPayload): void {
     resetStreamText();
     setStore(produce((s) => {
       s.snapshot = snapshot;
+      s.attachedSkills = draftSkillsFor(s.activeWorkspaceId, snapshot);
       s.messages = messages.map(normalizeHistoryMessage);
       s.nextBefore = payload.next_before ?? null;
       s.sessionTransition = null;
@@ -1411,6 +1426,7 @@ async function activateSessionSnapshot(
   setStore(
     produce((s) => {
       s.snapshot = snapshot;
+      s.attachedSkills = draftSkillsFor(s.activeWorkspaceId, snapshot);
       s.messageActionPending = null;
       s.retryBanner = null;
       s.compactionPreview = null;
@@ -1465,6 +1481,7 @@ function recoverSelectedSession(): Promise<void> {
     setStore(
       produce((s) => {
         s.snapshot = snapshot;
+        s.attachedSkills = draftSkillsFor(s.activeWorkspaceId, snapshot);
         s.messageActionPending = null;
         s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
@@ -1502,6 +1519,7 @@ async function reloadCurrentSessionData(): Promise<void> {
     setStore(
       produce((s) => {
         s.snapshot = snapshot;
+        s.attachedSkills = draftSkillsFor(s.activeWorkspaceId, snapshot);
         s.messageActionPending = null;
         s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
@@ -1552,6 +1570,7 @@ function handleUnauthorized(): void {
       s.authStatus = "unauthenticated";
       s.connectionStatus = "disconnected";
       s.snapshot = null;
+      s.attachedSkills = [];
       s.sessionTransition = null;
       s.messageActionPending = null;
       s.messages = [];
@@ -1710,6 +1729,7 @@ async function activateWorkspace(
   setStore(
     produce((s) => {
       s.snapshot = snapshot;
+      s.attachedSkills = draftSkillsFor(s.activeWorkspaceId, snapshot);
       s.messageActionPending = null;
       s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
       s.nextBefore = history.next_before ?? null;
@@ -1915,6 +1935,7 @@ export async function logout(): Promise<void> {
   } catch {
     // Proceed with local cleanup even if request fails
   }
+  composerDrafts.clearAll();
   handleUnauthorized();
 }
 
@@ -1926,7 +1947,6 @@ export async function switchWorkspace(workspaceId: string): Promise<void> {
   resetStreamText();
   stream.stop();
   clearPendingSettings();
-  clearAttachedSkills();
   sessionCache.clear();
   setWorkspaceScope(workspaceId);
   selection.useWorkspace(workspaceId);
@@ -1937,6 +1957,7 @@ export async function switchWorkspace(workspaceId: string): Promise<void> {
       s.workspaceTransition = true;
       s.workspaceError = null;
       s.snapshot = null;
+      s.attachedSkills = [];
       s.messages = [];
       s.nextBefore = null;
       s.sessions = [];
@@ -1975,11 +1996,11 @@ export async function startActiveWorkspace(): Promise<void> {
   resetStreamText();
   stream.stop();
   clearPendingSettings();
-  clearAttachedSkills();
   setStore(
     produce((s) => {
       s.workspaceTransition = true;
       s.workspaceError = null;
+      s.attachedSkills = [];
     }),
   );
 
@@ -2011,6 +2032,7 @@ export async function stopWorkspace(workspaceId: string): Promise<boolean> {
     return false;
   }
 
+  composerDrafts.clearWorkspaceAttachments(workspaceId);
   updateWorkspace({ ...view, status: "stopped", error: null });
   if (store.activeWorkspaceId === workspaceId) {
     workspaceRevision += 1;
@@ -2019,11 +2041,11 @@ export async function stopWorkspace(workspaceId: string): Promise<boolean> {
     resetStreamText();
     stream.stop();
     clearPendingSettings();
-    clearAttachedSkills();
     sessionCache.clear();
     setStore(
       produce((s) => {
         s.snapshot = null;
+        s.attachedSkills = [];
         s.messages = [];
         s.nextBefore = null;
         s.sessions = [];
@@ -2051,6 +2073,7 @@ export async function removeWorkspace(workspaceId: string): Promise<boolean> {
   }
 
   clearWorkspaceSessionSelection(workspaceId);
+  composerDrafts.clearWorkspace(workspaceId);
   const wasActive = store.activeWorkspaceId === workspaceId;
   const remaining = store.workspaces.filter((item) => item.id !== workspaceId);
   if (!wasActive) {
@@ -2064,7 +2087,6 @@ export async function removeWorkspace(workspaceId: string): Promise<boolean> {
   resetStreamText();
   stream.stop();
   clearPendingSettings();
-  clearAttachedSkills();
   sessionCache.clear();
   setWorkspaceScope(null);
   selection.useWorkspace(null);
@@ -2078,6 +2100,7 @@ export async function removeWorkspace(workspaceId: string): Promise<boolean> {
       s.workspaceTransition = false;
       s.workspaceError = null;
       s.snapshot = null;
+      s.attachedSkills = [];
       s.messages = [];
       s.nextBefore = null;
       s.sessions = [];
@@ -2178,16 +2201,21 @@ export function attachSkill(name: string): boolean {
   if (!trimmed || store.attachedSkills.includes(trimmed)) {
     return false;
   }
-  setStore("attachedSkills", (prev) => [...prev, trimmed]);
+  const next = [...store.attachedSkills, trimmed];
+  setStore("attachedSkills", next);
+  composerDrafts.patch(currentDraftKey(), { skills: next });
   return true;
 }
 
 export function detachSkill(name: string): void {
-  setStore("attachedSkills", (prev) => prev.filter((item) => item !== name));
+  const next = store.attachedSkills.filter((item) => item !== name);
+  setStore("attachedSkills", next);
+  composerDrafts.patch(currentDraftKey(), { skills: next });
 }
 
 export function clearAttachedSkills(): void {
   setStore("attachedSkills", []);
+  composerDrafts.patch(currentDraftKey(), { skills: [] });
 }
 
 export async function sendPrompt(
@@ -2457,6 +2485,10 @@ export async function renameSession(
 export async function removeSession(sessionId: string): Promise<boolean> {
   try {
     await api.deleteSession(sessionId);
+    composerDrafts.clearSession(
+      store.activeWorkspaceId ?? store.snapshot?.workspace_dir,
+      sessionId,
+    );
     setStore("sessions", (prev) => prev.filter((item) => item.id !== sessionId));
     showNotice(t("sidebar.deletedNotice"));
     if (currentSessionId() === sessionId) {

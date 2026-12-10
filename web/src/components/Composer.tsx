@@ -26,7 +26,12 @@ import {
   toggleRedact,
   undo,
 } from "../store";
-import type { AttachmentUploadResponse, ModelOptionView } from "../types";
+import {
+  type ComposerAttachment,
+  composerDraftKey,
+  composerDrafts,
+} from "../composerDrafts";
+import type { ModelOptionView } from "../types";
 import type { SettingsTab } from "./SettingsModal";
 
 interface ComposerProps {
@@ -40,10 +45,6 @@ interface ComposerProps {
   onOpenHistory: () => void;
   onOpenHelp?: () => void;
   dockedTop?: boolean;
-}
-
-interface ComposerAttachment extends AttachmentUploadResponse {
-  previewUrl?: string;
 }
 
 const SUPPORTED_MEDIA_EXTENSIONS = new Set([
@@ -123,9 +124,36 @@ function formatCtx(tokens?: number | null): string {
 }
 
 export function Composer(props: ComposerProps) {
-  const [text, setText] = createSignal("");
-  const [shellMode, setShellMode] = createSignal(false);
-  const [attachments, setAttachments] = createSignal<ComposerAttachment[]>([]);
+  const draftKey = createMemo(() =>
+    composerDraftKey(
+      store.activeWorkspaceId ?? store.snapshot?.workspace_dir,
+      store.snapshot?.session.id,
+    ),
+  );
+  const initialKey = draftKey();
+  const initialDraft = composerDrafts.get(initialKey);
+  const [text, setTextSignal] = createSignal(initialDraft.text);
+  const [shellMode, setShellModeSignal] = createSignal(initialDraft.shellMode);
+  const [attachments, setAttachmentsSignal] = createSignal<ComposerAttachment[]>(
+    composerDrafts.getAttachments(initialKey),
+  );
+  const setText = (next: string | ((prev: string) => string)) => {
+    const resolved = setTextSignal(next);
+    composerDrafts.patch(draftKey(), { text: resolved });
+    return resolved;
+  };
+  const setShellMode = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = setShellModeSignal(next);
+    composerDrafts.patch(draftKey(), { shellMode: resolved });
+    return resolved;
+  };
+  const setAttachments = (
+    next: ComposerAttachment[] | ((prev: ComposerAttachment[]) => ComposerAttachment[]),
+  ) => {
+    const resolved = setAttachmentsSignal(next);
+    composerDrafts.setAttachments(draftKey(), resolved);
+    return resolved;
+  };
   const attachmentItems = useLeavingList(attachments, (att) => att.attachment_id);
   const skillItems = useLeavingList(() => store.attachedSkills, (skill) => skill);
   const [uploading, setUploading] = createSignal(false);
@@ -499,6 +527,10 @@ export function Composer(props: ComposerProps) {
   );
 
   onMount(() => {
+    if (text()) {
+      resizeTextarea();
+      requestAnimationFrame(() => resizeTextarea());
+    }
     const onDocPointerDown = (e: PointerEvent) => {
       const current = openPopover();
       if (current && rootRef && !rootRef.contains(e.target as Node)) {
@@ -528,31 +560,45 @@ export function Composer(props: ComposerProps) {
     document.addEventListener("pointerdown", onDocPointerDown);
     document.addEventListener("keydown", onDocKeyDown);
     onCleanup(() => {
+      uploadGeneration += 1;
       ++popoverChange;
       window.removeEventListener("resize", settleModel);
       document.removeEventListener("pointerdown", onDocPointerDown);
       document.removeEventListener("keydown", onDocKeyDown);
-      for (const item of attachments()) {
-        if (item.previewUrl) {
-          URL.revokeObjectURL(item.previewUrl);
-        }
-      }
     });
   });
 
   createEffect(
     on(
-      () => [store.activeWorkspaceId, store.workspaces.find((item) => item.id === store.activeWorkspaceId)?.status] as const,
-      () => {
+      draftKey,
+      (nextKey) => {
         uploadGeneration += 1;
         setUploading(false);
         setUploadError(null);
-        setAttachments((prev) => {
-          for (const item of prev) {
-            if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-          }
-          return [];
-        });
+        setHistoryCursor(null);
+        setHistoryDraft("");
+        setSlashIndex(0);
+        const restored = composerDrafts.get(nextKey);
+        setTextSignal(restored.text);
+        setShellModeSignal(restored.shellMode);
+        setAttachmentsSignal(composerDrafts.getAttachments(nextKey));
+        requestAnimationFrame(() => resizeTextarea());
+      },
+      { defer: true },
+    ),
+  );
+
+  createEffect(
+    on(
+      () => store.workspaces.find((item) => item.id === store.activeWorkspaceId)?.status,
+      (status) => {
+        if (status && status !== "running" && store.activeWorkspaceId) {
+          uploadGeneration += 1;
+          setUploading(false);
+          setUploadError(null);
+          composerDrafts.clearWorkspaceAttachments(store.activeWorkspaceId);
+          setAttachmentsSignal([]);
+        }
       },
       { defer: true },
     ),
@@ -661,7 +707,7 @@ export function Composer(props: ComposerProps) {
       showNotice(t("composer.shellBlocked"));
       return;
     }
-    const sessionId = store.snapshot?.session.id;
+    const submitKey = draftKey();
     setSending(true);
     setText("");
     setShellMode(false);
@@ -673,7 +719,7 @@ export function Composer(props: ComposerProps) {
       if (ok) {
         setShellHistory((prev) => prev[prev.length - 1] === command ? prev : [...prev.slice(-49), command]);
       }
-      if (!ok && store.snapshot?.session.id === sessionId) {
+      if (!ok && draftKey() === submitKey) {
         setText(command);
         setShellMode(true);
         requestAnimationFrame(() => resizeTextarea());
@@ -774,7 +820,7 @@ export function Composer(props: ComposerProps) {
     if ((!trimmed && currentAttachments.length === 0) || sending() || uploading()) {
       return;
     }
-    const sessionId = store.snapshot?.session.id;
+    const submitKey = draftKey();
     const skills = [...store.attachedSkills];
     if (props.introLayout && store.snapshot && textareaRef) {
       props.onFirstSubmit?.(textareaRef, keyboard);
@@ -804,7 +850,7 @@ export function Composer(props: ComposerProps) {
         }
         return;
       }
-      if (store.snapshot?.session.id !== sessionId) {
+      if (draftKey() !== submitKey) {
         for (const item of currentAttachments) {
           if (item.previewUrl) {
             URL.revokeObjectURL(item.previewUrl);

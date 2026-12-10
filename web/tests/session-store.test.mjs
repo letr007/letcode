@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { beforeEach, afterEach, test } from "node:test";
 import { createRoot } from "solid-js";
 import { timelineRows } from "../src/components/timelineRows.ts";
+import { composerDrafts } from "../src/composerDrafts.ts";
 
 const saved = new Map([["letcode.activeSessionId:ws1", "A"]]);
 const windowListeners = new Map();
@@ -144,6 +145,7 @@ beforeEach(async () => {
   ]);
   defaultId = "A";
   saved.clear();
+  composerDrafts.clearAll();
   saved.set("letcode.activeSessionId:ws1", "A");
   windowListeners.clear();
   documentListeners.clear();
@@ -931,4 +933,35 @@ test("shell completion during session activation survives delayed history loadin
   await switching;
   assert.equal(app.store.snapshot.shells[0].status, "finished");
   assert.equal(app.store.snapshot.shells[0].stdout, "ok\n");
+});
+
+test("attached skills stay scoped per workspace and session across switches", async () => {
+  const ws2Snap = makeSnapshot("W2A", 1);
+  override = (url, init) => {
+    if (url.pathname === "/v1/workspaces/ws2/start" && init?.method === "POST") {
+      return Response.json({ id: "ws2", name: "ws2", path: "/tmp/ws2", status: "running" });
+    }
+    if (calls.at(-1)?.startsWith("/w/ws2/") && url.pathname === "/v1/state") {
+      return Response.json(ws2Snap);
+    }
+    if (calls.at(-1)?.startsWith("/w/ws2/") && url.pathname === "/v1/sessions") {
+      return Response.json({ sessions: [{ id: "W2A", is_empty_draft: true }] });
+    }
+  };
+
+  app.attachSkill("review");
+  assert.deepEqual(app.store.attachedSkills, ["review"]);
+
+  await app.switchSession("B");
+  assert.deepEqual(app.store.attachedSkills, []);
+
+  app.attachSkill("debug");
+  await app.switchSession("A");
+  assert.deepEqual(app.store.attachedSkills, ["review"]);
+
+  await app.switchWorkspace("ws2");
+  assert.deepEqual(app.store.attachedSkills, []);
+
+  await app.switchWorkspace("ws1");
+  assert.deepEqual(app.store.attachedSkills, ["review"]);
 });
