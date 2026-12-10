@@ -3190,6 +3190,7 @@ impl Agent {
             ToolExecutionContext::default()
         };
         context.question_handler = self.question_handler.clone();
+        context.allow_tool_result_images = self.active_model_metadata().supports_input_images;
         context.can_background_shell = self.can_background_shell;
         context.session_id = self.runtime_snapshot.session_id.clone();
         context.history_cursor = self.runtime_snapshot.session_id.as_ref().map(|session_id| {

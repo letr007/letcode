@@ -5905,3 +5905,19 @@ fn a_masked_frame_stays_masked_across_switches() {
     );
     assert_eq!(second, secret, "a frame created while off stays plaintext");
 }
+
+#[test]
+fn tool_execution_context_enables_tool_result_images_from_active_model_capability() {
+    let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
+
+    let default_ctx = agent.tool_execution_context_for("fs__read", false).unwrap();
+    assert!(!default_ctx.allow_tool_result_images);
+
+    install_active_epoch_image_route(&mut agent, ApiProtocol::Responses, true);
+    let enabled_ctx = agent.tool_execution_context_for("fs__read", false).unwrap();
+    assert!(enabled_ctx.allow_tool_result_images);
+
+    install_active_epoch_image_route(&mut agent, ApiProtocol::Responses, false);
+    let disabled_ctx = agent.tool_execution_context_for("fs__read", false).unwrap();
+    assert!(!disabled_ctx.allow_tool_result_images);
+}
