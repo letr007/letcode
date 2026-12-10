@@ -702,6 +702,15 @@ async fn pending_permission_and_question_survive_reconnect_and_are_idempotent() 
         .unwrap();
     assert_eq!(dup_perm.status(), StatusCode::CONFLICT);
 
+    let bad_q = client
+        .post(format!("{}/v1/questions/{q_id}", harness.base_url))
+        .bearer_auth(&harness.token)
+        .json(&json!({ "action": "answer", "answers": [["A", "Custom"]] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_q.status(), StatusCode::BAD_REQUEST);
+
     let ok_q = client
         .post(format!("{}/v1/questions/{q_id}", harness.base_url))
         .bearer_auth(&harness.token)

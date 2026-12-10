@@ -1,5 +1,11 @@
 import { For, Show, createEffect, createSignal } from "solid-js";
 import { useLeavingList } from "./useLeavingList";
+import {
+  buildQuestionAnswers,
+  createQuestionDraft,
+  selectQuestionOption,
+  updateQuestionCustomText,
+} from "./questionDraft";
 import { t } from "../i18n";
 import { dismissQuestion, resolvePermission, store, submitQuestion } from "../store";
 import type { PendingPermissionView, PendingQuestionView } from "../types";
@@ -105,41 +111,20 @@ function QuestionCard(props: {
   question: PendingQuestionView;
 }) {
   const specs = () => props.question.questions ?? [];
-  const [selected, setSelected] = createSignal<string[][]>(
-    specs().map(() => []),
-  );
-  const [customText, setCustomText] = createSignal<string[]>(
-    specs().map(() => ""),
-  );
+  const [draft, setDraft] = createSignal(createQuestionDraft(specs().length));
   const [currentIndex, setCurrentIndex] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
   const answered = (index: number) =>
-    (selected()[index] ?? []).length > 0 || (customText()[index] ?? "").trim().length > 0;
+    (draft().selected[index] ?? []).length > 0 ||
+    (draft().customText[index] ?? "").trim().length > 0;
   const allAnswered = () => specs().every((_, index) => answered(index));
 
   function toggleOption(qIndex: number, label: string, multiple: boolean) {
-    setSelected((prev) => {
-      const next = prev.map((arr) => [...arr]);
-      const current = next[qIndex] ?? [];
-      if (multiple) {
-        if (current.includes(label)) {
-          next[qIndex] = current.filter((item) => item !== label);
-        } else {
-          next[qIndex] = [...current, label];
-        }
-      } else {
-        next[qIndex] = [label];
-      }
-      return next;
-    });
+    setDraft((prev) => selectQuestionOption(prev, qIndex, label, multiple));
   }
 
-  function updateCustom(qIndex: number, value: string) {
-    setCustomText((prev) => {
-      const next = [...prev];
-      next[qIndex] = value;
-      return next;
-    });
+  function updateCustom(qIndex: number, value: string, multiple: boolean) {
+    setDraft((prev) => updateQuestionCustomText(prev, qIndex, value, multiple));
   }
 
   async function handleSubmit(e: Event) {
@@ -147,14 +132,7 @@ function QuestionCard(props: {
     if (busy() || !allAnswered()) {
       return;
     }
-    const answers = specs().map((_, index) => {
-      const picks = [...(selected()[index] ?? [])];
-      const extra = (customText()[index] ?? "").trim();
-      if (extra) {
-        picks.push(extra);
-      }
-      return picks;
-    });
+    const answers = buildQuestionAnswers(specs(), draft());
     setBusy(true);
     try {
       await submitQuestion(props.question.request_id, answers);
@@ -229,7 +207,7 @@ function QuestionCard(props: {
               <div class="grid gap-1.5 sm:grid-cols-2">
                 <For each={spec.options ?? []}>
                   {(opt) => {
-                    const isPicked = () => (selected()[index()] ?? []).includes(opt.label);
+                    const isPicked = () => (draft().selected[index()] ?? []).includes(opt.label);
                     return (
                       <button
                         type="button"
@@ -273,9 +251,9 @@ function QuestionCard(props: {
               </div>
               <input
                 type="text"
-                value={customText()[index()] ?? ""}
+                value={draft().customText[index()] ?? ""}
                 disabled={busy()}
-                onInput={(e) => updateCustom(index(), e.currentTarget.value)}
+                onInput={(e) => updateCustom(index(), e.currentTarget.value, spec.multiple)}
                 placeholder={t("interaction.customPlaceholder")}
                 class="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
               />

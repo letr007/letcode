@@ -3,8 +3,8 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::{
-    QuestionRequest, QuestionResponse, ToolExecutionContext, ToolHandler, ToolParallelism,
-    ToolRegistry,
+    QuestionRequest, QuestionResponse, QuestionSpec, ToolExecutionContext, ToolHandler,
+    ToolParallelism, ToolRegistry,
 };
 
 const MAX_QUESTION_HEADER_CHARS: usize = 30;
@@ -154,24 +154,19 @@ fn validate_question_request(request: &QuestionRequest) -> Result<()> {
     Ok(())
 }
 
-fn validate_question_response(
-    request: &QuestionRequest,
-    response: &QuestionResponse,
+pub(crate) fn validate_question_answers(
+    questions: &[QuestionSpec],
+    answers: &[Vec<String>],
 ) -> Result<()> {
-    if response.answers.len() != request.questions.len() {
+    if answers.len() != questions.len() {
         bail!(
             "question runtime returned {} answers for {} questions",
-            response.answers.len(),
-            request.questions.len()
+            answers.len(),
+            questions.len()
         );
     }
 
-    for (question_index, (question, answers)) in request
-        .questions
-        .iter()
-        .zip(response.answers.iter())
-        .enumerate()
-    {
+    for (question_index, (question, answers)) in questions.iter().zip(answers.iter()).enumerate() {
         if answers.is_empty() {
             bail!("questions[{question_index}] was left unanswered");
         }
@@ -186,6 +181,13 @@ fn validate_question_response(
     }
 
     Ok(())
+}
+
+fn validate_question_response(
+    request: &QuestionRequest,
+    response: &QuestionResponse,
+) -> Result<()> {
+    validate_question_answers(&request.questions, &response.answers)
 }
 
 fn render_question_answers(request: &QuestionRequest, response: &QuestionResponse) -> String {

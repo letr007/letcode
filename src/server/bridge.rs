@@ -825,14 +825,14 @@ impl ServerBridge {
         };
 
         let action_label = if let Some(answers) = answers {
-            if answers.len() != entry.view.questions.len() {
+            if let Err(error) =
+                crate::tool::validate_question_answers(&entry.view.questions, &answers)
+            {
                 self.pending_questions
                     .lock()
                     .expect("pending_questions lock poisoned")
                     .insert(request_id.to_string(), entry);
-                return Err(ApiError::bad_request(
-                    "answer count does not match question count",
-                ));
+                return Err(ApiError::bad_request(error.to_string()));
             }
             entry
                 .handle

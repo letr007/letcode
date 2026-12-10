@@ -43,6 +43,7 @@ mod paths;
 pub(crate) mod peer;
 pub(crate) mod process_tree;
 mod question;
+pub(crate) use question::validate_question_answers;
 mod registry;
 mod search;
 mod web_fetch;
