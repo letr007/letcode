@@ -2240,6 +2240,70 @@ async fn child_sessions_and_child_messages_endpoints_project_and_restore() {
 }
 
 #[tokio::test]
+async fn child_session_done_and_error_transition_live_status_out_of_running() {
+    use crate::session::{AssistantDeltaEvent, ErrorEvent, SessionEvent};
+
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+
+    for (child_id, terminal) in [
+        ("child-hist-ok", None),
+        (
+            "child-hist-err",
+            Some(SessionEvent::Error(ErrorEvent::new("failed"))),
+        ),
+    ] {
+        h.event_tx
+            .send(SessionTransportEvent::ChildSessionEvent {
+                child_session_id: child_id.into(),
+                agent_name: Some("historian".into()),
+                parent_tool_call_id: None,
+                event: SessionEvent::AssistantDelta(AssistantDeltaEvent::new("working")),
+            })
+            .unwrap();
+        if let Some(err_event) = terminal {
+            h.event_tx
+                .send(SessionTransportEvent::ChildSessionEvent {
+                    child_session_id: child_id.into(),
+                    agent_name: Some("historian".into()),
+                    parent_tool_call_id: None,
+                    event: err_event,
+                })
+                .unwrap();
+        }
+        h.event_tx
+            .send(SessionTransportEvent::ChildSessionEvent {
+                child_session_id: child_id.into(),
+                agent_name: Some("historian".into()),
+                parent_tool_call_id: None,
+                event: SessionEvent::Done,
+            })
+            .unwrap();
+    }
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let list_res: Value = client
+        .get(format!("{}/v1/sessions/current/children", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let children = list_res["children"].as_array().unwrap();
+    let status_for = |id: &str| {
+        children
+            .iter()
+            .find(|c| c["child_session_id"] == id)
+            .and_then(|c| c["status"].as_str())
+    };
+    assert_eq!(status_for("child-hist-ok"), Some("completed"));
+    assert_eq!(status_for("child-hist-err"), Some("failed"));
+}
+
+#[tokio::test]
 async fn background_results_match_live_events_and_persist_without_duplicates() {
     use crate::subagent::{StructuredSubagentResult, SubagentRunSummary, SubagentStatus};
 

@@ -41,6 +41,7 @@ pub(crate) enum HistorianOutput {
     },
     Finished {
         child_session_id: String,
+        failed: bool,
     },
     Dropped {
         summary: SubagentRunSummary,
@@ -312,7 +313,10 @@ impl HistorianRuntime {
                     .await;
                     // Finalize the child view stream for every outcome; the host
                     // reports failure separately through HistorianStatus.
-                    (finish_out)(HistorianOutput::Finished { child_session_id });
+                    (finish_out)(HistorianOutput::Finished {
+                        child_session_id,
+                        failed: outcome.is_err(),
+                    });
                     outcome
                 }.boxed()
             }).await;

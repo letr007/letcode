@@ -2310,7 +2310,15 @@ impl ServerBridge {
                             entry.active_turn = None;
                             notify = true;
                         }
+                        SessionEvent::Error(_) => {
+                            entry.status = "failed".to_string();
+                            entry.active_turn = None;
+                            notify = true;
+                        }
                         SessionEvent::Done => {
+                            if entry.status == "running" {
+                                entry.status = "completed".to_string();
+                            }
                             entry.active_turn = None;
                             notify = true;
                         }

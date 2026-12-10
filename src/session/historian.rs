@@ -3,7 +3,7 @@ use crate::session::child_view::ChildLiveText;
 use crate::session::runner::{
     SessionTransportEvent, SessionTransportEventSender, subagent_event_sender,
 };
-use crate::session::{AssistantDeltaEvent, SessionEvent};
+use crate::session::{AssistantDeltaEvent, SessionEvent, TurnOutcome};
 use crate::subagent::{SubagentPool, SubagentRunSummary};
 use crate::transcript::TranscriptRecorder;
 use anyhow::Result;
@@ -59,12 +59,24 @@ pub(crate) fn historian_runtime(
                 SessionEvent::AssistantDelta(AssistantDeltaEvent::new(report_json)),
             );
         }
-        HistorianOutput::Finished { child_session_id } => {
+        HistorianOutput::Finished {
+            child_session_id,
+            failed,
+        } => {
             send_child_event(
                 &output_tx,
                 child_session_id.clone(),
                 SessionEvent::AssistantDone { message_id: None },
             );
+            if failed {
+                send_child_event(
+                    &output_tx,
+                    child_session_id.clone(),
+                    SessionEvent::TurnFinished {
+                        outcome: TurnOutcome::Failed,
+                    },
+                );
+            }
             send_child_event(&output_tx, child_session_id, SessionEvent::Done);
         }
         HistorianOutput::Dropped { summary } => {
