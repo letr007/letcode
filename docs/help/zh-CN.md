@@ -38,6 +38,8 @@ letcode
 - `←` / `→` 移动光标。`Backspace` / `Delete` 删除文字。
 - `Home` / `Ctrl+A` 移到输入开头。
 - `End` / `Ctrl+E` 移到输入末尾。
+- `Ctrl+U` 删除光标前的内容。`Ctrl+K` 删除光标后的内容。`Ctrl+W` 向前删除一个词。
+- `Ctrl+Z` 撤销输入编辑。`Ctrl+Y` 重做输入编辑。
 - `↑` / `↓` 浏览输入历史。
 - `PgUp` / `PgDn` 滚动对话。`Ctrl+End` 回到对话底部。
 - `Ctrl+V` / `Cmd+V`、`Alt+V` 或 `Shift+Insert` 粘贴剪贴板内容。

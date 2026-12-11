@@ -1,7 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 
 use super::help::HelpAction;
-use super::state::{COMPOSER_ATTACHMENT_MARKER, DialogKind, TuiState};
+use super::state::{COMPOSER_ATTACHMENT_MARKER, ComposerUndoGroup, DialogKind, TuiState};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputAction {
@@ -14,6 +14,11 @@ pub enum InputAction {
     InsertNewline,
     Backspace,
     Delete,
+    DeleteToStart,
+    DeleteToEnd,
+    DeleteWordBackward,
+    Undo,
+    Redo,
     MoveCursorLeft,
     MoveCursorRight,
     MoveCursorHome,
@@ -512,6 +517,21 @@ pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
             KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 InputAction::MoveCursorEnd
             }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                InputAction::DeleteToStart
+            }
+            KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                InputAction::DeleteToEnd
+            }
+            KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                InputAction::DeleteWordBackward
+            }
+            KeyCode::Char('z') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                InputAction::Undo
+            }
+            KeyCode::Char('y') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                InputAction::Redo
+            }
             KeyCode::Char(ch) if !has_non_shift_modifiers(key.modifiers) => InputAction::Insert(ch),
             _ => InputAction::NoOp,
         };
@@ -548,6 +568,17 @@ pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
         KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             InputAction::MoveCursorEnd
         }
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            InputAction::DeleteToStart
+        }
+        KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            InputAction::DeleteToEnd
+        }
+        KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            InputAction::DeleteWordBackward
+        }
+        KeyCode::Char('z') if key.modifiers.contains(KeyModifiers::CONTROL) => InputAction::Undo,
+        KeyCode::Char('y') if key.modifiers.contains(KeyModifiers::CONTROL) => InputAction::Redo,
         KeyCode::Char(ch) if !has_non_shift_modifiers(key.modifiers) => InputAction::Insert(ch),
         _ => InputAction::NoOp,
     }
@@ -564,7 +595,10 @@ fn is_clipboard_paste_key(key: KeyEvent) -> bool {
 pub fn apply_edit_action(state: &mut TuiState, action: &InputAction) -> bool {
     if state.is_read_only_child_view()
         && state.input_buffer.is_empty()
-        && !matches!(action, InputAction::Insert('/'))
+        && !matches!(
+            action,
+            InputAction::Insert('/') | InputAction::Undo | InputAction::Redo
+        )
     {
         return false;
     }
@@ -573,18 +607,24 @@ pub fn apply_edit_action(state: &mut TuiState, action: &InputAction) -> bool {
         InputAction::Insert('!')
             if state.input_buffer.is_empty() && state.composer_tokens.is_empty() =>
         {
+            state.record_composer_undo(ComposerUndoGroup::Discrete);
             state.enter_shell_mode();
-            insert_at_cursor(state, '!')
+            insert_char_without_undo(state, '!')
         }
         InputAction::Insert(ch) => insert_at_cursor(state, *ch),
         InputAction::Paste(text) => {
+            let text = text.replace(COMPOSER_ATTACHMENT_MARKER, "");
+            if text.is_empty() {
+                return false;
+            }
+            state.record_composer_undo(ComposerUndoGroup::Discrete);
             if state.input_buffer.is_empty()
                 && state.composer_tokens.is_empty()
                 && text.starts_with('!')
             {
                 state.enter_shell_mode();
             }
-            insert_text_at_cursor(state, text)
+            insert_text_without_undo(state, &text)
         }
         InputAction::PasteLongText(text) if state.shell_mode => insert_text_at_cursor(state, text),
         InputAction::PasteLongText(text) => {
@@ -595,8 +635,9 @@ pub fn apply_edit_action(state: &mut TuiState, action: &InputAction) -> bool {
                 && state.composer_tokens.is_empty()
                 && text.starts_with('!')
             {
+                state.record_composer_undo(ComposerUndoGroup::Discrete);
                 state.enter_shell_mode();
-                insert_text_at_cursor(state, &text)
+                insert_text_without_undo(state, &text)
             } else {
                 state.add_composer_pasted_text(text);
                 true
@@ -612,6 +653,11 @@ pub fn apply_edit_action(state: &mut TuiState, action: &InputAction) -> bool {
         }
         InputAction::Backspace => backspace_at_cursor(state),
         InputAction::Delete => delete_at_cursor(state),
+        InputAction::DeleteToStart => delete_to_start(state),
+        InputAction::DeleteToEnd => delete_to_end(state),
+        InputAction::DeleteWordBackward => delete_word_backward(state),
+        InputAction::Undo => state.undo_composer_edit(),
+        InputAction::Redo => state.redo_composer_edit(),
         InputAction::MoveCursorLeft => move_cursor_left(state),
         InputAction::MoveCursorRight => move_cursor_right(state),
         InputAction::MoveCursorHome => move_cursor_home(state),
@@ -795,6 +841,18 @@ fn insert_at_cursor(state: &mut TuiState, ch: char) -> bool {
     if ch == COMPOSER_ATTACHMENT_MARKER {
         return false;
     }
+    let group = if ch == '\n' {
+        ComposerUndoGroup::Discrete
+    } else if ch.is_whitespace() {
+        ComposerUndoGroup::InsertWhitespace
+    } else {
+        ComposerUndoGroup::InsertWord
+    };
+    state.record_composer_undo(group);
+    insert_char_without_undo(state, ch)
+}
+
+fn insert_char_without_undo(state: &mut TuiState, ch: char) -> bool {
     state.input_cursor = clamp_to_char_boundary(&state.input_buffer, state.input_cursor);
     state.input_buffer.insert(state.input_cursor, ch);
     state.input_cursor += ch.len_utf8();
@@ -811,8 +869,13 @@ fn insert_text_at_cursor(state: &mut TuiState, text: &str) -> bool {
     if text.is_empty() {
         return false;
     }
+    state.record_composer_undo(ComposerUndoGroup::Discrete);
+    insert_text_without_undo(state, &text)
+}
+
+fn insert_text_without_undo(state: &mut TuiState, text: &str) -> bool {
     state.input_cursor = clamp_to_char_boundary(&state.input_buffer, state.input_cursor);
-    state.input_buffer.insert_str(state.input_cursor, &text);
+    state.input_buffer.insert_str(state.input_cursor, text);
     state.input_cursor += text.len();
     state.sync_input_phase();
     state.sync_slash_panel();
@@ -831,6 +894,7 @@ fn backspace_at_cursor(state: &mut TuiState) -> bool {
     {
         return state.remove_composer_token_at_marker(previous);
     }
+    state.record_composer_undo(ComposerUndoGroup::Backspace);
     state.input_buffer.drain(previous..state.input_cursor);
     state.input_cursor = previous;
     state.sync_input_phase();
@@ -850,10 +914,123 @@ fn delete_at_cursor(state: &mut TuiState) -> bool {
     {
         return state.remove_composer_token_at_marker(state.input_cursor);
     }
+    state.record_composer_undo(ComposerUndoGroup::Delete);
     state.input_buffer.drain(state.input_cursor..next);
     state.sync_input_phase();
     state.sync_slash_panel();
     true
+}
+
+fn delete_to_start(state: &mut TuiState) -> bool {
+    state.input_cursor = clamp_to_char_boundary(&state.input_buffer, state.input_cursor);
+    delete_range(state, 0, state.input_cursor)
+}
+
+fn delete_to_end(state: &mut TuiState) -> bool {
+    state.input_cursor = clamp_to_char_boundary(&state.input_buffer, state.input_cursor);
+    delete_range(state, state.input_cursor, state.input_buffer.len())
+}
+
+fn delete_word_backward(state: &mut TuiState) -> bool {
+    state.input_cursor = clamp_to_char_boundary(&state.input_buffer, state.input_cursor);
+    let start = previous_word_boundary(&state.input_buffer, state.input_cursor);
+    delete_range(state, start, state.input_cursor)
+}
+
+fn delete_range(state: &mut TuiState, start: usize, end: usize) -> bool {
+    if start >= end {
+        return false;
+    }
+    state.assert_composer_token_invariant();
+    state.record_composer_undo(ComposerUndoGroup::Discrete);
+    let token_start = state.input_buffer[..start]
+        .chars()
+        .filter(|ch| *ch == COMPOSER_ATTACHMENT_MARKER)
+        .count();
+    let token_count = state.input_buffer[start..end]
+        .chars()
+        .filter(|ch| *ch == COMPOSER_ATTACHMENT_MARKER)
+        .count();
+    state.input_buffer.drain(start..end);
+    state
+        .composer_tokens
+        .drain(token_start..token_start + token_count);
+    state.input_cursor = start;
+    if state.shell_mode && !state.input_buffer.starts_with('!') {
+        state.exit_shell_mode();
+    }
+    state.assert_composer_token_invariant();
+    state.sync_input_phase();
+    state.sync_slash_panel();
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WordCharClass {
+    Newline,
+    Whitespace,
+    Token,
+    AsciiWord,
+    NonAsciiWord,
+    Punctuation,
+}
+
+fn classify_word_char(ch: char) -> WordCharClass {
+    if ch == COMPOSER_ATTACHMENT_MARKER {
+        WordCharClass::Token
+    } else if ch == '\n' {
+        WordCharClass::Newline
+    } else if ch.is_whitespace() {
+        WordCharClass::Whitespace
+    } else if ch.is_ascii_alphanumeric() || ch == '_' {
+        WordCharClass::AsciiWord
+    } else if ch.is_alphanumeric() {
+        WordCharClass::NonAsciiWord
+    } else {
+        WordCharClass::Punctuation
+    }
+}
+
+fn previous_word_boundary(text: &str, cursor: usize) -> usize {
+    let mut chars = text[..cursor].char_indices().rev().peekable();
+    let mut start = cursor;
+    let mut skipped_whitespace = false;
+
+    while let Some(&(index, ch)) = chars.peek() {
+        if classify_word_char(ch) != WordCharClass::Whitespace {
+            break;
+        }
+        start = index;
+        skipped_whitespace = true;
+        chars.next();
+    }
+
+    let Some((index, ch)) = chars.next() else {
+        return start;
+    };
+    let class = classify_word_char(ch);
+    match class {
+        WordCharClass::Newline => {
+            if skipped_whitespace {
+                start
+            } else {
+                index
+            }
+        }
+        WordCharClass::Token => index,
+        WordCharClass::AsciiWord | WordCharClass::NonAsciiWord | WordCharClass::Punctuation => {
+            start = index;
+            while let Some(&(next_index, next_ch)) = chars.peek() {
+                if classify_word_char(next_ch) != class {
+                    break;
+                }
+                start = next_index;
+                chars.next();
+            }
+            start
+        }
+        WordCharClass::Whitespace => start,
+    }
 }
 
 fn move_cursor_left(state: &mut TuiState) -> bool {
@@ -862,6 +1039,7 @@ fn move_cursor_left(state: &mut TuiState) -> bool {
         return false;
     };
     state.input_cursor = previous;
+    state.break_composer_undo_group();
     true
 }
 
@@ -871,6 +1049,7 @@ fn move_cursor_right(state: &mut TuiState) -> bool {
         return false;
     };
     state.input_cursor = next;
+    state.break_composer_undo_group();
     true
 }
 
@@ -879,6 +1058,7 @@ fn move_cursor_home(state: &mut TuiState) -> bool {
         return false;
     }
     state.input_cursor = 0;
+    state.break_composer_undo_group();
     true
 }
 
@@ -887,6 +1067,7 @@ fn move_cursor_end(state: &mut TuiState) -> bool {
         return false;
     }
     state.input_cursor = state.input_buffer.len();
+    state.break_composer_undo_group();
     true
 }
 

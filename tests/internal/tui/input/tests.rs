@@ -1509,3 +1509,188 @@ fn ctrl_x_k_cancels_user_shell() {
         InputAction::CancelUserShell
     );
 }
+
+#[test]
+fn composer_ctrl_delete_and_undo_redo_key_mappings() {
+    let mut state = TuiState::default();
+    for (ch, expected) in [
+        ('u', InputAction::DeleteToStart),
+        ('k', InputAction::DeleteToEnd),
+        ('w', InputAction::DeleteWordBackward),
+        ('z', InputAction::Undo),
+        ('y', InputAction::Redo),
+    ] {
+        assert_eq!(
+            map_key_event(
+                &state,
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
+            ),
+            expected
+        );
+    }
+
+    state.set_input("/mo");
+    assert!(state.slash_panel_is_open());
+    for (ch, expected) in [
+        ('u', InputAction::DeleteToStart),
+        ('k', InputAction::DeleteToEnd),
+        ('w', InputAction::DeleteWordBackward),
+        ('z', InputAction::Undo),
+        ('y', InputAction::Redo),
+    ] {
+        assert_eq!(
+            map_key_event(
+                &state,
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
+            ),
+            expected
+        );
+    }
+}
+
+#[test]
+fn ctrl_u_and_ctrl_k_delete_around_cursor_with_tokens_and_shell_mode() {
+    let mut state = TuiState::default();
+    assert!(apply_edit_action(
+        &mut state,
+        &InputAction::Paste("line1\n".into())
+    ));
+    state.add_composer_attachment(attachment("before"));
+    assert!(apply_edit_action(
+        &mut state,
+        &InputAction::Paste(" mid ".into())
+    ));
+    let cursor_mid = state.input_cursor;
+    state.add_composer_attachment(attachment("after"));
+    assert!(apply_edit_action(
+        &mut state,
+        &InputAction::Paste(" tail".into())
+    ));
+
+    state.input_cursor = cursor_mid;
+    assert!(apply_edit_action(&mut state, &InputAction::DeleteToStart));
+    assert_eq!(state.input_cursor, 0);
+    assert_eq!(
+        state.input_buffer,
+        format!("{COMPOSER_ATTACHMENT_MARKER} tail")
+    );
+    assert_eq!(state.composer_tokens.len(), 1);
+    assert_eq!(state.composer_content().attachments[0].id, "after");
+
+    assert!(apply_edit_action(&mut state, &InputAction::Undo));
+    assert_eq!(state.input_cursor, cursor_mid);
+    assert_eq!(state.composer_tokens.len(), 2);
+    assert_eq!(state.composer_content().attachments[0].id, "before");
+    assert_eq!(state.composer_content().attachments[1].id, "after");
+
+    assert!(apply_edit_action(&mut state, &InputAction::Redo));
+    assert_eq!(
+        state.input_buffer,
+        format!("{COMPOSER_ATTACHMENT_MARKER} tail")
+    );
+    assert_eq!(state.composer_tokens.len(), 1);
+
+    assert!(apply_edit_action(&mut state, &InputAction::Undo));
+    assert!(apply_edit_action(&mut state, &InputAction::DeleteToEnd));
+    assert_eq!(
+        state.input_buffer,
+        format!("line1\n{COMPOSER_ATTACHMENT_MARKER} mid ")
+    );
+    assert_eq!(state.composer_tokens.len(), 1);
+    assert_eq!(state.composer_content().attachments[0].id, "before");
+
+    let mut shell_state = TuiState::default();
+    assert!(apply_edit_action(
+        &mut shell_state,
+        &InputAction::Paste("!git status".into())
+    ));
+    assert!(shell_state.shell_mode);
+    assert!(apply_edit_action(
+        &mut shell_state,
+        &InputAction::DeleteToStart
+    ));
+    assert!(shell_state.input_buffer.is_empty());
+    assert!(!shell_state.shell_mode);
+    assert!(apply_edit_action(&mut shell_state, &InputAction::Undo));
+    assert_eq!(shell_state.input_buffer, "!git status");
+    assert!(shell_state.shell_mode);
+}
+
+#[test]
+fn ctrl_w_deletes_words_across_ascii_cjk_punctuation_newlines_and_tokens() {
+    let mut state = TuiState::default();
+    state.set_input("修改 input.rs，然后加测试");
+    for expected in [
+        "修改 input.rs，",
+        "修改 input.rs",
+        "修改 input.",
+        "修改 input",
+        "修改 ",
+        "",
+    ] {
+        assert!(apply_edit_action(
+            &mut state,
+            &InputAction::DeleteWordBackward
+        ));
+        assert_eq!(state.input_buffer, expected);
+    }
+    assert!(!apply_edit_action(
+        &mut state,
+        &InputAction::DeleteWordBackward
+    ));
+
+    state.set_input("第一行\n  第二行");
+    for expected in ["第一行\n  ", "第一行\n", "第一行", ""] {
+        assert!(apply_edit_action(
+            &mut state,
+            &InputAction::DeleteWordBackward
+        ));
+        assert_eq!(state.input_buffer, expected);
+    }
+
+    state.set_input("看图 ");
+    state.add_composer_attachment(attachment("first"));
+    state.add_composer_attachment(attachment("second"));
+    assert!(apply_edit_action(
+        &mut state,
+        &InputAction::DeleteWordBackward
+    ));
+    assert_eq!(state.composer_tokens.len(), 1);
+    assert_eq!(state.composer_content().attachments[0].id, "first");
+    assert!(apply_edit_action(
+        &mut state,
+        &InputAction::DeleteWordBackward
+    ));
+    assert!(state.composer_tokens.is_empty());
+    assert_eq!(state.input_buffer, "看图 ");
+}
+
+#[test]
+fn undo_and_redo_coalesce_typing_and_clear_redo_on_branch_edit() {
+    let mut state = TuiState::default();
+    for ch in "hello world".chars() {
+        assert!(apply_edit_action(&mut state, &InputAction::Insert(ch)));
+    }
+    assert_eq!(state.input_buffer, "hello world");
+
+    assert!(apply_edit_action(&mut state, &InputAction::Undo));
+    assert_eq!(state.input_buffer, "hello ");
+    assert!(apply_edit_action(&mut state, &InputAction::Undo));
+    assert_eq!(state.input_buffer, "");
+    assert!(!apply_edit_action(&mut state, &InputAction::Undo));
+
+    assert!(apply_edit_action(&mut state, &InputAction::Redo));
+    assert_eq!(state.input_buffer, "hello ");
+    assert!(apply_edit_action(&mut state, &InputAction::Redo));
+    assert_eq!(state.input_buffer, "hello world");
+    assert!(!apply_edit_action(&mut state, &InputAction::Redo));
+
+    assert!(apply_edit_action(&mut state, &InputAction::MoveCursorLeft));
+    assert!(apply_edit_action(&mut state, &InputAction::Insert('!')));
+    assert_eq!(state.input_buffer, "hello worl!d");
+    assert!(apply_edit_action(&mut state, &InputAction::Undo));
+    assert_eq!(state.input_buffer, "hello world");
+
+    assert!(apply_edit_action(&mut state, &InputAction::Insert('?')));
+    assert!(!apply_edit_action(&mut state, &InputAction::Redo));
+}

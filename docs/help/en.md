@@ -38,6 +38,8 @@ These keys apply outside dialogs, questions, approval requests, and completion l
 - `←` / `→` move the cursor. `Backspace` / `Delete` remove text.
 - `Home` / `Ctrl+A` move to the start of the input.
 - `End` / `Ctrl+E` move to the end of the input.
+- `Ctrl+U` deletes to the start of the input. `Ctrl+K` deletes to the end. `Ctrl+W` deletes the previous word.
+- `Ctrl+Z` undoes an input edit. `Ctrl+Y` redoes an input edit.
 - `↑` / `↓` recall previous or next input.
 - `PgUp` / `PgDn` scroll the conversation. `Ctrl+End` returns to the bottom.
 - `Ctrl+V` / `Cmd+V`, `Alt+V` or `Shift+Insert` paste from the clipboard.

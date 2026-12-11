@@ -1726,6 +1726,11 @@ impl TuiRuntime {
                     | InputAction::InsertNewline
                     | InputAction::Backspace
                     | InputAction::Delete
+                    | InputAction::DeleteToStart
+                    | InputAction::DeleteToEnd
+                    | InputAction::DeleteWordBackward
+                    | InputAction::Undo
+                    | InputAction::Redo
             ) {
                 self.reset_history_navigation();
             }
@@ -2411,6 +2416,11 @@ impl TuiRuntime {
             | InputAction::InsertNewline
             | InputAction::Backspace
             | InputAction::Delete
+            | InputAction::DeleteToStart
+            | InputAction::DeleteToEnd
+            | InputAction::DeleteWordBackward
+            | InputAction::Undo
+            | InputAction::Redo
             | InputAction::MoveCursorLeft
             | InputAction::MoveCursorRight
             | InputAction::MoveCursorHome
@@ -2595,7 +2605,8 @@ impl TuiRuntime {
                         .show_toast(self.state.t("runtime.remove_attachments"), ToastKind::Info);
                     return Ok(None);
                 }
-                self.state.set_input(selected.insert_text);
+                self.state
+                    .replace_input_preserving_undo(selected.insert_text);
                 return Ok(None);
             }
         }
@@ -2767,6 +2778,7 @@ impl TuiRuntime {
         self.state.input_cursor = draft.input_cursor.min(self.state.input_buffer.len());
         self.state.shell_mode = draft.shell_mode;
         self.state.composer_tokens = draft.tokens;
+        self.state.clear_composer_undo();
         self.state.assert_composer_token_invariant();
         self.state.sync_input_phase();
         self.state.sync_slash_panel();
@@ -2788,6 +2800,7 @@ impl TuiRuntime {
         self.state.input_buffer = draft.input_buffer;
         self.state.input_cursor = draft.input_cursor.min(self.state.input_buffer.len());
         self.state.composer_tokens = draft.tokens;
+        self.state.clear_composer_undo();
         self.state.assert_composer_token_invariant();
         self.state.sync_input_phase();
         self.state.sync_slash_panel();
@@ -3943,7 +3956,8 @@ impl TuiRuntime {
 
     fn accept_selected_slash_command(&mut self) {
         if let Some(selected) = self.selected_slash_command() {
-            self.state.set_input(selected.insert_text);
+            self.state
+                .replace_input_preserving_undo(selected.insert_text);
         }
     }
 

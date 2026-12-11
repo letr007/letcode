@@ -1393,12 +1393,39 @@ pub struct BackgroundShellTask {
     pub started: std::time::Instant,
 }
 
+const MAX_COMPOSER_UNDO_ENTRIES: usize = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ComposerSnapshot {
+    pub(crate) input_buffer: String,
+    pub(crate) input_cursor: usize,
+    pub(crate) shell_mode: bool,
+    pub(crate) composer_tokens: Vec<ComposerToken>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComposerUndoGroup {
+    InsertWord,
+    InsertWhitespace,
+    Backspace,
+    Delete,
+    Discrete,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ComposerUndoState {
+    undo_stack: VecDeque<ComposerSnapshot>,
+    redo_stack: Vec<ComposerSnapshot>,
+    last_group: Option<ComposerUndoGroup>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TuiState {
     pub input_buffer: String,
     pub input_cursor: usize,
     pub shell_mode: bool,
     pub composer_tokens: Vec<ComposerToken>,
+    composer_undo: ComposerUndoState,
     pub timeline: Timeline,
     context: ContextPaneState,
     child_timeline: Option<ChildTranscriptState>,
@@ -1516,6 +1543,7 @@ impl Default for TuiState {
             input_cursor: 0,
             shell_mode: false,
             composer_tokens: Vec::new(),
+            composer_undo: ComposerUndoState::default(),
             background_shells: Vec::new(),
             timeline: Timeline::default(),
             context: ContextPaneState::default(),
@@ -2381,6 +2409,23 @@ impl TuiState {
         self.input_buffer = input.into().replace(COMPOSER_ATTACHMENT_MARKER, "");
         self.input_cursor = self.input_buffer.len();
         self.composer_tokens.clear();
+        self.clear_composer_undo();
+        self.sync_input_phase();
+        self.sync_slash_panel();
+    }
+
+    pub(crate) fn replace_input_preserving_undo(&mut self, input: impl Into<String>) {
+        let next = input.into().replace(COMPOSER_ATTACHMENT_MARKER, "");
+        if next == self.input_buffer && self.composer_tokens.is_empty() {
+            self.input_cursor = self.input_buffer.len();
+            self.sync_input_phase();
+            self.sync_slash_panel();
+            return;
+        }
+        self.record_composer_undo(ComposerUndoGroup::Discrete);
+        self.input_buffer = next;
+        self.input_cursor = self.input_buffer.len();
+        self.composer_tokens.clear();
         self.sync_input_phase();
         self.sync_slash_panel();
     }
@@ -2409,6 +2454,7 @@ impl TuiState {
             }
         }
         self.input_cursor = self.input_buffer.len();
+        self.clear_composer_undo();
         self.assert_composer_token_invariant();
         self.sync_input_phase();
         self.sync_slash_panel();
@@ -2418,8 +2464,92 @@ impl TuiState {
         self.input_buffer.clear();
         self.input_cursor = 0;
         self.composer_tokens.clear();
+        self.clear_composer_undo();
         self.sync_input_phase();
         self.sync_slash_panel();
+    }
+
+    fn composer_snapshot(&self) -> ComposerSnapshot {
+        ComposerSnapshot {
+            input_buffer: self.input_buffer.clone(),
+            input_cursor: self.input_cursor,
+            shell_mode: self.shell_mode,
+            composer_tokens: self.composer_tokens.clone(),
+        }
+    }
+
+    fn restore_composer_snapshot(&mut self, snapshot: ComposerSnapshot) {
+        let mut cursor = snapshot.input_cursor.min(snapshot.input_buffer.len());
+        while cursor > 0 && !snapshot.input_buffer.is_char_boundary(cursor) {
+            cursor -= 1;
+        }
+        self.input_buffer = snapshot.input_buffer;
+        self.input_cursor = cursor;
+        self.shell_mode = snapshot.shell_mode;
+        self.composer_tokens = snapshot.composer_tokens;
+        self.assert_composer_token_invariant();
+        self.sync_input_phase();
+        self.sync_slash_panel();
+    }
+
+    pub(crate) fn record_composer_undo(&mut self, group: ComposerUndoGroup) {
+        let coalesce = matches!(
+            (self.composer_undo.last_group, group),
+            (
+                Some(ComposerUndoGroup::InsertWord),
+                ComposerUndoGroup::InsertWord | ComposerUndoGroup::InsertWhitespace
+            ) | (
+                Some(ComposerUndoGroup::InsertWhitespace),
+                ComposerUndoGroup::InsertWhitespace
+            ) | (
+                Some(ComposerUndoGroup::Backspace),
+                ComposerUndoGroup::Backspace
+            ) | (Some(ComposerUndoGroup::Delete), ComposerUndoGroup::Delete)
+        );
+        if !coalesce {
+            if self.composer_undo.undo_stack.len() >= MAX_COMPOSER_UNDO_ENTRIES {
+                self.composer_undo.undo_stack.pop_front();
+            }
+            let snapshot = self.composer_snapshot();
+            self.composer_undo.undo_stack.push_back(snapshot);
+        }
+        self.composer_undo.redo_stack.clear();
+        self.composer_undo.last_group = Some(group);
+    }
+
+    pub(crate) fn break_composer_undo_group(&mut self) {
+        self.composer_undo.last_group = None;
+    }
+
+    pub(crate) fn clear_composer_undo(&mut self) {
+        self.composer_undo.undo_stack.clear();
+        self.composer_undo.redo_stack.clear();
+        self.composer_undo.last_group = None;
+    }
+
+    pub(crate) fn undo_composer_edit(&mut self) -> bool {
+        let Some(previous) = self.composer_undo.undo_stack.pop_back() else {
+            return false;
+        };
+        let current = self.composer_snapshot();
+        self.composer_undo.redo_stack.push(current);
+        self.composer_undo.last_group = None;
+        self.restore_composer_snapshot(previous);
+        true
+    }
+
+    pub(crate) fn redo_composer_edit(&mut self) -> bool {
+        let Some(next) = self.composer_undo.redo_stack.pop() else {
+            return false;
+        };
+        if self.composer_undo.undo_stack.len() >= MAX_COMPOSER_UNDO_ENTRIES {
+            self.composer_undo.undo_stack.pop_front();
+        }
+        let current = self.composer_snapshot();
+        self.composer_undo.undo_stack.push_back(current);
+        self.composer_undo.last_group = None;
+        self.restore_composer_snapshot(next);
+        true
     }
 
     pub fn enter_shell_mode(&mut self) {
@@ -2509,6 +2639,7 @@ impl TuiState {
 
     fn insert_composer_token(&mut self, token: ComposerToken) {
         self.assert_composer_token_invariant();
+        self.record_composer_undo(ComposerUndoGroup::Discrete);
         self.input_cursor = self.input_cursor.min(self.input_buffer.len());
         while self.input_cursor > 0 && !self.input_buffer.is_char_boundary(self.input_cursor) {
             self.input_cursor -= 1;
@@ -2549,6 +2680,7 @@ impl TuiState {
             return false;
         }
 
+        self.record_composer_undo(ComposerUndoGroup::Discrete);
         self.input_buffer.drain(marker_start..marker_end);
         self.composer_tokens.get(marker_index).unwrap_or_else(|| {
             panic!("composer token marker {marker_index} has no matching token")
