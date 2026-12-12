@@ -14,8 +14,8 @@ use crate::permission::PermissionMode;
 use crate::session::context_scope::{apply_prepared_context_scope, prepare_context_scope};
 use crate::session::lifecycle::{cleanup_replaced_empty_session, replace_live_transcript};
 use crate::transcript::transcript_projection::{
-    RuntimeRestoreSnapshot, SessionContextCursor, project_runtime_restore_snapshot,
-    resolve_branch_records,
+    RuntimeRestoreSnapshot, SessionContextCursor, project_recorded_runtime_restore_snapshot,
+    project_runtime_restore_snapshot, resolve_branch_records,
 };
 use crate::transcript::{TranscriptRecord, TranscriptRecorder, list_child_sessions_for_parent};
 
@@ -84,6 +84,17 @@ pub fn project_runtime_restore_snapshot_with_children(
     project_runtime_restore_snapshot(session_id.into(), records, cursor, &children)
 }
 
+fn project_recorded_resume_snapshot(
+    session_id: &str,
+    records: Vec<TranscriptRecord>,
+    sessions_dir: &Path,
+) -> Result<RuntimeRestoreSnapshot> {
+    let cursor = default_resume_cursor();
+    let branch_records = resolve_branch_records(&records, cursor.clone())?;
+    let children = list_child_sessions_for_parent(sessions_dir, &branch_records);
+    project_recorded_runtime_restore_snapshot(session_id.to_string(), records, cursor, &children)
+}
+
 /// Session-owned resume package: records + restore snapshot + open recorder
 /// with legacy branch adopted. Agent restore remains the caller's job.
 pub struct PreparedResume {
@@ -148,12 +159,8 @@ pub fn prepare_resume_package(
     if subagents_policy.mode == crate::config::SubagentMode::Swarm {
         crate::subagent::swarm::project(sessions_dir, &records)?;
     }
-    let mut snapshot = project_runtime_restore_snapshot_with_children(
-        session_id.clone(),
-        records.clone(),
-        default_resume_cursor(),
-        sessions_dir,
-    )?;
+    let mut snapshot =
+        project_recorded_resume_snapshot(&session_id, records.clone(), sessions_dir)?;
     recorder.adopt_legacy_linear_branch(&snapshot.branch_id)?;
 
     if let Some(turn_id) = snapshot.snapshot.current_turn_id {
@@ -177,12 +184,7 @@ pub fn prepare_resume_package(
         }
         recorder.record_turn_interrupted(Some(turn_id))?;
         records = recorder.records().to_vec();
-        snapshot = project_runtime_restore_snapshot_with_children(
-            session_id.clone(),
-            records.clone(),
-            default_resume_cursor(),
-            sessions_dir,
-        )?;
+        snapshot = project_recorded_resume_snapshot(&session_id, records.clone(), sessions_dir)?;
     }
 
     Ok(PreparedResume {

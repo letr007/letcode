@@ -12,8 +12,7 @@ use crate::session::child_view::ChildLiveText;
 use crate::subagent::SubagentPool;
 use crate::subagent::events::SubagentEventSender;
 use crate::transcript::{
-    TranscriptRecorder, any_record_where, read_records, record_is_session_title,
-    record_is_user_message,
+    TranscriptRecorder, any_record_where, record_is_session_title, record_is_user_message,
 };
 use crate::user_content::{UserMessageContent, UserMessageSubmission};
 
@@ -372,11 +371,10 @@ where {
                 let transcript = transcript
                     .lock()
                     .map_err(|_| anyhow!("transcript recorder poisoned"))?;
-                let records = read_records(transcript.path())?;
                 Ok(
-                    crate::transcript::transcript_projection::project_runtime_restore_snapshot(
+                    crate::transcript::transcript_projection::project_recorded_runtime_restore_snapshot(
                         transcript.session_id().to_string(),
-                        records,
+                        transcript.records().to_vec(),
                         crate::transcript::transcript_projection::SessionContextCursor {
                             branch_id: transcript.current_context_branch_id().map(str::to_string),
                             leaf_sequence: None,
@@ -583,11 +581,10 @@ where {
                 let transcript = transcript
                     .lock()
                     .map_err(|_| anyhow!("transcript recorder poisoned"))?;
-                let records = read_records(transcript.path())?;
                 Ok(
-                    crate::transcript::transcript_projection::project_runtime_restore_snapshot(
+                    crate::transcript::transcript_projection::project_recorded_runtime_restore_snapshot(
                         transcript.session_id().to_string(),
-                        records,
+                        transcript.records().to_vec(),
                         crate::transcript::transcript_projection::SessionContextCursor {
                             branch_id: transcript.current_context_branch_id().map(str::to_string),
                             leaf_sequence: None,

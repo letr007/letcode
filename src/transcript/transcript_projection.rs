@@ -376,6 +376,27 @@ pub(crate) fn project_runtime_restore_snapshot(
         &records,
         &runtime_projection_records(&records, &resolved),
     )?;
+    restore_snapshot_from_resolved(session_id, records, resolved, child_sessions)
+}
+
+/// Projects records held by an open recorder. The recorder validated them when
+/// it loaded the journal or before appending them.
+pub(crate) fn project_recorded_runtime_restore_snapshot(
+    session_id: String,
+    records: Vec<TranscriptRecord>,
+    cursor: SessionContextCursor,
+    child_sessions: &[ChildSessionSummary],
+) -> anyhow::Result<RuntimeRestoreSnapshot> {
+    let resolved = resolve_branch_context(&records, cursor)?;
+    restore_snapshot_from_resolved(session_id, records, resolved, child_sessions)
+}
+
+fn restore_snapshot_from_resolved(
+    session_id: String,
+    records: Vec<TranscriptRecord>,
+    resolved: ResolvedBranchContext,
+    child_sessions: &[ChildSessionSummary],
+) -> anyhow::Result<RuntimeRestoreSnapshot> {
     let latest_model = restore_latest_model_projection(&resolved.records);
     let latest_permission_mode = restore_latest_permission_mode_projection(&resolved.records);
     // Keep allocation global to this session while all active state below stays
