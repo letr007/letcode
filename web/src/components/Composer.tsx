@@ -2,6 +2,15 @@ import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMou
 import * as api from "../api";
 import { type I18nKey, t } from "../i18n";
 import { applyComposerInput, composerShellKeyAction } from "./shellMode";
+import {
+  type ComposerSnapshot,
+  type ComposerUndoGroup,
+  ComposerUndoHistory,
+  classifyInputUndoGroup,
+  composerEditShortcut,
+  deleteToEnd,
+  deleteToStart,
+} from "./composerEdit";
 import { useLeavingList } from "./useLeavingList";
 import { setCommandOrigin } from "./commandOrigin";
 import {
@@ -175,6 +184,10 @@ export function Composer(props: ComposerProps) {
   const [historyCursor, setHistoryCursor] = createSignal<number | null>(null);
   const [historyDraft, setHistoryDraft] = createSignal("");
   const [shellHistory, setShellHistory] = createSignal<string[]>([]);
+  const undoHistory = new ComposerUndoHistory();
+  let pendingBeforeInput: { snapshot: ComposerSnapshot; group: ComposerUndoGroup } | null = null;
+  let composing = false;
+  let compositionSnapshot: ComposerSnapshot | null = null;
 
   let uploadGeneration = 0;
   let fileInputRef: HTMLInputElement | undefined;
@@ -578,6 +591,7 @@ export function Composer(props: ComposerProps) {
         setHistoryCursor(null);
         setHistoryDraft("");
         setSlashIndex(0);
+        clearUndoState();
         const restored = composerDrafts.get(nextKey);
         setTextSignal(restored.text);
         setShellModeSignal(restored.shellMode);
@@ -612,6 +626,41 @@ export function Composer(props: ComposerProps) {
     textareaRef.style.height = `${Math.min(textareaRef.scrollHeight, 180)}px`;
   }
 
+  function currentComposerSnapshot(): ComposerSnapshot {
+    const value = text();
+    const start = textareaRef?.selectionStart ?? value.length;
+    const end = textareaRef?.selectionEnd ?? start;
+    return {
+      text: value,
+      selectionStart: start,
+      selectionEnd: end,
+      shellMode: shellMode(),
+    };
+  }
+
+  function clearUndoState() {
+    undoHistory.clear();
+    pendingBeforeInput = null;
+    compositionSnapshot = null;
+  }
+
+  function applyComposerSnapshot(snapshot: ComposerSnapshot) {
+    pendingBeforeInput = null;
+    compositionSnapshot = null;
+    setShellMode(snapshot.shellMode);
+    setText(snapshot.text);
+    setHistoryCursor(null);
+    setHistoryDraft("");
+    setSlashIndex(0);
+    if (textareaRef) {
+      if (textareaRef.value !== snapshot.text) {
+        textareaRef.value = snapshot.text;
+      }
+      textareaRef.setSelectionRange(snapshot.selectionStart, snapshot.selectionEnd);
+      resizeTextarea();
+    }
+  }
+
   function executeSlashCommand(cmd: SlashCommand) {
     if (cmd.requiresIdle && !isIdle()) {
       return;
@@ -619,6 +668,7 @@ export function Composer(props: ComposerProps) {
     if (panelCommands.has(cmd.name)) {
       setCommandOrigin(textareaRef?.getBoundingClientRect() ?? null);
     }
+    clearUndoState();
     setText("");
     if (textareaRef) {
       textareaRef.style.height = "auto";
@@ -709,6 +759,7 @@ export function Composer(props: ComposerProps) {
     }
     const submitKey = draftKey();
     setSending(true);
+    clearUndoState();
     setText("");
     setShellMode(false);
     if (textareaRef) textareaRef.style.height = "auto";
@@ -740,6 +791,7 @@ export function Composer(props: ComposerProps) {
       const lower = trimmed.toLowerCase();
       if (lower.startsWith("/fake ")) {
         const arg = lower.slice(6).trim();
+        clearUndoState();
         setText("");
         if (textareaRef) {
           textareaRef.style.height = "auto";
@@ -760,6 +812,7 @@ export function Composer(props: ComposerProps) {
       }
       if (lower.startsWith("/thoughts ")) {
         const arg = lower.slice(10).trim();
+        clearUndoState();
         setText("");
         if (textareaRef) textareaRef.style.height = "auto";
         if (arg === "compact" || arg === "1" || arg === "collapse" || arg === "collapsed") {
@@ -779,6 +832,7 @@ export function Composer(props: ComposerProps) {
       }
       if (lower.startsWith("/tools ")) {
         const arg = lower.slice(7).trim();
+        clearUndoState();
         setText("");
         if (textareaRef) textareaRef.style.height = "auto";
         if (arg === "compact" || arg === "1" || arg === "collapse" || arg === "collapsed") {
@@ -795,6 +849,7 @@ export function Composer(props: ComposerProps) {
       }
       if (lower.startsWith("/diff ")) {
         const arg = lower.slice(6).trim();
+        clearUndoState();
         setText("");
         if (textareaRef) textareaRef.style.height = "auto";
         if (arg === "compact" || arg === "1" || arg === "brief") {
@@ -826,6 +881,7 @@ export function Composer(props: ComposerProps) {
       props.onFirstSubmit?.(textareaRef, keyboard);
     }
     setSending(true);
+    clearUndoState();
     setText("");
     setAttachments([]);
     clearAttachedSkills();
@@ -872,9 +928,35 @@ export function Composer(props: ComposerProps) {
   }
 
   function handleKeyDown(e: KeyboardEvent) {
+    const shortcut = composerEditShortcut(e);
+    if (shortcut) {
+      e.preventDefault();
+      const snapshot = currentComposerSnapshot();
+      if (shortcut === "undo") {
+        const previous = undoHistory.undo(snapshot);
+        if (previous) applyComposerSnapshot(previous);
+        return;
+      }
+      if (shortcut === "redo") {
+        const next = undoHistory.redo(snapshot);
+        if (next) applyComposerSnapshot(next);
+        return;
+      }
+      const edited =
+        shortcut === "delete-to-start"
+          ? deleteToStart(snapshot.text, snapshot.selectionStart, snapshot.selectionEnd)
+          : deleteToEnd(snapshot.text, snapshot.selectionStart, snapshot.selectionEnd);
+      if (edited) {
+        undoHistory.record(snapshot, "discrete", edited.selectionStart);
+        applyComposerSnapshot({ ...edited, shellMode: snapshot.shellMode });
+      }
+      return;
+    }
+
     const shellKey = composerShellKeyAction(shellMode(), e.key, text());
     if (shellKey === "exit") {
       e.preventDefault();
+      undoHistory.record(currentComposerSnapshot(), "discrete", 0);
       setShellMode(false);
       setText("");
       setHistoryCursor(null);
@@ -905,6 +987,9 @@ export function Composer(props: ComposerProps) {
       }
       if (e.key === "Escape") {
         e.preventDefault();
+        if (text().length > 0) {
+          undoHistory.record(currentComposerSnapshot(), "discrete", 0);
+        }
         setText("");
         return;
       }
@@ -929,14 +1014,17 @@ export function Composer(props: ComposerProps) {
           e.preventDefault();
           const cur = historyCursor();
           if (cur === null) {
+            const nextText = hist[hist.length - 1];
+            undoHistory.record(currentComposerSnapshot(), "discrete", nextText.length);
             setHistoryDraft(text());
-            const next = hist.length - 1;
-            setHistoryCursor(next);
-            setText(hist[next]);
+            setHistoryCursor(hist.length - 1);
+            setText(nextText);
           } else if (cur > 0) {
             const next = cur - 1;
+            const nextText = hist[next];
+            undoHistory.record(currentComposerSnapshot(), "discrete", nextText.length);
             setHistoryCursor(next);
-            setText(hist[next]);
+            setText(nextText);
           }
           requestAnimationFrame(() => resizeTextarea());
           return;
@@ -946,11 +1034,15 @@ export function Composer(props: ComposerProps) {
           const cur = historyCursor()!;
           if (cur < hist.length - 1) {
             const next = cur + 1;
+            const nextText = hist[next];
+            undoHistory.record(currentComposerSnapshot(), "discrete", nextText.length);
             setHistoryCursor(next);
-            setText(hist[next]);
+            setText(nextText);
           } else {
+            const nextText = historyDraft();
+            undoHistory.record(currentComposerSnapshot(), "discrete", nextText.length);
             setHistoryCursor(null);
-            setText(historyDraft());
+            setText(nextText);
           }
           requestAnimationFrame(() => resizeTextarea());
           return;
@@ -1389,14 +1481,87 @@ export function Composer(props: ComposerProps) {
             ref={textareaRef}
             rows={1}
             value={text()}
+            onBeforeInput={(e) => {
+              if (e.inputType === "historyUndo") {
+                e.preventDefault();
+                const previous = undoHistory.undo(currentComposerSnapshot());
+                if (previous) applyComposerSnapshot(previous);
+                return;
+              }
+              if (e.inputType === "historyRedo") {
+                e.preventDefault();
+                const next = undoHistory.redo(currentComposerSnapshot());
+                if (next) applyComposerSnapshot(next);
+                return;
+              }
+              if (composing || e.isComposing) {
+                return;
+              }
+              const snapshot = currentComposerSnapshot();
+              pendingBeforeInput = {
+                snapshot,
+                group: classifyInputUndoGroup(
+                  e.inputType,
+                  e.data,
+                  snapshot.selectionStart,
+                  snapshot.selectionEnd,
+                ),
+              };
+            }}
+            onCompositionStart={() => {
+              composing = true;
+              compositionSnapshot = currentComposerSnapshot();
+              pendingBeforeInput = null;
+            }}
+            onCompositionEnd={() => {
+              composing = false;
+              if (
+                compositionSnapshot &&
+                (text() !== compositionSnapshot.text ||
+                  shellMode() !== compositionSnapshot.shellMode)
+              ) {
+                undoHistory.record(
+                  compositionSnapshot,
+                  "discrete",
+                  textareaRef?.selectionStart ?? text().length,
+                );
+                compositionSnapshot = null;
+              }
+            }}
             onInput={(e) => {
-              const next = applyComposerInput(shellMode(), e.currentTarget.value);
-              if (next.shellMode !== shellMode()) {
+              const prevText = text();
+              const prevShellMode = shellMode();
+              const rawValue = e.currentTarget.value;
+              const next = applyComposerInput(prevShellMode, rawValue);
+              if (next.shellMode !== prevShellMode) {
                 setHistoryCursor(null);
                 setHistoryDraft("");
               }
+              if (next.text !== rawValue) {
+                const rawCursor = e.currentTarget.selectionStart ?? rawValue.length;
+                const cursor = Math.max(0, rawCursor - (rawValue.length - next.text.length));
+                e.currentTarget.value = next.text;
+                e.currentTarget.setSelectionRange(cursor, cursor);
+              }
+              const afterCursor = e.currentTarget.selectionStart ?? next.text.length;
+              if (!composing && (next.text !== prevText || next.shellMode !== prevShellMode)) {
+                const before: ComposerSnapshot =
+                  compositionSnapshot ??
+                  pendingBeforeInput?.snapshot ?? {
+                    text: prevText,
+                    selectionStart: prevText.length,
+                    selectionEnd: prevText.length,
+                    shellMode: prevShellMode,
+                  };
+                const group: ComposerUndoGroup =
+                  compositionSnapshot !== null || next.shellMode !== prevShellMode
+                    ? "discrete"
+                    : (pendingBeforeInput?.group ?? "discrete");
+                undoHistory.record(before, group, afterCursor);
+                compositionSnapshot = null;
+              }
+              pendingBeforeInput = null;
               setShellMode(next.shellMode);
-              e.currentTarget.value = next.text;
               setText(next.text);
               setSlashIndex(0);
               resizeTextarea();

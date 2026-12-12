@@ -27,6 +27,10 @@ const SLASH_LIST: { cmd: string; descKey: I18nKey }[] = [
 const SHORTCUTS: { keys: string[]; descKey: I18nKey }[] = [
   { keys: ["Enter"], descKey: "help.shortcutSend" },
   { keys: ["Shift", "Enter"], descKey: "help.shortcutNewline" },
+  { keys: ["Ctrl", "U"], descKey: "help.shortcutDeleteToStart" },
+  { keys: ["Ctrl", "K"], descKey: "help.shortcutDeleteToEnd" },
+  { keys: ["Ctrl", "Z"], descKey: "help.shortcutUndo" },
+  { keys: ["Ctrl", "Y"], descKey: "help.shortcutRedo" },
   { keys: ["↑", "↓"], descKey: "help.shortcutHistory" },
   { keys: ["/"], descKey: "help.shortcutSlash" },
   { keys: ["Esc"], descKey: "help.shortcutEsc" },
