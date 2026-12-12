@@ -87,6 +87,7 @@ fn incremental_append_cases_match_cold_analyzer_for_valid_tail_sequences() {
                         item_id: None,
                         text: "reasoning".into(),
                         replay: None,
+                        progress_update: false,
                     },
                     AssistantPart::Text {
                         text: "tail".into(),
@@ -137,6 +138,7 @@ fn incremental_append_matches_full_analysis_for_long_tool_history() {
                     replay: crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
                         r#"{"signature":"wire"}"#,
                     ),
+                    progress_update: false,
                 },
                 AssistantPart::Text {
                     text: "working".into(),

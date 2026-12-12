@@ -350,6 +350,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       reasoningEffort: model?.reasoning_effort ?? "",
       reasoningEfforts: (model?.reasoning_efforts ?? []).join(", "),
       parallelToolCalls: autoChoice(model?.parallel_tool_calls),
+      thinkingDisplay: model?.thinking_display ?? "",
     };
   }
 
@@ -451,6 +452,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       request.supports_reasoning = booleanChoice(draft.supportsReasoning);
       request.supports_input_images = booleanChoice(draft.supportsInputImages);
       request.parallel_tool_calls = booleanChoice(draft.parallelToolCalls);
+      if (draft.thinkingDisplay) request.thinking_display = draft.thinkingDisplay;
       const reasoning = createReasoningFields(draft);
       request.reasoning_effort = reasoning.reasoning_effort;
       request.reasoning_efforts = reasoning.reasoning_efforts;
@@ -499,6 +501,10 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     }
     if (draft.parallelToolCalls !== autoChoice(original.parallel_tool_calls)) {
       request.parallel_tool_calls = booleanChoice(draft.parallelToolCalls);
+      changed = true;
+    }
+    if (draft.thinkingDisplay !== (original.thinking_display ?? "")) {
+      request.thinking_display = draft.thinkingDisplay || null;
       changed = true;
     }
 
@@ -909,6 +915,10 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
             <ModelConfigEditor
               mode={target.mode}
               initial={target.initial}
+              providerProtocol={
+                props.config?.providers.find((prov) => prov.name === target.provider)?.protocol ??
+                null
+              }
               busy={busy()}
               error={modelError()}
               onSubmit={(draft) => void submitModel(target, draft)}

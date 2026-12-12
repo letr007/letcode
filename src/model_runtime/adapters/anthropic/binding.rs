@@ -235,8 +235,15 @@ impl ProtocolBinding for AnthropicBinding {
 
     fn new_decoder(&self, mode: ResponseMode) -> Box<dyn ModelStreamDecoder> {
         match mode {
-            ResponseMode::Json => Box::new(JsonDecoder::new(super::decoder::decode_anthropic_json)),
-            ResponseMode::Sse | ResponseMode::WebSocket => Box::new(AnthropicDecoder::new()),
+            ResponseMode::Json => {
+                let progress_updates = self.settings.progress_updates();
+                Box::new(JsonDecoder::new(move |value| {
+                    super::decoder::decode_anthropic_json(value, progress_updates)
+                }))
+            }
+            ResponseMode::Sse | ResponseMode::WebSocket => {
+                Box::new(AnthropicDecoder::new(self.settings.progress_updates()))
+            }
         }
     }
 

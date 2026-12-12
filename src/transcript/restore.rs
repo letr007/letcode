@@ -139,6 +139,7 @@ pub(crate) fn append_history_item_from_transcript_record(
                     item_id: None,
                     text: reasoning_content.clone().unwrap_or_default(),
                     replay,
+                    progress_update: false,
                 });
             }
             parts.extend(

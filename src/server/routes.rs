@@ -1836,6 +1836,13 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
                             "parallel_tool_calls",
                         )
                         .and_then(|value| value.as_bool()),
+                        thinking_display: config_table_string(
+                            raw_model
+                                .and_then(|item| item.get("protocol_settings"))
+                                .and_then(|item| item.get("anthropic"))
+                                .and_then(|item| item.get("anthropic_thinking")),
+                            "display",
+                        ),
                         resolved: route
                             .map(|route| {
                                 let fast_modes: Vec<&str> =
@@ -2488,6 +2495,24 @@ fn apply_config_update(
                 None => remove_config_key(&mut document, &path)?,
             }
         }
+        if let Some(choice) = model.thinking_display {
+            let path = [
+                "providers",
+                provider,
+                "models",
+                model_id,
+                "protocol_settings",
+                "anthropic",
+                "anthropic_thinking",
+                "display",
+            ];
+            match choice.map(|value| value.trim().to_string()) {
+                Some(value) if !value.is_empty() => {
+                    set_config_scalar(&mut document, &path, ConfigScalar::String(value))?
+                }
+                _ => remove_config_key(&mut document, &path)?,
+            }
+        }
         if model.set_default {
             set_config_scalar(
                 &mut document,
@@ -3021,6 +3046,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     subagent_result: None,
                 });
             }
+            TranscriptEvent::ReasoningMessage { content, .. } if content.is_empty() => {}
             TranscriptEvent::ReasoningMessage { content, .. } => match &mut pending_reasoning {
                 Some(buf) => {
                     if !buf.is_empty() {
@@ -3032,11 +3058,11 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
             },
             TranscriptEvent::AssistantTurn(turn) => {
                 let fallback_reasoning = pending_reasoning.take();
-                let reasoning_text = turn.reasoning();
+                let reasoning_text = turn.display_reasoning();
                 let reasoning = (!reasoning_text.is_empty())
                     .then_some(reasoning_text)
                     .or(fallback_reasoning);
-                let text = turn.text().unwrap_or_default();
+                let text = turn.display_text().unwrap_or_default();
                 let mut tools = Vec::new();
                 let msg_idx = messages.len();
                 for call in turn.calls() {

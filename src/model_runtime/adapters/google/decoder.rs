@@ -218,6 +218,7 @@ impl GoogleDecoder {
                             "text": text,
                             "thoughtSignature": signature,
                         }))),
+                        progress_update: false,
                     });
                 }
             }
@@ -243,6 +244,7 @@ impl GoogleDecoder {
             item_id,
             text: String::new(),
             replay: Some(replay),
+            progress_update: false,
         });
     }
 
@@ -267,6 +269,7 @@ impl GoogleDecoder {
                     item_id,
                     text: String::new(),
                     replay: Some(replay),
+                    progress_update: false,
                 });
             }
             return Ok(());
@@ -288,6 +291,7 @@ impl GoogleDecoder {
             item_id,
             text,
             replay,
+            progress_update: false,
         });
         Ok(())
     }

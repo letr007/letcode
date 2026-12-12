@@ -55,11 +55,13 @@ fn assistant_history_parts_filtered(
                 item_id,
                 text,
                 replay,
+                progress_update,
             } => {
                 parts.push(crate::protocol_frames::AssistantPart::Reasoning {
                     item_id: Some(item_id.clone()),
                     text: text.clone(),
                     replay: replay.clone(),
+                    progress_update: *progress_update,
                 });
             }
             crate::model_runtime::ContentPart::ToolCall {
@@ -1035,7 +1037,7 @@ where
                 })?;
                 self.final_text.push_str(text);
             }
-            ModelEvent::ReasoningDelta { item_id, text } => {
+            ModelEvent::ReasoningDelta { item_id, text } if !text.is_empty() => {
                 self.reasoning_text
                     .entry(item_id.clone())
                     .or_default()
@@ -1081,13 +1083,25 @@ where
                     runtime_failure(crate::model_runtime::FailurePhase::Transport, error)
                 })?;
             }
+            ModelEvent::ReasoningDone {
+                text,
+                progress_update: true,
+                ..
+            } => {
+                (self.on_delta)(text).await.map_err(|error| {
+                    runtime_failure(crate::model_runtime::FailurePhase::Transport, error)
+                })?;
+                self.final_text.push_str(text);
+            }
             ModelEvent::ReasoningDone { item_id, text, .. } => {
                 if let Some(displayed_text) = reasoning_done_presentation_text(
                     item_id,
                     text,
                     &self.reasoning_summary_items,
                     &self.reasoning_text,
-                ) {
+                )
+                .filter(|text| !text.is_empty())
+                {
                     (self.on_event)(AgentEvent::ReasoningDone {
                         item_id: item_id.clone(),
                         text: self.agent.prepare_text(displayed_text).map_err(|error| {

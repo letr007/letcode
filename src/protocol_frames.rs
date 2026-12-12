@@ -144,6 +144,8 @@ pub enum AssistantPart {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replay: Option<OpaqueReplayState>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        progress_update: bool,
     },
     ToolCall(ProtocolToolCall),
 }
@@ -194,6 +196,7 @@ pub(crate) fn assistant_parts_from_legacy(
             item_id: None,
             text: reasoning_content.unwrap_or_default(),
             replay,
+            progress_update: false,
         });
     }
     parts.extend(calls.into_iter().map(AssistantPart::ToolCall));
@@ -1121,6 +1124,7 @@ impl ProtocolItem {
                             item_id,
                             text,
                             replay,
+                            ..
                         } => {
                             out.push(0x02);
                             match item_id {

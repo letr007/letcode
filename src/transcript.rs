@@ -318,7 +318,7 @@ fn fold_session_summary(acc: &mut SessionSummaryAcc, record: &TranscriptRecord) 
         }
         TranscriptEvent::AssistantTurn(turn) => {
             acc.has_content = true;
-            if let Some(text) = turn.text() {
+            if let Some(text) = turn.display_text() {
                 acc.last_assistant_summary = Some(summarize_text(&text));
             }
         }

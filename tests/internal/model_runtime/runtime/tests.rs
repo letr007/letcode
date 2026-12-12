@@ -400,6 +400,7 @@ fn partial_failure_preserves_reasoning_text_replay_and_pending_tools() {
             item_id: "r".into(),
             text: "plan".into(),
             replay: Some(replay.clone()),
+            progress_update: false,
         })
         .unwrap();
     accumulator
@@ -1640,11 +1641,13 @@ async fn restoration_keeps_interleaved_text_and_reasoning_streams_separate() {
             item_id: "r1".into(),
             text: token.clone(),
             replay: None,
+            progress_update: false,
         },
         ModelEvent::ReasoningDone {
             item_id: "r2".into(),
             text: "literal {".into(),
             replay: None,
+            progress_update: false,
         },
         ModelEvent::Terminal {
             status: TerminalStatus::Completed,

@@ -26,6 +26,7 @@ fn anthropic_replay_filter_preserves_cache_boundary_and_origins() {
                 ReplayProducer::new(ReplayScope::Profile, &identity("standard")),
                 serde_json::json!({"type":"reasoning", "id":"rs_foreign", "encrypted_content":"opaque"}),
             )),
+            progress_update: false,
         }],
     };
     let mut input = ModelRequestInput::new(
@@ -118,6 +119,7 @@ anthropic_thinking = { mode = "adaptive" }"#,
                         item_id: "r1".into(),
                         text: "inspect".into(),
                         replay: Some(replay),
+                        progress_update: false,
                     },
                     ContentPart::Text("answer".into()),
                     ContentPart::ToolCall {
@@ -464,6 +466,7 @@ fn anthropic_replay_preserves_signed_thinking_without_text() {
                     item_id: "r1".into(),
                     text: String::new(),
                     replay: Some(replay),
+                    progress_update: false,
                 },
                 ContentPart::Text("answer".into()),
             ],
@@ -511,7 +514,7 @@ fn anthropic_decoder_replays_thinking_with_signatures() {
         events
     };
     let decode_replays = |blocks: &[(&str, &str)]| {
-        let mut decoder = AnthropicDecoder::new();
+        let mut decoder = AnthropicDecoder::new(false);
         let mut output = Vec::new();
         for event in thinking_stream(blocks) {
             output.extend(decoder.push(&event).unwrap());
@@ -548,6 +551,7 @@ fn anthropic_decoder_replays_thinking_with_signatures() {
                     item_id: format!("thinking-{index}"),
                     text: String::new(),
                     replay: Some(replay),
+                    progress_update: false,
                 })
                 .collect(),
         }],
@@ -569,6 +573,93 @@ fn anthropic_decoder_replays_thinking_with_signatures() {
         ])
     );
     assert!(decode_replays(&[("unsigned", "")]).is_empty());
+}
+
+#[test]
+fn anthropic_updates_display_marks_progress_updates() {
+    assert!(
+        anthropic_binding(r#"anthropic_thinking = { mode = "disabled", display = "updates" }"#)
+            .is_err()
+    );
+    let binding =
+        anthropic_binding(r#"anthropic_thinking = { mode = "adaptive", display = "updates" }"#)
+            .unwrap();
+    let mut input = ModelRequestInput::new(
+        "claude-model",
+        vec![ModelMessage::text(MessageRole::User, "hi")],
+    );
+    input.generation.max_output_tokens = Some(2048);
+    let prepared = binding.prepare_request(&input).unwrap();
+    assert_eq!(
+        prepared.protocol_headers["anthropic-beta"],
+        "thinking-display-updates-2026-08-18"
+    );
+    let body: Value = serde_json::from_slice(&prepared.body).unwrap();
+    assert_eq!(body["thinking"]["display"], "updates");
+
+    let mut stream = vec![sse(
+        "message_start",
+        r#"{"type":"message_start","message":{}}"#,
+    )];
+    for (index, text) in ["", "Checking the parser."].iter().enumerate() {
+        stream.push(sse(
+            "content_block_start",
+            &format!(
+                r#"{{"type":"content_block_start","index":{index},"content_block":{{"type":"thinking","thinking":"","signature":""}}}}"#
+            ),
+        ));
+        stream.push(sse(
+            "content_block_delta",
+            &format!(
+                r#"{{"type":"content_block_delta","index":{index},"delta":{{"type":"thinking_delta","thinking":"{text}"}}}}"#
+            ),
+        ));
+        stream.push(sse(
+            "content_block_delta",
+            &format!(
+                r#"{{"type":"content_block_delta","index":{index},"delta":{{"type":"signature_delta","signature":"sig-{index}"}}}}"#
+            ),
+        ));
+        stream.push(sse(
+            "content_block_stop",
+            &format!(r#"{{"type":"content_block_stop","index":{index}}}"#),
+        ));
+    }
+    stream.push(sse(
+        "message_delta",
+        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
+    ));
+    stream.push(sse("message_stop", r#"{"type":"message_stop"}"#));
+    let mut decoder = binding.new_decoder(crate::model_runtime::ResponseMode::Sse);
+    let mut events = Vec::new();
+    for event in stream {
+        events.extend(decoder.push(&event).unwrap());
+    }
+    events.extend(decoder.finish().unwrap());
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, ModelEvent::ReasoningDelta { .. }))
+    );
+    let done = events
+        .into_iter()
+        .filter_map(|event| match event {
+            ModelEvent::ReasoningDone {
+                text,
+                replay,
+                progress_update,
+                ..
+            } => Some((text, replay.is_some(), progress_update)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        done,
+        vec![
+            (String::new(), true, false),
+            ("Checking the parser.".to_string(), true, true),
+        ]
+    );
 }
 
 #[test]

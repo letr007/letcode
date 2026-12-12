@@ -942,6 +942,7 @@ fn history_projection_combines_assistant_turns_and_tools() {
                         item_id: None,
                         text: "thinking".to_string(),
                         replay: None,
+                        progress_update: false,
                     },
                     crate::protocol_frames::AssistantPart::Text {
                         text: "checking".to_string(),
@@ -2711,6 +2712,41 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
     assert_eq!(model["reasoning_effort"], "high");
     assert_eq!(model["supports_reasoning"], true);
     assert_eq!(model["supports_input_images"], true);
+
+    for display in [json!("updates"), Value::Null] {
+        let updated: Value = client
+            .patch(format!("{}/v1/config", h.base_url))
+            .bearer_auth(&h.token)
+            .json(&json!({
+                "upsert_model": {
+                    "provider": "edgeapp",
+                    "model_id": "budget-model",
+                    "thinking_display": display
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let model = updated["providers"][0]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|model| model["id"] == "budget-model")
+            .unwrap();
+        assert_eq!(model["thinking_display"], display);
+        let saved: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        let thinking = &saved["providers"]["edgeapp"]["models"]["budget-model"]["protocol_settings"]
+            ["anthropic"]["anthropic_thinking"];
+        assert_eq!(thinking["budget_tokens"].as_integer(), Some(1024));
+        assert_eq!(
+            thinking.get("display").and_then(toml::Value::as_str),
+            display.as_str()
+        );
+    }
 
     let anthropic_switched: Value = client
         .patch(format!("{}/v1/config", h.base_url))

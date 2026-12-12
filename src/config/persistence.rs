@@ -297,16 +297,23 @@ pub fn set_config_item(document: &mut DocumentMut, path: &[&str], item: Item) ->
         .split_last()
         .ok_or_else(|| anyhow!("config path is empty"))?;
     let mut table: &mut dyn toml_edit::TableLike = document.as_table_mut();
+    let mut inline = false;
     for &segment in parents {
         if table.get(segment).is_none() {
             table.insert(segment, Item::Table(Table::new()));
         }
-        table = table
+        let child = table
             .get_mut(segment)
-            .and_then(Item::as_table_like_mut)
+            .ok_or_else(|| anyhow!("config [{segment}] is not a table"))?;
+        inline = child.is_inline_table();
+        table = child
+            .as_table_like_mut()
             .ok_or_else(|| anyhow!("config [{segment}] is not a table"))?;
     }
     table.insert(key, item);
+    if inline {
+        table.fmt();
+    }
     Ok(())
 }
 

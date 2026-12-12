@@ -57,7 +57,9 @@ pub(crate) fn project_session_history_tree(
             continue;
         }
 
-        if !record.event.is_session_history_entry() {
+        if !record.event.is_session_history_entry()
+            || matches!(&record.event, TranscriptEvent::ReasoningMessage { content, .. } if content.is_empty())
+        {
             continue;
         }
 
@@ -182,7 +184,7 @@ fn entry_details(
         ),
         TranscriptEvent::AssistantTurn(turn) => (
             SessionHistoryEntryKind::Assistant,
-            turn.text().unwrap_or_else(|| {
+            turn.display_text().unwrap_or_else(|| {
                 if turn.calls().next().is_none() {
                     "Assistant turn".into()
                 } else {

@@ -37,6 +37,7 @@ fn deepseek_completions_preserves_reasoning_with_content_and_omits_turnless_assi
                         item_id: "reasoning".into(),
                         text: "plain reasoning".into(),
                         replay: None,
+                        progress_update: false,
                     },
                     ContentPart::Text("answer".into()),
                 ],
@@ -49,6 +50,7 @@ fn deepseek_completions_preserves_reasoning_with_content_and_omits_turnless_assi
                     replay: OpaqueReplayState::from_anthropic_thinking_blocks_json(
                         r#"[{"type":"redacted_thinking","data":"opaque"}]"#,
                     ),
+                    progress_update: false,
                 }],
             },
             ModelMessage {
@@ -57,6 +59,7 @@ fn deepseek_completions_preserves_reasoning_with_content_and_omits_turnless_assi
                     item_id: "orphan".into(),
                     text: "orphan reasoning".into(),
                     replay: None,
+                    progress_update: false,
                 }],
             },
             ModelMessage::text(MessageRole::User, "continue"),
@@ -1027,11 +1030,13 @@ fn doubao_completions_replays_encrypted_reasoning_only() {
                     item_id: "reasoning".into(),
                     text: "plan".into(),
                     replay: Some(reasoning),
+                    progress_update: false,
                 },
                 ContentPart::Reasoning {
                     item_id: "foreign".into(),
                     text: "foreign".into(),
                     replay: Some(foreign),
+                    progress_update: false,
                 },
                 ContentPart::Text("ok".into()),
             ],

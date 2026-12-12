@@ -55,6 +55,7 @@ fn v2_assistant_turn_without_started_audit_is_unfinished() {
                         item_id: None,
                         text: "inspect".into(),
                         replay: None,
+                        progress_update: false,
                     },
                     crate::protocol_frames::AssistantPart::Text {
                         text: "working".into(),

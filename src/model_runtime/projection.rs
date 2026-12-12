@@ -116,6 +116,7 @@ pub(crate) fn model_request_from_prompt_plan(
                             item_id,
                             text,
                             replay,
+                            progress_update,
                         } => {
                             content.push(ContentPart::Reasoning {
                                 item_id: item_id
@@ -123,6 +124,7 @@ pub(crate) fn model_request_from_prompt_plan(
                                     .unwrap_or_else(|| format!("reasoning:{}", segment.id)),
                                 text: text.clone(),
                                 replay: replay.clone(),
+                                progress_update: *progress_update,
                             });
                         }
                         crate::protocol_frames::AssistantPart::ToolCall(call) => {

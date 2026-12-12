@@ -7085,6 +7085,56 @@ fn config_editor_expands_and_applies_a_choice() {
 }
 
 #[test]
+fn config_editor_enters_inline_tables_and_sets_schema_choices() {
+    let (mut runtime, path) = runtime_with_config_path(
+        "config_version = 1\nactive_provider = \"alpha\"\n\n[providers.alpha]\nprotocol = \"anthropic\"\nmodel = \"m\"\n\n[providers.alpha.auth]\ntype = \"bearer\"\ncredential = \"k\"\n\n[providers.alpha.endpoints]\nbase_url = \"https://a.invalid/v1\"\n\n[providers.alpha.models.m.capabilities]\nreasoning = true\n\n[providers.alpha.models.m.protocol_settings.anthropic]\nanthropic_thinking = { mode = \"adaptive\" }\n",
+    );
+    runtime.state_mut().set_input("/config");
+    runtime
+        .handle_input_action(InputAction::Submit)
+        .expect("config command is accepted");
+    for table in [
+        "providers",
+        "alpha",
+        "models",
+        "m",
+        "protocol_settings",
+        "anthropic",
+        "anthropic_thinking",
+    ] {
+        enter_config_table(&mut runtime, table);
+    }
+    enter_config_table(&mut runtime, "display");
+    let dialog = runtime.state().dialog().expect("config dialog");
+    assert!(matches!(
+        dialog.config_fields.get(dialog.config_expanded.expect("expanded field")),
+        Some(ConfigFieldRef::Choice(path)) if path.last().map(String::as_str) == Some("display")
+    ));
+    let index = dialog
+        .config_detail_items
+        .iter()
+        .position(|item| item.label == "updates")
+        .expect("updates choice");
+    for _ in 0..index {
+        runtime
+            .handle_input_action(InputAction::DialogNext)
+            .expect("select the next value");
+    }
+    runtime
+        .handle_input_action(InputAction::DialogAccept)
+        .expect("apply the choice");
+    runtime
+        .handle_input_action(InputAction::ConfigSave)
+        .expect("save the draft");
+
+    let written = std::fs::read_to_string(&path).expect("read config");
+    assert!(
+        written.contains("anthropic_thinking = { mode = \"adaptive\", display = \"updates\" }"),
+        "{written}"
+    );
+}
+
+#[test]
 fn config_editor_descriptions_follow_the_active_language() {
     for (language, expected) in [
         (

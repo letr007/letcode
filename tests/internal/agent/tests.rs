@@ -650,6 +650,7 @@ fn protocol_switch_rebuilds_request_observation_without_rewriting_history() {
                 },
                 json!({"type":"reasoning", "id":"rs_history", "encrypted_content":"opaque", "summary":[]}),
             )),
+            progress_update: false,
         }],
     });
     let mut agent = active_epoch_agent(history.clone());

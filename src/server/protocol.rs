@@ -650,6 +650,8 @@ pub(crate) struct ProviderModelConfigView {
     pub supports_input_images: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_display: Option<String>,
     pub resolved: serde_json::Value,
 }
 
@@ -735,6 +737,8 @@ pub(crate) struct UpsertModelRequest {
     pub supports_input_images: Option<Option<serde_json::Value>>,
     #[serde(default, deserialize_with = "deserialize_some_option")]
     pub parallel_tool_calls: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub thinking_display: Option<Option<String>>,
     #[serde(default)]
     pub set_default: bool,
 }

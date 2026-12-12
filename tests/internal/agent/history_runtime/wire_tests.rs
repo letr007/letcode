@@ -18,6 +18,7 @@ fn historian_preflight_uses_native_images_and_readable_text_in_all_protocols() {
                     item_id: None,
                     text: "READABLE-REASONING".into(),
                     replay: Some(replay),
+                    progress_update: false,
                 },
                 crate::protocol_frames::AssistantPart::Text {
                     text: "ASSISTANT-TEXT".into(),

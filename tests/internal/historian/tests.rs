@@ -30,6 +30,7 @@ fn history_input_keeps_readable_sources_and_native_image_occurrences() {
                     item_id: None,
                     text: "readable reasoning".into(),
                     replay: Some(replay),
+                    progress_update: false,
                 },
                 crate::protocol_frames::AssistantPart::Text {
                     text: "visible answer".into(),

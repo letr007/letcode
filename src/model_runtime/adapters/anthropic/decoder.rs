@@ -19,6 +19,8 @@ pub(super) struct AnthropicDecoder {
     pub(super) message_stopped: bool,
     pub(super) stop_announced: bool,
     pub(super) finished: bool,
+    /// Under `display: "updates"` a thinking block with text is a progress update.
+    pub(super) progress_updates: bool,
 }
 
 pub(super) struct AnthropicBlockState {
@@ -35,7 +37,7 @@ pub(super) struct AnthropicBlockState {
 }
 
 impl AnthropicDecoder {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(progress_updates: bool) -> Self {
         Self {
             framer: IncrementalSseFramer::new(),
             blocks: BTreeMap::new(),
@@ -46,6 +48,7 @@ impl AnthropicDecoder {
             message_stopped: false,
             stop_announced: false,
             finished: false,
+            progress_updates,
         }
     }
 
@@ -165,7 +168,9 @@ impl AnthropicDecoder {
                         output.push(ModelEvent::ReasoningStarted {
                             item_id: item_id.clone(),
                         });
-                        if let Some(text) = block.thinking.filter(|text| !text.is_empty()) {
+                        if !self.progress_updates
+                            && let Some(text) = block.thinking.filter(|text| !text.is_empty())
+                        {
                             output.push(ModelEvent::ReasoningDelta { item_id, text });
                         }
                     }
@@ -229,13 +234,15 @@ impl AnthropicDecoder {
                         }
                         let text = delta.thinking.unwrap_or_default();
                         state.text.push_str(&text);
-                        output.push(ModelEvent::ReasoningDelta {
-                            item_id: state
-                                .id
-                                .clone()
-                                .unwrap_or_else(|| format!("thinking-{index}")),
-                            text,
-                        });
+                        if !self.progress_updates {
+                            output.push(ModelEvent::ReasoningDelta {
+                                item_id: state
+                                    .id
+                                    .clone()
+                                    .unwrap_or_else(|| format!("thinking-{index}")),
+                                text,
+                            });
+                        }
                     }
                     "signature_delta" => {
                         if state.kind != "thinking" {
@@ -320,6 +327,9 @@ impl AnthropicDecoder {
                             item_id,
                             text: state.text.clone(),
                             replay,
+                            progress_update: self.progress_updates
+                                && state.kind == "thinking"
+                                && !state.text.is_empty(),
                         });
                     }
                 } else {
@@ -486,7 +496,10 @@ pub(super) struct AnthropicResponse {
     pub(super) usage: Option<AnthropicUsage>,
 }
 
-pub(super) fn decode_anthropic_json(value: Value) -> Result<Vec<ModelEvent>, ModelFailure> {
+pub(super) fn decode_anthropic_json(
+    value: Value,
+    progress_updates: bool,
+) -> Result<Vec<ModelEvent>, ModelFailure> {
     let response: AnthropicResponse = serde_json::from_value(value).map_err(|error| {
         ModelFailure::new(FailurePhase::Decode, FailureKind::MalformedResponse)
             .with_code("malformed_anthropic_response")
@@ -526,7 +539,7 @@ pub(super) fn decode_anthropic_json(value: Value) -> Result<Vec<ModelEvent>, Mod
         event_type: "message_stop".into(),
         ..AnthropicEvent::default()
     });
-    AnthropicDecoder::new().consume_typed(events)
+    AnthropicDecoder::new(progress_updates).consume_typed(events)
 }
 
 impl ModelStreamDecoder for AnthropicDecoder {

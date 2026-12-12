@@ -48,6 +48,7 @@ fn assistant_turn_without_calls_keeps_reasoning_and_replay_in_prompt_content() {
                 item_id: None,
                 text: "reasoning".into(),
                 replay: Some(replay),
+                progress_update: false,
             },
             AssistantPart::Text {
                 text: "answer".into(),

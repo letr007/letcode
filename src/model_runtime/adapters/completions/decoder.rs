@@ -418,6 +418,7 @@ impl CompletionsState {
                 item_id: "reasoning".into(),
                 text: self.reasoning_text.clone(),
                 replay,
+                progress_update: false,
             });
         }
     }

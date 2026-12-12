@@ -496,6 +496,7 @@ pub enum ContentPart {
         item_id: String,
         text: String,
         replay: Option<OpaqueReplayState>,
+        progress_update: bool,
     },
     ToolCall {
         id: String,
@@ -809,6 +810,7 @@ pub enum ModelEvent {
         item_id: String,
         text: String,
         replay: Option<OpaqueReplayState>,
+        progress_update: bool,
     },
     TextDelta {
         text: String,

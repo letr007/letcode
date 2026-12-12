@@ -232,6 +232,7 @@ fn early_tool_execution_restores_after_completion_or_interruption() {
                         item_id: None,
                         text: "Read both inputs".into(),
                         replay: None,
+                        progress_update: false,
                     },
                     crate::protocol_frames::AssistantPart::Text {
                         text: "Inspecting".into(),
@@ -308,6 +309,7 @@ fn assistant_tool_call_reasoning_content_persists_and_restores() {
                     )
                     .expect("replay state"),
                 ),
+                progress_update: false,
             },
             crate::protocol_frames::AssistantPart::ToolCall(
                 crate::request_builder::HistoryToolCall {
@@ -336,6 +338,7 @@ fn assistant_tool_call_reasoning_content_persists_and_restores() {
             replay: crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
                 r#"[{"type":"thinking","thinking":"verify","signature":"signed-2"}]"#,
             ),
+            progress_update: false,
         },
     );
     let expected_parts = parts.clone();
@@ -355,7 +358,7 @@ fn assistant_tool_call_reasoning_content_persists_and_restores() {
     assert!(matches!(
         &records[0].event,
         TranscriptEvent::AssistantTurn(turn)
-            if turn.reasoning() == "inspect the requested file"
+            if turn.display_reasoning() == "inspect the requested file"
                 && turn.parts.iter().any(|part| matches!(
                     part,
                     crate::protocol_frames::AssistantPart::Reasoning {

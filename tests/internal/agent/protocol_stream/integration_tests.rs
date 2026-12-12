@@ -477,6 +477,7 @@ async fn rejecting_an_incomplete_tool_batch_keeps_a_reasoning_only_turn_out_of_h
                     item_id: "reasoning".into(),
                     text: "plan the exploration".into(),
                     replay: None,
+                    progress_update: false,
                 },
                 ContentPart::ToolCall {
                     id: "call-explore".into(),

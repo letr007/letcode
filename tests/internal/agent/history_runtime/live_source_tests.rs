@@ -236,6 +236,7 @@ max_output_tokens=4096
                         item_id: None,
                         text: "READABLE-REASONING".into(),
                         replay: None,
+                        progress_update: false,
                     },
                     crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
                         call_id: "read-1".into(),

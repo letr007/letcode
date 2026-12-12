@@ -497,6 +497,7 @@ fn message_pieces(
                 item_id,
                 text,
                 replay,
+                ..
             } => {
                 flush_visible(&mut visible, &mut pieces);
                 if let Some(replay) = replay

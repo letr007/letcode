@@ -402,6 +402,7 @@ mod resume {
                             )
                             .expect("replay state"),
                         ),
+                        progress_update: false,
                     },
                     crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
                         call_id: "call-1".into(),
@@ -423,7 +424,7 @@ mod resume {
                 &records[0].event,
                 TranscriptEvent::AssistantTurn(turn)
                     if turn.text().as_deref() == Some("working")
-                        && turn.reasoning() == "inspect"
+                        && turn.display_reasoning() == "inspect"
                         && turn.calls().count() == 1
                         && turn.parts.iter().any(|part| matches!(
                             part,
@@ -473,7 +474,7 @@ mod resume {
                 &records[0].event,
                 TranscriptEvent::AssistantTurn(turn)
                     if turn.text().as_deref() == Some("working")
-                        && turn.reasoning() == "inspect"
+                        && turn.display_reasoning() == "inspect"
                         && turn.calls().count() == 1
                         && turn.parts.iter().any(|part| matches!(
                             part,

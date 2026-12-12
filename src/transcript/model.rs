@@ -373,8 +373,38 @@ impl TranscriptAssistantTurn {
         crate::protocol_frames::assistant_parts_text(&self.parts)
     }
 
-    pub(crate) fn reasoning(&self) -> String {
-        crate::protocol_frames::assistant_parts_reasoning(&self.parts)
+    /// Text parts and progress updates, in order.
+    pub(crate) fn display_text(&self) -> Option<String> {
+        let mut text = String::new();
+        let mut found = false;
+        for part in &self.parts {
+            if let AssistantPart::Text { text: value }
+            | AssistantPart::Reasoning {
+                text: value,
+                progress_update: true,
+                ..
+            } = part
+            {
+                text.push_str(value);
+                found = true;
+            }
+        }
+        found.then_some(text)
+    }
+
+    pub(crate) fn display_reasoning(&self) -> String {
+        let mut reasoning = String::new();
+        for part in &self.parts {
+            if let AssistantPart::Reasoning {
+                text,
+                progress_update: false,
+                ..
+            } = part
+            {
+                reasoning.push_str(text);
+            }
+        }
+        reasoning
     }
 
     pub(crate) fn calls(&self) -> impl Iterator<Item = &HistoryToolCall> {
@@ -441,6 +471,7 @@ pub(crate) fn normalize_transcript_event_for_v2(event: TranscriptEvent) -> Resul
                     item_id: None,
                     text: reasoning_content.unwrap_or_default(),
                     replay,
+                    progress_update: false,
                 });
             }
             parts.extend(calls.into_iter().map(AssistantPart::ToolCall));

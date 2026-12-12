@@ -68,6 +68,7 @@ fn history_replay_preserves_native_state_and_converts_foreign_messages() {
                     item_id: None,
                     text: String::new(),
                     replay: Some(replay),
+                    progress_update: false,
                 }],
             },
             HistoryItem::AssistantTurn {
@@ -75,6 +76,7 @@ fn history_replay_preserves_native_state_and_converts_foreign_messages() {
                     item_id: None,
                     text: "private reasoning".into(),
                     replay: None,
+                    progress_update: false,
                 }],
             },
             HistoryItem::AssistantTurn {
@@ -373,6 +375,7 @@ fn projection_preserves_replay_tools_images_and_cache_boundary() {
                     item_id: None,
                     text: "plan".into(),
                     replay: Some(replay.clone()),
+                    progress_update: false,
                 },
                 AssistantPart::Text {
                     text: "working".into(),

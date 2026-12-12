@@ -3740,6 +3740,7 @@ impl Agent {
                 item_id: None,
                 text: reasoning_content.unwrap_or_default().to_string(),
                 replay,
+                progress_update: false,
             });
         }
         parts.extend(

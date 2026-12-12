@@ -5,7 +5,7 @@ use super::{
 };
 use async_trait::async_trait;
 use futures_util::Stream;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::{
     Arc,
@@ -830,6 +830,7 @@ struct AttemptAccumulator {
     text: Vec<String>,
     active_text: Option<usize>,
     reasoning: HashMap<String, (String, Option<super::OpaqueReplayState>)>,
+    progress_updates: HashSet<String>,
     reasoning_text_components: HashMap<String, String>,
     reasoning_summary_components: BTreeMap<(String, u64), String>,
     tools: HashMap<String, PendingToolCall>,
@@ -1018,10 +1019,14 @@ impl AttemptAccumulator {
                 item_id,
                 text,
                 replay,
+                progress_update,
             } => {
                 self.push_order(AssistantPartKey::Reasoning(item_id.clone()));
                 self.reasoning
                     .insert(item_id.clone(), (text.clone(), replay.clone()));
+                if *progress_update {
+                    self.progress_updates.insert(item_id.clone());
+                }
                 self.side_effects.reasoning = true;
             }
             ModelEvent::ToolStarted { id, name } => {
@@ -1121,6 +1126,7 @@ impl AttemptAccumulator {
                             item_id: item_id.clone(),
                             text: text.clone(),
                             replay: replay.clone(),
+                            progress_update: self.progress_updates.contains(item_id),
                         });
                     }
                 }

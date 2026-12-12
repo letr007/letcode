@@ -582,6 +582,7 @@ impl ResponsesDecoder {
                 ReplayProducer::new(self.replay_scope, &self.identity),
                 payload,
             )),
+            progress_update: false,
         });
         Ok(())
     }

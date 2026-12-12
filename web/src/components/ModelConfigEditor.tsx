@@ -18,11 +18,13 @@ export interface ModelConfigDraft {
   reasoningEffort: string;
   reasoningEfforts: string;
   parallelToolCalls: TriState;
+  thinkingDisplay: string;
 }
 
 export interface ModelConfigEditorProps {
   mode: "create" | "edit";
   initial: ModelConfigDraft;
+  providerProtocol: string | null;
   busy: boolean;
   error: string | null;
   onSubmit: (draft: ModelConfigDraft) => void;
@@ -30,6 +32,21 @@ export interface ModelConfigEditorProps {
 }
 
 const PROTOCOL_OPTIONS = ["responses", "completions", "anthropic", "google"] as const;
+
+const THINKING_DISPLAY_OPTIONS = ["summarized", "omitted", "updates"] as const;
+
+function thinkingDisplayHint(value: string): string {
+  switch (value) {
+    case "summarized":
+      return t("settings.providers.thinkingDisplayDesc.summarized");
+    case "omitted":
+      return t("settings.providers.thinkingDisplayDesc.omitted");
+    case "updates":
+      return t("settings.providers.thinkingDisplayDesc.updates");
+    default:
+      return t("settings.providers.thinkingDisplayDesc.inherit");
+  }
+}
 
 const TRI_STATE_KEYS = [
   { value: "auto", labelKey: "settings.providers.capabilityAuto" },
@@ -210,6 +227,12 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
     { value: "", label: t("settings.providers.inherit") },
     ...PROTOCOL_OPTIONS.map((proto) => ({ value: proto, label: proto })),
   ]);
+  const thinkingDisplayOptions = createMemo<SelectOption[]>(() => [
+    { value: "", label: t("settings.providers.inherit") },
+    ...THINKING_DISPLAY_OPTIONS.map((value) => ({ value, label: value })),
+  ]);
+  const anthropicProtocol = () =>
+    (draft().protocol || props.providerProtocol || "completions") === "anthropic";
 
   const idError = () =>
     props.mode === "create" && !draft().modelId.trim()
@@ -454,6 +477,25 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                     onClear={reasoningAvailable() ? () => clearField("reasoningEfforts") : undefined}
                   />
                 </div>
+
+                <Show when={anthropicProtocol() || draft().thinkingDisplay}>
+                  <div class="grid grid-cols-1 gap-3.5 border-t border-[var(--border-subtle)] pt-3.5 @min-[24rem]:grid-cols-2">
+                    <Field
+                      id={fieldId("thinking-display")}
+                      label={t("settings.providers.thinkingDisplay")}
+                      hint={thinkingDisplayHint(draft().thinkingDisplay)}
+                    >
+                      <SelectMenu
+                        id={fieldId("thinking-display")}
+                        value={draft().thinkingDisplay}
+                        options={thinkingDisplayOptions()}
+                        disabled={props.busy}
+                        mono={Boolean(draft().thinkingDisplay)}
+                        onChange={(value) => patch({ thinkingDisplay: value })}
+                      />
+                    </Field>
+                  </div>
+                </Show>
 
                 <Show when={reasoningWillClear()}>
                   <p class="anim-inline-in rounded-lg bg-[var(--danger-soft)] px-2.5 py-1.5 text-xs text-[var(--danger)]">

@@ -41,6 +41,7 @@ fn restored_v2_assistant_turn_projects_text_without_tool_metadata_noise() {
                     item_id: None,
                     text: "private reasoning".into(),
                     replay: None,
+                    progress_update: false,
                 },
                 crate::protocol_frames::AssistantPart::Text {
                     text: "final answer".into(),
@@ -52,6 +53,43 @@ fn restored_v2_assistant_turn_projects_text_without_tool_metadata_noise() {
     assert!(matches!(
         timeline.items(),
         [TimelineItem::Assistant(message)] if message.text == "final answer"
+    ));
+}
+
+#[test]
+fn restored_progress_update_is_assistant_text_and_empty_reasoning_is_hidden() {
+    let timeline = timeline_from_transcript_records(&[
+        record(
+            1,
+            TranscriptEvent::ReasoningMessage {
+                content: String::new(),
+                duration_ms: None,
+            },
+        ),
+        record(
+            2,
+            TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
+                parts: vec![
+                    crate::protocol_frames::AssistantPart::Reasoning {
+                        item_id: None,
+                        text: String::new(),
+                        replay: None,
+                        progress_update: false,
+                    },
+                    crate::protocol_frames::AssistantPart::Reasoning {
+                        item_id: None,
+                        text: "Checking the parser.".into(),
+                        replay: None,
+                        progress_update: true,
+                    },
+                ],
+            }),
+        ),
+    ]);
+
+    assert!(matches!(
+        timeline.items(),
+        [TimelineItem::Assistant(message)] if message.text == "Checking the parser."
     ));
 }
 

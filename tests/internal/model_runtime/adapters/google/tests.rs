@@ -92,10 +92,12 @@ fn assistant_message(events: &[ModelEvent]) -> ModelMessage {
                 item_id,
                 text,
                 replay,
+                ..
             } => content.push(ContentPart::Reasoning {
                 item_id: item_id.clone(),
                 text: text.clone(),
                 replay: replay.clone(),
+                progress_update: false,
             }),
             _ => {}
         }
@@ -333,6 +335,7 @@ fn google_request_maps_tool_names_and_replays_thought_signature() {
                 item_id: "google-thought-1".into(),
                 text: String::new(),
                 replay: Some(google_tool_replay_state("google-call-1", "SIG")),
+                progress_update: false,
             },
             ContentPart::ToolCall {
                 id: "google-call-1".into(),
@@ -748,6 +751,7 @@ fn google_request_merges_parallel_tool_results_and_isolates_turn_ids() {
                 item_id: "t1".into(),
                 text: String::new(),
                 replay: Some(google_tool_replay_state("google-call-1", "SIG_A")),
+                progress_update: false,
             },
             ContentPart::ToolCall {
                 id: "google-call-1".into(),
@@ -782,6 +786,7 @@ fn google_request_merges_parallel_tool_results_and_isolates_turn_ids() {
                 item_id: "t2".into(),
                 text: String::new(),
                 replay: Some(google_tool_replay_state("google-call-1", "SIG_B")),
+                progress_update: false,
             },
             ContentPart::ToolCall {
                 id: "google-call-1".into(),

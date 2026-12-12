@@ -42,6 +42,8 @@ pub(super) struct AnthropicThinking {
     pub(super) kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) budget_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) display: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -177,9 +179,19 @@ pub(super) struct AnthropicThinkingSettings {
     pub(super) mode: String,
     #[serde(default)]
     pub(super) budget_tokens: Option<u64>,
+    #[serde(default)]
+    pub(super) display: Option<String>,
 }
 
+const THINKING_DISPLAY_UPDATES_BETA: &str = "thinking-display-updates-2026-08-18";
+
 impl AnthropicSettings {
+    pub(super) fn progress_updates(&self) -> bool {
+        self.anthropic_thinking
+            .as_ref()
+            .is_some_and(|thinking| thinking.display.as_deref() == Some("updates"))
+    }
+
     pub(super) fn parse(settings: &crate::model_runtime::ProtocolSettings) -> Result<Self, String> {
         let parsed: Self = settings
             .value
@@ -219,6 +231,18 @@ impl AnthropicSettings {
                 return Err(
                     "anthropic_thinking.budget_tokens is only valid for budget thinking".into(),
                 );
+            }
+            if let Some(display) = &thinking.display {
+                if !matches!(display.as_str(), "summarized" | "omitted" | "updates") {
+                    return Err(
+                        "anthropic_thinking.display must be summarized, omitted, or updates".into(),
+                    );
+                }
+                if thinking.mode == "disabled" {
+                    return Err(
+                        "anthropic_thinking.display is not valid for disabled thinking".into(),
+                    );
+                }
             }
         }
         if let Some(version) = &self.anthropic_version
@@ -494,6 +518,7 @@ impl AnthropicRequest {
                 Some(AnthropicThinking {
                     kind: "adaptive",
                     budget_tokens: None,
+                    display: settings.display.clone(),
                 }),
                 true,
             ),
@@ -501,6 +526,7 @@ impl AnthropicRequest {
                 Some(AnthropicThinking {
                     kind: "enabled",
                     budget_tokens: settings.budget_tokens,
+                    display: settings.display.clone(),
                 }),
                 false,
             ),
@@ -508,6 +534,7 @@ impl AnthropicRequest {
                 Some(AnthropicThinking {
                     kind: "disabled",
                     budget_tokens: None,
+                    display: None,
                 }),
                 false,
             ),
@@ -524,6 +551,7 @@ impl AnthropicRequest {
                 Some(AnthropicThinking {
                     kind: "adaptive",
                     budget_tokens: None,
+                    display: None,
                 }),
                 true,
             ),
@@ -616,11 +644,16 @@ impl AnthropicRequest {
                 .unwrap_or("2023-06-01")
                 .into(),
         );
-        if !binding.settings.anthropic_betas.is_empty() {
-            headers.insert(
-                "anthropic-beta".into(),
-                binding.settings.anthropic_betas.join(","),
-            );
+        let mut betas = binding.settings.anthropic_betas.clone();
+        if binding.settings.progress_updates()
+            && !betas
+                .iter()
+                .any(|beta| beta == THINKING_DISPLAY_UPDATES_BETA)
+        {
+            betas.push(THINKING_DISPLAY_UPDATES_BETA.into());
+        }
+        if !betas.is_empty() {
+            headers.insert("anthropic-beta".into(), betas.join(","));
         }
         Ok(PreparedHttpRequest {
             method: HttpMethod::Post,

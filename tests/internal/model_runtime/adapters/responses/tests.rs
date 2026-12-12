@@ -260,6 +260,7 @@ fn responses_replays_reasoning_with_summary_and_decodes_incomplete_refusal() {
                     item_id: "r1".into(),
                     text: "think first".into(),
                     replay: None,
+                    progress_update: false,
                 },
                 ContentPart::Text("answer second".into()),
             ],
@@ -328,6 +329,7 @@ fn responses_replays_reasoning_with_summary_and_decodes_incomplete_refusal() {
         item_id: "r1".into(),
         text: String::new(),
         replay: Some(replay.clone()),
+        progress_update: false,
     };
     let body: Value =
         serde_json::from_slice(&standard.prepare_request(&input).unwrap().body).unwrap();
@@ -493,6 +495,7 @@ fn deepseek_replay_is_before_tool_call_and_images_and_tools_are_typed() {
                         item_id: "r1".into(),
                         text: "thought".into(),
                         replay: Some(replay),
+                        progress_update: false,
                     },
                     ContentPart::ToolCall {
                         id: "call-1".into(),
@@ -589,6 +592,7 @@ fn decoder_handles_chunked_reasoning_tools_usage_cache_and_terminal() {
             item_id,
             text,
             replay: Some(replay),
+            ..
         } if item_id == "r1"
             && text == "think\n\nplan"
             && replay.payload["encrypted_content"] == "enc"
@@ -761,12 +765,14 @@ fn responses_request_preserves_content_order_and_origins() {
                     item_id: "r1".into(),
                     text: String::new(),
                     replay: Some(replay("r1", "one")),
+                    progress_update: false,
                 },
                 ContentPart::Text("middle".into()),
                 ContentPart::Reasoning {
                     item_id: "r2".into(),
                     text: String::new(),
                     replay: Some(replay("r2", "two")),
+                    progress_update: false,
                 },
                 ContentPart::Text("after".into()),
             ],

@@ -113,6 +113,7 @@ max_output_tokens=4096
                         crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(&replay)
                             .expect("replay state"),
                     ),
+                    progress_update: false,
                 },
                 crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall { call_id:"read-1".into(),name:"fs__read".into(),arguments_json:r#"{"path":"parser.rs"}"#.into() }),
             ]).unwrap();

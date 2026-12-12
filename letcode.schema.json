@@ -500,7 +500,8 @@
               "additionalProperties": false,
               "properties": {
                 "mode": { "enum": ["disabled", "adaptive", "budget"] },
-                "budget_tokens": { "type": "integer", "minimum": 1024 }
+                "budget_tokens": { "type": "integer", "minimum": 1024 },
+                "display": { "enum": ["summarized", "omitted", "updates"], "description": "Thinking display. summarized shows reasoning summaries and progress updates as thinking. omitted shows neither. updates hides reasoning and shows progress updates as assistant text, sending the thinking-display-updates-2026-08-18 beta header. Unset keeps the provider default. Not valid with mode=disabled." }
               },
               "description": "Optional thinking override. Omitted thinking preserves the provider default unless reasoning is requested. Claude 4.5 uses budget mode; modern models use adaptive. Explicit disabled sends thinking.type=disabled."
             }

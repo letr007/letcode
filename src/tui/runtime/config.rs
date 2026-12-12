@@ -218,7 +218,8 @@ impl TuiRuntime {
             }
             let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
             match item {
-                toml_edit::Item::Table(_) => {
+                toml_edit::Item::Table(_)
+                | toml_edit::Item::Value(toml_edit::Value::InlineTable(_)) => {
                     let row = DialogItem::new(
                         path.join("/"),
                         key.to_string(),

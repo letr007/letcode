@@ -399,6 +399,7 @@ export interface ProviderModelConfigView {
   supports_reasoning?: ModelCapabilitySetting;
   supports_input_images?: ModelCapabilitySetting;
   parallel_tool_calls?: boolean | null;
+  thinking_display?: string | null;
   resolved: ResolvedModelConfigView;
 }
 
@@ -466,6 +467,7 @@ export interface UpdateConfigRequest {
     supports_reasoning?: ModelCapabilitySetting;
     supports_input_images?: ModelCapabilitySetting;
     parallel_tool_calls?: boolean | null;
+    thinking_display?: string | null;
     set_default?: boolean;
   };
   delete_model?: {

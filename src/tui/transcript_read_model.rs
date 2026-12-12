@@ -153,7 +153,7 @@ impl TranscriptTimelineProjection {
                 }
             }
             TranscriptEvent::AssistantTurn(turn) => {
-                if let Some(content) = turn.text() {
+                if let Some(content) = turn.display_text() {
                     self.timeline
                         .push_restored_message(MessageRole::Assistant, content);
                 }
@@ -166,6 +166,7 @@ impl TranscriptTimelineProjection {
                 self.timeline
                     .push_restored_compaction(event.summary.clone());
             }
+            TranscriptEvent::ReasoningMessage { content, .. } if content.is_empty() => {}
             TranscriptEvent::ReasoningMessage {
                 content,
                 duration_ms,
