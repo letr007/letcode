@@ -277,6 +277,7 @@ impl ProtocolBinding for ResponsesBinding {
             .remove("prompt_cache_key")
             .and_then(|value| value.as_str().map(str::to_owned))
             .filter(|value| !value.is_empty());
+        fields.remove("max_output_tokens");
         let hint_serialized = routing_key.is_some();
         let retention_sent = fields
             .get("prompt_cache_retention")

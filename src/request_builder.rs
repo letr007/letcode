@@ -115,11 +115,12 @@ impl ModelRequestMetadata {
                 .filter(|v| *v > 0)
                 .unwrap_or(context_window)
                 .min(context_window / 4)
+        } else if let Some(explicit) = self.max_output_tokens.filter(|v| *v > 0) {
+            explicit.max(MIN_OUTPUT_RESERVE_TOKENS)
+        } else if let Some(limit) = self.output_limit.filter(|v| *v > 0) {
+            limit.min(context_window / 4).max(MIN_OUTPUT_RESERVE_TOKENS)
         } else {
-            self.max_output_tokens
-                .filter(|v| *v > 0)
-                .unwrap_or(DEFAULT_FALLBACK_OUTPUT_RESERVE_TOKENS)
-                .max(MIN_OUTPUT_RESERVE_TOKENS)
+            DEFAULT_FALLBACK_OUTPUT_RESERVE_TOKENS.max(MIN_OUTPUT_RESERVE_TOKENS)
         };
         reserve.max(1)
     }

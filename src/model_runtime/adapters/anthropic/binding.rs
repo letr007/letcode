@@ -212,6 +212,7 @@ impl ProtocolBinding for AnthropicBinding {
                 .and_then(|value| value.as_array().cloned())
                 .unwrap_or_default(),
         );
+        fields.remove("max_tokens");
         prompt_units
             .iter_mut()
             .for_each(strip_anthropic_cache_markers);

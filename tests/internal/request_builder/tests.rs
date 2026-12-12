@@ -482,6 +482,35 @@ fn explicit_and_omitted_output_tokens_are_preserved() {
         ..Default::default()
     };
     assert_eq!(omitted.output_tokens_for_input(8_000).unwrap(), None);
+    assert_eq!(omitted.history_output_reserve_tokens(), 1_024);
+
+    let omitted_with_limit = ModelRequestMetadata {
+        context_window: Some(524_288),
+        output_limit: Some(262_144),
+        output_auto: false,
+        max_output_tokens: None,
+        ..Default::default()
+    };
+    assert_eq!(
+        omitted_with_limit.output_tokens_for_input(8_000).unwrap(),
+        None
+    );
+    assert_eq!(
+        omitted_with_limit.history_output_reserve_tokens(),
+        524_288 / 4
+    );
+
+    let omitted_with_small_limit = ModelRequestMetadata {
+        context_window: Some(128_000),
+        output_limit: Some(8_192),
+        output_auto: false,
+        max_output_tokens: None,
+        ..Default::default()
+    };
+    assert_eq!(
+        omitted_with_small_limit.history_output_reserve_tokens(),
+        8_192
+    );
 }
 
 #[test]

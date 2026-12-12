@@ -145,6 +145,15 @@ impl ProtocolBinding for GoogleBinding {
                 .and_then(|value| value.as_array().cloned())
                 .unwrap_or_default(),
         );
+        if let Some(generation_config) = fields
+            .get_mut("generationConfig")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            generation_config.remove("maxOutputTokens");
+            if generation_config.is_empty() {
+                fields.remove("generationConfig");
+            }
+        }
         prepared_inspection(
             body,
             prompt_units,

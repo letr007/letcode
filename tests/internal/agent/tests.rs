@@ -816,6 +816,118 @@ tools = true
 }
 
 #[test]
+fn active_epoch_warm_append_survives_dynamic_output_auto_clamping() {
+    use crate::model_runtime::projection::model_request_from_prompt_plan;
+
+    let cases = [
+        ("completions", ApiProtocol::Completions, "qwen4-35b-a3b"),
+        ("responses", ApiProtocol::Responses, "gpt-test"),
+        ("anthropic", ApiProtocol::Anthropic, "claude-test"),
+        ("google", ApiProtocol::Google, "gemini-test"),
+    ];
+
+    for (protocol_name, protocol, model_name) in cases {
+        let toml = format!(
+            r#"active_provider = "test"
+[providers.test]
+protocol = "{protocol_name}"
+default_model = "{model_name}"
+[providers.test.auth]
+type = "none"
+[providers.test.endpoints]
+base_url = "https://test.example.invalid/v1"
+[providers.test.models."{model_name}"]
+context_window = 524288
+output_limit = 524280
+output_auto = true
+[providers.test.models."{model_name}".capabilities]
+tools = true
+"#
+        );
+        let catalog = crate::model_runtime::RuntimeConfig::from_toml(&toml)
+            .unwrap()
+            .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+            .unwrap();
+        let route = Arc::new(catalog.route("test", model_name).unwrap().clone());
+        let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
+        agent.set_model(model_name);
+        agent.set_model_catalog(HashMap::from([(
+            model_name.to_string(),
+            ModelRequestMetadata {
+                context_window: Some(524_288),
+                output_limit: Some(524_280),
+                max_output_tokens: Some(524_280),
+                output_auto: true,
+                supports_tools: true,
+                ..Default::default()
+            },
+        )]));
+        agent.set_resolved_runtime_catalog(Some(catalog));
+        agent.set_model_route_authority(ModelRoute::new("test", model_name), route.clone());
+        let tools = active_epoch_tools();
+
+        let prepare_and_inspect = |agent: &Agent, preview: &ActiveEpochPreview| {
+            let input = model_request_from_prompt_plan(
+                &route,
+                &agent.active_model_metadata(),
+                &preview.build.prompt_plan,
+                &tools,
+            )
+            .unwrap();
+            let request = route.binding.prepare_request(&input).unwrap();
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let wire_output_limit = match protocol_name {
+                "completions" => body["max_completion_tokens"]
+                    .as_u64()
+                    .or_else(|| body["max_tokens"].as_u64()),
+                "responses" => body["max_output_tokens"].as_u64(),
+                "anthropic" => body["max_tokens"].as_u64(),
+                "google" => body["generationConfig"]["maxOutputTokens"].as_u64(),
+                _ => unreachable!(),
+            };
+            let inspection = route
+                .binding
+                .inspect_prepared_request(&request, None)
+                .unwrap();
+            let observation = crate::model_runtime::observe_prepared_model_request(
+                &inspection,
+                &preview.build.prompt_plan,
+            )
+            .unwrap();
+            (wire_output_limit, observation)
+        };
+
+        let first = agent.preview_active_epoch(protocol, &[], &tools).unwrap();
+        let (first_limit, first_observation) = prepare_and_inspect(&agent, &first);
+        agent
+            .commit_resolved_active_epoch(first, first_observation.clone())
+            .unwrap();
+
+        append_active_epoch_history(&mut agent, active_epoch_history_with_complete_tool_group());
+
+        let ActiveEpochPreparation::Warm(append) =
+            agent.prepare_active_epoch(protocol, &[], &tools).unwrap()
+        else {
+            panic!("{protocol_name}: complete tool group must preserve the active epoch");
+        };
+        let (second_limit, second_observation) = prepare_and_inspect(&agent, &append);
+
+        assert!(
+            second_limit.unwrap() < first_limit.unwrap(),
+            "{protocol_name}: output_auto should clamp max output tokens as input grows ({first_limit:?} -> {second_limit:?})"
+        );
+        assert_eq!(
+            second_observation.cohort.request_shape_digest,
+            first_observation.cohort.request_shape_digest,
+            "{protocol_name}: dynamic output limit change must not alter request_shape_digest"
+        );
+        agent
+            .commit_resolved_active_epoch(append, second_observation)
+            .expect("warm append must succeed when only dynamic output limit changes");
+    }
+}
+
+#[test]
 fn active_epoch_rejects_non_append_changes_without_advancing() {
     let tools = active_epoch_tools();
     for mutation in ["mutated", "truncated"] {

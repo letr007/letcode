@@ -284,6 +284,8 @@ impl ProtocolBinding for CompletionsBinding {
             .remove("prompt_cache_key")
             .and_then(|value| value.as_str().map(str::to_owned))
             .filter(|value| !value.is_empty());
+        fields.remove("max_tokens");
+        fields.remove("max_completion_tokens");
         let hint_serialized = routing_key.is_some();
         prepared_inspection(
             body,
@@ -359,8 +361,6 @@ pub(super) fn cache_key_for_completions(
         tools: &'a [CompletionsTool],
         temperature: Option<f32>,
         top_p: Option<f32>,
-        max_tokens: Option<u32>,
-        max_completion_tokens: Option<u32>,
         stop: &'a [String],
         reasoning_effort: &'a Option<String>,
         verbosity: Option<&'static str>,
@@ -374,8 +374,6 @@ pub(super) fn cache_key_for_completions(
         tools: &request.tools,
         temperature: request.temperature,
         top_p: request.top_p,
-        max_tokens: request.max_tokens,
-        max_completion_tokens: request.max_completion_tokens,
         stop: &request.stop,
         reasoning_effort: &request.options.reasoning_effort,
         verbosity: request.verbosity,

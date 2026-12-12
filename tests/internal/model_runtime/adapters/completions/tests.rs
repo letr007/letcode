@@ -224,6 +224,25 @@ fn completions_adapter_cache_key_ignores_volatile_messages_but_tracks_shape() {
     let other_model = key(&request("first volatile message", "other-model"));
     assert_eq!(first, second);
     assert_ne!(first, other_model);
+
+    let mut small_output = request("first volatile message", "chat-model");
+    small_output.generation.max_output_tokens = Some(1024);
+    let mut large_output = request("first volatile message", "chat-model");
+    large_output.generation.max_output_tokens = Some(4096);
+    assert_eq!(key(&small_output), key(&large_output));
+
+    let small_prepared = binding.prepare_request(&small_output).unwrap();
+    let large_prepared = binding.prepare_request(&large_output).unwrap();
+    let small_inspection = binding
+        .inspect_prepared_request(&small_prepared, None)
+        .unwrap();
+    let large_inspection = binding
+        .inspect_prepared_request(&large_prepared, None)
+        .unwrap();
+    assert_eq!(
+        small_inspection.request_shape,
+        large_inspection.request_shape
+    );
 }
 
 #[test]
