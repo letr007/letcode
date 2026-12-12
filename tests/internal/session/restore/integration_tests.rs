@@ -889,8 +889,8 @@ fn resume_recovers_when_a_background_archive_moves_the_session() {
     let transcript_path = recorder.path().to_path_buf();
     drop(recorder);
 
-    // The archive pass wins the race between loading and opening: the hook
-    // ages the transcript and archives the family before the open happens.
+    // The archive pass wins the race: the hook ages the transcript and
+    // archives the family before the open happens.
     let archived = Cell::new(false);
     let (records, _recorder) = load_and_open_for_resume_with(&sessions_dir, &session_id, || {
         if archived.replace(true) {

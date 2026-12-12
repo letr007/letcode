@@ -18,12 +18,13 @@ use crate::transcript::transcript_projection::{
 };
 use crate::transcript::{TranscriptRecord, TranscriptRecorder, list_child_sessions_for_parent};
 
-/// Attempts to load and open a transcript whose archive state may change while
-/// a background archive pass is running.
+/// Attempts to open a transcript whose archive state may change while a
+/// background archive pass is running.
 const RESUME_ARCHIVE_RACE_ATTEMPTS: usize = 2;
 
-/// Load the transcript and open it for appending, resolving the archive state
-/// and retrying once when a background archive pass is in the way.
+/// Open the transcript for appending and load its records under the writer
+/// lock, resolving the archive state and retrying once when a background
+/// archive pass is in the way.
 fn load_and_open_for_resume(
     sessions_dir: &Path,
     session_id: &str,
@@ -34,27 +35,13 @@ fn load_and_open_for_resume(
 fn load_and_open_for_resume_with(
     sessions_dir: &Path,
     session_id: &str,
-    after_load: impl Fn(),
+    before_open: impl Fn(),
 ) -> Result<(Vec<TranscriptRecord>, TranscriptRecorder)> {
-    use crate::session::lifecycle::{
-        load_session_records_with_fingerprint, open_resume_transcript_with_records_at_fingerprint,
-    };
-
     let last_attempt = RESUME_ARCHIVE_RACE_ATTEMPTS - 1;
     for attempt in 0..RESUME_ARCHIVE_RACE_ATTEMPTS {
-        let displaced = match load_session_records_with_fingerprint(sessions_dir, session_id) {
-            Ok((records, fingerprint)) => {
-                after_load();
-                match open_resume_transcript_with_records_at_fingerprint(
-                    sessions_dir,
-                    session_id,
-                    &records,
-                    &fingerprint,
-                ) {
-                    Ok(recorder) => return Ok((records, recorder)),
-                    Err(error) => error,
-                }
-            }
+        before_open();
+        let displaced = match TranscriptRecorder::open_existing(sessions_dir, session_id) {
+            Ok(recorder) => return Ok((recorder.records().to_vec(), recorder)),
             Err(error) => error,
         };
 
@@ -66,7 +53,7 @@ fn load_and_open_for_resume_with(
             error = %displaced,
             "session transcript was not openable while resuming; resolving its archive state and retrying"
         );
-        // The family may have moved into the archive since the load, or an
+        // The family may have moved into the archive before the open, or an
         // archive pass may still hold its lock before the archive files are
         // visible; resolving here waits that pass out and restores the family.
         super::archive::restore_session_family_for_resume(sessions_dir, session_id)?;
@@ -194,7 +181,7 @@ pub fn prepare_resume_package(
             )?;
         }
         recorder.record_turn_interrupted(Some(turn_id))?;
-        records = crate::transcript::read_resumable_records_with_fingerprint(recorder.path())?.0;
+        records = recorder.records().to_vec();
         snapshot = project_runtime_restore_snapshot_with_children(
             session_id.clone(),
             records.clone(),

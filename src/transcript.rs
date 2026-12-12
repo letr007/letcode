@@ -29,7 +29,6 @@ mod model;
 mod session_index;
 
 pub use crate::runtime_context::{HistoryArchive, HistoryPublication};
-pub(crate) use model::TranscriptFileFingerprint;
 #[cfg(test)]
 pub(crate) use model::{CompactionCheckpoint, CompactionFileOperations};
 pub use model::{
@@ -132,23 +131,19 @@ mod recorder;
 mod restore;
 
 #[cfg(test)]
-pub use journal::read_records_with_fingerprint;
+pub use journal::read_resumable_records;
 #[cfg(test)]
 pub(crate) use journal::repair_partial_tail;
 #[cfg(test)]
 pub(crate) use journal::{
     JOURNAL_SCHEMA_VERSION, JOURNAL_TRANSACTION_COMMIT, JournalRecordEnvelope, JournalScope,
-    JournalSink, JournalTransactionCommit, LEGACY_JOURNAL_SCHEMA_VERSION,
-    content_tail_is_uncommitted_transaction, journal_scope_for, scan_transcript_content,
-    serialize_journal_record, transcript_file_fingerprint, transcript_records_match,
-    validate_journal_entries,
+    JournalSink, JournalTransactionCommit, LEGACY_JOURNAL_SCHEMA_VERSION, journal_scope_for,
+    serialize_journal_record, transcript_records_match, validate_journal_entries,
 };
 pub(crate) use journal::{
     ParsedJournalLine, parse_journal_line, parse_records_content, transaction_fields,
 };
-pub use journal::{
-    read_records, read_records_allow_partial_tail, read_resumable_records_with_fingerprint,
-};
+pub use journal::{read_records, read_records_allow_partial_tail};
 pub(crate) use read::any_record_where;
 pub use recorder::TranscriptRecorder;
 pub(crate) use recorder::TranscriptWriterLock;

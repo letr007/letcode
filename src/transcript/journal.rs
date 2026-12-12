@@ -5,9 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
-use super::model::{
-    TranscriptEvent, TranscriptFileFingerprint, TranscriptRecord, normalize_transcript_event_for_v2,
-};
+use super::model::{TranscriptEvent, TranscriptRecord, normalize_transcript_event_for_v2};
 
 pub const JOURNAL_SCHEMA_VERSION: u32 = 2;
 pub const LEGACY_JOURNAL_SCHEMA_VERSION: u32 = 1;
@@ -104,76 +102,77 @@ pub fn serialize_journal_record(envelope: &JournalRecordEnvelope) -> Result<Vec<
     Ok(serde_json::to_vec(&value)?)
 }
 
-pub(crate) fn journal_payload_digest(bytes: &[u8]) -> String {
-    // Change detection between reads, not a cryptographic integrity mechanism.
-    let mut hash = 0xcbf29ce484222325u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{hash:016x}")
-}
-
 pub fn read_records(path: impl AsRef<Path>) -> Result<Vec<TranscriptRecord>> {
     read_records_inner(path, false)
-}
-
-#[cfg(test)]
-pub fn read_records_with_fingerprint(
-    path: impl AsRef<Path>,
-) -> Result<(Vec<TranscriptRecord>, TranscriptFileFingerprint)> {
-    read_records_with_fingerprint_mode(path, false)
-}
-
-pub fn read_resumable_records_with_fingerprint(
-    path: impl AsRef<Path>,
-) -> Result<(Vec<TranscriptRecord>, TranscriptFileFingerprint)> {
-    read_records_with_fingerprint_mode(path, true)
-}
-
-fn read_records_with_fingerprint_mode(
-    path: impl AsRef<Path>,
-    require_current_schema: bool,
-) -> Result<(Vec<TranscriptRecord>, TranscriptFileFingerprint)> {
-    let path = path.as_ref();
-    let content = fs::read_to_string(path)
-        .with_context(|| format!("failed to read transcript {}", path.display()))?;
-    let translate_v1 = if require_current_schema {
-        ensure_resumable_schema(path, &content)?
-    } else {
-        false
-    };
-    let mut records = parse_records_content(path, &content, false)?;
-    if translate_v1 {
-        for record in &mut records {
-            record.event = normalize_transcript_event_for_v2(record.event.clone())?;
-        }
-    }
-    Ok((records, transcript_file_fingerprint(&content)))
-}
-
-pub fn transcript_file_fingerprint(content: &str) -> TranscriptFileFingerprint {
-    TranscriptFileFingerprint {
-        content_len: content.len(),
-        content_digest: journal_payload_digest(content.as_bytes()),
-    }
-}
-
-pub fn content_tail_is_uncommitted_transaction(path: &Path, content: &str) -> Result<bool> {
-    Ok(scan_transcript_content(path, content)?.has_uncommitted_transaction_tail)
 }
 
 pub fn read_records_allow_partial_tail(path: impl AsRef<Path>) -> Result<Vec<TranscriptRecord>> {
     read_records_inner(path, true)
 }
 
-pub fn ensure_resumable_content(path: &Path, content: &str) -> Result<()> {
+/// Reads a transcript that may accept appends. Callers that append must hold
+/// its writer lock across this read.
+pub fn read_resumable_records(path: impl AsRef<Path>) -> Result<Vec<TranscriptRecord>> {
+    let path = path.as_ref();
+    let content = fs::read_to_string(path)
+        .with_context(|| format!("failed to read transcript {}", path.display()))?;
+    parse_resumable_content(path, &content)
+}
+
+/// Accepts only schema 1 or 2 envelopes, a final append delimiter and no
+/// uncommitted transaction tail. Schema 1 records are normalized to schema 2.
+pub(crate) fn parse_resumable_content(path: &Path, content: &str) -> Result<Vec<TranscriptRecord>> {
+    let mut has_v1 = false;
+    let parsed = parse_journal_content(path, content, false, |entry| {
+        let envelope = entry.envelope.as_ref().ok_or_else(|| {
+            anyhow!(
+                "transcript {} uses an unenveloped legacy record; resume requires schema version {} or {}",
+                path.display(),
+                LEGACY_JOURNAL_SCHEMA_VERSION,
+                JOURNAL_SCHEMA_VERSION
+            )
+        })?;
+        if envelope.schema_version == JOURNAL_SCHEMA_VERSION {
+            ensure!(
+                !matches!(
+                    envelope.record.event,
+                    TranscriptEvent::AssistantMessage { .. }
+                        | TranscriptEvent::AssistantToolCallBatch { .. }
+                ),
+                "transcript {} contains legacy assistant payload in schema version {}",
+                path.display(),
+                JOURNAL_SCHEMA_VERSION
+            );
+        } else {
+            has_v1 = true;
+        }
+        Ok(())
+    })?;
+    ensure!(
+        !parsed.entries.is_empty() || parsed.has_uncommitted_transaction_tail,
+        "transcript {} contains no resumable journal records",
+        path.display()
+    );
     ensure!(
         content.ends_with('\n'),
         "transcript {} is missing its append delimiter",
         path.display()
     );
-    ensure_resumable_schema(path, content).map(|_| ())
+    ensure!(
+        !parsed.has_uncommitted_transaction_tail,
+        "transcript has an uncommitted transaction tail and cannot safely accept new records"
+    );
+    let mut records: Vec<_> = parsed
+        .entries
+        .into_iter()
+        .map(|entry| entry.record)
+        .collect();
+    if has_v1 {
+        for record in &mut records {
+            record.event = normalize_transcript_event_for_v2(record.event.clone())?;
+        }
+    }
+    Ok(records)
 }
 
 pub(crate) fn repair_partial_tail(path: &Path) -> Result<()> {
@@ -227,6 +226,25 @@ pub fn parse_records_content(
     content: &str,
     allow_partial_tail: bool,
 ) -> Result<Vec<TranscriptRecord>> {
+    let parsed = parse_journal_content(path, content, allow_partial_tail, |_| Ok(()))?;
+    Ok(parsed
+        .entries
+        .into_iter()
+        .map(|entry| entry.record)
+        .collect())
+}
+
+struct JournalContent {
+    entries: Vec<JournalEntry>,
+    has_uncommitted_transaction_tail: bool,
+}
+
+fn parse_journal_content(
+    path: &Path,
+    content: &str,
+    allow_partial_tail: bool,
+    mut check_record: impl FnMut(&JournalEntry) -> Result<()>,
+) -> Result<JournalContent> {
     let has_complete_tail = content.ends_with('\n');
     let mut last_non_empty_line = None;
     for (index, line) in content.lines().enumerate() {
@@ -244,6 +262,7 @@ pub fn parse_records_content(
 
         match parse_journal_line(line) {
             Ok(ParsedJournalLine::Record(entry)) => {
+                check_record(&entry)?;
                 let transaction = transaction_fields(&entry.envelope)?;
                 match transaction {
                     Some((transaction_id, transaction_index, transaction_count)) => {
@@ -348,13 +367,11 @@ pub fn parse_records_content(
                 break;
             }
             Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "failed to parse line {} from transcript {}",
-                        index + 1,
-                        path.display()
-                    )
-                });
+                return Err(anyhow!(
+                    "failed to parse line {} from transcript {}: {error:#}",
+                    index + 1,
+                    path.display()
+                ));
             }
         }
     }
@@ -362,7 +379,10 @@ pub fn parse_records_content(
     // A complete but uncommitted transaction can only be the physical tail.
     // It is deliberately invisible to projections and recovery.
     validate_journal_entries(&records)?;
-    Ok(records.into_iter().map(|entry| entry.record).collect())
+    Ok(JournalContent {
+        entries: records,
+        has_uncommitted_transaction_tail: pending_transaction.is_some(),
+    })
 }
 
 #[cfg(test)]
@@ -379,115 +399,6 @@ pub(crate) fn transcript_records_match(
         }
     }
     Ok(true)
-}
-
-pub(crate) struct TranscriptContentState {
-    has_uncommitted_transaction_tail: bool,
-}
-
-pub fn scan_transcript_content(path: &Path, content: &str) -> Result<TranscriptContentState> {
-    let mut pending_transaction: Option<PendingTransaction> = None;
-
-    for (index, line) in content.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        match parse_journal_line(line).with_context(|| {
-            format!(
-                "failed to parse line {} from transcript {}",
-                index + 1,
-                path.display()
-            )
-        })? {
-            ParsedJournalLine::Record(entry) => match transaction_fields(&entry.envelope)? {
-                Some((transaction_id, transaction_index, transaction_count)) => {
-                    ensure!(
-                        transaction_count > 0,
-                        "transcript transaction count must be positive"
-                    );
-                    let pending = pending_transaction.get_or_insert_with(|| PendingTransaction {
-                        transaction_id: transaction_id.clone(),
-                        transaction_count,
-                        base_revision: entry.envelope.as_ref().unwrap().base_revision,
-                        entries: Vec::new(),
-                    });
-                    ensure!(
-                        pending.transaction_id == transaction_id,
-                        "transcript transaction is interrupted by a different transaction"
-                    );
-                    ensure!(
-                        pending.transaction_count == transaction_count,
-                        "transcript transaction count changes mid-transaction"
-                    );
-                    ensure!(
-                        transaction_index == pending.entries.len(),
-                        "transcript transaction records are not contiguous"
-                    );
-                    ensure!(
-                        transaction_index < transaction_count,
-                        "transcript transaction index exceeds its count"
-                    );
-                    pending.entries.push(entry);
-                }
-                None => ensure!(
-                    pending_transaction.is_none(),
-                    "transcript transaction is missing its commit marker before another record"
-                ),
-            },
-            ParsedJournalLine::Commit(commit) => {
-                let pending = pending_transaction
-                    .take()
-                    .ok_or_else(|| anyhow!("transcript transaction commit has no records"))?;
-                ensure_supported_discovery_schema(commit.schema_version)?;
-                ensure!(
-                    pending
-                        .entries
-                        .iter()
-                        .all(|entry| entry.envelope.as_ref().is_some_and(|record| {
-                            record.schema_version == commit.schema_version
-                        })),
-                    "transcript transaction commit schema version does not match records"
-                );
-                ensure!(
-                    commit.journal_entry == JOURNAL_TRANSACTION_COMMIT,
-                    "unknown transcript journal entry '{}'",
-                    commit.journal_entry
-                );
-                ensure!(
-                    commit.transaction_id == pending.transaction_id,
-                    "transcript transaction commit id does not match records"
-                );
-                ensure!(
-                    commit.transaction_count == pending.transaction_count
-                        && pending.entries.len() == pending.transaction_count,
-                    "transcript transaction commit count does not match records"
-                );
-                ensure!(
-                    commit.base_revision == pending.base_revision,
-                    "transcript transaction commit base revision does not match records"
-                );
-                let last_payload_revision = pending
-                    .entries
-                    .last()
-                    .and_then(|entry| entry.envelope.as_ref())
-                    .ok_or_else(|| anyhow!("transcript transaction commit has no payload records"))?
-                    .resulting_revision;
-                ensure!(
-                    commit.resulting_revision == last_payload_revision,
-                    "transcript transaction commit resulting revision does not match payload records"
-                );
-                ensure!(
-                    commit.resulting_revision
-                        == commit.base_revision + u64::try_from(commit.transaction_count).unwrap(),
-                    "transcript transaction commit revision does not match count"
-                );
-            }
-        }
-    }
-
-    Ok(TranscriptContentState {
-        has_uncommitted_transaction_tail: pending_transaction.is_some(),
-    })
 }
 
 #[derive(Debug)]
@@ -537,73 +448,6 @@ fn ensure_supported_discovery_schema(schema_version: u32) -> Result<()> {
         "unsupported transcript journal schema version {schema_version}"
     );
     Ok(())
-}
-
-fn ensure_resumable_schema(path: &Path, content: &str) -> Result<bool> {
-    let mut saw_record = false;
-    let mut has_v1 = false;
-    for line in content.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        saw_record = true;
-        let fields = journal_fields(line);
-        if fields.journal_entry {
-            let version = serde_json::from_str::<JournalTransactionCommit>(line)?.schema_version;
-            ensure!(
-                matches!(
-                    version,
-                    LEGACY_JOURNAL_SCHEMA_VERSION | JOURNAL_SCHEMA_VERSION
-                ),
-                "transcript {} uses schema version {}; resume supports schema versions {} and {}",
-                path.display(),
-                version,
-                LEGACY_JOURNAL_SCHEMA_VERSION,
-                JOURNAL_SCHEMA_VERSION
-            );
-            has_v1 |= version == LEGACY_JOURNAL_SCHEMA_VERSION;
-            continue;
-        }
-        ensure!(
-            fields.journal_schema_version || fields.schema_version,
-            "transcript {} uses an unenveloped legacy record; resume requires schema version {} or {}",
-            path.display(),
-            LEGACY_JOURNAL_SCHEMA_VERSION,
-            JOURNAL_SCHEMA_VERSION
-        );
-        let envelope = parse_journal_envelope(line, fields.journal_schema_version)?;
-        ensure!(
-            matches!(
-                envelope.schema_version,
-                LEGACY_JOURNAL_SCHEMA_VERSION | JOURNAL_SCHEMA_VERSION
-            ),
-            "transcript {} uses schema version {}; resume supports schema versions {} and {}",
-            path.display(),
-            envelope.schema_version,
-            LEGACY_JOURNAL_SCHEMA_VERSION,
-            JOURNAL_SCHEMA_VERSION
-        );
-        if envelope.schema_version == JOURNAL_SCHEMA_VERSION {
-            ensure!(
-                !matches!(
-                    envelope.record.event,
-                    TranscriptEvent::AssistantMessage { .. }
-                        | TranscriptEvent::AssistantToolCallBatch { .. }
-                ),
-                "transcript {} contains legacy assistant payload in schema version {}",
-                path.display(),
-                JOURNAL_SCHEMA_VERSION
-            );
-        } else {
-            has_v1 = true;
-        }
-    }
-    ensure!(
-        saw_record,
-        "transcript {} contains no resumable journal records",
-        path.display()
-    );
-    Ok(has_v1)
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]

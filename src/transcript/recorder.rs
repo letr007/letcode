@@ -289,17 +289,11 @@ impl TranscriptRecorder {
         journal::repair_partial_tail(&file_path)?;
         let content = fs::read_to_string(&file_path)
             .with_context(|| format!("failed to read transcript {}", file_path.display()))?;
-        if !content.trim().is_empty() {
-            journal::ensure_resumable_content(&file_path, &content)?;
-        }
-        ensure!(
-            !journal::content_tail_is_uncommitted_transaction(&file_path, &content)?,
-            "transcript has an uncommitted transaction tail and cannot safely accept new records"
-        );
-        let mut records = journal::parse_records_content(&file_path, &content, false)?;
-        for record in &mut records {
-            record.event = normalize_transcript_event_for_v2(record.event.clone())?;
-        }
+        let records = if content.trim().is_empty() {
+            Vec::new()
+        } else {
+            journal::parse_resumable_content(&file_path, &content)?
+        };
         Self::open_existing_with_validated_records(base_dir, session_id, &records, writer_lock)
     }
 
@@ -308,14 +302,8 @@ impl TranscriptRecorder {
         fs::create_dir_all(base_dir)?;
         let file_path = session_path(base_dir, session_id);
         let writer_lock = TranscriptWriterLock::acquire(&file_path)?;
-        let (records, fingerprint) = journal::read_resumable_records_with_fingerprint(&file_path)?;
-        Self::open_existing_with_records_at_fingerprint_locked(
-            base_dir,
-            session_id,
-            &records,
-            &fingerprint,
-            writer_lock,
-        )
+        let records = journal::read_resumable_records(&file_path)?;
+        Self::open_existing_with_validated_records(base_dir, session_id, &records, writer_lock)
     }
 
     /// Open an existing session transcript for append using records already
@@ -343,47 +331,6 @@ impl TranscriptRecorder {
         )
     }
 
-    pub(crate) fn open_existing_with_records_at_fingerprint(
-        base_dir: impl AsRef<Path>,
-        session_id: &str,
-        records: &[TranscriptRecord],
-        fingerprint: &TranscriptFileFingerprint,
-    ) -> Result<Self> {
-        let base_dir = base_dir.as_ref();
-        fs::create_dir_all(base_dir)?;
-        let file_path = session_path(base_dir, session_id);
-        let writer_lock = TranscriptWriterLock::acquire(&file_path)?;
-        Self::open_existing_with_records_at_fingerprint_locked(
-            base_dir,
-            session_id,
-            records,
-            fingerprint,
-            writer_lock,
-        )
-    }
-
-    fn open_existing_with_records_at_fingerprint_locked(
-        base_dir: &Path,
-        session_id: &str,
-        records: &[TranscriptRecord],
-        fingerprint: &TranscriptFileFingerprint,
-        writer_lock: TranscriptWriterLock,
-    ) -> Result<Self> {
-        let file_path = session_path(base_dir, session_id);
-        let content = fs::read_to_string(&file_path)
-            .with_context(|| format!("failed to read transcript {}", file_path.display()))?;
-        journal::ensure_resumable_content(&file_path, &content)?;
-        ensure!(
-            journal::transcript_file_fingerprint(&content) == *fingerprint,
-            "transcript changed after records were loaded; retry resume"
-        );
-        ensure!(
-            !journal::content_tail_is_uncommitted_transaction(&file_path, &content)?,
-            "transcript has an uncommitted transaction tail and cannot safely accept new records"
-        );
-        Self::open_existing_with_validated_records(base_dir, session_id, records, writer_lock)
-    }
-
     #[cfg(test)]
     fn open_existing_with_records_and_content(
         base_dir: &Path,
@@ -393,16 +340,11 @@ impl TranscriptRecorder {
         writer_lock: TranscriptWriterLock,
     ) -> Result<Self> {
         let file_path = session_path(base_dir, session_id);
-        journal::ensure_resumable_content(&file_path, content)?;
-        ensure!(
-            !content_tail_is_uncommitted_transaction(&file_path, content)?,
-            "transcript has an uncommitted transaction tail and cannot safely accept new records"
-        );
+        let current_records = journal::parse_resumable_content(&file_path, content)?;
         ensure!(
             records.iter().all(|record| record.session_id == session_id),
             "transcript contains records for a different session"
         );
-        let current_records = parse_records_content(&file_path, content, false)?;
         ensure!(
             transcript_records_match(&current_records, records)?,
             "transcript changed after records were loaded; retry resume"

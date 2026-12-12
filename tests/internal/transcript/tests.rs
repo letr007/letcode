@@ -186,7 +186,7 @@ mod resume {
                 let path = base_dir.join(format!("{session_id}.jsonl"));
                 fs::write(&path, content).unwrap();
 
-                let error = read_resumable_records_with_fingerprint(&path)
+                let error = read_resumable_records(&path)
                     .expect_err("a resumable transcript must contain a journal record");
                 assert!(error.to_string().contains("no resumable journal records"));
                 let error = match TranscriptRecorder::open_existing(&base_dir, session_id) {
@@ -279,9 +279,8 @@ mod resume {
                 Some("legacy answer")
             );
 
-            let records = read_resumable_records_with_fingerprint(&path)
-                .expect("v1 transcript should translate for resume")
-                .0;
+            let records =
+                read_resumable_records(&path).expect("v1 transcript should translate for resume");
             assert!(matches!(
                 &records[0].event,
                 TranscriptEvent::AssistantTurn(turn)
@@ -344,7 +343,7 @@ mod resume {
                     + "\n";
             fs::write(&path, &original).unwrap();
 
-            let records = read_resumable_records_with_fingerprint(&path).unwrap().0;
+            let records = read_resumable_records(&path).unwrap();
             assert!(matches!(
                 records[0].event,
                 TranscriptEvent::AssistantTurn(_)
@@ -374,7 +373,7 @@ mod resume {
             .unwrap();
 
             assert_eq!(read_records(&path).unwrap().len(), 1);
-            let error = read_resumable_records_with_fingerprint(&path)
+            let error = read_resumable_records(&path)
                 .expect_err("unenveloped legacy transcript must remain discovery-only");
             assert!(error.to_string().contains("unenveloped legacy record"));
         }
@@ -419,7 +418,7 @@ mod resume {
             assert!(!raw.contains("assistant_tool_call_batch"));
             assert!(!raw.contains("reasoning_wire"));
 
-            let records = read_resumable_records_with_fingerprint(&path).unwrap().0;
+            let records = read_resumable_records(&path).unwrap();
             assert!(matches!(
                 &records[0].event,
                 TranscriptEvent::AssistantTurn(turn)
@@ -469,7 +468,7 @@ mod resume {
             )
             .unwrap();
 
-            let records = read_resumable_records_with_fingerprint(&path).unwrap().0;
+            let records = read_resumable_records(&path).unwrap();
             assert!(matches!(
                 &records[0].event,
                 TranscriptEvent::AssistantTurn(turn)
@@ -508,7 +507,7 @@ mod resume {
             .unwrap();
 
             assert_eq!(read_records(&path).unwrap().len(), 1);
-            let error = read_resumable_records_with_fingerprint(&path)
+            let error = read_resumable_records(&path)
                 .expect_err("invalid replay state must not be silently discarded");
             assert!(error.to_string().contains("invalid assistant replay state"));
         }
@@ -529,7 +528,7 @@ mod resume {
             )
             .unwrap();
             assert_eq!(read_records(&path).unwrap().len(), 1);
-            let error = read_resumable_records_with_fingerprint(&path)
+            let error = read_resumable_records(&path)
                 .expect_err("legacy payload under v2 must fail resume");
             assert!(error.to_string().contains("legacy assistant payload"));
         }
@@ -1050,15 +1049,8 @@ mod restoration {
                 .expect("record session start");
             let session_id = recorder.session_id().to_string();
             let path = recorder.path().to_path_buf();
-            let (records, fingerprint) =
-                read_records_with_fingerprint(&path).expect("read active transcript");
 
-            let error = match TranscriptRecorder::open_existing_with_records_at_fingerprint(
-                &base_dir,
-                &session_id,
-                &records,
-                &fingerprint,
-            ) {
+            let error = match TranscriptRecorder::open_existing(&base_dir, &session_id) {
                 Ok(_) => panic!("a second writer must not open an active transcript"),
                 Err(error) => error,
             };
@@ -1292,36 +1284,6 @@ mod restoration {
             assert!(result.is_err());
             let error = result.err().expect("mismatched records must be rejected");
             assert!(error.to_string().contains("different session"));
-        }
-
-        #[test]
-        fn open_existing_with_records_rejects_stale_committed_frontier() {
-            let base_dir = journal_test_dir("open-with-records-stale-frontier");
-            let mut recorder = TranscriptRecorder::create(&base_dir).expect("create recorder");
-            recorder
-                .record_user_message("loaded")
-                .expect("record loaded message");
-            let session_id = recorder.session_id().to_string();
-            let (records, fingerprint) =
-                read_records_with_fingerprint(recorder.path()).expect("load records");
-            recorder
-                .record_assistant_message("appended later")
-                .expect("append after load");
-            drop(recorder);
-
-            let result = TranscriptRecorder::open_existing_with_records_at_fingerprint(
-                &base_dir,
-                &session_id,
-                &records,
-                &fingerprint,
-            );
-            assert!(result.is_err());
-            let error = result.err().expect("stale records must be rejected");
-            assert!(
-                error
-                    .to_string()
-                    .contains("changed after records were loaded")
-            );
         }
 
         #[test]

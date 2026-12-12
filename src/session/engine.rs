@@ -1112,8 +1112,6 @@ fn apply_engine_view_child(
 ///
 /// Journals only grow apart from tail repair, which moves either field anyway,
 /// so an unchanged fingerprint means there is nothing new to read.
-/// `TranscriptFileFingerprint` is the content digest of the same file, computed
-/// from its bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct JournalFingerprint {
     len: u64,

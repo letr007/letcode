@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::transcript::{
     JOURNAL_SCHEMA_VERSION, JournalRecordEnvelope, TranscriptAssistantTurn, TranscriptEvent,
     TranscriptRecord, TranscriptRecorder, journal_scope_for, read_records_allow_partial_tail,
-    read_resumable_records_with_fingerprint, serialize_journal_record,
+    serialize_journal_record,
 };
 
 fn journal_line(session_id: &str, sequence: u64, event: TranscriptEvent) -> String {
@@ -204,10 +204,6 @@ mod integration_tests {
                 .expect("live read")
                 .len(),
             2
-        );
-        assert!(
-            read_resumable_records_with_fingerprint(&path).is_ok(),
-            "the resume load sees the complete record"
         );
         let error = match TranscriptRecorder::open_existing(&dir, "s") {
             Ok(_) => panic!("append-open requires the delimiter"),
