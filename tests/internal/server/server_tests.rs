@@ -4256,3 +4256,171 @@ credential = "sk-initial"
         "https://a.example, https://b.example"
     );
 }
+
+#[tokio::test]
+async fn deleting_sole_active_session_spawns_placeholder_and_removes_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sessions_dir = tmp.path().join("sessions");
+    let workspace_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+
+    let session_1_path = sessions_dir.join("sess-1.jsonl");
+    let record = serde_json::to_string(&TranscriptRecord {
+        session_id: "sess-1".into(),
+        sequence: 1,
+        timestamp_ms: 100,
+        context_branch_id: None,
+        event: TranscriptEvent::UserMessage {
+            content: UserMessageContent::from("hello"),
+        },
+    })
+    .unwrap();
+    std::fs::write(&session_1_path, format!("{record}\n")).unwrap();
+
+    let (engine1, _ctrl_rx1, _event_tx1) = SessionEngine::new_managed();
+    let spawned_handles: Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<
+                String,
+                (
+                    tokio::sync::mpsc::UnboundedReceiver<SessionEngineControl>,
+                    tokio::sync::mpsc::UnboundedSender<SessionTransportEvent>,
+                ),
+            >,
+        >,
+    > = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let next_id = Arc::new(AtomicUsize::new(2));
+    let handles_for_factory = spawned_handles.clone();
+    let factory: ServerSessionFactory = Arc::new(move |resume_id| {
+        let session_id = match resume_id {
+            Some(id) => id,
+            None => format!("sess-{}", next_id.fetch_add(1, Ordering::Relaxed)),
+        };
+        let (engine, ctrl_rx, event_tx) = SessionEngine::new_managed();
+        handles_for_factory
+            .lock()
+            .unwrap()
+            .insert(session_id.clone(), (ctrl_rx, event_tx));
+        Ok(SpawnedServerSession {
+            engine,
+            projection: crate::session::SessionEngineProjection {
+                session_id,
+                session_title: None,
+                model_id: "openai/gpt-5".to_string(),
+                model_label: "GPT-5".to_string(),
+                permission_mode_label: "default".to_string(),
+                fast_mode_tier: None,
+                api_key_configured: true,
+                fake_client: None,
+            },
+            reasoning_effort: None,
+            context_branch: None,
+            todos: Vec::new(),
+            token_usage: None,
+            records: Vec::new(),
+            models: Vec::new(),
+        })
+    });
+
+    let token = concat!("web-test", "-token").to_string();
+    let auth = Arc::new(AuthManager::new(Some(token.clone()), Vec::new()).unwrap());
+    let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
+    let initial = ServerInitialState {
+        workspace_dir: workspace_dir.clone(),
+        session_id: "sess-1".to_string(),
+        session_title: Some("First".to_string()),
+        model_id: "openai/gpt-5".to_string(),
+        model_label: "GPT-5".to_string(),
+        reasoning_effort: None,
+        permission_mode: "default".to_string(),
+        fast_mode_tier: None,
+        fake_client: None,
+        redact_enabled: false,
+        skills: Vec::new(),
+        models: Vec::new(),
+    };
+    let sessions = SessionManager::new(engine1, initial, push.clone(), Some(factory));
+    let router = build_router(AppState {
+        auth,
+        sessions: sessions.clone(),
+        push,
+        attachments: Arc::new(AttachmentStore::default()),
+        config_path: tmp.path().join("letcode.toml"),
+        sessions_dir,
+        workspace_dir,
+        web_enabled: false,
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+    let base_url = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    let delete_resp = client
+        .delete(format!("{base_url}/v1/sessions/sess-1"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delete_resp.status(), StatusCode::NO_CONTENT);
+    assert!(!session_1_path.exists());
+
+    let state: Value = client
+        .get(format!("{base_url}/v1/state"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state["session"]["id"], "sess-2");
+
+    let list: Value = client
+        .get(format!("{base_url}/v1/sessions?session_id=sess-2"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ids: Vec<&str> = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["sess-2"]);
+    assert_eq!(list["sessions"][0]["is_empty_draft"], true);
+
+    spawned_handles
+        .lock()
+        .unwrap()
+        .get("sess-2")
+        .unwrap()
+        .1
+        .send(SessionTransportEvent::TurnStarted {})
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let busy_delete = client
+        .delete(format!("{base_url}/v1/sessions/sess-2"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(busy_delete.status(), StatusCode::CONFLICT);
+    assert_eq!(sessions.current_session_id(), "sess-2");
+    assert_eq!(sessions.live_statuses().len(), 1);
+
+    sessions.shutdown();
+    server_task.abort();
+}

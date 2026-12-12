@@ -390,56 +390,165 @@ impl SessionManager {
         ))
     }
 
-    pub(crate) fn prepare_delete_session(
+    pub(crate) async fn prepare_delete_session(
         &self,
         session_id: &str,
     ) -> Result<Option<RemovedLiveSession>, ApiError> {
         if session_id == "current" {
             return Err(ApiError::conflict("cannot delete the active session"));
         }
-        let mut sessions = self.sessions.write().expect("sessions lock poisoned");
-        let matched_key = if sessions.contains_key(session_id) {
-            Some(session_id.to_string())
-        } else if self.factory.is_none() {
-            sessions
-                .iter()
-                .find(|(_, entry)| entry.bridge.current_session_id() == session_id)
-                .map(|(k, _)| k.clone())
-        } else {
-            None
+
+        let target_key = {
+            let mut sessions = self.sessions.write().expect("sessions lock poisoned");
+            let matched_key = if sessions.contains_key(session_id) {
+                Some(session_id.to_string())
+            } else if self.factory.is_none() {
+                sessions
+                    .iter()
+                    .find(|(_, entry)| entry.bridge.current_session_id() == session_id)
+                    .map(|(k, _)| k.clone())
+            } else {
+                None
+            };
+            let Some(key) = matched_key else {
+                return Ok(None);
+            };
+            if self.factory.is_none() {
+                return Err(ApiError::conflict("cannot delete the only active session"));
+            }
+            if sessions
+                .get(&key)
+                .is_some_and(|entry| entry.bridge.status() != SessionRunStatus::Idle)
+            {
+                return Err(ApiError::conflict(
+                    "cannot delete a session while a turn or compaction is running",
+                ));
+            }
+            if sessions.len() > 1 {
+                let removed = sessions.remove(&key).expect("matched session must exist");
+                let fallback_default = sessions.keys().next().cloned();
+                drop(sessions);
+
+                if let Some(next_id) = fallback_default {
+                    let mut default_id = self
+                        .default_session_id
+                        .write()
+                        .expect("default_session_id lock poisoned");
+                    if *default_id == session_id || *default_id == key {
+                        *default_id = next_id;
+                    }
+                }
+
+                return Ok(Some(RemovedLiveSession {
+                    bridge: removed.bridge,
+                    engine: removed.engine,
+                }));
+            }
+            key
         };
-        let Some(key) = matched_key else {
-            return Ok(None);
-        };
-        if self.factory.is_none() || sessions.len() <= 1 {
-            return Err(ApiError::conflict("cannot delete the only active session"));
-        }
-        if sessions
-            .get(&key)
-            .is_some_and(|entry| entry.bridge.status() != SessionRunStatus::Idle)
-        {
-            return Err(ApiError::conflict(
-                "cannot delete a session while a turn or compaction is running",
+
+        let factory = self
+            .factory
+            .clone()
+            .ok_or_else(|| ApiError::conflict("cannot delete the only active session"))?;
+        let spawned = tokio::task::spawn_blocking(move || factory(None))
+            .await
+            .map_err(|error| {
+                ApiError::internal(format!("failed to create replacement session: {error}"))
+            })?
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+
+        let (replacement_id, replacement_bridge) = self.register_spawned_session(spawned)?;
+        if replacement_id == target_key {
+            return Err(ApiError::internal(
+                "replacement session collided with deleted session",
             ));
         }
-        let removed = sessions.remove(&key).expect("matched session must exist");
-        let fallback_default = sessions.keys().next().cloned();
-        drop(sessions);
 
-        if let Some(next_id) = fallback_default {
-            let mut default_id = self
-                .default_session_id
-                .write()
-                .expect("default_session_id lock poisoned");
-            if *default_id == session_id || *default_id == key {
-                *default_id = next_id;
+        let outcome = {
+            let mut sessions = self.sessions.write().expect("sessions lock poisoned");
+            match sessions.get(&target_key) {
+                None => {
+                    let unused = (sessions.len() > 1)
+                        .then(|| sessions.remove(&replacement_id))
+                        .flatten();
+                    let fallback = sessions.keys().next().cloned();
+                    drop(sessions);
+                    if let Some(next_id) = fallback {
+                        let mut default_id = self
+                            .default_session_id
+                            .write()
+                            .expect("default_session_id lock poisoned");
+                        if *default_id == replacement_id {
+                            *default_id = next_id;
+                        }
+                    }
+                    Err((unused, None))
+                }
+                Some(entry) if entry.bridge.status() != SessionRunStatus::Idle => {
+                    let unused = (sessions.len() > 1)
+                        .then(|| sessions.remove(&replacement_id))
+                        .flatten();
+                    drop(sessions);
+                    *self
+                        .default_session_id
+                        .write()
+                        .expect("default_session_id lock poisoned") = target_key.clone();
+                    Err((
+                        unused,
+                        Some(ApiError::conflict(
+                            "cannot delete a session while a turn or compaction is running",
+                        )),
+                    ))
+                }
+                Some(_) => {
+                    let removed = sessions
+                        .remove(&target_key)
+                        .expect("matched session must exist");
+                    let fallback_default = if sessions.contains_key(&replacement_id) {
+                        Some(replacement_id.clone())
+                    } else {
+                        sessions.keys().next().cloned()
+                    };
+                    drop(sessions);
+                    if let Some(next_id) = fallback_default {
+                        let mut default_id = self
+                            .default_session_id
+                            .write()
+                            .expect("default_session_id lock poisoned");
+                        if *default_id == session_id || *default_id == target_key {
+                            *default_id = next_id;
+                        }
+                    }
+                    Ok(RemovedLiveSession {
+                        bridge: removed.bridge,
+                        engine: removed.engine,
+                    })
+                }
+            }
+        };
+
+        match outcome {
+            Ok(removed) => {
+                let _ = self
+                    .global_tx
+                    .send(replacement_bridge.status_change_snapshot());
+                Ok(Some(removed))
+            }
+            Err((unused, error)) => {
+                if let Some(unused) = unused {
+                    unused.bridge.shutdown();
+                    unused.bridge.join().await;
+                    if let Some(engine) = unused.engine {
+                        let _ = engine.join().await;
+                    }
+                }
+                match error {
+                    Some(err) => Err(err),
+                    None => Ok(None),
+                }
             }
         }
-
-        Ok(Some(RemovedLiveSession {
-            bridge: removed.bridge,
-            engine: removed.engine,
-        }))
     }
 
     pub(crate) fn notify_session_deleted(&self, session_id: &str) {

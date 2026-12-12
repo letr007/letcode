@@ -1107,7 +1107,7 @@ async fn delete_session(
     if session_id.is_empty() {
         return Err(ApiError::bad_request("session_id must not be empty"));
     }
-    let removed = state.sessions.prepare_delete_session(&session_id)?;
+    let removed = state.sessions.prepare_delete_session(&session_id).await?;
     let removed_live = removed.is_some();
     if let Some(removed) = removed {
         removed.bridge.shutdown();

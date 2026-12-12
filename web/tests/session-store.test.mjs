@@ -965,3 +965,48 @@ test("attached skills stay scoped per workspace and session across switches", as
   await app.switchWorkspace("ws1");
   assert.deepEqual(app.store.attachedSkills, ["review"]);
 });
+
+test("removing the sole active session recovers onto the server placeholder even when SSE delete arrives first", async () => {
+  const placeholder = makeSnapshot("D", 1);
+  snapshots.delete("B");
+  snapshots.set("D", placeholder);
+  override = (url, init) => {
+    if (url.pathname === "/v1/sessions/A" && init?.method === "DELETE") {
+      snapshots.delete("A");
+      latestSource().emit("session_status_changed", { session_id: "A", deleted: true });
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === "/v1/state" && !url.searchParams.get("session_id")) {
+      return Response.json(placeholder);
+    }
+    if (url.pathname === "/v1/sessions") {
+      return Response.json({ sessions: [{ id: "D", is_empty_draft: true }] });
+    }
+  };
+
+  latestSource().emit("session_status_changed", { session_id: "B", deleted: true });
+  const removed = await app.removeSession("A");
+  assert.equal(removed, true);
+  assert.equal(app.store.snapshot.session.id, "D");
+  assert.deepEqual(app.store.sessions.map((item) => item.id), ["D"]);
+  assert.equal(latestSource().url.searchParams.get("session_id"), "D");
+});
+
+test("removing the active session switches to the next session without racing SSE delete", async () => {
+  override = (url, init) => {
+    if (url.pathname === "/v1/sessions/A" && init?.method === "DELETE") {
+      snapshots.delete("A");
+      latestSource().emit("session_status_changed", { session_id: "A", deleted: true });
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === "/v1/sessions") {
+      return Response.json({ sessions: [{ id: "B" }] });
+    }
+  };
+
+  const removed = await app.removeSession("A");
+  assert.equal(removed, true);
+  assert.equal(app.store.snapshot.session.id, "B");
+  assert.deepEqual(app.store.sessions.map((item) => item.id), ["B"]);
+  assert.equal(latestSource().url.searchParams.get("session_id"), "B");
+});

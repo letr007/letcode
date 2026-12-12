@@ -110,6 +110,7 @@ let deferredRecoveryGeneration: number | null = null;
 let wakeLockSentinel: WakeLockSentinel | null = null;
 let listenersBound = false;
 let lastDraftSessionId: string | undefined;
+const pendingDeletes = new Set<string>();
 
 function currentDraftId(): string | undefined {
   const id = currentSessionId();
@@ -1262,7 +1263,14 @@ function handleSessionSwitched(payload: SessionSwitchedPayload): void {
 
 function applySessionStatusChange(change: SessionStatusChange): void {
   if (change.deleted) {
+    sessionCache.delete(change.session_id);
+    if (lastDraftSessionId === change.session_id) {
+      lastDraftSessionId = undefined;
+    }
     setStore("sessions", (prev) => prev.filter((item) => item.id !== change.session_id));
+    if (pendingDeletes.has(change.session_id)) {
+      return;
+    }
     if (currentSessionId() === change.session_id) {
       selection.commit(null, selection.begin());
       deferredRecoveryGeneration = null;
@@ -1476,6 +1484,9 @@ function recoverSelectedSession(): Promise<void> {
     if (!selection.isCurrent(generation)) return;
     const changedSession = selection.id !== sid;
     selection.commit(sid, generation);
+    if (sessionsResp.sessions.some((item) => item.id === sid && item.is_empty_draft)) {
+      lastDraftSessionId = sid;
+    }
     resetStreamText();
     if (changedSession) clearPendingSettings();
     setStore(
@@ -1565,6 +1576,7 @@ function handleUnauthorized(): void {
   clearPendingSettings();
   sessionCache.clear();
   lastDraftSessionId = undefined;
+  pendingDeletes.clear();
   setStore(
     produce((s) => {
       s.authStatus = "unauthenticated";
@@ -2483,15 +2495,21 @@ export async function renameSession(
 }
 
 export async function removeSession(sessionId: string): Promise<boolean> {
+  const wasCurrent = currentSessionId() === sessionId;
+  pendingDeletes.add(sessionId);
   try {
     await api.deleteSession(sessionId);
     composerDrafts.clearSession(
       store.activeWorkspaceId ?? store.snapshot?.workspace_dir,
       sessionId,
     );
+    sessionCache.delete(sessionId);
+    if (lastDraftSessionId === sessionId) {
+      lastDraftSessionId = undefined;
+    }
     setStore("sessions", (prev) => prev.filter((item) => item.id !== sessionId));
     showNotice(t("sidebar.deletedNotice"));
-    if (currentSessionId() === sessionId) {
+    if (wasCurrent && (currentSessionId() === sessionId || !currentSessionId())) {
       const next = store.sessions.find((item) => item.id !== sessionId);
       if (next) {
         await switchSession(next.id);
@@ -2504,6 +2522,8 @@ export async function removeSession(sessionId: string): Promise<boolean> {
   } catch (err) {
     handleActionError(err);
     return false;
+  } finally {
+    pendingDeletes.delete(sessionId);
   }
 }
 
