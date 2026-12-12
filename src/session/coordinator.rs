@@ -584,28 +584,15 @@ impl SessionCoordinator {
                 .path()
                 .parent()
                 .ok_or_else(|| anyhow::anyhow!("transcript path has no parent directory"))?;
-            let resolved =
-                crate::transcript::transcript_projection::project_runtime_restore_snapshot(
-                    recorder.session_id().to_string(),
-                    candidate_records.clone(),
-                    crate::transcript::transcript_projection::SessionContextCursor {
-                        branch_id: Some(branch_id.clone()),
-                        leaf_sequence: None,
-                    },
-                    &[],
-                )?;
-            let children =
-                crate::transcript::list_child_sessions_for_parent(sessions_dir, &resolved.records);
-            let snapshot =
-                crate::transcript::transcript_projection::project_runtime_restore_snapshot(
-                    recorder.session_id().to_string(),
-                    candidate_records,
-                    crate::transcript::transcript_projection::SessionContextCursor {
-                        branch_id: Some(branch_id.clone()),
-                        leaf_sequence: None,
-                    },
-                    &children,
-                )?;
+            let snapshot = crate::session::project_runtime_restore_snapshot_with_children(
+                recorder.session_id(),
+                candidate_records,
+                crate::transcript::transcript_projection::SessionContextCursor {
+                    branch_id: Some(branch_id.clone()),
+                    leaf_sequence: None,
+                },
+                sessions_dir,
+            )?;
             let runtime_context =
                 crate::runtime_context::RuntimeActiveContext::try_from(&snapshot.snapshot)?;
             prepare_history(&snapshot)?;

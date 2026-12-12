@@ -182,6 +182,58 @@ pub(crate) fn project_context_tree_for_active_branch(
     replay_context_tree(&runtime_projection_records(records, &resolved))
 }
 
+pub(crate) fn resolve_branch_records(
+    records: &[TranscriptRecord],
+    cursor: SessionContextCursor,
+) -> anyhow::Result<Vec<TranscriptRecord>> {
+    Ok(resolve_branch_context(records, cursor)?.records)
+}
+
+/// Resolves each branch tip and validates the replacement events visible on
+/// any of them. Each event's validation depends only on the event and the
+/// complete journal, so events shared by several branches are checked once.
+pub(crate) fn validated_branch_tip_records(
+    session_id: &str,
+    records: &[TranscriptRecord],
+    branch_ids: &[String],
+) -> anyhow::Result<Vec<Vec<TranscriptRecord>>> {
+    let mut visible_sequences = std::collections::BTreeSet::new();
+    let mut branch_records = Vec::with_capacity(branch_ids.len());
+    for branch_id in branch_ids {
+        let resolved = resolve_branch_context(
+            records,
+            SessionContextCursor {
+                branch_id: Some(branch_id.clone()),
+                leaf_sequence: None,
+            },
+        )?;
+        visible_sequences.extend(
+            runtime_projection_records(records, &resolved)
+                .iter()
+                .filter(|record| is_replacement_event(&record.event))
+                .map(|record| record.sequence),
+        );
+        branch_records.push(resolved.records);
+    }
+    let visible: Vec<_> = records
+        .iter()
+        .filter(|record| visible_sequences.contains(&record.sequence))
+        .cloned()
+        .collect();
+    validate_projection_events(session_id, records, &visible)?;
+    Ok(branch_records)
+}
+
+fn is_replacement_event(event: &TranscriptEvent) -> bool {
+    matches!(
+        event,
+        TranscriptEvent::ContextCompaction(_)
+            | TranscriptEvent::HistoryPublished(_)
+            | TranscriptEvent::HistoryApplied(_)
+            | TranscriptEvent::LogicalCheckpoint(_)
+    )
+}
+
 #[derive(Debug)]
 struct ResolvedBranchContext {
     branch_id: String,

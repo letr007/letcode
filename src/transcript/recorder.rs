@@ -1721,16 +1721,10 @@ fn reconstruct_active_turn_trackers(
     }
     branches.sort();
     branches.dedup();
-    for branch in branches {
-        let snapshot = transcript_projection::build_session_context_snapshot(
-            session_id.to_string(),
-            records.to_vec(),
-            transcript_projection::SessionContextCursor {
-                branch_id: Some(branch.clone()),
-                leaf_sequence: None,
-            },
-        )?;
-        trackers.insert(branch, ActiveTurnTracker::from_records(&snapshot.records));
+    let branch_records =
+        transcript_projection::validated_branch_tip_records(session_id, records, &branches)?;
+    for (branch, branch_records) in branches.into_iter().zip(branch_records) {
+        trackers.insert(branch, ActiveTurnTracker::from_records(&branch_records));
     }
     let current_branch = transcript_projection::effective_branch_id_at_frontier(records)?;
     let current_context_branch_id =

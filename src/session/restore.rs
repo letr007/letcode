@@ -15,6 +15,7 @@ use crate::session::context_scope::{apply_prepared_context_scope, prepare_contex
 use crate::session::lifecycle::{cleanup_replaced_empty_session, replace_live_transcript};
 use crate::transcript::transcript_projection::{
     RuntimeRestoreSnapshot, SessionContextCursor, project_runtime_restore_snapshot,
+    resolve_branch_records,
 };
 use crate::transcript::{TranscriptRecord, TranscriptRecorder, list_child_sessions_for_parent};
 
@@ -78,15 +79,9 @@ pub fn project_runtime_restore_snapshot_with_children(
     cursor: SessionContextCursor,
     sessions_dir: impl AsRef<Path>,
 ) -> Result<RuntimeRestoreSnapshot> {
-    let session_id = session_id.into();
-    let resolved =
-        project_runtime_restore_snapshot(session_id.clone(), records.clone(), cursor.clone(), &[])?;
-    let children = list_child_sessions_for_parent(sessions_dir.as_ref(), &resolved.records);
-    if children.is_empty() {
-        // Common case: skip a second full projection when there is nothing to attach.
-        return Ok(resolved);
-    }
-    project_runtime_restore_snapshot(session_id, records, cursor, &children)
+    let branch_records = resolve_branch_records(&records, cursor.clone())?;
+    let children = list_child_sessions_for_parent(sessions_dir.as_ref(), &branch_records);
+    project_runtime_restore_snapshot(session_id.into(), records, cursor, &children)
 }
 
 /// Session-owned resume package: records + restore snapshot + open recorder
