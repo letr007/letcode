@@ -103,6 +103,8 @@ fn model_options_keep_the_active_route_when_the_catalog_drops_it() {
             label: "Model".into(),
             provider: "test".into(),
             context_window_tokens: None,
+            supports_input_images: false,
+            supports_input_pdf: false,
             reasoning: ModelCatalogReasoning {
                 effort: None,
                 efforts: Vec::new(),

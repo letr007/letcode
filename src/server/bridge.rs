@@ -1987,6 +1987,8 @@ impl ServerBridge {
                         id: entry.id,
                         label: entry.label,
                         context_window_tokens: entry.context_window_tokens,
+                        supports_input_images: entry.supports_input_images,
+                        supports_input_pdf: entry.supports_input_pdf,
                         default_reasoning_effort: entry.reasoning.effort,
                         reasoning_efforts: entry.reasoning.efforts,
                     })

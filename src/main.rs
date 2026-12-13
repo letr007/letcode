@@ -392,6 +392,8 @@ fn server_model_options(config: &AppConfig) -> Vec<server::ModelOptionView> {
                     id: config::ModelRoute::new(provider_name, model_id).display_name(),
                     label: provider.model_label(model_id),
                     context_window_tokens: model.context_window,
+                    supports_input_images: model.supports_input_images,
+                    supports_input_pdf: model.supports_input_pdf,
                     default_reasoning_effort: metadata
                         .reasoning_effort
                         .as_ref()

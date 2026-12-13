@@ -77,6 +77,7 @@ export function ModelConfigDetails(props: {
       { label: "settings.providers.supportsTools", key: "capabilities.tools", value: r.supports_tools },
       { label: "settings.providers.parallelToolCalls", key: "capabilities.parallel_tool_calls", value: r.parallel_tool_calls },
       { label: "settings.providers.supportsInputImages", key: "capabilities.input_images", value: r.supports_input_images },
+      { label: "settings.providers.supportsInputPdf", key: "capabilities.input_pdf", value: r.supports_input_pdf },
       { label: "settings.providers.supportsReasoning", key: "capabilities.reasoning", value: r.supports_reasoning },
     );
     if (r.reasoning_efforts && r.reasoning_efforts.length > 0) {

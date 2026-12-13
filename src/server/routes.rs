@@ -78,8 +78,13 @@ pub(crate) struct AppState {
     pub web_enabled: bool,
 }
 
+enum StoredAttachmentPayload {
+    Binary(UserImageAttachment),
+    InlineText { label: String, text: String },
+}
+
 struct StoredAttachment {
-    attachment: UserImageAttachment,
+    payload: StoredAttachmentPayload,
     created_at: Instant,
 }
 
@@ -89,7 +94,7 @@ pub(crate) struct AttachmentStore {
 }
 
 impl AttachmentStore {
-    fn insert(&self, attachment: UserImageAttachment) -> Result<String, ApiError> {
+    fn insert(&self, payload: StoredAttachmentPayload) -> Result<String, ApiError> {
         let id = format!(
             "att-{}",
             random_token(12).map_err(|error| ApiError::internal(error.to_string()))?
@@ -111,14 +116,14 @@ impl AttachmentStore {
         items.insert(
             id.clone(),
             StoredAttachment {
-                attachment,
+                payload,
                 created_at: now,
             },
         );
         Ok(id)
     }
 
-    fn take_many(&self, ids: &[String]) -> Result<Vec<UserImageAttachment>, ApiError> {
+    fn take_many(&self, ids: &[String]) -> Result<Vec<StoredAttachmentPayload>, ApiError> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -135,7 +140,7 @@ impl AttachmentStore {
         let mut resolved = Vec::with_capacity(ids.len());
         for id in ids {
             if let Some(entry) = items.remove(id) {
-                resolved.push(entry.attachment);
+                resolved.push(entry.payload);
             }
         }
         Ok(resolved)
@@ -779,8 +784,15 @@ impl Stream for MpscEventStream {
     }
 }
 
+const MAX_TEXT_ATTACHMENT_BYTES: usize = 512 * 1024;
+
 fn infer_media_mime(label: &str, raw_mime: &str) -> String {
-    let trimmed = raw_mime.trim().to_ascii_lowercase();
+    let trimmed = raw_mime
+        .split(';')
+        .next()
+        .unwrap_or(raw_mime)
+        .trim()
+        .to_ascii_lowercase();
     if is_supported_media_mime(&trimmed) {
         return trimmed;
     }
@@ -796,24 +808,41 @@ fn infer_media_mime(label: &str, raw_mime: &str) -> String {
         Some("svg") => "image/svg+xml".to_string(),
         Some("heic") => "image/heic".to_string(),
         Some("pdf") => "application/pdf".to_string(),
-        Some("mp3") => "audio/mpeg".to_string(),
-        Some("wav") => "audio/wav".to_string(),
-        Some("ogg") => "audio/ogg".to_string(),
-        Some("m4a") => "audio/mp4".to_string(),
-        Some("flac") => "audio/flac".to_string(),
-        Some("aac") => "audio/aac".to_string(),
-        Some("mp4") => "video/mp4".to_string(),
-        Some("webm") => "video/webm".to_string(),
-        Some("mov") => "video/quicktime".to_string(),
+        Some("json" | "jsonl") => "application/json".to_string(),
+        Some("xml") => "application/xml".to_string(),
+        Some("yaml" | "yml") => "text/yaml".to_string(),
+        Some("toml") => "text/plain".to_string(),
+        Some("md" | "markdown") => "text/markdown".to_string(),
+        Some("csv") => "text/csv".to_string(),
+        Some("tsv") => "text/tab-separated-values".to_string(),
+        Some("html" | "htm") => "text/html".to_string(),
+        Some("css" | "scss") => "text/css".to_string(),
+        Some(
+            "txt" | "log" | "ini" | "cfg" | "conf" | "env" | "diff" | "patch" | "rst" | "org"
+            | "tex" | "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "java"
+            | "kt" | "swift" | "c" | "cc" | "cpp" | "h" | "hpp" | "cs" | "rb" | "php" | "sh"
+            | "bash" | "zsh" | "fish" | "ps1" | "sql" | "graphql" | "proto",
+        ) => "text/plain".to_string(),
         _ => trimmed,
     }
 }
 
+fn is_plain_text_mime(mime: &str) -> bool {
+    mime.starts_with("text/")
+        || matches!(
+            mime,
+            "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/typescript"
+                | "application/x-yaml"
+                | "application/yaml"
+                | "application/toml"
+        )
+}
+
 fn is_supported_media_mime(mime: &str) -> bool {
-    mime.starts_with("image/")
-        || mime.starts_with("audio/")
-        || mime.starts_with("video/")
-        || mime == "application/pdf"
+    mime.starts_with("image/") || mime == "application/pdf" || is_plain_text_mime(mime)
 }
 
 async fn upload_attachment(
@@ -837,7 +866,7 @@ async fn upload_attachment(
         let mime = infer_media_mime(&label, &raw_mime);
         if !is_supported_media_mime(&mime) {
             return Err(ApiError::bad_request(format!(
-                "unsupported media type: {mime} (supported: image, audio, video, PDF)"
+                "unsupported media type: {mime} (supported: image, PDF, plain text)"
             )));
         }
         let bytes = field
@@ -847,12 +876,30 @@ async fn upload_attachment(
         if bytes.is_empty() {
             return Err(ApiError::bad_request("uploaded attachment is empty"));
         }
-        if bytes.len() > MAX_ATTACHMENT_BYTES {
-            return Err(ApiError::bad_request("attachment exceeds 20 MB limit"));
-        }
         let size_bytes = bytes.len();
-        let attachment = UserImageAttachment::from_bytes(&label, &mime, &bytes);
-        let attachment_id = state.attachments.insert(attachment)?;
+        let payload = if is_plain_text_mime(&mime) {
+            if size_bytes > MAX_TEXT_ATTACHMENT_BYTES {
+                return Err(ApiError::bad_request("text file exceeds 512 KB limit"));
+            }
+            if bytes.contains(&0) {
+                return Err(ApiError::bad_request(
+                    "plain text file cannot contain binary NUL bytes",
+                ));
+            }
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| ApiError::bad_request("plain text file must be valid UTF-8"))?
+                .to_string();
+            StoredAttachmentPayload::InlineText {
+                label: label.clone(),
+                text,
+            }
+        } else {
+            if size_bytes > MAX_ATTACHMENT_BYTES {
+                return Err(ApiError::bad_request("attachment exceeds 20 MB limit"));
+            }
+            StoredAttachmentPayload::Binary(UserImageAttachment::from_bytes(&label, &mime, &bytes))
+        };
+        let attachment_id = state.attachments.insert(payload)?;
         return Ok((
             StatusCode::CREATED,
             Json(AttachmentUploadResponse {
@@ -871,10 +918,25 @@ async fn submit_prompt(
     Json(payload): Json<SubmitPromptRequest>,
 ) -> Result<StatusCode, ApiError> {
     let bridge = state.sessions.bridge_for(payload.session_id.as_deref())?;
-    let attachments = state.attachments.take_many(&payload.attachment_ids)?;
+    let stored = state.attachments.take_many(&payload.attachment_ids)?;
+    let mut text = payload.text;
+    let mut attachments = Vec::new();
+    for item in stored {
+        match item {
+            StoredAttachmentPayload::Binary(attachment) => attachments.push(attachment),
+            StoredAttachmentPayload::InlineText { label, text: body } => {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push_str("\n\n");
+                } else if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&format!("<file name=\"{label}\">\n{body}\n</file>"));
+            }
+        }
+    }
     bridge.submit_prompt(
         payload.submission_id,
-        payload.text,
+        text,
         attachments,
         payload.selected_skills,
     )?;
@@ -2530,6 +2592,10 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
                             raw_model.and_then(|item| item.get("capabilities")),
                             "input_images",
                         ),
+                        supports_input_pdf: config_table_raw_value(
+                            raw_model.and_then(|item| item.get("capabilities")),
+                            "input_pdf",
+                        ),
                         parallel_tool_calls: config_table_raw_value(
                             generation,
                             "parallel_tool_calls",
@@ -2561,6 +2627,7 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
                                     "supports_tools": route.capabilities.tools,
                                     "supports_reasoning": route.capabilities.reasoning,
                                     "supports_input_images": route.capabilities.input_images,
+                                    "supports_input_pdf": route.capabilities.input_pdf,
                                     "parallel_tool_calls": route.capabilities.parallel_tool_calls,
                                     "service_tier": route.generation_defaults.service_tier,
                                     "metadata_model": route.metadata_model,
@@ -3283,6 +3350,20 @@ fn apply_config_update(
                 "input_images",
             ],
             model.supports_input_images,
+            false,
+            false,
+        )?;
+        apply_config_raw_value(
+            &mut document,
+            &[
+                "providers",
+                provider,
+                "models",
+                model_id,
+                "capabilities",
+                "input_pdf",
+            ],
+            model.supports_input_pdf,
             false,
             false,
         )?;

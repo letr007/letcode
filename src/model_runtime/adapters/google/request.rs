@@ -5,7 +5,7 @@ use crate::model_runtime::{
     StructuredOutputSupport,
 };
 
-use super::super::encoding::base64_encode;
+use super::super::encoding::{base64_encode, omitted_file_notice, omitted_image_notice};
 use super::super::errors::{require_declared_structured_output, require_generation, unsupported};
 
 use serde::{Deserialize, Serialize};
@@ -147,25 +147,36 @@ pub(super) fn prepare(
                     }
                 }
                 ContentPart::Image { media_type, data } => {
-                    if !capabilities.input_images {
-                        continue;
+                    if capabilities.input_images {
+                        parts.push(serde_json::json!({
+                            "inlineData": {
+                                "mimeType": media_type,
+                                "data": base64_encode(data),
+                            }
+                        }));
+                    } else {
+                        parts.push(serde_json::json!({
+                            "text": omitted_image_notice(media_type),
+                        }));
                     }
-                    parts.push(serde_json::json!({
-                        "inlineData": {
-                            "mimeType": media_type,
-                            "data": base64_encode(data),
-                        }
-                    }));
                 }
                 ContentPart::File {
-                    media_type, data, ..
+                    filename,
+                    media_type,
+                    data,
                 } => {
-                    parts.push(serde_json::json!({
-                        "inlineData": {
-                            "mimeType": media_type,
-                            "data": base64_encode(data),
-                        }
-                    }));
+                    if media_type == "application/pdf" && capabilities.input_pdf {
+                        parts.push(serde_json::json!({
+                            "inlineData": {
+                                "mimeType": media_type,
+                                "data": base64_encode(data),
+                            }
+                        }));
+                    } else {
+                        parts.push(serde_json::json!({
+                            "text": omitted_file_notice(filename, media_type),
+                        }));
+                    }
                 }
                 ContentPart::ToolCall {
                     id,
@@ -195,20 +206,38 @@ pub(super) fn prepare(
                             "gemini needs the function name carried by its call",
                         )
                     })?;
-                    let mut text_parts = Vec::new();
-                    let mut image_parts = Vec::new();
+                    let mut text_parts: Vec<String> = Vec::new();
+                    let mut media_parts = Vec::new();
                     for part in content {
                         match part {
-                            ContentPart::Text(text) => text_parts.push(text.as_str()),
-                            ContentPart::Image { media_type, data }
-                                if capabilities.input_images =>
-                            {
-                                image_parts.push(serde_json::json!({
-                                    "inlineData": {
-                                        "mimeType": media_type,
-                                        "data": base64_encode(data),
-                                    }
-                                }));
+                            ContentPart::Text(text) => text_parts.push(text.clone()),
+                            ContentPart::Image { media_type, data } => {
+                                if capabilities.input_images {
+                                    media_parts.push(serde_json::json!({
+                                        "inlineData": {
+                                            "mimeType": media_type,
+                                            "data": base64_encode(data),
+                                        }
+                                    }));
+                                } else {
+                                    text_parts.push(omitted_image_notice(media_type));
+                                }
+                            }
+                            ContentPart::File {
+                                filename,
+                                media_type,
+                                data,
+                            } => {
+                                if media_type == "application/pdf" && capabilities.input_pdf {
+                                    media_parts.push(serde_json::json!({
+                                        "inlineData": {
+                                            "mimeType": media_type,
+                                            "data": base64_encode(data),
+                                        }
+                                    }));
+                                } else {
+                                    text_parts.push(omitted_file_notice(filename, media_type));
+                                }
                             }
                             _ => {}
                         }
@@ -217,8 +246,8 @@ pub(super) fn prepare(
                         "name": name,
                         "response": { "content": text_parts.join("\n") },
                     });
-                    if !image_parts.is_empty() {
-                        function_response["parts"] = Value::Array(image_parts);
+                    if !media_parts.is_empty() {
+                        function_response["parts"] = Value::Array(media_parts);
                     }
                     if !id.starts_with("google-call-") {
                         function_response["id"] = Value::String(id.clone());

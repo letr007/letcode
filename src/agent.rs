@@ -1930,6 +1930,7 @@ impl Agent {
         }
         if let Some(route) = self.resolved_model_route() {
             metadata.supports_input_images = route.capabilities.input_images;
+            metadata.supports_input_pdf = route.capabilities.input_pdf;
             metadata.max_output_tokens = metadata
                 .max_output_tokens
                 .or(route.generation_defaults.max_output_tokens);
@@ -2213,6 +2214,7 @@ impl Agent {
             });
         if let Some(route) = runtime_route {
             model.supports_input_images = route.capabilities.input_images;
+            model.supports_input_pdf = route.capabilities.input_pdf;
         }
         let mut tools = self.tools.specs();
         tools.retain(|spec| !is_subagent_tool_name(&spec.name));
@@ -3190,7 +3192,9 @@ impl Agent {
             ToolExecutionContext::default()
         };
         context.question_handler = self.question_handler.clone();
-        context.allow_tool_result_images = self.active_model_metadata().supports_input_images;
+        let active_meta = self.active_model_metadata();
+        context.allow_tool_result_images = active_meta.supports_input_images;
+        context.allow_tool_result_pdf = active_meta.supports_input_pdf;
         context.can_background_shell = self.can_background_shell;
         context.session_id = self.runtime_snapshot.session_id.clone();
         context.history_cursor = self.runtime_snapshot.session_id.as_ref().map(|session_id| {

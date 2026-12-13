@@ -47,6 +47,22 @@ pub(crate) fn model_request_from_prompt_plan(
                         {
                             parts.push(ContentPart::Text(attachment.placeholder_summary()));
                         }
+                        crate::user_content::UserMessagePart::Image { attachment }
+                            if attachment.is_pdf() && !route.capabilities.input_pdf =>
+                        {
+                            parts.push(ContentPart::Text(
+                                attachment
+                                    .omitted_summary("current model does not support PDF inputs"),
+                            ));
+                        }
+                        crate::user_content::UserMessagePart::Image { attachment }
+                            if !attachment.is_image() && !attachment.is_pdf() =>
+                        {
+                            parts.push(ContentPart::Text(
+                                attachment
+                                    .omitted_summary("attachment media type is not supported"),
+                            ));
+                        }
                         crate::user_content::UserMessagePart::Image { attachment } => {
                             let prefix = format!("data:{};base64,", attachment.mime);
                             let encoded =
@@ -154,17 +170,42 @@ pub(crate) fn model_request_from_prompt_plan(
             ) => {
                 let mut content = vec![ContentPart::Text(output_json.clone())];
                 for image in images {
+                    if image.is_image() && !route.capabilities.input_images {
+                        content.push(ContentPart::Text(image.placeholder_summary()));
+                        continue;
+                    }
+                    if image.is_pdf() && !route.capabilities.input_pdf {
+                        content.push(ContentPart::Text(
+                            image.omitted_summary("current model does not support PDF inputs"),
+                        ));
+                        continue;
+                    }
+                    if !image.is_image() && !image.is_pdf() {
+                        content.push(ContentPart::Text(
+                            image.omitted_summary("attachment media type is not supported"),
+                        ));
+                        continue;
+                    }
                     let prefix = format!("data:{};base64,", image.mime);
                     let encoded = image
                         .data_url
                         .strip_prefix(&prefix)
-                        .ok_or_else(|| format!("invalid tool image data URL for {}", image.id))?;
-                    content.push(ContentPart::Image {
-                        media_type: image.mime.clone(),
-                        data: STANDARD
-                            .decode(encoded)
-                            .map_err(|error| format!("invalid tool image data: {error}"))?,
-                    });
+                        .ok_or_else(|| format!("invalid tool media data URL for {}", image.id))?;
+                    let data = STANDARD
+                        .decode(encoded)
+                        .map_err(|error| format!("invalid tool media data: {error}"))?;
+                    if image.is_image() {
+                        content.push(ContentPart::Image {
+                            media_type: image.mime.clone(),
+                            data,
+                        });
+                    } else {
+                        content.push(ContentPart::File {
+                            filename: image.label.clone(),
+                            media_type: image.mime.clone(),
+                            data,
+                        });
+                    }
                 }
                 request.messages.push(ModelMessage {
                     role: MessageRole::Tool,

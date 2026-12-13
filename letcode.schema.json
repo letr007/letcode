@@ -649,6 +649,7 @@
         "parallel_tool_calls": { "description": "Allow multiple tool calls in one assistant turn.", "enum": ["auto", true, false], "default": "auto" },
         "reasoning": { "description": "Allow reasoning output; required for reasoning_effort settings.", "enum": ["auto", true, false], "default": "auto" },
         "input_images": { "description": "Accept image inputs.", "enum": ["auto", true, false], "default": "auto" },
+        "input_pdf": { "description": "Accept PDF document inputs.", "enum": ["auto", true, false], "default": "auto" },
         "service_tier": { "description": "Declare support for the provider's service_tier request field.", "enum": ["auto", true, false], "default": "auto" },
         "temperature": { "description": "Accept a temperature setting.", "enum": ["auto", true, false], "default": "auto" },
         "top_p": { "description": "Accept a top_p setting.", "enum": ["auto", true, false], "default": "auto" },

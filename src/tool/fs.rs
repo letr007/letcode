@@ -12,8 +12,8 @@ use super::args::{optional_usize, required_string};
 use super::paths::{display_workspace_relative, existing_workspace_path, new_workspace_path};
 use super::{
     DEFAULT_READ_LINE_LIMIT, MAX_READ_BYTES, MAX_READ_IMAGE_BYTES, MAX_READ_LINE_LIMIT,
-    ToolExecutionContext, ToolHandler, ToolParallelism, ToolRegistry, ToolResult,
-    secure_write_writable_leaf, writable_leaf_for_execution,
+    MAX_READ_PDF_BYTES, ToolExecutionContext, ToolHandler, ToolParallelism, ToolRegistry,
+    ToolResult, secure_write_writable_leaf, writable_leaf_for_execution,
 };
 
 /// Entries per `fs__list` page unless the caller asks for fewer.
@@ -354,6 +354,22 @@ async fn read_file(args: Value, context: ToolExecutionContext) -> Result<ToolRes
         return read_image_file(&path, &metadata, mime).await;
     }
 
+    if is_pdf_path(&path) {
+        if !context.allow_tool_result_pdf {
+            return Ok(ToolResult::err_with_data(
+                "fs__read",
+                "the current model does not support PDF tool results; PDF was not read",
+                json!({
+                    "path": display_workspace_relative(&path)?,
+                    "kind": "pdf",
+                    "mime": "application/pdf",
+                    "bytes": metadata.len(),
+                }),
+            ));
+        }
+        return read_pdf_file(&path, &metadata).await;
+    }
+
     let offset = optional_usize(&args, "offset").unwrap_or(1);
     if offset == 0 {
         bail!("offset must be >= 1");
@@ -502,6 +518,48 @@ async fn read_image_file(
         }),
     )
     .with_images(vec![image]))
+}
+
+fn is_pdf_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+async fn read_pdf_file(path: &Path, metadata: &std::fs::Metadata) -> Result<ToolResult> {
+    if metadata.len() > MAX_READ_PDF_BYTES {
+        bail!(
+            "PDF exceeds max read bytes ({MAX_READ_PDF_BYTES}) in {}",
+            path.display()
+        );
+    }
+    let bytes = fs::read(path)
+        .await
+        .with_context(|| format!("failed to read PDF {}", path.display()))?;
+    if !bytes.starts_with(b"%PDF-") {
+        bail!(
+            "file bytes do not match application/pdf: {}",
+            path.display()
+        );
+    }
+    let display_path = display_workspace_relative(path)?;
+    let label = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("document.pdf")
+        .to_string();
+    let attachment =
+        crate::user_content::UserImageAttachment::from_bytes(label, "application/pdf", &bytes);
+    Ok(ToolResult::ok(
+        "fs__read",
+        json!({
+            "path": display_path,
+            "kind": "pdf",
+            "mime": "application/pdf",
+            "bytes": bytes.len(),
+        }),
+    )
+    .with_images(vec![attachment]))
 }
 
 async fn write_file(args: Value, context: ToolExecutionContext) -> Result<Value> {

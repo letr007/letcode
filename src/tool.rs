@@ -95,6 +95,7 @@ const DEFAULT_READ_LINE_LIMIT: usize = 200;
 const MAX_READ_LINE_LIMIT: usize = 5_000;
 const MAX_READ_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_READ_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+pub(crate) const MAX_READ_PDF_BYTES: u64 = 20 * 1024 * 1024;
 const COMMAND_TIMEOUT_SECS: u64 = 300;
 const MAX_SUBAGENT_TEXT_FIELD_CHARS: usize = 16_000;
 const MAX_SUBAGENT_LIST_ITEMS: usize = 128;
@@ -314,6 +315,7 @@ pub struct ToolExecutionContext {
     pub(crate) history_cursor: Option<crate::context_history::HistoryCursor>,
     pub allow_outside_workspace: bool,
     pub(crate) allow_tool_result_images: bool,
+    pub(crate) allow_tool_result_pdf: bool,
     pub(crate) can_background_shell: bool,
     pub session_id: Option<String>,
     pub question_handler: Option<QuestionCallback>,
@@ -326,6 +328,7 @@ impl std::fmt::Debug for ToolExecutionContext {
         f.debug_struct("ToolExecutionContext")
             .field("allow_outside_workspace", &self.allow_outside_workspace)
             .field("allow_tool_result_images", &self.allow_tool_result_images)
+            .field("allow_tool_result_pdf", &self.allow_tool_result_pdf)
             .field(
                 "question_handler",
                 &self.question_handler.as_ref().map(|_| "<question_handler>"),
@@ -353,6 +356,7 @@ impl ToolExecutionContext {
         Self {
             allow_outside_workspace: true,
             allow_tool_result_images: false,
+            allow_tool_result_pdf: false,
             can_background_shell: false,
             history_cursor: None,
             session_id: None,

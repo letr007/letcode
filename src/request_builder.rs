@@ -76,6 +76,7 @@ pub struct ModelRequestMetadata {
     pub output_auto: bool,
     pub supports_tools: bool,
     pub supports_input_images: bool,
+    pub supports_input_pdf: bool,
     pub supports_reasoning: bool,
     pub reasoning_effort: Option<ModelReasoningEffort>,
     pub reasoning_efforts: Vec<ModelReasoningEffort>,

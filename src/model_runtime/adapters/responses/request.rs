@@ -3,7 +3,7 @@ use crate::model_runtime::{
     ModelMessage, ModelRequestInput,
 };
 
-use super::super::encoding::base64_encode;
+use super::super::encoding::{base64_encode, omitted_file_notice, omitted_image_notice};
 use super::super::errors::{require_declared_structured_output, require_generation, unsupported};
 use super::super::wire::{reasoning_effort, reasoning_summary, text_verbosity};
 use super::binding::{ResponsesBinding, ResponsesFlavor};
@@ -473,25 +473,31 @@ fn message_pieces(
                 }
             }),
             ContentPart::Image { media_type, data } => {
-                if !binding.capabilities.input_images {
-                    continue;
+                if binding.capabilities.input_images {
+                    visible.push(ResponsesContentBlock::InputImage {
+                        image_url: format!("data:{media_type};base64,{}", base64_encode(data)),
+                    });
+                } else {
+                    visible.push(ResponsesContentBlock::InputText {
+                        text: omitted_image_notice(media_type),
+                    });
                 }
-                visible.push(ResponsesContentBlock::InputImage {
-                    image_url: format!("data:{media_type};base64,{}", base64_encode(data)),
-                });
             }
             ContentPart::File {
                 filename,
                 media_type,
                 data,
             } => {
-                if media_type != "application/pdf" {
-                    continue;
+                if media_type == "application/pdf" && binding.capabilities.input_pdf {
+                    visible.push(ResponsesContentBlock::InputFile {
+                        filename: filename.clone(),
+                        file_data: format!("data:{media_type};base64,{}", base64_encode(data)),
+                    });
+                } else {
+                    visible.push(ResponsesContentBlock::InputText {
+                        text: omitted_file_notice(filename, media_type),
+                    });
                 }
-                visible.push(ResponsesContentBlock::InputFile {
-                    filename: filename.clone(),
-                    file_data: format!("data:{media_type};base64,{}", base64_encode(data)),
-                });
             }
             ContentPart::Reasoning {
                 item_id,
@@ -530,12 +536,31 @@ fn message_pieces(
                     id: id.clone(),
                     content: content
                         .iter()
-                        .filter(|part| match part {
-                            ContentPart::Text(_) => true,
-                            ContentPart::Image { .. } => binding.capabilities.input_images,
-                            _ => false,
+                        .filter_map(|part| match part {
+                            ContentPart::Text(_) => Some(part.clone()),
+                            ContentPart::Image { media_type, .. } => {
+                                if binding.capabilities.input_images {
+                                    Some(part.clone())
+                                } else {
+                                    Some(ContentPart::Text(omitted_image_notice(media_type)))
+                                }
+                            }
+                            ContentPart::File {
+                                filename,
+                                media_type,
+                                ..
+                            } => {
+                                if media_type == "application/pdf" && binding.capabilities.input_pdf
+                                {
+                                    Some(part.clone())
+                                } else {
+                                    Some(ContentPart::Text(omitted_file_notice(
+                                        filename, media_type,
+                                    )))
+                                }
+                            }
+                            _ => None,
                         })
-                        .cloned()
                         .collect(),
                 });
             }
@@ -554,16 +579,24 @@ fn flush_visible(visible: &mut Vec<ResponsesContentBlock>, pieces: &mut Vec<Mess
 fn function_call_output_content(
     content: Vec<ContentPart>,
 ) -> Result<ResponsesFunctionCallOutputContent, ModelFailure> {
-    let has_images = content
+    let has_media = content
         .iter()
-        .any(|part| matches!(part, ContentPart::Image { .. }));
-    if has_images {
+        .any(|part| matches!(part, ContentPart::Image { .. } | ContentPart::File { .. }));
+    if has_media {
         let blocks = content
             .into_iter()
             .map(|part| match part {
                 ContentPart::Text(text) => Ok(ResponsesContentBlock::InputText { text }),
                 ContentPart::Image { media_type, data } => Ok(ResponsesContentBlock::InputImage {
                     image_url: format!("data:{media_type};base64,{}", base64_encode(&data)),
+                }),
+                ContentPart::File {
+                    filename,
+                    media_type,
+                    data,
+                } => Ok(ResponsesContentBlock::InputFile {
+                    filename,
+                    file_data: format!("data:{media_type};base64,{}", base64_encode(&data)),
                 }),
                 _ => Err(unsupported(
                     "tool_output",
@@ -576,7 +609,12 @@ fn function_call_output_content(
         let mut text = String::new();
         for part in content {
             match part {
-                ContentPart::Text(value) => text.push_str(&value),
+                ContentPart::Text(value) => {
+                    if !text.is_empty() && !value.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&value);
+                }
                 _ => {
                     return Err(unsupported(
                         "tool_output",

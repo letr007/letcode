@@ -21,3 +21,18 @@ pub(super) fn base64_encode(data: &[u8]) -> String {
     }
     output
 }
+
+pub(super) fn omitted_image_notice(media_type: &str) -> String {
+    format!("[Attachment omitted: image ({media_type}) - not supported by current model]")
+}
+
+pub(super) fn omitted_file_notice(filename: &str, media_type: &str) -> String {
+    let label = if filename.trim().is_empty() {
+        "file"
+    } else {
+        filename
+    };
+    format!(
+        "[Attachment omitted: {label} ({media_type}) - not supported by current model or protocol]"
+    )
+}

@@ -15,6 +15,7 @@ export interface ModelConfigDraft {
   supportsTools: TriState;
   supportsReasoning: TriState;
   supportsInputImages: TriState;
+  supportsInputPdf: TriState;
   protocol: string;
   reasoningEffort: string;
   reasoningEfforts: string;
@@ -508,6 +509,14 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                 value={draft().supportsInputImages}
                 disabled={props.busy}
                 onChange={(value) => patch({ supportsInputImages: value })}
+              />
+              <TriStateField
+                id={fieldId("supports-input-pdf")}
+                label={t("settings.providers.supportsInputPdf")}
+                description={t(`settings.providers.supportsInputPdfDesc.${draft().supportsInputPdf}`)}
+                value={draft().supportsInputPdf}
+                disabled={props.busy}
+                onChange={(value) => patch({ supportsInputPdf: value })}
               />
               <TriStateField
                 id={fieldId("parallel-tool-calls")}

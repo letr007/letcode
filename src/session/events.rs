@@ -130,6 +130,8 @@ pub(crate) struct ModelCatalogEntry {
     pub label: String,
     pub provider: String,
     pub context_window_tokens: Option<u64>,
+    pub supports_input_images: bool,
+    pub supports_input_pdf: bool,
     pub reasoning: ModelCatalogReasoning,
 }
 

@@ -37,12 +37,20 @@ impl UserImageAttachment {
         self.mime.starts_with("image/")
     }
 
+    pub fn is_pdf(&self) -> bool {
+        self.mime == "application/pdf"
+    }
+
     pub fn placeholder_summary(&self) -> String {
         if self.is_image() {
             format!("[Image: {}]", self.label)
         } else {
             format!("[File: {} ({})]", self.label, self.mime)
         }
+    }
+
+    pub fn omitted_summary(&self, reason: &str) -> String {
+        format!("{} (omitted: {reason})", self.placeholder_summary())
     }
 
     pub fn prompt_plan_placeholder(&self) -> String {

@@ -99,6 +99,8 @@ pub(crate) struct RawCapabilities {
     #[serde(default)]
     input_images: Option<AutoBool>,
     #[serde(default)]
+    input_pdf: Option<AutoBool>,
+    #[serde(default)]
     service_tier: Option<AutoBool>,
     #[serde(default)]
     temperature: Option<AutoBool>,
@@ -126,6 +128,7 @@ impl RawCapabilities {
             ),
             reasoning: AutoBool::inherit(self.reasoning, base.reasoning),
             input_images: AutoBool::inherit(self.input_images, base.input_images),
+            input_pdf: AutoBool::inherit(self.input_pdf, base.input_pdf),
             service_tier: AutoBool::inherit(self.service_tier, base.service_tier),
             temperature: AutoBool::inherit(self.temperature, base.temperature),
             top_p: AutoBool::inherit(self.top_p, base.top_p),
@@ -165,6 +168,7 @@ impl RawCapabilities {
             reasoning: auto(self.reasoning).resolve(official(|meta| meta.reasoning), false),
             input_images: auto(self.input_images)
                 .resolve(official(|meta| meta.input_images), false),
+            input_pdf: auto(self.input_pdf).resolve(official(|meta| meta.input_pdf), false),
             service_tier: auto(self.service_tier)
                 .resolve(metadata.map(|meta| !meta.service_tiers.is_empty()), false),
             structured_output: None,
@@ -671,6 +675,12 @@ fn resolve_model(
             raw.capabilities.input_images,
             defaults.capabilities.input_images,
             metadata.and_then(|meta| meta.input_images),
+        ),
+        (
+            "input_pdf",
+            raw.capabilities.input_pdf,
+            defaults.capabilities.input_pdf,
+            metadata.and_then(|meta| meta.input_pdf),
         ),
         (
             "temperature",

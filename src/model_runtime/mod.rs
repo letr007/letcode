@@ -165,6 +165,7 @@ pub struct RouteCapabilities {
     pub parallel_tool_calls: bool,
     pub reasoning: bool,
     pub input_images: bool,
+    pub input_pdf: bool,
     pub service_tier: bool,
 }
 
@@ -1505,6 +1506,8 @@ pub struct RuntimeCapabilities {
     #[serde(default)]
     pub input_images: bool,
     #[serde(default)]
+    pub input_pdf: bool,
+    #[serde(default)]
     pub service_tier: bool,
     #[serde(default)]
     pub structured_output: Option<StructuredOutputSupport>,
@@ -1519,6 +1522,7 @@ impl Default for RuntimeCapabilities {
             parallel_tool_calls: false,
             reasoning: false,
             input_images: false,
+            input_pdf: false,
             service_tier: false,
             structured_output: None,
             generation: RuntimeGenerationConfig::default(),
@@ -1611,6 +1615,7 @@ impl From<RuntimeCapabilities> for RouteCapabilities {
             parallel_tool_calls: value.parallel_tool_calls,
             reasoning: value.reasoning,
             input_images: value.input_images,
+            input_pdf: value.input_pdf,
             service_tier: value.service_tier,
         }
     }

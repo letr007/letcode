@@ -92,6 +92,7 @@ fn credential_delegate(
                 max_output_tokens: None,
                 supports_tools: false,
                 supports_input_images: false,
+                supports_input_pdf: false,
                 input_limit: None,
                 output_limit: None,
                 output_auto: false,

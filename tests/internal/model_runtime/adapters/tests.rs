@@ -93,6 +93,7 @@ pub(crate) fn all_support() -> (RouteCapabilities, GenerationSupport) {
             parallel_tool_calls: true,
             reasoning: true,
             input_images: true,
+            input_pdf: true,
             service_tier: true,
         },
         GenerationSupport {
@@ -496,4 +497,94 @@ pub(crate) fn google_binding_with(
             generation,
         ))
         .unwrap()
+}
+
+#[test]
+fn pdf_capability_gating_and_omission_notices_across_protocols() {
+    let mut request = ModelRequestInput::new(
+        "test-model",
+        vec![
+            ModelMessage {
+                role: MessageRole::User,
+                content: vec![
+                    ContentPart::Text("read this".into()),
+                    ContentPart::File {
+                        filename: "spec.pdf".into(),
+                        media_type: "application/pdf".into(),
+                        data: b"%PDF-1.4\nbody".to_vec(),
+                    },
+                ],
+            },
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: vec![ContentPart::ToolCall {
+                    id: "call_1".into(),
+                    name: "fs__read".into(),
+                    arguments: serde_json::json!({ "path": "doc.pdf" }),
+                }],
+            },
+            ModelMessage {
+                role: MessageRole::Tool,
+                content: vec![ContentPart::ToolResult {
+                    id: "call_1".into(),
+                    content: vec![
+                        ContentPart::Text("{\"kind\":\"pdf\"}".into()),
+                        ContentPart::File {
+                            filename: "doc.pdf".into(),
+                            media_type: "application/pdf".into(),
+                            data: b"%PDF-1.4\ntool".to_vec(),
+                        },
+                    ],
+                }],
+            },
+        ],
+    );
+    request.generation.max_output_tokens = Some(1024);
+
+    for input_pdf in [true, false] {
+        let (mut capabilities, generation) = all_support();
+        capabilities.input_pdf = input_pdf;
+        let bindings: Vec<(&str, Arc<dyn ProtocolBinding>)> = vec![
+            (
+                "responses",
+                binding("standard", capabilities.clone(), generation.clone()),
+            ),
+            (
+                "completions",
+                completions_binding_with("standard", capabilities.clone(), generation.clone()),
+            ),
+            (
+                "anthropic",
+                anthropic_binding_with("", capabilities.clone(), generation.clone()).unwrap(),
+            ),
+            ("google", google_binding_with(capabilities, generation)),
+        ];
+
+        for (name, adapter) in bindings {
+            let body = String::from_utf8(adapter.prepare_request(&request).unwrap().body).unwrap();
+            if input_pdf {
+                assert!(
+                    !body.contains("Attachment omitted"),
+                    "{name} unexpectedly omitted PDF when input_pdf=true: {body}"
+                );
+                assert!(
+                    body.contains("JVBERi0xLjQK"),
+                    "{name} did not encode base64 PDF payload when input_pdf=true: {body}"
+                );
+            } else {
+                assert!(
+                    body.contains("Attachment omitted: spec.pdf (application/pdf)"),
+                    "{name} did not include user PDF omission notice: {body}"
+                );
+                assert!(
+                    body.contains("Attachment omitted: doc.pdf (application/pdf)"),
+                    "{name} did not include tool PDF omission notice: {body}"
+                );
+                assert!(
+                    !body.contains("JVBERi0xLjQK"),
+                    "{name} leaked base64 PDF payload when input_pdf=false: {body}"
+                );
+            }
+        }
+    }
 }

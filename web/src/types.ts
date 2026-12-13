@@ -28,6 +28,8 @@ export interface ModelOptionView {
   id: string;
   label: string;
   context_window_tokens?: number | null;
+  supports_input_images?: boolean;
+  supports_input_pdf?: boolean;
   default_reasoning_effort?: string | null;
   reasoning_efforts: string[];
 }
@@ -380,6 +382,7 @@ export interface ResolvedModelConfigView {
   supports_tools?: boolean;
   supports_reasoning?: boolean;
   supports_input_images?: boolean;
+  supports_input_pdf?: boolean;
   parallel_tool_calls?: boolean;
   service_tier?: string | null;
   metadata_model?: string | null;
@@ -399,6 +402,7 @@ export interface ProviderModelConfigView {
   supports_tools?: ModelCapabilitySetting;
   supports_reasoning?: ModelCapabilitySetting;
   supports_input_images?: ModelCapabilitySetting;
+  supports_input_pdf?: ModelCapabilitySetting;
   parallel_tool_calls?: boolean | null;
   thinking_display?: string | null;
   advanced?: Record<string, unknown>;
@@ -472,6 +476,7 @@ export interface UpdateConfigRequest {
     supports_tools?: ModelCapabilitySetting;
     supports_reasoning?: ModelCapabilitySetting;
     supports_input_images?: ModelCapabilitySetting;
+  supports_input_pdf?: ModelCapabilitySetting;
     parallel_tool_calls?: boolean | null;
     thinking_display?: string | null;
     advanced?: Record<string, unknown>;

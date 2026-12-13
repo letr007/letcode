@@ -1252,9 +1252,11 @@ fn completions_minimax_omits_audio_but_keeps_text_and_images() {
     let body: Value =
         serde_json::from_slice(&binding.prepare_request(&request).unwrap().body).unwrap();
     let parts = body["messages"][0]["content"].as_array().unwrap();
-    assert_eq!(parts.len(), 2);
+    assert_eq!(parts.len(), 3);
     assert_eq!(parts[0]["type"], "text");
-    assert_eq!(parts[1]["type"], "image_url");
+    assert_eq!(parts[1]["type"], "text");
+    assert!(parts[1]["text"].as_str().unwrap().contains("note.wav"));
+    assert_eq!(parts[2]["type"], "image_url");
     assert!(!body.to_string().contains("input_audio"));
 }
 

@@ -934,6 +934,7 @@ pub struct ModelConfig {
     pub max_output_tokens: Option<u64>,
     pub supports_tools: bool,
     pub supports_input_images: bool,
+    pub supports_input_pdf: bool,
     pub supports_reasoning: bool,
     pub reasoning_effort: Option<ModelReasoningEffort>,
     pub reasoning_efforts: Vec<ModelReasoningEffort>,
@@ -957,6 +958,7 @@ impl ModelConfig {
             output_auto: self.output_auto,
             supports_tools: self.supports_tools,
             supports_input_images: self.supports_input_images,
+            supports_input_pdf: self.supports_input_pdf,
             supports_reasoning: self.supports_reasoning,
             reasoning_effort: self.reasoning_effort.clone(),
             reasoning_efforts: self.reasoning_efforts.clone(),
@@ -1487,6 +1489,7 @@ fn project_resolved_model_config(model: &ResolvedModelRoute) -> Result<ModelConf
         max_output_tokens: model.generation_defaults.max_output_tokens,
         supports_tools: model.capabilities.tools,
         supports_input_images: model.capabilities.input_images,
+        supports_input_pdf: model.capabilities.input_pdf,
         supports_reasoning: model.capabilities.reasoning
             && reasoning_settable
             && !reasoning_efforts.is_empty(),

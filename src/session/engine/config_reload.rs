@@ -32,6 +32,8 @@ pub(crate) fn model_catalog_updated_event(config: &AppConfig) -> ModelCatalogUpd
                         label: provider.model_label(model_id),
                         provider: provider_name.clone(),
                         context_window_tokens: model.context_window,
+                        supports_input_images: model.supports_input_images,
+                        supports_input_pdf: model.supports_input_pdf,
                         reasoning: ModelCatalogReasoning {
                             effort: metadata
                                 .reasoning_effort

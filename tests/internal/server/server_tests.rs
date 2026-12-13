@@ -114,6 +114,8 @@ impl TestHarness {
                 id: "openai/gpt-5".to_string(),
                 label: "GPT-5".to_string(),
                 context_window_tokens: Some(128_000),
+                supports_input_images: true,
+                supports_input_pdf: true,
                 default_reasoning_effort: Some("medium".to_string()),
                 reasoning_efforts: vec![
                     "low".to_string(),
@@ -2084,10 +2086,14 @@ async fn multimedia_attachment_upload_accepts_pdf_audio_video_and_rejects_unknow
         body
     };
 
-    for (name, mime) in [
-        ("spec.pdf", "application/pdf"),
-        ("voice.mp3", "audio/mpeg"),
-        ("clip.mp4", "video/mp4"),
+    for (name, mime, bytes) in [
+        (
+            "spec.pdf",
+            "application/pdf",
+            b"%PDF-1.4\nsample".as_slice(),
+        ),
+        ("notes.md", "text/markdown", b"# hello\nworld".as_slice()),
+        ("data.json", "application/json", b"{\"ok\":true}".as_slice()),
     ] {
         let resp = client
             .post(format!("{}/v1/attachments", h.base_url))
@@ -2096,7 +2102,7 @@ async fn multimedia_attachment_upload_accepts_pdf_audio_video_and_rejects_unknow
                 "content-type",
                 format!("multipart/form-data; boundary={boundary}"),
             )
-            .body(build_body(name, mime, b"sample-bytes"))
+            .body(build_body(name, mime, bytes))
             .send()
             .await
             .unwrap();
@@ -2106,18 +2112,32 @@ async fn multimedia_attachment_upload_accepts_pdf_audio_video_and_rejects_unknow
         assert_eq!(body["label"], name);
     }
 
-    let bad_resp = client
-        .post(format!("{}/v1/attachments", h.base_url))
-        .bearer_auth(&h.token)
-        .header(
-            "content-type",
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .body(build_body("archive.zip", "application/zip", b"zipdata"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+    for (name, mime) in [
+        ("voice.mp3", "audio/mpeg"),
+        ("clip.mp4", "video/mp4"),
+        (
+            "report.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        ("archive.zip", "application/zip"),
+    ] {
+        let bad_resp = client
+            .post(format!("{}/v1/attachments", h.base_url))
+            .bearer_auth(&h.token)
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(build_body(name, mime, b"binarydata"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            bad_resp.status(),
+            StatusCode::BAD_REQUEST,
+            "expected reject for {mime}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -3239,6 +3259,8 @@ async fn multi_session_concurrency_and_cross_session_routing() {
                 id: "openai/gpt-5-mini".to_string(),
                 label: "GPT-5 mini".to_string(),
                 context_window_tokens: Some(64_000),
+                supports_input_images: false,
+                supports_input_pdf: false,
                 default_reasoning_effort: None,
                 reasoning_efforts: Vec::new(),
             }],
@@ -3264,6 +3286,8 @@ async fn multi_session_concurrency_and_cross_session_routing() {
             id: "openai/gpt-5".to_string(),
             label: "GPT-5".to_string(),
             context_window_tokens: Some(128_000),
+            supports_input_images: false,
+            supports_input_pdf: false,
             default_reasoning_effort: None,
             reasoning_efforts: Vec::new(),
         }],

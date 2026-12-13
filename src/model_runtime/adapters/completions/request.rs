@@ -3,7 +3,7 @@ use crate::model_runtime::{
     ContentPart, ControlSegmentKind, MessageRole, ModelFailure, ModelRequestInput,
 };
 
-use super::super::encoding::base64_encode;
+use super::super::encoding::{base64_encode, omitted_file_notice, omitted_image_notice};
 use super::super::errors::{require_declared_structured_output, require_generation, unsupported};
 use super::super::wire::text_verbosity;
 use super::binding::{CompletionsBinding, MaxTokensField};
@@ -100,8 +100,6 @@ pub(super) enum CompletionsContent {
     Image { image_url: CompletionsImageUrl },
     #[serde(rename = "file")]
     File { file: CompletionsFile },
-    #[serde(rename = "input_audio")]
-    InputAudio { input_audio: CompletionsInputAudio },
 }
 
 #[derive(Debug, Serialize)]
@@ -113,12 +111,6 @@ pub(super) struct CompletionsImageUrl {
 pub(super) struct CompletionsFile {
     pub(super) filename: String,
     pub(super) file_data: String,
-}
-
-#[derive(Debug, Serialize)]
-pub(super) struct CompletionsInputAudio {
-    pub(super) data: String,
-    pub(super) format: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -220,6 +212,10 @@ impl CompletionsRequest {
                                     ),
                                 },
                             });
+                        } else {
+                            content.push(CompletionsContent::Text {
+                                text: omitted_image_notice(media_type),
+                            });
                         }
                     }
                     ContentPart::File {
@@ -227,10 +223,7 @@ impl CompletionsRequest {
                         media_type,
                         data,
                     } => {
-                        if deepseek {
-                            continue;
-                        }
-                        if media_type == "application/pdf" {
+                        if media_type == "application/pdf" && binding.capabilities.input_pdf {
                             content.push(CompletionsContent::File {
                                 file: CompletionsFile {
                                     filename: filename.clone(),
@@ -240,22 +233,9 @@ impl CompletionsRequest {
                                     ),
                                 },
                             });
-                        } else if flavor != CompletionsFlavor::Minimax
-                            && matches!(
-                                media_type.as_str(),
-                                "audio/wav" | "audio/x-wav" | "audio/mpeg" | "audio/mp3"
-                            )
-                        {
-                            let format = if media_type.contains("wav") {
-                                "wav"
-                            } else {
-                                "mp3"
-                            };
-                            content.push(CompletionsContent::InputAudio {
-                                input_audio: CompletionsInputAudio {
-                                    data: base64_encode(data),
-                                    format,
-                                },
+                        } else {
+                            content.push(CompletionsContent::Text {
+                                text: omitted_file_notice(filename, media_type),
                             });
                         }
                     }
@@ -302,17 +282,45 @@ impl CompletionsRequest {
                                     content.push(CompletionsContent::Text { text: text.clone() });
                                 }
                                 ContentPart::Image { media_type, data } => {
-                                    if !binding.capabilities.input_images {
-                                        continue;
+                                    if binding.capabilities.input_images {
+                                        pending_tool_result_images.push(
+                                            CompletionsContent::Image {
+                                                image_url: CompletionsImageUrl {
+                                                    url: format!(
+                                                        "data:{media_type};base64,{}",
+                                                        base64_encode(data)
+                                                    ),
+                                                },
+                                            },
+                                        );
+                                    } else {
+                                        content.push(CompletionsContent::Text {
+                                            text: omitted_image_notice(media_type),
+                                        });
                                     }
-                                    pending_tool_result_images.push(CompletionsContent::Image {
-                                        image_url: CompletionsImageUrl {
-                                            url: format!(
-                                                "data:{media_type};base64,{}",
-                                                base64_encode(data)
-                                            ),
-                                        },
-                                    });
+                                }
+                                ContentPart::File {
+                                    filename,
+                                    media_type,
+                                    data,
+                                } => {
+                                    if media_type == "application/pdf"
+                                        && binding.capabilities.input_pdf
+                                    {
+                                        pending_tool_result_images.push(CompletionsContent::File {
+                                            file: CompletionsFile {
+                                                filename: filename.clone(),
+                                                file_data: format!(
+                                                    "data:{media_type};base64,{}",
+                                                    base64_encode(data)
+                                                ),
+                                            },
+                                        });
+                                    } else {
+                                        content.push(CompletionsContent::Text {
+                                            text: omitted_file_notice(filename, media_type),
+                                        });
+                                    }
                                 }
                                 _ => {}
                             }
@@ -344,7 +352,18 @@ impl CompletionsRequest {
                     .into_iter()
                     .collect(),
             );
-            let message_content = if deepseek && message.role == MessageRole::Assistant {
+            let message_content = if message.role == MessageRole::Tool {
+                let mut joined = String::new();
+                for item in content {
+                    if let CompletionsContent::Text { text } = item {
+                        if !joined.is_empty() && !text.is_empty() {
+                            joined.push('\n');
+                        }
+                        joined.push_str(&text);
+                    }
+                }
+                Some(CompletionsMessageContent::Text(joined))
+            } else if deepseek && message.role == MessageRole::Assistant {
                 let mut joined = String::new();
                 for item in content {
                     if let CompletionsContent::Text { text } = item {
@@ -353,8 +372,7 @@ impl CompletionsRequest {
                 }
                 (!joined.is_empty()).then_some(CompletionsMessageContent::Text(joined))
             } else if content.is_empty() {
-                (message.role == MessageRole::Tool)
-                    .then(|| CompletionsMessageContent::Text(String::new()))
+                None
             } else if content.len() == 1 {
                 match content.into_iter().next().expect("one content item") {
                     CompletionsContent::Text { text } => {

@@ -84,6 +84,7 @@ struct MetaSeed {
     tools: Option<bool>,
     reasoning: Option<bool>,
     input_images: Option<bool>,
+    input_pdf: Option<bool>,
     temperature: Option<bool>,
     top_p: Option<bool>,
     structured_output: Option<bool>,
@@ -412,6 +413,10 @@ fn seed_from_v1(raw: &RawModelV1) -> MetaSeed {
             .modalities
             .as_ref()
             .map(|modalities| modalities.input.iter().any(|kind| is_image(kind))),
+        input_pdf: raw
+            .modalities
+            .as_ref()
+            .map(|modalities| modalities.input.iter().any(|kind| is_pdf(kind))),
         temperature: raw.temperature,
         top_p: None,
         structured_output: raw.structured_output,
@@ -437,6 +442,10 @@ fn seed_from_v2(raw: &RawModelV2) -> MetaSeed {
             .modalities
             .as_ref()
             .map(|modalities| modalities.input.iter().any(|kind| is_image(kind))),
+        input_pdf: raw
+            .modalities
+            .as_ref()
+            .map(|modalities| modalities.input.iter().any(|kind| is_pdf(kind))),
         temperature: capabilities.and_then(|value| value.temperature),
         top_p: capabilities.and_then(|value| value.top_p),
         structured_output: capabilities.and_then(|value| value.structured_output),
@@ -468,6 +477,7 @@ fn metadata_from_seed(id: &str, fallback_name: Option<&str>, seed: MetaSeed) -> 
         tools: seed.tools,
         reasoning: seed.reasoning,
         input_images: seed.input_images,
+        input_pdf: seed.input_pdf,
         temperature: seed.temperature,
         top_p: seed.top_p,
         structured_output: seed.structured_output,
@@ -491,6 +501,7 @@ fn merge_missing(metadata: &mut ModelMetadata, seed: MetaSeed) {
     merge!(tools);
     merge!(reasoning);
     merge!(input_images);
+    merge!(input_pdf);
     merge!(temperature);
     merge!(top_p);
     merge!(structured_output);
@@ -522,6 +533,7 @@ fn merge_override(metadata: &mut ModelMetadata, seed: MetaSeed) {
     replace!(tools);
     replace!(reasoning);
     replace!(input_images);
+    replace!(input_pdf);
     replace!(temperature);
     replace!(top_p);
     replace!(structured_output);
@@ -572,6 +584,10 @@ fn service_tiers_from_experimental(experimental: Option<&Value>) -> Vec<String> 
 
 fn is_image(kind: &str) -> bool {
     kind == "image" || kind.starts_with("image/")
+}
+
+fn is_pdf(kind: &str) -> bool {
+    kind == "pdf" || kind == "application/pdf"
 }
 
 fn add_alias_variants(aliases: &mut Vec<String>, value: &str) {

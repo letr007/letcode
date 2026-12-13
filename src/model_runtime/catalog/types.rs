@@ -20,6 +20,8 @@ pub struct ModelMetadata {
     #[serde(default)]
     pub input_images: Option<bool>,
     #[serde(default)]
+    pub input_pdf: Option<bool>,
+    #[serde(default)]
     pub temperature: Option<bool>,
     #[serde(default)]
     pub top_p: Option<bool>,

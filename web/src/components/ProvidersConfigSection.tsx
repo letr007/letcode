@@ -402,6 +402,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       supportsTools: autoChoice(model?.supports_tools),
       supportsReasoning: autoChoice(model?.supports_reasoning),
       supportsInputImages: autoChoice(model?.supports_input_images),
+      supportsInputPdf: autoChoice(model?.supports_input_pdf),
       protocol: model?.protocol ?? "",
       reasoningEffort: model?.reasoning_effort ?? "",
       reasoningEfforts: (model?.reasoning_efforts ?? []).join(", "),
@@ -515,6 +516,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       request.supports_tools = booleanChoice(draft.supportsTools);
       request.supports_reasoning = booleanChoice(draft.supportsReasoning);
       request.supports_input_images = booleanChoice(draft.supportsInputImages);
+      request.supports_input_pdf = booleanChoice(draft.supportsInputPdf);
       request.parallel_tool_calls = booleanChoice(draft.parallelToolCalls);
       if (draft.thinkingDisplay) request.thinking_display = draft.thinkingDisplay;
       if (advResult.changed) request.advanced = advResult.patch;
@@ -562,6 +564,10 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     }
     if (draft.supportsInputImages !== autoChoice(original.supports_input_images)) {
       request.supports_input_images = booleanChoice(draft.supportsInputImages);
+      changed = true;
+    }
+    if (draft.supportsInputPdf !== autoChoice(original.supports_input_pdf)) {
+      request.supports_input_pdf = booleanChoice(draft.supportsInputPdf);
       changed = true;
     }
     if (draft.parallelToolCalls !== autoChoice(original.parallel_tool_calls)) {

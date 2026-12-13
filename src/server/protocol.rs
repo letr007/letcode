@@ -243,6 +243,8 @@ pub(crate) struct ModelOptionView {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window_tokens: Option<u64>,
+    pub supports_input_images: bool,
+    pub supports_input_pdf: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_reasoning_effort: Option<String>,
     pub reasoning_efforts: Vec<String>,
@@ -659,6 +661,8 @@ pub(crate) struct ProviderModelConfigView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_input_images: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_input_pdf: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_display: Option<String>,
@@ -756,6 +760,8 @@ pub(crate) struct UpsertModelRequest {
     pub supports_reasoning: Option<Option<serde_json::Value>>,
     #[serde(default, deserialize_with = "deserialize_some_option")]
     pub supports_input_images: Option<Option<serde_json::Value>>,
+    #[serde(default, deserialize_with = "deserialize_some_option")]
+    pub supports_input_pdf: Option<Option<serde_json::Value>>,
     #[serde(default, deserialize_with = "deserialize_some_option")]
     pub parallel_tool_calls: Option<Option<bool>>,
     #[serde(default, deserialize_with = "deserialize_some_option")]

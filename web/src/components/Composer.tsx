@@ -56,7 +56,7 @@ interface ComposerProps {
   dockedTop?: boolean;
 }
 
-const SUPPORTED_MEDIA_EXTENSIONS = new Set([
+const IMAGE_EXTENSIONS = new Set([
   "png",
   "jpg",
   "jpeg",
@@ -64,33 +64,92 @@ const SUPPORTED_MEDIA_EXTENSIONS = new Set([
   "gif",
   "svg",
   "heic",
-  "pdf",
-  "mp3",
-  "wav",
-  "ogg",
-  "m4a",
-  "flac",
-  "aac",
-  "mp4",
-  "webm",
-  "mov",
 ]);
 
-function isSupportedMediaFile(file: File): boolean {
-  const mime = (file.type || "").toLowerCase();
-  if (
-    mime.startsWith("image/") ||
-    mime.startsWith("audio/") ||
-    mime.startsWith("video/") ||
-    mime === "application/pdf"
-  ) {
-    return true;
-  }
+const TEXT_EXTENSIONS = new Set([
+  "txt",
+  "md",
+  "markdown",
+  "json",
+  "jsonl",
+  "csv",
+  "tsv",
+  "yaml",
+  "yml",
+  "toml",
+  "xml",
+  "html",
+  "htm",
+  "css",
+  "scss",
+  "js",
+  "mjs",
+  "cjs",
+  "ts",
+  "tsx",
+  "jsx",
+  "py",
+  "rs",
+  "go",
+  "java",
+  "kt",
+  "swift",
+  "c",
+  "cc",
+  "cpp",
+  "h",
+  "hpp",
+  "cs",
+  "rb",
+  "php",
+  "sh",
+  "bash",
+  "zsh",
+  "fish",
+  "ps1",
+  "sql",
+  "graphql",
+  "proto",
+  "ini",
+  "cfg",
+  "conf",
+  "env",
+  "log",
+  "diff",
+  "patch",
+  "rst",
+  "org",
+  "tex",
+]);
+
+const TEXT_MIMES = new Set([
+  "application/json",
+  "application/xml",
+  "application/javascript",
+  "application/typescript",
+  "application/x-yaml",
+  "application/yaml",
+  "application/toml",
+]);
+
+const TEXT_FILE_ACCEPT =
+  "text/*,.txt,.md,.json,.jsonl,.csv,.tsv,.yaml,.yml,.toml,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,.rs,.go,.java,.c,.cpp,.h,.sh,.sql,.log,.diff,.patch";
+
+type AttachmentKind = "image" | "pdf" | "text";
+
+function classifyAttachmentFile(file: File): AttachmentKind | null {
+  const mime = (file.type || "").split(";")[0].trim().toLowerCase();
+  if (mime.startsWith("image/")) return "image";
+  if (mime === "application/pdf") return "pdf";
+  if (mime.startsWith("text/") || TEXT_MIMES.has(mime)) return "text";
   const dot = file.name.lastIndexOf(".");
   if (dot >= 0) {
-    return SUPPORTED_MEDIA_EXTENSIONS.has(file.name.slice(dot + 1).toLowerCase());
+    const ext = file.name.slice(dot + 1).toLowerCase();
+    if (IMAGE_EXTENSIONS.has(ext)) return "image";
+    if (ext === "pdf") return "pdf";
+    if (TEXT_EXTENSIONS.has(ext)) return "text";
   }
-  return false;
+  return null;
 }
 
 function formatFileSize(bytes: number): string {
@@ -101,8 +160,7 @@ function formatFileSize(bytes: number): string {
 
 function mediaBadgeLabel(mime: string): string {
   if (mime === "application/pdf") return "PDF";
-  if (mime.startsWith("audio/")) return "AUDIO";
-  if (mime.startsWith("video/")) return "VIDEO";
+  if (mime.startsWith("text/") || TEXT_MIMES.has(mime)) return "TEXT";
   return "FILE";
 }
 
@@ -676,19 +734,49 @@ export function Composer(props: ComposerProps) {
     cmd.run();
   }
 
+  const activeModelOption = createMemo(() => {
+    const s = settings();
+    return s?.models.find((m) => m.id === s.model_id);
+  });
+  const modelSupportsImages = () => activeModelOption()?.supports_input_images ?? false;
+  const modelSupportsPdf = () => activeModelOption()?.supports_input_pdf ?? false;
+  const fileAccept = createMemo(() => {
+    const parts: string[] = [];
+    if (modelSupportsImages()) parts.push("image/*");
+    if (modelSupportsPdf()) parts.push("application/pdf,.pdf");
+    parts.push(TEXT_FILE_ACCEPT);
+    return parts.join(",");
+  });
+
   async function uploadFiles(files: File[]) {
-    const supported = files.filter(isSupportedMediaFile);
-    if (supported.length === 0) {
-      if (files.length > 0) {
-        setUploadError(t("composer.unsupportedMedia"));
+    const allowed: File[] = [];
+    let rejection: string | null = null;
+    for (const file of files) {
+      const kind = classifyAttachmentFile(file);
+      if (kind === null) {
+        rejection ??= t("composer.unsupportedMedia");
+        continue;
       }
+      if (kind === "image" && !modelSupportsImages()) {
+        rejection ??= t("composer.modelNoImages");
+        continue;
+      }
+      if (kind === "pdf" && !modelSupportsPdf()) {
+        rejection ??= t("composer.modelNoPdf");
+        continue;
+      }
+      allowed.push(file);
+    }
+    if (allowed.length === 0) {
+      if (rejection) setUploadError(rejection);
+      if (fileInputRef) fileInputRef.value = "";
       return;
     }
-    setUploadError(null);
+    setUploadError(rejection);
     setUploading(true);
     const generation = ++uploadGeneration;
     try {
-      for (const file of supported) {
+      for (const file of allowed) {
         const uploaded = await api.uploadAttachment(file);
         if (generation !== uploadGeneration) return;
         const previewUrl =
@@ -720,7 +808,7 @@ export function Composer(props: ComposerProps) {
     for (const item of Array.from(items)) {
       if (item.kind === "file") {
         const file = item.getAsFile();
-        if (file && isSupportedMediaFile(file)) {
+        if (file) {
           files.push(file);
         }
       }
@@ -1589,7 +1677,7 @@ export function Composer(props: ComposerProps) {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*,audio/*,video/*,application/pdf,.pdf"
+                accept={fileAccept()}
                 multiple
                 class="hidden"
                 onChange={(e) => {

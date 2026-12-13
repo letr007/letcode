@@ -835,6 +835,8 @@ fn model_catalog_update_refreshes_open_picker_without_toast() {
             label: "GPT-4 refreshed".into(),
             provider: "openai".into(),
             context_window_tokens: Some(128_000),
+            supports_input_images: false,
+            supports_input_pdf: false,
             reasoning: ModelCatalogReasoning {
                 effort: None,
                 efforts: Vec::new(),
@@ -868,6 +870,8 @@ fn model_catalog_update_refreshes_open_picker_without_toast() {
                 label: "GPT-4 refreshed".into(),
                 provider: "openai".into(),
                 context_window_tokens: Some(128_000),
+                supports_input_images: false,
+                supports_input_pdf: false,
                 reasoning: ModelCatalogReasoning {
                     effort: None,
                     efforts: Vec::new(),
@@ -886,6 +890,8 @@ fn model_catalog_update_refreshes_open_picker_without_toast() {
                     label: "GPT-5.5 updated".into(),
                     provider: "openai".into(),
                     context_window_tokens: Some(200_000),
+                    supports_input_images: false,
+                    supports_input_pdf: false,
                     reasoning: ModelCatalogReasoning {
                         effort: Some("high".into()),
                         efforts: vec!["none".into(), "high".into()],
@@ -896,6 +902,8 @@ fn model_catalog_update_refreshes_open_picker_without_toast() {
                     label: "GPT-4 refreshed".into(),
                     provider: "openai".into(),
                     context_window_tokens: Some(128_000),
+                    supports_input_images: false,
+                    supports_input_pdf: false,
                     reasoning: ModelCatalogReasoning {
                         effort: None,
                         efforts: Vec::new(),
@@ -931,6 +939,8 @@ fn model_catalog_update_refreshes_open_picker_without_toast() {
                 label: "GPT-4 refreshed".into(),
                 provider: "openai".into(),
                 context_window_tokens: Some(128_000),
+                supports_input_images: false,
+                supports_input_pdf: false,
                 reasoning: ModelCatalogReasoning {
                     effort: None,
                     efforts: Vec::new(),
@@ -963,6 +973,8 @@ fn model_catalog_update_preserves_expert_allowlist_checks() {
                 label: "GPT-5.5 refreshed".into(),
                 provider: "openai".into(),
                 context_window_tokens: None,
+                supports_input_images: false,
+                supports_input_pdf: false,
                 reasoning: ModelCatalogReasoning {
                     effort: None,
                     efforts: Vec::new(),

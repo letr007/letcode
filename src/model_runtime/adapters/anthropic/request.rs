@@ -4,7 +4,7 @@ use crate::model_runtime::{
     StructuredOutputSupport, service_tier::ServiceTier,
 };
 
-use super::super::encoding::base64_encode;
+use super::super::encoding::{base64_encode, omitted_file_notice, omitted_image_notice};
 use super::super::errors::{require_declared_structured_output, require_generation, unsupported};
 use super::binding::{AnthropicBinding, anthropic_legacy_thinking_model};
 
@@ -387,35 +387,43 @@ impl AnthropicRequest {
                         }
                     }
                     ContentPart::Image { media_type, data } => {
-                        if !binding.capabilities.input_images {
-                            continue;
+                        if binding.capabilities.input_images {
+                            content.push(AnthropicBlock::Image {
+                                source: AnthropicImageSource {
+                                    source_type: "base64".into(),
+                                    media_type: media_type.clone(),
+                                    data: base64_encode(data),
+                                },
+                                cache_control: None,
+                            });
+                        } else {
+                            content.push(AnthropicBlock::Text {
+                                text: omitted_image_notice(media_type),
+                                cache_control: None,
+                            });
                         }
-                        content.push(AnthropicBlock::Image {
-                            source: AnthropicImageSource {
-                                source_type: "base64".into(),
-                                media_type: media_type.clone(),
-                                data: base64_encode(data),
-                            },
-                            cache_control: None,
-                        });
                     }
                     ContentPart::File {
                         filename,
                         media_type,
                         data,
                     } => {
-                        if media_type != "application/pdf" {
-                            continue;
+                        if media_type == "application/pdf" && binding.capabilities.input_pdf {
+                            content.push(AnthropicBlock::Document {
+                                source: AnthropicImageSource {
+                                    source_type: "base64".into(),
+                                    media_type: media_type.clone(),
+                                    data: base64_encode(data),
+                                },
+                                title: (!filename.is_empty()).then(|| filename.clone()),
+                                cache_control: None,
+                            });
+                        } else {
+                            content.push(AnthropicBlock::Text {
+                                text: omitted_file_notice(filename, media_type),
+                                cache_control: None,
+                            });
                         }
-                        content.push(AnthropicBlock::Document {
-                            source: AnthropicImageSource {
-                                source_type: "base64".into(),
-                                media_type: media_type.clone(),
-                                data: base64_encode(data),
-                            },
-                            title: (!filename.is_empty()).then(|| filename.clone()),
-                            cache_control: None,
-                        });
                     }
                     ContentPart::ToolCall {
                         id,
@@ -441,14 +449,45 @@ impl AnthropicRequest {
                                     })
                                 }
                                 ContentPart::Image { media_type, data } => {
-                                    Some(AnthropicBlock::Image {
-                                        source: AnthropicImageSource {
-                                            source_type: "base64".into(),
-                                            media_type: media_type.clone(),
-                                            data: base64_encode(data),
-                                        },
-                                        cache_control: None,
-                                    })
+                                    if binding.capabilities.input_images {
+                                        Some(AnthropicBlock::Image {
+                                            source: AnthropicImageSource {
+                                                source_type: "base64".into(),
+                                                media_type: media_type.clone(),
+                                                data: base64_encode(data),
+                                            },
+                                            cache_control: None,
+                                        })
+                                    } else {
+                                        Some(AnthropicBlock::Text {
+                                            text: omitted_image_notice(media_type),
+                                            cache_control: None,
+                                        })
+                                    }
+                                }
+                                ContentPart::File {
+                                    filename,
+                                    media_type,
+                                    data,
+                                } => {
+                                    if media_type == "application/pdf"
+                                        && binding.capabilities.input_pdf
+                                    {
+                                        Some(AnthropicBlock::Document {
+                                            source: AnthropicImageSource {
+                                                source_type: "base64".into(),
+                                                media_type: media_type.clone(),
+                                                data: base64_encode(data),
+                                            },
+                                            title: (!filename.is_empty()).then(|| filename.clone()),
+                                            cache_control: None,
+                                        })
+                                    } else {
+                                        Some(AnthropicBlock::Text {
+                                            text: omitted_file_notice(filename, media_type),
+                                            cache_control: None,
+                                        })
+                                    }
                                 }
                                 _ => None,
                             })

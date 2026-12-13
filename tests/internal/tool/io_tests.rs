@@ -215,6 +215,61 @@ mod reads {
             let _ = std::fs::remove_file(path);
         }
 
+        #[tokio::test]
+        async fn fs_read_pdf_respects_capability_and_signature() {
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system time")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("letcode-read-doc-{unique}.pdf"));
+            std::fs::write(&path, b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n").expect("write pdf fixture");
+
+            let denied = ToolRegistry::default_tools()
+                .call_with_context(
+                    "fs__read",
+                    json!({ "path": path.to_string_lossy() }),
+                    ToolExecutionContext::outside_workspace_granted(),
+                )
+                .await;
+            assert!(!denied.ok);
+            assert!(denied.images.is_empty());
+            assert!(
+                denied
+                    .error
+                    .as_ref()
+                    .is_some_and(|e| e.message.contains("PDF tool results"))
+            );
+
+            let allowed = ToolRegistry::default_tools()
+                .call_with_context("fs__read", json!({ "path": path.to_string_lossy() }), {
+                    let mut context = ToolExecutionContext::outside_workspace_granted();
+                    context.allow_tool_result_pdf = true;
+                    context
+                })
+                .await;
+            assert!(allowed.ok);
+            assert_eq!(allowed.images.len(), 1);
+            assert_eq!(allowed.images[0].mime, "application/pdf");
+
+            std::fs::write(&path, b"not-a-pdf").expect("write invalid pdf");
+            let broken = ToolRegistry::default_tools()
+                .call_with_context("fs__read", json!({ "path": path.to_string_lossy() }), {
+                    let mut context = ToolExecutionContext::outside_workspace_granted();
+                    context.allow_tool_result_pdf = true;
+                    context
+                })
+                .await;
+            assert!(!broken.ok);
+            assert!(
+                broken
+                    .error
+                    .as_ref()
+                    .is_some_and(|e| e.message.contains("application/pdf"))
+            );
+
+            let _ = std::fs::remove_file(path);
+        }
+
         #[cfg(unix)]
         #[tokio::test]
         async fn writable_leaf_symlinks_require_grants_and_preserve_the_resolved_leaf_identity() {
