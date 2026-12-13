@@ -32,7 +32,7 @@ use super::protocol::{
     ShellStatus, ShellView, SkillCardView, TodoItemView, TokenUsageView, UpdateSettingsRequest,
 };
 use super::push::{PushManager, PushNotificationPayload};
-use super::running_tasks::RunningTasks;
+use super::running_tasks::{RunningTasks, StopOutcome};
 
 const MAX_BUFFER_EVENTS: usize = 3_000;
 const MAX_BUFFER_BYTES: usize = 8 * 1024 * 1024;
@@ -718,16 +718,40 @@ impl ServerBridge {
         id: &str,
     ) -> Result<(), ApiError> {
         use super::protocol::RunningTaskKind;
-        let mut state = self.state.write().expect("bridge state lock poisoned");
-        if state.session.id != session_id {
-            return Err(ApiError::not_found("session is no longer active"));
-        }
-        let changed = state.tasks.request_stop(kind, id, |target| match kind {
-            RunningTaskKind::Subagent => self.ingress.cancel_subagent_run(target),
-            RunningTaskKind::Shell => {
-                crate::tool::background::cancel_for_session(target, session_id)
+        let target = {
+            let state = self.state.read().expect("bridge state lock poisoned");
+            if state.session.id != session_id {
+                return Err(ApiError::not_found("session is no longer active"));
             }
-        })?;
+            state.tasks.stop_target(kind, id)?
+        };
+        let Some(target) = target else {
+            return Ok(());
+        };
+        let outcome = match kind {
+            RunningTaskKind::Subagent => match self.ingress.cancel_subagent_run(&target) {
+                crate::subagent::SubagentCancelOutcome::Requested => StopOutcome::Requested,
+                crate::subagent::SubagentCancelOutcome::AlreadyRequested => {
+                    StopOutcome::AlreadyRequested
+                }
+                crate::subagent::SubagentCancelOutcome::Finished => StopOutcome::Finished,
+                crate::subagent::SubagentCancelOutcome::Unknown => StopOutcome::Unknown,
+            },
+            RunningTaskKind::Shell => {
+                if crate::tool::background::cancel_for_session(&target, session_id) {
+                    StopOutcome::Requested
+                } else {
+                    StopOutcome::Finished
+                }
+            }
+        };
+        let changed = {
+            let mut state = self.state.write().expect("bridge state lock poisoned");
+            if state.session.id != session_id {
+                return Err(ApiError::not_found("session is no longer active"));
+            }
+            state.tasks.apply_stop_outcome(kind, &target, outcome)
+        };
         if changed {
             self.tasks_changed.notify_one();
         }

@@ -103,6 +103,51 @@ fn resume(
     }
 }
 
+#[test]
+fn cancellation_finalizes_a_run_when_its_receiver_has_closed() {
+    let (_dir, runtime, _, parent_transcript) = fixture(Default::default());
+    let reservation = runtime.starting_reservation_for_test();
+    let run_id = reservation.run_id().to_string();
+    drop(reservation.activate());
+
+    let child_dir = tempfile::tempdir().unwrap();
+    let child_transcript = Arc::new(Mutex::new(
+        TranscriptRecorder::create(child_dir.path()).unwrap(),
+    ));
+    let child_session_id = child_transcript.lock().unwrap().session_id().to_string();
+    let parent_session_id = parent_transcript.lock().unwrap().session_id().to_string();
+    runtime
+        .state
+        .lock()
+        .unwrap()
+        .active_by_run
+        .get_mut(&run_id)
+        .unwrap()
+        .terminal = Some(DropTerminalContext {
+        child_transcript,
+        parent_transcript: Some(parent_transcript),
+        parent_session_id,
+        parent_turn_id: "turn-1".into(),
+        child_session_id,
+        agent_name: "explorer".into(),
+        background: false,
+    });
+
+    assert_eq!(
+        runtime.cancel_run_outcome(&run_id),
+        SubagentCancelOutcome::Requested
+    );
+    assert!(!runtime.active_jobs().iter().any(|job| job.run_id == run_id));
+    assert_eq!(
+        runtime.completed_result(&run_id).unwrap().status,
+        SubagentStatus::Cancelled
+    );
+    assert_eq!(
+        runtime.cancel_run_outcome(&run_id),
+        SubagentCancelOutcome::Finished
+    );
+}
+
 #[tokio::test]
 async fn swarm_runs_honor_optional_time_limits() {
     tokio::time::pause();

@@ -2388,7 +2388,10 @@ parallel_tool_calls = true
         let args = serde_json::json!({"run_id": run_id});
         let mut waiting = control.control(crate::tool_names::TOOL_AGENT_WAIT, &args);
         assert!(futures_util::poll!(waiting.as_mut()).is_pending());
-        assert!(runtime.request_run_cancellation(&run_id));
+        assert_eq!(
+            runtime.request_run_cancellation(&run_id),
+            crate::subagent::SubagentCancelOutcome::Requested
+        );
         let waited = waiting
             .await
             .expect("wait tool reaches its terminal result");
@@ -2406,7 +2409,10 @@ parallel_tool_calls = true
                 .iter()
                 .any(|job| job.run_id == sibling.run_id())
         );
-        assert!(!runtime.request_run_cancellation(&run_id));
+        assert_eq!(
+            runtime.request_run_cancellation(&run_id),
+            crate::subagent::SubagentCancelOutcome::Finished
+        );
     }
 
     #[tokio::test]

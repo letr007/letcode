@@ -6,6 +6,13 @@ use crate::tool_names::TOOL_AGENT_WAIT;
 
 use super::protocol::{ApiError, RunningTaskKind, RunningTaskStatus, RunningTaskView};
 
+pub(super) enum StopOutcome {
+    Requested,
+    AlreadyRequested,
+    Finished,
+    Unknown,
+}
+
 #[derive(Default)]
 pub(super) struct RunningTasks {
     items: Vec<RunningTaskView>,
@@ -16,25 +23,44 @@ impl RunningTasks {
         self.items.clone()
     }
 
-    pub(super) fn request_stop(
+    pub(super) fn stop_target(
+        &self,
+        kind: RunningTaskKind,
+        id: &str,
+    ) -> Result<Option<String>, ApiError> {
+        let task = self
+            .items
+            .iter()
+            .find(|task| task.kind == kind && task.stop_id.as_deref() == Some(id))
+            .ok_or_else(|| ApiError::not_found("unknown task in this session"))?;
+        Ok((task.status == RunningTaskStatus::Running).then(|| id.to_string()))
+    }
+
+    pub(super) fn apply_stop_outcome(
         &mut self,
         kind: RunningTaskKind,
         id: &str,
-        cancel: impl FnOnce(&str) -> bool,
-    ) -> Result<bool, ApiError> {
-        let task = self
+        outcome: StopOutcome,
+    ) -> bool {
+        let Some(index) = self
             .items
-            .iter_mut()
-            .find(|task| task.kind == kind && task.stop_id.as_deref() == Some(id))
-            .ok_or_else(|| ApiError::not_found("unknown task in this session"))?;
-        if task.status != RunningTaskStatus::Running {
-            return Ok(false);
+            .iter()
+            .position(|task| task.kind == kind && task.stop_id.as_deref() == Some(id))
+        else {
+            return false;
+        };
+        if self.items[index].status != RunningTaskStatus::Running {
+            return false;
         }
-        if !cancel(id) {
-            return Err(ApiError::conflict("task is no longer running"));
+        match outcome {
+            StopOutcome::Requested | StopOutcome::AlreadyRequested => {
+                self.items[index].status = RunningTaskStatus::Stopping;
+            }
+            StopOutcome::Finished | StopOutcome::Unknown => {
+                self.items.remove(index);
+            }
         }
-        task.status = RunningTaskStatus::Stopping;
-        Ok(true)
+        true
     }
 
     fn remove_matching(&mut self, matches: impl Fn(&RunningTaskView) -> bool) -> bool {
@@ -240,3 +266,7 @@ impl RunningTasks {
         changed
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/internal/server/running_tasks_tests.rs"]
+mod tests;

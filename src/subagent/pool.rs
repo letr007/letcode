@@ -60,6 +60,14 @@ impl std::error::Error for SubagentCapacityExceeded {}
 
 pub use crate::transcript::SubagentJob;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubagentCancelOutcome {
+    Requested,
+    AlreadyRequested,
+    Finished,
+    Unknown,
+}
+
 pub struct ForegroundRunGuard {
     state: Arc<Mutex<SubagentPoolState>>,
     run_id: String,
@@ -405,21 +413,39 @@ impl ActiveRunGuard {
 
 impl Drop for ActiveRunGuard {
     fn drop(&mut self) {
-        if self.terminal
-            || self
-                .finalized
-                .swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
+        if self.terminal {
             return;
         }
-        finalize_cancelled_run(
+        finalize_cancelled_run_once(
             &self.runtime,
             &self.state,
             &self.changed,
             &self.run_id,
             &self.terminal_context,
+            &self.finalized,
+            None,
         );
     }
+}
+
+fn finalize_cancelled_run_once(
+    runtime: &SubagentPool,
+    state: &Arc<Mutex<SubagentPoolState>>,
+    changed: &Arc<tokio::sync::Notify>,
+    run_id: &str,
+    context: &DropTerminalContext,
+    finalized: &std::sync::atomic::AtomicBool,
+    abort: Option<tokio::task::AbortHandle>,
+) -> Option<SubagentRunSummary> {
+    if finalized.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    if let Some(abort) = abort {
+        abort.abort();
+    }
+    Some(finalize_cancelled_run(
+        runtime, state, changed, run_id, context,
+    ))
 }
 
 fn finalize_cancelled_run(
@@ -708,19 +734,17 @@ impl SubagentPool {
         };
         let mut summaries = Vec::with_capacity(abandoned.len());
         for (run_id, abort, finalized, context) in abandoned {
-            if finalized.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                continue;
-            }
-            if let Some(abort) = abort {
-                abort.abort();
-            }
-            summaries.push(finalize_cancelled_run(
+            if let Some(summary) = finalize_cancelled_run_once(
                 self,
                 &self.state,
                 &self.changed,
                 &run_id,
                 &context,
-            ));
+                &finalized,
+                abort,
+            ) {
+                summaries.push(summary);
+            }
         }
         summaries
     }
@@ -764,30 +788,72 @@ impl SubagentPool {
     }
 
     pub fn cancel_run(&self, run_id: &str) -> bool {
-        let swarm = self.state.lock().ok().and_then(|state| {
-            state
-                .active_by_run
-                .get(run_id)
-                .map(|slot| slot.swarm_root.is_some())
-        });
-        if swarm == Some(true) {
+        matches!(
+            self.cancel_run_outcome(run_id),
+            SubagentCancelOutcome::Requested | SubagentCancelOutcome::AlreadyRequested
+        )
+    }
+
+    pub(crate) fn cancel_run_outcome(&self, run_id: &str) -> SubagentCancelOutcome {
+        let Ok(state) = self.state.lock() else {
+            return SubagentCancelOutcome::Unknown;
+        };
+        let Some(slot) = state.active_by_run.get(run_id) else {
+            return if state.completed_by_run.contains_key(run_id) {
+                SubagentCancelOutcome::Finished
+            } else {
+                SubagentCancelOutcome::Unknown
+            };
+        };
+        let swarm = slot.swarm_root.is_some();
+        let already_requested = slot.cancellation_requested;
+        drop(state);
+        if swarm {
             self.stop_swarm_members(Some(run_id));
-            return true;
+            return if already_requested {
+                SubagentCancelOutcome::AlreadyRequested
+            } else {
+                SubagentCancelOutcome::Requested
+            };
         }
         self.request_run_cancellation(run_id)
     }
 
-    pub(crate) fn request_run_cancellation(&self, run_id: &str) -> bool {
+    pub(crate) fn request_run_cancellation(&self, run_id: &str) -> SubagentCancelOutcome {
         let Ok(mut state) = self.state.lock() else {
-            return false;
+            return SubagentCancelOutcome::Unknown;
         };
         let Some(slot) = state.active_by_run.get_mut(run_id) else {
-            return false;
+            return if state.completed_by_run.contains_key(run_id) {
+                SubagentCancelOutcome::Finished
+            } else {
+                SubagentCancelOutcome::Unknown
+            };
         };
+        let already_requested = slot.cancellation_requested;
         slot.cancellation_requested = true;
-        match slot.cancel.take() {
-            Some(tx) => tx.send(()).is_ok(),
-            None => true,
+        if let Some(tx) = slot.cancel.take()
+            && tx.send(()).is_err()
+            && let Some(context) = slot.terminal.clone()
+        {
+            let abort = slot.abort.take();
+            let finalized = Arc::clone(&slot.finalized);
+            drop(state);
+            finalize_cancelled_run_once(
+                self,
+                &self.state,
+                &self.changed,
+                run_id,
+                &context,
+                &finalized,
+                abort,
+            );
+            return SubagentCancelOutcome::Requested;
+        }
+        if already_requested {
+            SubagentCancelOutcome::AlreadyRequested
+        } else {
+            SubagentCancelOutcome::Requested
         }
     }
 

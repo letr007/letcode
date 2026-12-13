@@ -87,8 +87,11 @@ impl std::fmt::Debug for SessionEngineIngress {
 }
 
 impl SessionEngineIngress {
-    pub(crate) fn cancel_subagent_run(&self, run_id: &str) -> bool {
-        self.subagent_runtime.request_run_cancellation(run_id)
+    pub(crate) fn cancel_subagent_run(
+        &self,
+        run_id: &str,
+    ) -> crate::subagent::SubagentCancelOutcome {
+        self.subagent_runtime.cancel_run_outcome(run_id)
     }
 
     /// Submit a frontend-neutral session command.

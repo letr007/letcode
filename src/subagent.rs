@@ -9,6 +9,7 @@ pub use swarm::SwarmMember;
 
 pub(crate) use control::{ChildCompletions, SubagentControl};
 pub use governance::SubagentRunGovernance;
+pub(crate) use pool::SubagentCancelOutcome;
 pub(crate) use pool::generate_run_id as generate_message_id;
 pub(crate) use pool::{MessageDelegateFactory, MessageHost, SubagentCapacityExceeded};
 pub use pool::{SubagentJob, SubagentPool};
