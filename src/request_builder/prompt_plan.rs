@@ -124,7 +124,7 @@ pub(crate) enum PromptSegmentContent {
         call_id: String,
         output_json: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        images: Vec<UserAttachment>,
+        attachments: Vec<UserAttachment>,
     },
 }
 
@@ -1265,10 +1265,10 @@ fn history_item_text(item: &HistoryItem) -> String {
         HistoryItem::ToolOutput {
             call_id,
             output_json,
-            images,
+            attachments,
         } => format!(
             "{call_id}\n{output_json}{}",
-            images
+            attachments
                 .iter()
                 .map(UserAttachment::prompt_plan_placeholder)
                 .collect::<Vec<_>>()
@@ -1313,11 +1313,11 @@ fn history_item_content(item: &HistoryItem) -> PromptSegmentContent {
         HistoryItem::ToolOutput {
             call_id,
             output_json,
-            images,
+            attachments,
         } => PromptSegmentContent::ToolOutput {
             call_id: call_id.clone(),
             output_json: output_json.clone(),
-            images: images.clone(),
+            attachments: attachments.clone(),
         },
     }
 }

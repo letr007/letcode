@@ -66,9 +66,9 @@ pub(crate) fn history_input(
             ProtocolItem::ToolOutput {
                 call_id,
                 output_json,
-                images,
+                attachments: tool_attachments,
             } => {
-                let descriptors: Vec<_> = images
+                let descriptors: Vec<_> = tool_attachments
                     .iter()
                     .cloned()
                     .map(|attachment| history_attachment(attachment, &mut attachments))

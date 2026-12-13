@@ -3981,7 +3981,7 @@ impl Agent {
         self.append_prepared_history_item(HistoryItem::ToolOutput {
             call_id: call.call_id.clone(),
             output_json,
-            images: output.images,
+            attachments: output.attachments,
         })?;
         self.reconcile_loaded_skill_material()?;
         if let Some(usage) = self.projected_token_usage() {

@@ -170,48 +170,47 @@ pub(crate) fn model_request_from_prompt_plan(
                 PromptSegmentContent::ToolOutput {
                     call_id,
                     output_json,
-                    images,
+                    attachments,
                 },
             ) => {
                 let mut content = vec![ContentPart::Text(output_json.clone())];
-                for image in images {
-                    if image.is_plain_text() {
-                        content.push(ContentPart::Text(image.inline_text_block()?));
+                for attachment in attachments {
+                    if attachment.is_plain_text() {
+                        content.push(ContentPart::Text(attachment.inline_text_block()?));
                         continue;
                     }
-                    if image.is_image() && !route.capabilities.input_images {
-                        content.push(ContentPart::Text(image.placeholder_summary()));
+                    if attachment.is_image() && !route.capabilities.input_images {
+                        content.push(ContentPart::Text(attachment.placeholder_summary()));
                         continue;
                     }
-                    if image.is_pdf() && !route.capabilities.input_pdf {
+                    if attachment.is_pdf() && !route.capabilities.input_pdf {
                         content.push(ContentPart::Text(
-                            image.omitted_summary("current model does not support PDF inputs"),
+                            attachment.omitted_summary("current model does not support PDF inputs"),
                         ));
                         continue;
                     }
-                    if !image.is_image() && !image.is_pdf() {
+                    if !attachment.is_image() && !attachment.is_pdf() {
                         content.push(ContentPart::Text(
-                            image.omitted_summary("attachment media type is not supported"),
+                            attachment.omitted_summary("attachment media type is not supported"),
                         ));
                         continue;
                     }
-                    let prefix = format!("data:{};base64,", image.mime);
-                    let encoded = image
-                        .data_url
-                        .strip_prefix(&prefix)
-                        .ok_or_else(|| format!("invalid tool media data URL for {}", image.id))?;
+                    let prefix = format!("data:{};base64,", attachment.mime);
+                    let encoded = attachment.data_url.strip_prefix(&prefix).ok_or_else(|| {
+                        format!("invalid tool media data URL for {}", attachment.id)
+                    })?;
                     let data = STANDARD
                         .decode(encoded)
                         .map_err(|error| format!("invalid tool media data: {error}"))?;
-                    if image.is_image() {
+                    if attachment.is_image() {
                         content.push(ContentPart::Image {
-                            media_type: image.mime.clone(),
+                            media_type: attachment.mime.clone(),
                             data,
                         });
                     } else {
                         content.push(ContentPart::File {
-                            filename: image.label.clone(),
-                            media_type: image.mime.clone(),
+                            filename: attachment.label.clone(),
+                            media_type: attachment.mime.clone(),
                             data,
                         });
                     }

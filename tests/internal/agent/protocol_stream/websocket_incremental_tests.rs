@@ -102,7 +102,7 @@ fn plan_with_assistant_and_tool(
                 PromptSegmentContent::ToolOutput {
                     call_id: "call".into(),
                     output_json: "{}".into(),
-                    images: Vec::new(),
+                    attachments: Vec::new(),
                 },
             ),
         ],

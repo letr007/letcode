@@ -169,7 +169,7 @@ pub(crate) fn append_history_item_from_transcript_record(
             call_id: call_id.clone(),
             output_json: serde_json::to_string(&output.for_text_history())
                 .unwrap_or_else(|_| "null".to_string()),
-            images: output.images.clone(),
+            attachments: output.attachments.clone(),
         }),
         TranscriptEvent::ToolCallCancelled { .. } => None,
         TranscriptEvent::UserShellFinished {

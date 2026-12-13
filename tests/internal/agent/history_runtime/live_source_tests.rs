@@ -109,7 +109,7 @@ fn append_live_group(
             .append_history_item(HistoryItem::ToolOutput {
                 call_id: call.call_id.clone(),
                 output_json: serde_json::to_string(&output).unwrap(),
-                images: vec![],
+                attachments: vec![],
             })
             .unwrap();
     }

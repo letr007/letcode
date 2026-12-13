@@ -355,7 +355,7 @@ anthropic_thinking = {{ mode = "adaptive" }}
             .append_history_item(HistoryItem::ToolOutput {
                 call_id: "call-1".into(),
                 output_json: "ok".into(),
-                images: Vec::new(),
+                attachments: Vec::new(),
             })
             .unwrap();
         let model = ModelRequestMetadata {

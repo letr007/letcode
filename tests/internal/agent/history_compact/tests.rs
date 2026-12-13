@@ -22,7 +22,7 @@ fn plan_turn_cut_keeps_recent_complete_tool_group() {
         HistoryItem::ToolOutput {
             call_id: "c1".into(),
             output_json: "{}".into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
     ];
     let cut = plan_turn_cut(&history, Some(2), 0)
@@ -57,7 +57,7 @@ fn plan_turn_cut_retires_completed_prefix_inside_long_current_turn() {
         HistoryItem::ToolOutput {
             call_id: "c1".into(),
             output_json: "{}".into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
         HistoryItem::assistant("recent tail"),
     ];
@@ -125,7 +125,7 @@ fn zero_budget_compaction_replaces_the_full_safe_history() {
         HistoryItem::ToolOutput {
             call_id: "c1".into(),
             output_json: r#"{"ok":true}"#.into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
     ];
     let cut = plan_turn_cut(&history, Some(2), 0)
@@ -146,7 +146,7 @@ fn split_turn_compaction_retires_user_and_does_not_insert_continuation() {
         HistoryItem::ToolOutput {
             call_id: "c1".into(),
             output_json: "{}".into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
         HistoryItem::assistant("recent tail"),
     ];

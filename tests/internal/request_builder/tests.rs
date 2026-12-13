@@ -61,7 +61,7 @@ fn image_history(payload_len: usize) -> Vec<HistoryItem> {
         HistoryItem::ToolOutput {
             call_id: "call-image".into(),
             output_json: "{\"ok\":true}".into(),
-            images: vec![tool_image],
+            attachments: vec![tool_image],
         },
     ]
 }
@@ -123,7 +123,7 @@ fn model_image_projection_covers_all_capability_combinations() {
 
         let ProtocolFrameItem::ToolOutput {
             output_json,
-            images,
+            attachments,
             ..
         } = &projected[2].item
         else {
@@ -131,10 +131,10 @@ fn model_image_projection_covers_all_capability_combinations() {
         };
         if supports_input_images {
             assert_eq!(output_json, "{\"ok\":true}");
-            assert_eq!(images, &vec![image_attachment("tool.png", 8)]);
+            assert_eq!(attachments, &vec![image_attachment("tool.png", 8)]);
         } else {
             assert_eq!(output_json, "{\"ok\":true}\n[Image: tool.png]");
-            assert!(images.is_empty());
+            assert!(attachments.is_empty());
         }
         assert_eq!(projected[0].history_index, original[0].history_index);
         assert_eq!(projected[2].history_index, original[2].history_index);
@@ -353,7 +353,7 @@ fn orphan_tool_outputs_fail_fast_when_building_chat_request() {
         HistoryItem::ToolOutput {
             call_id: "call-orphan".into(),
             output_json: r#"{"ok":true}"#.into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
         HistoryItem::user("continue"),
     ];
@@ -610,7 +610,7 @@ fn planner_is_pure_deterministic_and_preserves_protected_tool_groups() {
         ProtocolFrameItem::ToolOutput {
             call_id: "call-1".into(),
             output_json: r#"{"ok":true}"#.into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
     );
     let user = frame(

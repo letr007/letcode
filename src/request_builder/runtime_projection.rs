@@ -67,11 +67,11 @@ pub(crate) fn project_model_images(frames: &mut [ProtocolFrame], model: &ModelRe
             }
             ProtocolFrameItem::ToolOutput {
                 output_json,
-                images,
+                attachments,
                 ..
-            } if images.iter().any(|item| !attachment_supported(item)) => {
-                let mut kept = Vec::with_capacity(images.len());
-                for item in images.drain(..) {
+            } if attachments.iter().any(|item| !attachment_supported(item)) => {
+                let mut kept = Vec::with_capacity(attachments.len());
+                for item in attachments.drain(..) {
                     if attachment_supported(&item) {
                         kept.push(item);
                     } else {
@@ -79,7 +79,7 @@ pub(crate) fn project_model_images(frames: &mut [ProtocolFrame], model: &ModelRe
                         output_json.push_str(&omitted_text(&item));
                     }
                 }
-                *images = kept;
+                *attachments = kept;
             }
             _ => {}
         }

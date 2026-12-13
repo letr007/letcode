@@ -904,20 +904,20 @@ pub(crate) fn estimate_history_item_tokens(item: &HistoryItem) -> u64 {
     if let HistoryItem::ToolOutput {
         call_id,
         output_json,
-        images,
+        attachments,
     } = item
-        && !images.is_empty()
+        && !attachments.is_empty()
     {
         let compact_text = format!(
             "{call_id}\n{output_json}\n{}",
-            images
+            attachments
                 .iter()
                 .map(crate::user_content::UserAttachment::prompt_plan_placeholder)
                 .collect::<Vec<_>>()
                 .join("\n")
         );
         let text_tokens = (compact_text.len() as u64).div_ceil(3).saturating_add(8);
-        let visual_tokens = images
+        let visual_tokens = attachments
             .iter()
             .map(crate::user_content::UserAttachment::visual_token_charge)
             .sum::<u64>();

@@ -51,7 +51,7 @@ fn user_shell_events_persist_and_project_as_one_history_frame() {
                 ok: true,
                 tool: "shell__exec".into(),
                 data: Some(json!({"output": "a\nb"})),
-                images: Vec::new(),
+                attachments: Vec::new(),
                 error: None,
             },
         )

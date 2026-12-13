@@ -517,7 +517,7 @@ async fn read_image_file(
             "bytes": bytes.len(),
         }),
     )
-    .with_images(vec![image]))
+    .with_attachments(vec![image]))
 }
 
 fn is_pdf_path(path: &Path) -> bool {
@@ -559,7 +559,7 @@ async fn read_pdf_file(path: &Path, metadata: &std::fs::Metadata) -> Result<Tool
             "bytes": bytes.len(),
         }),
     )
-    .with_images(vec![attachment]))
+    .with_attachments(vec![attachment]))
 }
 
 async fn write_file(args: Value, context: ToolExecutionContext) -> Result<Value> {

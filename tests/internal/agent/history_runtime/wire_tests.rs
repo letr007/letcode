@@ -28,7 +28,7 @@ fn historian_preflight_uses_native_images_and_readable_text_in_all_protocols() {
         HistoryItem::ToolOutput {
             call_id: "image-call".into(),
             output_json: "TOOL-TEXT".into(),
-            images: vec![tool_image.clone()],
+            attachments: vec![tool_image.clone()],
         },
     ];
     let content = crate::historian::history_input(&history, &[], &[]);
@@ -194,7 +194,7 @@ max_output_tokens=128
                 payload["new_messages"][2]["content"]["attachments"][0]["attachment_index"],
                 1
             );
-            let images: Vec<_> = blocks
+            let attachments: Vec<_> = blocks
                 .iter()
                 .filter_map(|part| match protocol {
                     "responses" => part["image_url"].as_str().map(str::to_string),
@@ -205,7 +205,7 @@ max_output_tokens=128
                 })
                 .collect();
             assert_eq!(
-                images,
+                attachments,
                 vec![image.data_url.clone(), tool_image.data_url.clone()]
             );
             assert_eq!(body.to_string().matches("You are Historian").count(), 1);

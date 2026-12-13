@@ -585,12 +585,12 @@ fn history_entry_frame_parts(item: &HistoryItem) -> Option<(RuntimeFrameKind, St
         HistoryItem::ToolOutput {
             call_id,
             output_json,
-            images,
+            attachments,
         } => Some((
             RuntimeFrameKind::ToolOutput,
             format!(
                 "tool-output:{call_id}:{output_json}:{}",
-                images
+                attachments
                     .iter()
                     .map(crate::user_content::UserAttachment::prompt_plan_placeholder)
                     .collect::<Vec<_>>()

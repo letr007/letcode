@@ -39,12 +39,12 @@ fn incremental_agent_append_matches_cold_rebuild_with_metadata() {
         HistoryItem::ToolOutput {
             call_id: "call-2".into(),
             output_json: r#"{"result":"b"}"#.into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
         HistoryItem::ToolOutput {
             call_id: "call-1".into(),
             output_json: r#"{"result":"a"}"#.into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
         HistoryItem::assistant("done"),
     ];

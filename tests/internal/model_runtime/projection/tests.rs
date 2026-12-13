@@ -99,12 +99,12 @@ fn history_replay_preserves_native_state_and_converts_foreign_messages() {
             HistoryItem::ToolOutput {
                 call_id: "call_a".into(),
                 output_json: "result a".into(),
-                images: vec![],
+                attachments: vec![],
             },
             HistoryItem::ToolOutput {
                 call_id: "call_b".into(),
                 output_json: "result b".into(),
-                images: vec![],
+                attachments: vec![],
             },
             HistoryItem::assistant("answer"),
             HistoryItem::user("continue"),
@@ -247,7 +247,7 @@ fn image_budget_and_wire_content_follow_route_capabilities() {
         HistoryItem::ToolOutput {
             call_id: "read-1".into(),
             output_json: "image metadata".into(),
-            images: vec![image.clone()],
+            attachments: vec![image.clone()],
         },
     ];
     for protocol in ["responses", "completions", "anthropic"] {
@@ -333,8 +333,8 @@ input_images = {input_images}
                             "look",
                             vec![invalid],
                         ));
-                    } else if let HistoryItem::ToolOutput { images, .. } = &mut missing[2] {
-                        images[0].data_url.clear();
+                    } else if let HistoryItem::ToolOutput { attachments, .. } = &mut missing[2] {
+                        attachments[0].data_url.clear();
                     }
                     let estimate = build_test_request(TestRequestBuilderInput {
                         model_id: "m",
@@ -390,7 +390,7 @@ fn projection_preserves_replay_tools_images_and_cache_boundary() {
         HistoryItem::ToolOutput {
             call_id: "call-1".into(),
             output_json: "{\"ok\":true}".into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
     ];
     let frames = history

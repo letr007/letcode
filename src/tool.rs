@@ -130,7 +130,7 @@ impl ToolResult {
             ok: true,
             tool: tool.into(),
             data: Some(data),
-            images: Vec::new(),
+            attachments: Vec::new(),
             error: None,
         }
     }
@@ -140,7 +140,7 @@ impl ToolResult {
             ok: false,
             tool: tool.into(),
             data: None,
-            images: Vec::new(),
+            attachments: Vec::new(),
             error: Some(ToolError {
                 message: message.into(),
                 recoverable: true,
@@ -153,7 +153,7 @@ impl ToolResult {
             ok: false,
             tool: tool.into(),
             data: Some(data),
-            images: Vec::new(),
+            attachments: Vec::new(),
             error: Some(ToolError {
                 message: message.into(),
                 recoverable: true,
@@ -161,14 +161,17 @@ impl ToolResult {
         }
     }
 
-    pub fn with_images(mut self, images: Vec<crate::user_content::UserAttachment>) -> Self {
-        self.images = images;
+    pub fn with_attachments(
+        mut self,
+        attachments: Vec<crate::user_content::UserAttachment>,
+    ) -> Self {
+        self.attachments = attachments;
         self
     }
 
     pub fn for_text_history(&self) -> Self {
         let mut output = self.clone();
-        output.images.clear();
+        output.attachments.clear();
         output
     }
 }

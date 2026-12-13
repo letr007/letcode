@@ -1491,7 +1491,7 @@ mod restoration {
                 "fs__read",
                 json!({"path": "pixel.png", "kind": "image", "mime": "image/png"}),
             )
-            .with_images(vec![image.clone()]);
+            .with_attachments(vec![image.clone()]);
             let records = vec![
                 TranscriptRecord {
                     session_id: "s".into(),
@@ -1521,15 +1521,31 @@ mod restoration {
             let history = restore_session_history(&records).expect("restore image tool output");
             let HistoryItem::ToolOutput {
                 output_json,
-                images,
+                attachments,
                 ..
             } = &history[1]
             else {
                 panic!("expected restored tool output");
             };
-            assert_eq!(images, &[image]);
+            assert_eq!(attachments, &[image]);
             assert!(!output_json.contains("data:image/png;base64,"));
-            assert!(!output_json.contains("\"images\""));
+            assert!(!output_json.contains("\"attachments\""));
+        }
+
+        #[test]
+        fn tool_result_reads_legacy_images_as_attachments() {
+            let attachment = crate::user_content::UserAttachment::from_bytes(
+                "pixel.png",
+                "image/png",
+                b"image-bytes",
+            );
+            let output: ToolResult = serde_json::from_value(json!({
+                "ok": true,
+                "tool": "fs__read",
+                "images": [attachment],
+            }))
+            .expect("legacy tool result deserializes");
+            assert_eq!(output.attachments, vec![attachment]);
         }
 
         #[test]
@@ -2814,7 +2830,7 @@ mod compaction_legacy_schema_tests {
                         ok: true,
                         tool: "read".into(),
                         data: Some(serde_json::json!("ok")),
-                        images: Vec::new(),
+                        attachments: Vec::new(),
                         error: None,
                     },
                 })

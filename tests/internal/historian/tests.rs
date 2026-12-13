@@ -47,7 +47,7 @@ fn history_input_keeps_readable_sources_and_native_attachment_occurrences() {
         ProtocolItem::ToolOutput {
             call_id: "read-1".into(),
             output_json: output.into(),
-            images: vec![image.clone()],
+            attachments: vec![image.clone()],
         },
         ProtocolItem::internal_continuation("continue checking"),
         ProtocolItem::context_summary("existing summary"),

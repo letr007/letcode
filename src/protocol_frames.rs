@@ -223,7 +223,7 @@ pub enum ProtocolItem {
         call_id: String,
         output_json: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        images: Vec<crate::user_content::UserAttachment>,
+        attachments: Vec<crate::user_content::UserAttachment>,
     },
     UserShell {
         text: String,
@@ -257,8 +257,8 @@ enum ProtocolItemRepr {
     ToolOutput {
         call_id: String,
         output_json: String,
-        #[serde(default)]
-        images: Vec<crate::user_content::UserAttachment>,
+        #[serde(default, alias = "images")]
+        attachments: Vec<crate::user_content::UserAttachment>,
     },
     UserShell {
         text: String,
@@ -287,11 +287,11 @@ impl From<ProtocolItemRepr> for ProtocolItem {
             ProtocolItemRepr::ToolOutput {
                 call_id,
                 output_json,
-                images,
+                attachments,
             } => Self::ToolOutput {
                 call_id,
                 output_json,
-                images,
+                attachments,
             },
             ProtocolItemRepr::UserShell { text } => Self::UserShell { text },
         }
@@ -428,13 +428,13 @@ impl ProtocolFrame {
             ProtocolFrameItem::ToolOutput {
                 call_id,
                 output_json,
-                images,
+                attachments,
             } => format!(
                 "tool_output:{}:{}:{}:{}",
                 self.history_index,
                 call_id,
                 output_json,
-                images
+                attachments
                     .iter()
                     .map(crate::user_content::UserAttachment::prompt_plan_placeholder)
                     .collect::<Vec<_>>()
@@ -1157,15 +1157,15 @@ impl ProtocolItem {
             ProtocolItem::ToolOutput {
                 call_id,
                 output_json,
-                images,
+                attachments,
             } => {
                 out.push(0x05);
                 field!(0x13, call_id);
                 field!(0x14, output_json);
                 out.push(0x15);
-                out.extend_from_slice(&(images.len() as u64).to_le_bytes());
-                for image in images {
-                    let placeholder = image.prompt_plan_placeholder();
+                out.extend_from_slice(&(attachments.len() as u64).to_le_bytes());
+                for attachment in attachments {
+                    let placeholder = attachment.prompt_plan_placeholder();
                     field!(0x16, &placeholder);
                 }
             }

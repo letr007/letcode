@@ -50,10 +50,10 @@ mod integration_tests {
                     assert!(!input.to_string().contains("data:image/png;base64,"));
                     assert!(!input.to_string().contains("OPAQUE-REPLAY"));
                     assert!(input.to_string().contains("READABLE-REASONING"));
-                    let images: Vec<_> = request["input"].as_array().unwrap().iter()
+                    let attachments: Vec<_> = request["input"].as_array().unwrap().iter()
                         .flat_map(|message| message["content"].as_array().into_iter().flatten())
                         .filter_map(|part| part["image_url"].as_str()).collect();
-                    assert_eq!(images, vec![
+                    assert_eq!(attachments, vec![
                         "data:image/png;base64,dXNlci1pbWFnZQ==",
                         "data:image/png;base64,dG9vbC1pbWFnZQ==",
                     ]);
@@ -117,7 +117,7 @@ max_output_tokens=4096
                 },
                 crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall { call_id:"read-1".into(),name:"fs__read".into(),arguments_json:r#"{"path":"parser.rs"}"#.into() }),
             ]).unwrap();
-            recorder.record_tool_call_finished("read-1","fs__read",true,crate::tool::ToolResult::ok("fs__read",serde_json::json!({"content":format!("{} EXACT-TAIL-CONSTRAINT","detail ".repeat(500))})).with_images(vec![
+            recorder.record_tool_call_finished("read-1","fs__read",true,crate::tool::ToolResult::ok("fs__read",serde_json::json!({"content":format!("{} EXACT-TAIL-CONSTRAINT","detail ".repeat(500))})).with_attachments(vec![
                 crate::user_content::UserAttachment::from_bytes("tool image", "image/png", b"tool-image")
             ])).unwrap();
             recorder.record_assistant_message("Fixed UTF-8 parser offsets").unwrap();

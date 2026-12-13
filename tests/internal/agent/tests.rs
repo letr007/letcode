@@ -621,12 +621,12 @@ fn active_epoch_history_with_complete_tool_group() -> Vec<HistoryItem> {
         HistoryItem::ToolOutput {
             call_id: "call-1".into(),
             output_json: r#"{"value":1}"#.into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
         HistoryItem::ToolOutput {
             call_id: "call-2".into(),
             output_json: r#"{"value":2}"#.into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
     ]
 }
@@ -973,7 +973,7 @@ fn active_epoch_rejects_non_append_changes_without_advancing() {
             .append_history_item(HistoryItem::ToolOutput {
                 call_id: "orphan".into(),
                 output_json: "{}".into(),
-                images: Vec::new(),
+                attachments: Vec::new(),
             })
             .is_err()
     );
@@ -1166,8 +1166,8 @@ fn image_usage_matches_cold_warm_and_provider_anchored_projections() {
             b"image bytes",
         );
         let mut history = active_epoch_history_with_complete_tool_group();
-        if let HistoryItem::ToolOutput { images, .. } = &mut history[2] {
-            images.push(image.clone());
+        if let HistoryItem::ToolOutput { attachments, .. } = &mut history[2] {
+            attachments.push(image.clone());
         }
         history.push(HistoryItem::user_content(UserMessageContent::new(
             "look",
@@ -1210,12 +1210,12 @@ fn image_usage_matches_cold_warm_and_provider_anchored_projections() {
         if !supports_images {
             if let HistoryItem::ToolOutput {
                 output_json,
-                images,
+                attachments,
                 ..
             } = &mut expected_suffix[1]
             {
                 output_json.push_str(&format!("\n{}", image.placeholder_summary()));
-                images.clear();
+                attachments.clear();
             }
             *expected_suffix.last_mut().unwrap() =
                 HistoryItem::user_content(UserMessageContent::from_parts(vec![
@@ -1269,7 +1269,7 @@ fn skill_tool_output_invalidates_warm_projection_and_cold_plan_includes_detached
                 }),
             ))
             .expect("skill output serializes"),
-            images: Vec::new(),
+            attachments: Vec::new(),
         })
         .expect("skill output frame appends");
 
@@ -1686,7 +1686,7 @@ fn protocol_prefix_digest_is_stable_for_identical_frames_and_sensitive_to_change
             crate::protocol_frames::ProtocolItem::ToolOutput {
                 call_id: "c1".into(),
                 output_json: "x".repeat(n),
-                images: Vec::new(),
+                attachments: Vec::new(),
             },
         )
     };
@@ -2038,7 +2038,7 @@ fn live_append_preserves_history_content() {
         .append_history_item(HistoryItem::ToolOutput {
             call_id: "call-fs__read".into(),
             output_json: r#"{"ok":true}"#.into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         })
         .expect("tool output append");
     agent
@@ -2061,7 +2061,7 @@ fn live_append_preserves_history_content() {
         HistoryItem::ToolOutput {
             call_id: "call-fs__read".into(),
             output_json: r#"{"ok":true}"#.into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
         HistoryItem::assistant("done"),
     ];
@@ -2078,7 +2078,7 @@ fn restore_rejects_snapshot_with_protocol_invalid_internal_stream() {
     snapshot.frames = runtime_frames_for_history(&[HistoryItem::ToolOutput {
         call_id: "orphan".into(),
         output_json: "{}".into(),
-        images: Vec::new(),
+        attachments: Vec::new(),
     }]);
     assert!(
         agent.restore_runtime_snapshot(snapshot).is_err(),
@@ -2146,7 +2146,7 @@ fn append_history_item_is_atomic_when_protocol_validation_fails() {
         .append_history_item(HistoryItem::ToolOutput {
             call_id: "call-orphan".into(),
             output_json: "{}".into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         })
         .expect_err("orphan tool output must fail");
 
@@ -2301,7 +2301,7 @@ fn render_compaction_tool_output_caps_large_payloads() {
     let rendered = compaction::describe_history_item(&HistoryItem::ToolOutput {
         call_id: "call-big".into(),
         output_json: large_tool_output_json("stdout"),
-        images: Vec::new(),
+        attachments: Vec::new(),
     });
 
     assert!(rendered.contains(COMPACTION_TOOL_OUTPUT_TRUNCATION_MARKER));
@@ -2319,7 +2319,7 @@ fn render_compaction_tool_output_strips_media_like_fields() {
             "stdout": "kept text"
         })
         .to_string(),
-        images: Vec::new(),
+        attachments: Vec::new(),
     });
 
     assert!(rendered.contains("stripped media/blob-like field"));
@@ -2334,7 +2334,7 @@ fn render_compaction_prompt_includes_every_retired_history_item() {
         .map(|index| HistoryItem::ToolOutput {
             call_id: format!("call-{index}"),
             output_json: large_tool_output_json("stdout"),
-            images: Vec::new(),
+            attachments: Vec::new(),
         })
         .collect::<Vec<_>>();
 
@@ -2987,7 +2987,7 @@ mod integration_tests {
                 ok: true,
                 tool: call.name.clone(),
                 data: Some(json!({"reconciled": true})),
-                images: Vec::new(),
+                attachments: Vec::new(),
                 error: None,
             },
         );
@@ -3855,7 +3855,7 @@ mod integration_tests {
                 call_id: "call-1".into(),
                 output_json: json!({"ok": true, "tool": "fs__read", "data": {"ok": true}})
                     .to_string(),
-                images: Vec::new(),
+                attachments: Vec::new(),
             },
             HistoryItem::assistant("done"),
         ];

@@ -89,7 +89,7 @@ fn prompt_composition_groups_request_material_by_context_category() {
             HistoryItem::ToolOutput {
                 call_id: "call-1".into(),
                 output_json: "{}".into(),
-                images: Vec::new(),
+                attachments: Vec::new(),
             },
         ]),
         segment_order_offset: 0,

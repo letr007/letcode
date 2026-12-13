@@ -96,7 +96,7 @@ fn skill_output_frame(
     .with_protocol(ProtocolFrameItem::ToolOutput {
         call_id: call_id.into(),
         output_json: output_json.into(),
-        images: Vec::new(),
+        attachments: Vec::new(),
     })
 }
 
@@ -122,7 +122,7 @@ fn unspanned_skill_output_frame(
     .with_protocol(ProtocolFrameItem::ToolOutput {
         call_id: call_id.into(),
         output_json: output_json.into(),
-        images: Vec::new(),
+        attachments: Vec::new(),
     })
 }
 

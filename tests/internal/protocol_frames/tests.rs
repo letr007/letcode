@@ -13,6 +13,30 @@ fn tool_call(call_id: &str) -> HistoryToolCall {
 }
 
 #[test]
+fn tool_output_attachments_serialize_as_attachments_and_read_legacy_images() {
+    let attachment =
+        crate::user_content::UserAttachment::from_bytes("spec.pdf", "application/pdf", b"%PDF-");
+    let item = HistoryItem::ToolOutput {
+        call_id: "call-1".into(),
+        output_json: "{}".into(),
+        attachments: vec![attachment.clone()],
+    };
+    let json = serde_json::to_value(&item).expect("tool output serializes");
+    assert_eq!(json["attachments"][0]["label"], "spec.pdf");
+
+    let legacy = serde_json::json!({
+        "kind": "tool_output",
+        "call_id": "call-1",
+        "output_json": "{}",
+        "images": [attachment],
+    });
+    assert_eq!(
+        serde_json::from_value::<HistoryItem>(legacy).expect("legacy tool output deserializes"),
+        item
+    );
+}
+
+#[test]
 fn canonical_boundary_predicate_rejects_splits_inside_tool_groups() {
     let history = vec![
         HistoryItem::user("request"),
@@ -22,7 +46,7 @@ fn canonical_boundary_predicate_rejects_splits_inside_tool_groups() {
         HistoryItem::ToolOutput {
             call_id: "call-1".into(),
             output_json: "{}".into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
         HistoryItem::assistant("done"),
     ];
@@ -47,12 +71,12 @@ fn compaction_boundary_keeps_a_complete_tool_call_batch_atomic() {
         HistoryItem::ToolOutput {
             call_id: "call-1".into(),
             output_json: "{}".into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
         HistoryItem::ToolOutput {
             call_id: "call-2".into(),
             output_json: "{}".into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
         HistoryItem::assistant("done"),
     ];
@@ -76,7 +100,7 @@ fn incremental_append_cases_match_cold_analyzer_for_valid_tail_sequences() {
             HistoryItem::ToolOutput {
                 call_id: "case-1".into(),
                 output_json: "{}".into(),
-                images: Vec::new(),
+                attachments: Vec::new(),
             },
         ],
         vec![
@@ -98,7 +122,7 @@ fn incremental_append_cases_match_cold_analyzer_for_valid_tail_sequences() {
             HistoryItem::ToolOutput {
                 call_id: "case-2".into(),
                 output_json: "{}".into(),
-                images: Vec::new(),
+                attachments: Vec::new(),
             },
             HistoryItem::assistant("after"),
         ],
@@ -150,12 +174,12 @@ fn incremental_append_matches_full_analysis_for_long_tool_history() {
         HistoryItem::ToolOutput {
             call_id: "call-2".into(),
             output_json: r#"{"result":2}"#.into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
         HistoryItem::ToolOutput {
             call_id: "call-1".into(),
             output_json: r#"{"result":1}"#.into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
         HistoryItem::assistant("final"),
     ]);
@@ -235,7 +259,7 @@ fn incremental_append_rejects_non_tail_incomplete_groups_and_accepts_matching_ou
             &ProtocolFrameItem::ToolOutput {
                 call_id: "historical-call".into(),
                 output_json: "{}".into(),
-                images: Vec::new(),
+                attachments: Vec::new(),
             },
             Some(2),
         )
@@ -250,7 +274,7 @@ fn incremental_append_rejects_non_tail_incomplete_groups_and_accepts_matching_ou
             &ProtocolFrameItem::ToolOutput {
                 call_id: "tail-call".into(),
                 output_json: "{}".into(),
-                images: Vec::new(),
+                attachments: Vec::new(),
             },
             Some(2),
         )
@@ -286,7 +310,7 @@ fn validation_rejects_orphan_tool_output() {
         HistoryItem::ToolOutput {
             call_id: "call-1".into(),
             output_json: "{}".into(),
-            images: Vec::new(),
+            attachments: Vec::new(),
         },
     ];
 

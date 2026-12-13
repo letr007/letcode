@@ -99,7 +99,7 @@ mod reads {
                 .await;
 
             assert!(output.ok, "{:?}", output.error);
-            assert!(output.images.is_empty());
+            assert!(output.attachments.is_empty());
             assert_eq!(
                 output
                     .data
@@ -151,10 +151,10 @@ mod reads {
                 .await;
 
             assert!(output.ok, "{:?}", output.error);
-            assert_eq!(output.images.len(), 1);
-            assert_eq!(output.images[0].mime, "image/png");
+            assert_eq!(output.attachments.len(), 1);
+            assert_eq!(output.attachments[0].mime, "image/png");
             assert!(
-                output.images[0]
+                output.attachments[0]
                     .data_url
                     .starts_with("data:image/png;base64,")
             );
@@ -205,7 +205,7 @@ mod reads {
                 .await;
 
             assert!(!output.ok);
-            assert!(output.images.is_empty());
+            assert!(output.attachments.is_empty());
             assert!(
                 output.error.as_ref().is_some_and(|error| error
                     .message
@@ -232,7 +232,7 @@ mod reads {
                 )
                 .await;
             assert!(!denied.ok);
-            assert!(denied.images.is_empty());
+            assert!(denied.attachments.is_empty());
             assert!(
                 denied
                     .error
@@ -248,8 +248,8 @@ mod reads {
                 })
                 .await;
             assert!(allowed.ok);
-            assert_eq!(allowed.images.len(), 1);
-            assert_eq!(allowed.images[0].mime, "application/pdf");
+            assert_eq!(allowed.attachments.len(), 1);
+            assert_eq!(allowed.attachments[0].mime, "application/pdf");
 
             std::fs::write(&path, b"not-a-pdf").expect("write invalid pdf");
             let broken = ToolRegistry::default_tools()
