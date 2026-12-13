@@ -1,5 +1,4 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
-import { copyText } from "../clipboard";
 import { useModalExit } from "./useModalExit";
 import { useCommandGrow } from "./useCommandGrow";
 import { setCommandOrigin } from "./commandOrigin";
@@ -29,19 +28,12 @@ import {
 } from "../store";
 import { type ThemeMode, setTheme, theme } from "../theme";
 import type { ConfigSnapshotResponse, ModelOptionView } from "../types";
-import { AdvancedConfigSection, ProvidersConfigSection } from "./ProvidersConfigSection";
+import { ProvidersConfigSection } from "./ProvidersConfigSection";
 import { type FastModeTier, resolveFastModes } from "./fastMode";
 import { createTabIndicator, prefersReducedMotion, TAB_MOTION } from "./createTabIndicator";
 import "./SettingsTabs.css";
 
-export type SettingsTab =
-  | "model"
-  | "providers"
-  | "agents"
-  | "safety"
-  | "mcp"
-  | "general"
-  | "advanced";
+export type SettingsTab = "model" | "providers" | "agents" | "safety" | "mcp" | "general";
 
 interface SettingsModalProps {
   open: boolean;
@@ -137,7 +129,6 @@ const TABS: {
   { id: "safety", labelKey: "settings.tab.safety", descKey: "settings.section.safetyDesc" },
   { id: "mcp", labelKey: "settings.tab.mcp", descKey: "settings.section.mcpDesc" },
   { id: "general", labelKey: "settings.tab.general", descKey: "settings.section.generalDesc" },
-  { id: "advanced", labelKey: "settings.tab.advanced", descKey: "settings.section.advancedDesc" },
 ];
 
 const THOUGHTS_MODES: ThoughtsDisplayMode[] = ["compact", "titles", "scroll", "full"];
@@ -196,12 +187,6 @@ function TabIcon(props: { id: SettingsTab }) {
           <circle cx="6.5" cy="11.5" r="1.4" fill="var(--bg-sidebar)" />
         </svg>
       );
-    case "advanced":
-      return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0">
-          <path stroke-linecap="round" stroke-linejoin="round" d="m5.5 5-3 3 3 3M10.5 5l3 3-3 3M8.8 3.2 7.2 12.8" />
-        </svg>
-      );
   }
 }
 
@@ -243,7 +228,6 @@ export function SettingsModal(props: SettingsModalProps) {
   const [activeTab, setActiveTab] = createSignal<SettingsTab>(props.initialTab ?? "model");
   const [modelQuery, setModelQuery] = createSignal("");
   const [expandedMcp, setExpandedMcp] = createSignal<Record<string, boolean>>({});
-  const [copiedField, setCopiedField] = createSignal<string | null>(null);
   const [configData, setConfigData] = createSignal<ConfigSnapshotResponse | null>(null);
   const [configLoading, setConfigLoading] = createSignal(false);
   const [configError, setConfigError] = createSignal<string | null>(null);
@@ -537,15 +521,6 @@ export function SettingsModal(props: SettingsModalProps) {
   const mcpSwitchesLocked = () => store.snapshot?.session.status !== "idle";
   const onlineMcpCount = () =>
     mcpServers().filter((srv) => srv.status === "online").length;
-
-  function copyMeta(key: string, value: string) {
-    if (!value) return;
-    void copyText(value).then((copied) => {
-      if (!copied) return;
-      setCopiedField(key);
-      window.setTimeout(() => setCopiedField(null), 1400);
-    });
-  }
 
   const themeLabel = (mode: ThemeMode) => {
     switch (mode) {
@@ -1523,70 +1498,6 @@ export function SettingsModal(props: SettingsModalProps) {
                       {t("settings.signOut")}
                     </button>
                   </section>
-                </div>
-              </Show>
-
-              <Show when={activeTab() === "advanced"}>
-                <div class="space-y-6">
-                  <Show when={configData()}>
-                    {(cfg) => (
-                      <AdvancedConfigSection
-                        entries={cfg().entries}
-                        configPath={cfg().config_path}
-                        onUpdated={(next) => setConfigData(next)}
-                      />
-                    )}
-                  </Show>
-
-                  <Show when={store.snapshot}>
-                    {(snap) => (
-                      <section class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
-                        <div class="border-b border-[var(--border-subtle)] px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                          {t("settings.workspaceTitle")}
-                        </div>
-                        <div class="divide-y divide-[var(--border-subtle)]">
-                          <div class="flex items-center justify-between gap-3 px-4 py-2.5">
-                            <span class="shrink-0 text-[var(--text-muted)]">
-                              {t("settings.workspacePath")}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => copyMeta("path", snap().workspace_dir)}
-                              class="truncate font-mono text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                              title={snap().workspace_dir}
-                            >
-                              {copiedField() === "path" ? t("messages.copied") : snap().workspace_dir}
-                            </button>
-                          </div>
-                          <Show when={snap().git_branch}>
-                            {(branch) => (
-                              <div class="flex items-center justify-between gap-3 px-4 py-2.5">
-                                <span class="shrink-0 text-[var(--text-muted)]">
-                                  {t("settings.workspaceBranch")}
-                                </span>
-                                <span class="truncate font-mono text-[11.5px] text-[var(--text-secondary)]">
-                                  {branch()}
-                                </span>
-                              </div>
-                            )}
-                          </Show>
-                          <div class="flex items-center justify-between gap-3 px-4 py-2.5">
-                            <span class="shrink-0 text-[var(--text-muted)]">
-                              {t("settings.workspaceSession")}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => copyMeta("session", snap().session.id)}
-                              class="truncate font-mono text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                              title={snap().session.id}
-                            >
-                              {copiedField() === "session" ? t("messages.copied") : snap().session.id}
-                            </button>
-                          </div>
-                        </div>
-                      </section>
-                    )}
-                  </Show>
                 </div>
               </Show>
             </div>
