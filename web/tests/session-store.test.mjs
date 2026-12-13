@@ -1010,3 +1010,36 @@ test("removing the active session switches to the next session without racing SS
   assert.deepEqual(app.store.sessions.map((item) => item.id), ["B"]);
   assert.equal(latestSource().url.searchParams.get("session_id"), "B");
 });
+
+test("restarting a background workspace stops and starts it without switching active workspace", async () => {
+  const actions = [];
+  override = (url, init) => {
+    if (url.pathname === "/v1/workspaces" && (!init?.method || init.method === "GET")) {
+      return Response.json({
+        default_workspace_id: "ws1",
+        workspaces: [
+          { id: "ws1", name: "ws1", path: "/tmp/ws1", status: "running" },
+          { id: "ws2", name: "ws2", path: "/tmp/ws2", status: "running" },
+        ],
+      });
+    }
+    if (url.pathname === "/v1/workspaces/ws2/stop" && init?.method === "POST") {
+      actions.push("stop:ws2");
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === "/v1/workspaces/ws2/start" && init?.method === "POST") {
+      actions.push("start:ws2");
+      return Response.json({ id: "ws2", name: "ws2", path: "/tmp/ws2", status: "running" });
+    }
+  };
+
+  await app.refreshWorkspaces();
+  assert.equal(app.store.workspaces.find((item) => item.id === "ws2")?.status, "running");
+
+  const ok = await app.restartWorkspace("ws2");
+  assert.equal(ok, true);
+  assert.deepEqual(actions, ["stop:ws2", "start:ws2"]);
+  assert.equal(app.store.activeWorkspaceId, "ws1");
+  assert.equal(app.store.snapshot.session.id, "A");
+  assert.equal(app.store.workspaces.find((item) => item.id === "ws2")?.status, "running");
+});

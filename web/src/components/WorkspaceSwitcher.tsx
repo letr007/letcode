@@ -1,15 +1,27 @@
-import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { Portal } from "solid-js/web";
 import { t } from "../i18n";
 import {
+  clearWorkspaceError,
   openWorkspace,
+  refreshWorkspaces,
   removeWorkspace,
+  restartWorkspace,
   startActiveWorkspace,
   stopWorkspace,
   store,
   switchWorkspace,
 } from "../store";
 import type { WorkspaceStatus, WorkspaceView } from "../types";
+import { compactWorkspacePath } from "../workspace/path";
 import { DirectoryPicker } from "./DirectoryPicker";
+
+export interface WorkspaceSwitcherProps {
+  variant?: "sidebar" | "header";
+  onSwitch?: () => void;
+}
+
+type ConfirmAction = { id: string; kind: "stop" | "remove" };
 
 function statusLabel(status: WorkspaceStatus): string {
   switch (status) {
@@ -26,7 +38,7 @@ function statusLabel(status: WorkspaceStatus): string {
   }
 }
 
-function dotClass(status: WorkspaceStatus): string {
+export function workspaceDotClass(status: WorkspaceStatus | undefined): string {
   switch (status) {
     case "running":
       return "bg-[var(--ok)]";
@@ -40,148 +52,83 @@ function dotClass(status: WorkspaceStatus): string {
   }
 }
 
-export function WorkspaceSwitcher() {
+export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
+  const variant = () => props.variant ?? "sidebar";
   const [open, setOpen] = createSignal(false);
-  const [pickerOpen, setPickerOpen] = createSignal(false);
-  const [stopping, setStopping] = createSignal(false);
-  const [stopTargetId, setStopTargetId] = createSignal<string | null>(null);
-  const [removeTargetId, setRemoveTargetId] = createSignal<string | null>(null);
-  const [removingId, setRemovingId] = createSignal<string | null>(null);
   const [mounted, setMounted] = createSignal(false);
+  const [pickerOpen, setPickerOpen] = createSignal(false);
+  const [query, setQuery] = createSignal("");
+  const [confirmAction, setConfirmAction] = createSignal<ConfirmAction | null>(null);
+  const [pendingActionId, setPendingActionId] = createSignal<string | null>(null);
   const [menuKeyboard, setMenuKeyboard] = createSignal(false);
-  const [retained, setRetained] = createSignal<{ id: string; item: WorkspaceView; index: number }[]>([]);
-  let root: HTMLDivElement | undefined;
-  let panelRef: HTMLDivElement | undefined;
+  const [activeIndex, setActiveIndex] = createSignal(0);
+
   let triggerButton: HTMLButtonElement | undefined;
-  let openDirectoryButton: HTMLButtonElement | undefined;
+  let panelRef: HTMLDivElement | undefined;
   let listRef: HTMLDivElement | undefined;
-  let menuHighlight: HTMLDivElement | undefined;
+  let searchInputRef: HTMLInputElement | undefined;
+  let openDirectoryButton: HTMLButtonElement | undefined;
   let menuChange = 0;
-  const rowCache = new Map<string, { id: string; readonly item: WorkspaceView }>();
-  const layoutMotions = new Map<HTMLElement, Animation>();
-  const contentMotions = new Map<HTMLElement, Animation>();
+  let pendingCloseAfterPicker = false;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  let confirmationChange = 0;
-
-  const rows = createMemo(() => {
-    const live = store.workspaces;
-    const liveIds = new Set(live.map((item) => item.id));
-    const entries = live.map((item) => {
-      let entry = rowCache.get(item.id);
-      if (!entry) {
-        entry = {
-          id: item.id,
-          get item() { return store.workspaces.find((view) => view.id === item.id) ?? item; },
-        };
-        rowCache.set(item.id, entry);
-      }
-      return entry;
-    });
-    for (const entry of retained()) {
-      if (!liveIds.has(entry.id)) entries.splice(entry.index, 0, rowCache.get(entry.id) ?? entry);
-    }
-    const keep = new Set(entries.map((entry) => entry.id));
-    for (const id of [...rowCache.keys()]) if (!keep.has(id)) rowCache.delete(id);
-    return entries;
-  });
-
-  function highlightMenuRow(row: HTMLElement) {
-    if (!menuHighlight || !listRef) return;
-    const list = listRef.getBoundingClientRect();
-    const rect = row.getBoundingClientRect();
-    menuHighlight.style.width = `${rect.width}px`;
-    menuHighlight.style.height = `${rect.height}px`;
-    menuHighlight.style.transform = `translate(${rect.left - list.left}px, ${rect.top - list.top + listRef.scrollTop}px)`;
-    menuHighlight.hidden = false;
-  }
-
-  type RowRect = { top: number; height: number };
-  function snapshotRows(): { rows: Map<string, RowRect>; surface?: RowRect } {
-    const result = new Map<string, RowRect>();
-    for (const row of panelRef?.querySelectorAll<HTMLElement>("[data-flip]") ?? []) {
-      const id = row.dataset.flip;
-      if (!id) continue;
-      const rect = row.getBoundingClientRect();
-      result.set(id, { top: rect.top, height: rect.height });
-    }
-    const surface = panelRef?.querySelector<HTMLElement>(".model-picker-surface");
-    const rect = surface?.getBoundingClientRect();
-    return {
-      rows: result,
-      surface: rect ? { top: rect.top, height: rect.height } : undefined,
-    };
-  }
-
-  function move(node: HTMLElement, frames: Keyframe[]) {
-    layoutMotions.get(node)?.cancel();
-    const animation = node.animate(frames, { duration: reduced.matches ? 150 : 220, easing: "ease-in-out" });
-    layoutMotions.set(node, animation);
-    void animation.finished.then(() => {
-      if (layoutMotions.get(node) === animation) layoutMotions.delete(node);
-    }, () => {});
-  }
-
-  function fade(node: HTMLElement, entering: boolean) {
-    const opacity = getComputedStyle(node).opacity;
-    contentMotions.get(node)?.cancel();
-    const animation = node.animate(entering
-      ? [{ opacity: 0 }, { opacity: 0, offset: .5 }, { opacity: 1 }]
-      : [{ opacity }, { opacity: 0 }],
-      { duration: reduced.matches ? 150 : entering ? 220 : 66, easing: "ease-in-out", fill: "both" });
-    contentMotions.set(node, animation);
-    return animation;
-  }
-
-  function flipFrom(snapshot: ReturnType<typeof snapshotRows>) {
-    const panel = panelRef;
-    if (!panel) return;
-    for (const row of panel.querySelectorAll<HTMLElement>("[data-flip]")) {
-      const id = row.dataset.flip;
-      const before = id ? snapshot.rows.get(id) : undefined;
-      if (!before || row.inert) continue;
-      layoutMotions.get(row)?.cancel();
-      const after = row.getBoundingClientRect();
-      const delta = before.top - after.top;
-      if (Math.abs(delta) < 0.5) continue;
-      move(row, reduced.matches ? [{ opacity: .6 }, { opacity: 1 }]
-        : [{ transform: `translateY(${delta}px)` }, { transform: "none" }]);
-    }
-    const surface = panel.querySelector<HTMLElement>(".model-picker-surface");
-    const before = snapshot.surface;
-    if (!surface || !before) return;
-    layoutMotions.get(surface)?.cancel();
-    const after = surface.getBoundingClientRect();
-    if (!before.height || !after.height) return;
-    const scale = before.height / after.height;
-    if (Math.abs(scale - 1) < 0.005) return;
-    if (!reduced.matches) move(surface,
-      [{ transform: `translateY(${before.top - after.top}px) scaleY(${scale})` }, { transform: "none" }]);
-  }
-
-  function retainRow(id: string) {
-    const item = store.workspaces.find((entry) => entry.id === id);
-    if (!item) return;
-    setRetained((current) => [...current.filter((row) => row.id !== id),
-      { id, item, index: store.workspaces.findIndex((entry) => entry.id === id) }]);
-  }
-
-  function dropRetained(id: string) {
-    setRetained((current) => current.filter((row) => row.id !== id));
-  }
 
   const active = () =>
     store.workspaces.find((item) => item.id === store.activeWorkspaceId);
   const name = () => active()?.name ?? store.snapshot?.workspace_name ?? "letcode";
-  const pathText = () => active()?.path ?? store.snapshot?.workspace_dir ?? "";
-  const busy = () => store.workspaceTransition || stopping() || removingId() !== null;
+  const fullPath = () => active()?.path ?? store.snapshot?.workspace_dir ?? "";
+  const shortPath = () => compactWorkspacePath(fullPath(), 2);
+  const activeStatus = (): WorkspaceStatus | undefined =>
+    active()?.status ?? (store.snapshot ? "running" : undefined);
+  const busy = () => store.workspaceTransition || pendingActionId() !== null;
+  const showSearch = () => store.workspaces.length >= 5;
+
+  const filteredWorkspaces = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    const list = store.workspaces;
+    if (!q) return list;
+    return list.filter(
+      (item) =>
+        item.name.toLowerCase().includes(q) || item.path.toLowerCase().includes(q),
+    );
+  });
+
+  createEffect(() => {
+    const list = filteredWorkspaces();
+    if (activeIndex() >= list.length) {
+      setActiveIndex(Math.max(0, list.length - 1));
+    }
+  });
+
+  function positionPanel(panel: HTMLDivElement) {
+    if (!triggerButton) return;
+    const anchor =
+      triggerButton.closest<HTMLElement>("[data-workspace-anchor]") ?? triggerButton;
+    const anchorRect = anchor.getBoundingClientRect();
+    const triggerRect = triggerButton.getBoundingClientRect();
+    const margin = 8;
+    const gap = 6;
+    const width = Math.min(316, window.innerWidth - margin * 2);
+    const left = Math.max(
+      margin,
+      Math.min(anchorRect.left, window.innerWidth - margin - width),
+    );
+    const top = Math.min(
+      window.innerHeight - margin - 160,
+      triggerRect.bottom + gap,
+    );
+    panel.style.left = `${left}px`;
+    panel.style.top = `${Math.max(margin, top)}px`;
+    panel.style.width = `${width}px`;
+    if (listRef) {
+      const available = window.innerHeight - top - margin - 110;
+      listRef.style.maxHeight = `${Math.max(120, Math.min(300, available))}px`;
+    }
+  }
 
   function finishClose() {
-    for (const motion of [...layoutMotions.values(), ...contentMotions.values()]) motion.cancel();
-    layoutMotions.clear();
-    contentMotions.clear();
     setMounted(false);
-    setStopTargetId(null);
-    setRemoveTargetId(null);
+    setConfirmAction(null);
+    setQuery("");
   }
 
   function applyGeometry(
@@ -190,12 +137,13 @@ export function WorkspaceSwitcher() {
     touch: boolean,
     change: number,
   ) {
-    const panel = root?.querySelector<HTMLElement>('[data-picker="workspace"]');
+    const panel = panelRef;
     const surface = panel?.querySelector<HTMLElement>(".model-picker-surface");
     if (!panel || !surface || !triggerButton) {
       if (!expanded && change === menuChange) finishClose();
       return;
     }
+    if (expanded) positionPanel(panel);
     const from = triggerButton.getBoundingClientRect();
     const to = panel.getBoundingClientRect();
     if (!from.width || !from.height || !to.width || !to.height) {
@@ -203,13 +151,13 @@ export function WorkspaceSwitcher() {
       if (!expanded) finishClose();
       return;
     }
-    const duration = keyboard ? 180 : touch ? 390 : 260;
+    const duration = keyboard ? 170 : touch ? 320 : 220;
     panel.style.setProperty("--picker-time", `${duration}ms`);
     panel.style.setProperty(
       "--picker-from",
       `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`,
     );
-    const radius = parseFloat(getComputedStyle(triggerButton).borderTopLeftRadius) || 8;
+    const radius = parseFloat(getComputedStyle(triggerButton).borderTopLeftRadius) || 6;
     panel.style.setProperty(
       "--picker-radius",
       `${(radius * to.width) / from.width}px / ${(radius * to.height) / from.height}px`,
@@ -223,10 +171,10 @@ export function WorkspaceSwitcher() {
           const rect = row.getBoundingClientRect();
           if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) continue;
         }
-        row.style.setProperty("--picker-stagger", `${index++ * 25}ms`);
+        row.style.setProperty("--picker-stagger", `${Math.min(index++, 6) * 20}ms`);
       }
     }
-    // Commit the measured starting style before asking CSS to transition to its other endpoint.
+    // Commit starting geometry before enabling the CSS transition.
     void getComputedStyle(surface).transform;
     delete panel.dataset.instant;
     panel.dataset.expanded = String(expanded);
@@ -244,7 +192,6 @@ export function WorkspaceSwitcher() {
     restoreFocus = false,
   ) {
     const change = ++menuChange;
-    if (!next) ++confirmationChange;
     const keyboard =
       event instanceof KeyboardEvent || (event instanceof MouseEvent && event.detail === 0);
     const touch =
@@ -253,24 +200,32 @@ export function WorkspaceSwitcher() {
         : matchMedia("(pointer: coarse)").matches;
     if (next) {
       if (!mounted()) {
-        setStopTargetId(null);
-        setRemoveTargetId(null);
+        setConfirmAction(null);
+        setQuery("");
+        const currentIdx = store.workspaces.findIndex(
+          (item) => item.id === store.activeWorkspaceId,
+        );
+        setActiveIndex(currentIdx >= 0 ? currentIdx : 0);
       }
       setMounted(true);
       setMenuKeyboard(keyboard);
+      void refreshWorkspaces();
     }
     setOpen(next);
     if (restoreFocus) triggerButton?.focus({ preventScroll: true });
     const reveal = () => {
       applyGeometry(next, keyboard, touch, change);
-      if (next && keyboard) {
-        panelRef
-          ?.querySelector<HTMLElement>("button:not([disabled])")
-          ?.focus({ preventScroll: true });
+      if (next) {
+        if (showSearch()) {
+          searchInputRef?.focus({ preventScroll: true });
+        } else if (keyboard) {
+          panelRef
+            ?.querySelector<HTMLElement>("[data-workspace-select]:not([disabled])")
+            ?.focus({ preventScroll: true });
+        }
       }
     };
-    const panel = root?.querySelector('[data-picker="workspace"]');
-    if (next && !panel) {
+    if (next && !panelRef) {
       requestAnimationFrame(() => {
         if (change === menuChange) reveal();
       });
@@ -285,387 +240,565 @@ export function WorkspaceSwitcher() {
 
   function openPicker(event: MouseEvent) {
     if (busy()) return;
+    pendingCloseAfterPicker = false;
+    setConfirmAction(null);
     setMenuKeyboard(event.detail === 0);
     setPickerOpen(true);
   }
 
   function closePicker() {
     setPickerOpen(false);
+    clearWorkspaceError();
+    if (pendingCloseAfterPicker) {
+      pendingCloseAfterPicker = false;
+      close(true);
+      props.onSwitch?.();
+    }
   }
 
-  function openDirectoryTrigger() {
-    return openDirectoryButton;
+  async function handlePickerOpen(path: string): Promise<boolean> {
+    const ok = await openWorkspace(path);
+    if (ok) {
+      pendingCloseAfterPicker = true;
+    }
+    return ok;
   }
 
   onMount(() => {
     const onPointerDown = (event: PointerEvent) => {
       if (!open() || pickerOpen()) return;
       const target = event.target;
-      if (root && target instanceof Node && root.contains(target)) return;
+      if (
+        target instanceof Node &&
+        (triggerButton?.contains(target) || panelRef?.contains(target))
+      ) {
+        return;
+      }
       setMenuOpen(false, event);
     };
-    const settleMenu = () => {
-      const panel = root?.querySelector<HTMLElement>('[data-picker="workspace"]');
-      if (!panel) return;
-      panel.dataset.instant = "";
-      for (const motion of [...layoutMotions.values(), ...contentMotions.values()]) motion.cancel();
-      layoutMotions.clear();
-      contentMotions.clear();
-      if (!open()) finishClose();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && open() && !pickerOpen()) {
-        event.preventDefault();
-        event.stopPropagation();
-        close(true, event);
+    const onResize = () => {
+      if (!panelRef) return;
+      panelRef.dataset.instant = "";
+      if (open() && triggerButton && triggerButton.getBoundingClientRect().width > 0) {
+        positionPanel(panelRef);
+      } else {
+        setOpen(false);
+        finishClose();
       }
     };
-    reduced.addEventListener("change", settleMenu);
-    window.addEventListener("resize", settleMenu);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!open() || pickerOpen()) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (confirmAction() && pendingActionId() === null) {
+          setConfirmAction(null);
+          return;
+        }
+        close(true, event);
+        return;
+      }
+      if (confirmAction()) return;
+      const list = filteredWorkspaces();
+      if (list.length === 0) return;
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        const next = (activeIndex() + 1) % list.length;
+        setActiveIndex(next);
+        const row = listRef?.querySelector<HTMLElement>(`[data-workspace-index="${next}"]`);
+        row?.scrollIntoView({ block: "nearest" });
+        if (document.activeElement !== searchInputRef) {
+          row?.querySelector<HTMLElement>("[data-workspace-select]")?.focus({ preventScroll: true });
+        }
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        const next = (activeIndex() - 1 + list.length) % list.length;
+        setActiveIndex(next);
+        const row = listRef?.querySelector<HTMLElement>(`[data-workspace-index="${next}"]`);
+        row?.scrollIntoView({ block: "nearest" });
+        if (document.activeElement !== searchInputRef) {
+          row?.querySelector<HTMLElement>("[data-workspace-select]")?.focus({ preventScroll: true });
+        }
+      } else if (
+        event.key === "Enter" &&
+        document.activeElement === searchInputRef
+      ) {
+        const target = list[activeIndex()];
+        if (target) {
+          event.preventDefault();
+          void selectWorkspace(target);
+        }
+      }
+    };
+    reduced.addEventListener("change", onResize);
+    window.addEventListener("resize", onResize);
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown, true);
     onCleanup(() => {
       ++menuChange;
-      ++confirmationChange;
-      for (const motion of [...layoutMotions.values(), ...contentMotions.values()]) motion.cancel();
-      reduced.removeEventListener("change", settleMenu);
-      window.removeEventListener("resize", settleMenu);
+      reduced.removeEventListener("change", onResize);
+      window.removeEventListener("resize", onResize);
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown, true);
     });
   });
 
   async function selectWorkspace(item: WorkspaceView) {
+    if (busy() || item.status === "starting" || item.status === "stopping") return;
     if (item.id === store.activeWorkspaceId) {
-      close(true);
-      return;
-    }
-    if (busy()) return;
-    close(true);
-    await switchWorkspace(item.id);
-  }
-
-  async function changeConfirmation(node: HTMLElement | null | undefined, update: () => void) {
-    const version = ++confirmationChange;
-    const exit = node ? fade(node, false) : undefined;
-    if (exit) await exit.finished.catch(() => {});
-    if (version !== confirmationChange || !open()) {
-      if (node && contentMotions.get(node) === exit) {
-        exit?.cancel();
-        contentMotions.delete(node);
+      if (item.status === "stopped" || item.status === "failed") {
+        close(true);
+        props.onSwitch?.();
+        await startActiveWorkspace();
+      } else {
+        close(true);
       }
       return;
     }
-    const before = snapshotRows();
-    const hadFocus = node?.contains(document.activeElement);
-    update();
-    if (hadFocus) node?.querySelector<HTMLElement>('button:not([disabled])')?.focus({ preventScroll: true });
-    if (node) {
-      contentMotions.get(node)?.cancel();
-      const animation = fade(node, true);
-      void animation.finished.then(() => {
-        if (contentMotions.get(node) !== animation) return;
-        animation.cancel();
-        contentMotions.delete(node);
-      }, () => {});
+    close(true);
+    props.onSwitch?.();
+    await switchWorkspace(item.id);
+  }
+
+  async function handleRestart(item: WorkspaceView) {
+    if (busy() || item.status !== "running") return;
+    setConfirmAction(null);
+    const isActive = item.id === store.activeWorkspaceId;
+    if (isActive) {
+      close(true);
+      props.onSwitch?.();
     }
-    flipFrom(before);
-  }
-
-  function toggleStopConfirm(id: string | null) {
-    void changeConfirmation(panelRef?.querySelector('[data-confirm="stop"]'), () => setStopTargetId(id));
-  }
-
-  function toggleRemoveConfirm(id: string | null) {
-    const key = id ?? removeTargetId();
-    const node = Array.from(panelRef?.querySelectorAll<HTMLElement>('[data-workspace-id]') ?? [])
-      .find((element) => element.dataset.workspaceId === key);
-    void changeConfirmation(node, () => setRemoveTargetId(id));
-  }
-
-  async function confirmStop() {
-    const id = stopTargetId();
-    if (!id || stopping()) return;
-    const before = snapshotRows();
-    setStopping(true);
-    const ok = await stopWorkspace(id);
-    setStopping(false);
-    flipFrom(before);
-    if (ok) close(true);
-    else setStopTargetId(null);
-  }
-
-  async function confirmRemove(id: string) {
-    if (removeTargetId() !== id || removingId()) return;
-    const version = menuChange;
-    setRemovingId(id);
-    retainRow(id);
-    const ok = await removeWorkspace(id);
-    if (ok) {
-      const row = Array.from(panelRef?.querySelectorAll<HTMLElement>('[data-workspace-id]') ?? [])
-        .find((element) => element.dataset.workspaceId === id);
-      if (row) await fade(row, false).finished.catch(() => {});
+    setPendingActionId(item.id);
+    try {
+      await restartWorkspace(item.id);
+    } finally {
+      setPendingActionId(null);
     }
-    const before = snapshotRows();
-    dropRetained(id);
-    setRemovingId(null);
-    if (version !== menuChange || !open()) return;
-    flipFrom(before);
-    if (ok) {
-      const motions = [...layoutMotions.values()];
-      await Promise.allSettled(motions.map((motion) => motion.finished));
-      if (version === menuChange) close(true);
+  }
+
+  async function runConfirmedAction() {
+    const action = confirmAction();
+    if (!action || pendingActionId() !== null) return;
+    setPendingActionId(action.id);
+    try {
+      if (action.kind === "stop") {
+        await stopWorkspace(action.id);
+        setConfirmAction(null);
+      } else {
+        const wasActive = action.id === store.activeWorkspaceId;
+        const ok = await removeWorkspace(action.id);
+        setConfirmAction(null);
+        if (ok && wasActive && store.activeWorkspaceId !== null) {
+          close(true);
+        }
+      }
+    } finally {
+      setPendingActionId(null);
     }
   }
 
   return (
-    <div ref={root} class="relative min-w-0 flex-1">
-      <button
-        ref={triggerButton}
-        type="button"
-        onClick={(event) => setMenuOpen(!open(), event)}
-        title={t("workspace.title")}
-        aria-label={t("workspace.title")}
-        aria-expanded={open()}
-        data-picker-active={mounted() ? "" : undefined}
-        aria-haspopup="dialog"
-        class="press-scale flex w-full min-w-0 items-center gap-1.5 rounded-lg px-1 py-0.5 text-left hover:bg-[var(--bg-surface-hover)]"
-      >
-        <span class="min-w-0 flex-1">
-          <span class="block truncate text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-            {name()}
-          </span>
-          <span
-            class="block truncate font-mono text-[10.5px] text-[var(--text-muted)]"
-            title={pathText()}
+    <div class={variant() === "sidebar" ? "relative min-w-0 flex-1" : "relative min-w-0"}>
+      <Show
+        when={variant() === "header"}
+        fallback={
+          <button
+            ref={triggerButton}
+            type="button"
+            onClick={(event) => setMenuOpen(!open(), event)}
+            title={fullPath() || t("workspace.title")}
+            aria-label={t("workspace.title")}
+            aria-expanded={open()}
+            data-picker-active={mounted() ? "" : undefined}
+            aria-haspopup="dialog"
+            class="press-scale flex w-full min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-1 text-left transition hover:bg-[var(--bg-surface-hover)]"
           >
-            {pathText()}
-          </span>
-        </span>
-        <Show when={busy()}>
-          <span class="h-3 w-3 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
-        </Show>
-        <svg
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          class="h-3 w-3 shrink-0 text-[var(--text-muted)]"
+            <span
+              class={`h-1.5 w-1.5 shrink-0 rounded-full ${workspaceDotClass(activeStatus())}`}
+              aria-hidden="true"
+            />
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-[13px] font-semibold leading-tight tracking-[-0.015em] text-[var(--text-primary)]">
+                {name()}
+              </span>
+              <Show when={shortPath()}>
+                <span
+                  class="block truncate font-mono text-[10px] leading-tight text-[var(--text-muted)]"
+                  title={fullPath()}
+                >
+                  {shortPath()}
+                </span>
+              </Show>
+            </span>
+            <Show when={busy()}>
+              <span class="h-3 w-3 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
+            </Show>
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              class="h-3 w-3 shrink-0 text-[var(--text-muted)]"
+            >
+              <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 6 3.5 3.5L11.5 6" />
+            </svg>
+          </button>
+        }
+      >
+        <button
+          ref={triggerButton}
+          type="button"
+          onClick={(event) => setMenuOpen(!open(), event)}
+          title={fullPath() || t("workspace.title")}
+          aria-label={t("workspace.title")}
+          aria-expanded={open()}
+          data-picker-active={mounted() ? "" : undefined}
+          aria-haspopup="dialog"
+          class="press-scale inline-flex h-7 max-w-[140px] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:max-w-[180px]"
         >
-          <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 6 3.5 3.5L11.5 6" />
-        </svg>
-      </button>
+          <span
+            class={`h-1.5 w-1.5 shrink-0 rounded-full ${workspaceDotClass(activeStatus())}`}
+            aria-hidden="true"
+          />
+          <span class="min-w-0 truncate">{name()}</span>
+          <Show
+            when={busy()}
+            fallback={
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                class="h-3 w-3 shrink-0 text-[var(--text-muted)]"
+              >
+                <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 6 3.5 3.5L11.5 6" />
+              </svg>
+            }
+          >
+            <span class="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
+          </Show>
+        </button>
+      </Show>
 
       <Show when={mounted()}>
-        <div
-          ref={panelRef}
-          role="dialog"
-          aria-label={t("workspace.title")}
-          inert={!open() || pickerOpen()}
-          data-picker="workspace"
-          data-expanded="false"
-          data-instant=""
-          class="model-picker absolute right-0 top-full z-30 mt-1.5 w-[216px] max-w-[calc(100vw-2rem)] rounded-xl border border-transparent [&[data-expanded=true]>.model-picker-surface]:border-[var(--border-strong)]"
-        >
-          <div class="model-picker-surface" aria-hidden="true" />
+        <Portal>
           <div
-            ref={listRef}
-            data-picker-list
-            class="relative max-h-56 overflow-y-auto px-1.5 pb-1 pt-1.5"
-            onPointerLeave={() => {
-              if (menuHighlight) menuHighlight.hidden = true;
-            }}
+            ref={panelRef}
+            role="dialog"
+            aria-label={t("workspace.title")}
+            data-sessions-overlay
+            inert={!open() || pickerOpen()}
+            data-picker="workspace"
+            data-expanded="false"
+            data-instant=""
+            class="model-picker fixed z-[55] rounded-xl border border-transparent [&[data-expanded=true]>.model-picker-surface]:border-[var(--border-strong)]"
           >
-            <div
-              ref={menuHighlight}
-              hidden
-              aria-hidden="true"
-              class="model-picker-highlight pointer-events-none absolute left-0 top-0 rounded-xl bg-[var(--bg-surface-hover)]"
-            />
-            <For each={rows()}>
-              {(entry) => (
-                <div data-workspace-id={entry.id} data-flip={entry.id}
-                  inert={retained().some((row) => row.id === entry.id)}>
-                <Show
-                  when={removeTargetId() === entry.id}
-                  fallback={
-                    <div
-                      data-picker-row
-                      onPointerEnter={(event) => highlightMenuRow(event.currentTarget)}
-                      onFocusIn={(event) => highlightMenuRow(event.currentTarget)}
-                      class={`model-picker-detail relative flex items-center gap-1 rounded-lg ${
-                        entry.item.id === store.activeWorkspaceId
-                          ? "bg-[var(--bg-surface-hover)]"
-                          : "hover:bg-[var(--bg-surface-hover)]"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void selectWorkspace(entry.item)}
-                        disabled={busy()}
-                        class="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <span class={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass(entry.item.status)}`} />
-                        <span class="min-w-0 flex-1">
-                          <span class="block truncate text-[12px] font-medium text-[var(--text-primary)]">
-                            {entry.item.name}
-                          </span>
-                          <span class="block truncate font-mono text-[10px] text-[var(--text-muted)]">
-                            {entry.item.path}
-                          </span>
-                        </span>
-                        <span class="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
-                          {statusLabel(entry.item.status)}
-                        </span>
-                      </button>
-                      <Show when={entry.item.status === "stopped" || entry.item.status === "failed"}>
-                        <button
-                          type="button"
-                          onClick={() => toggleRemoveConfirm(entry.id)}
-                          disabled={busy() || removingId() !== null}
-                          aria-label={t("workspace.remove")}
-                          title={t("workspace.remove")}
-                          class="shrink-0 rounded-md px-1.5 py-1 text-[10.5px] text-[var(--danger)] hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-45"
-                        >
-                          {t("workspace.remove")}
-                        </button>
-                      </Show>
-                    </div>
-                  }
+            <div class="model-picker-surface" aria-hidden="true" />
+
+            <Show when={showSearch()}>
+              <div
+                data-picker-row
+                class="model-picker-detail flex items-center gap-2 border-b border-[var(--border-subtle)] px-2.5 py-2"
+              >
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
                 >
-                  <div
-                    data-picker-row
-                    class="model-picker-detail rounded-lg border border-[var(--danger)] bg-[var(--danger-soft)] px-2 py-1.5"
+                  <circle cx="7.2" cy="7.2" r="4.2" />
+                  <path stroke-linecap="round" d="m10.5 10.5 3 3" />
+                </svg>
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={query()}
+                  onInput={(event) => {
+                    setQuery(event.currentTarget.value);
+                    setActiveIndex(0);
+                  }}
+                  placeholder={t("workspace.searchPlaceholder")}
+                  class="min-w-0 flex-1 bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                />
+                <Show when={query().length > 0}>
+                  <button
+                    type="button"
+                    onClick={() => setQuery("")}
+                    aria-label={t("sidebar.clearSearch")}
+                    class="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   >
-                    <div class="truncate text-[12px] font-medium text-[var(--text-primary)]" title={entry.item.name}>
-                      {entry.item.name}
-                    </div>
-                    <div class="truncate font-mono text-[10px] text-[var(--text-muted)]" title={entry.item.path}>
-                      {entry.item.path}
-                    </div>
-                    <div class="mt-1 text-[11px] leading-snug text-[var(--danger)]">
-                      {t("workspace.removeConfirm")}
-                    </div>
-                    <div class="mt-1.5 flex justify-end gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => toggleRemoveConfirm(null)}
-                        disabled={removingId() !== null}
-                        class="rounded-md px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-45"
-                      >
-                        {t("workspace.cancel")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void confirmRemove(entry.id)}
-                        disabled={removingId() !== null}
-                        class="rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-45"
-                      >
-                        {t("workspace.remove")}
-                      </button>
-                    </div>
-                  </div>
+                    <svg viewBox="0 0 16 16" fill="currentColor" class="h-3 w-3">
+                      <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
+                    </svg>
+                  </button>
                 </Show>
-                </div>
-              )}
-            </For>
-            <Show when={store.workspaces.length === 0}>
-              <div class="px-2 py-1.5 text-[11px] text-[var(--text-muted)]">
-                {t("workspace.empty")}
               </div>
             </Show>
-          </div>
 
-          <Show when={store.workspaceError}>
-            <div data-picker-row class="model-picker-detail mx-2 mb-1.5 rounded-lg border border-[var(--danger)] bg-[var(--danger-soft)] px-2 py-1.5 text-[11px] leading-snug text-[var(--danger)]">
-              {store.workspaceError}
-            </div>
-          </Show>
-
-          <div data-picker-row data-flip="footer" class="model-picker-detail border-t border-[var(--border-subtle)] p-2">
-            <button
-              ref={openDirectoryButton}
-              type="button"
-              onClick={openPicker}
-              disabled={busy()}
-              class="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45"
+            <div
+              ref={listRef}
+              data-picker-list
+              class="relative overflow-y-auto p-1.5"
             >
-              {t("workspace.openDirectory")}
-            </button>
+              <div class="space-y-0.5">
+                <For each={filteredWorkspaces()}>
+                  {(item, index) => {
+                    const isActive = () => item.id === store.activeWorkspaceId;
+                    const isConfirming = () => confirmAction()?.id === item.id;
+                    const confirmKind = () => confirmAction()?.kind;
+                    const isRowBusy = () =>
+                      pendingActionId() === item.id ||
+                      item.status === "starting" ||
+                      item.status === "stopping";
+                    const canStopOrRestart = () => item.status === "running";
+                    const canRemove = () =>
+                      item.status === "stopped" || item.status === "failed";
+                    return (
+                      <div data-workspace-index={index()}>
+                        <Show
+                          when={isConfirming()}
+                          fallback={
+                            <div
+                              data-picker-row
+                              onPointerEnter={() => setActiveIndex(index())}
+                              class={`model-picker-detail group relative flex items-center gap-1 rounded-lg transition ${
+                                isActive()
+                                  ? "bg-[var(--bg-surface-hover)]"
+                                  : activeIndex() === index()
+                                    ? "bg-[var(--bg-surface-hover)]/70"
+                                    : "hover:bg-[var(--bg-surface-hover)]"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                data-workspace-select
+                                onClick={() => void selectWorkspace(item)}
+                                disabled={busy() || isRowBusy()}
+                                class="flex min-w-0 flex-1 items-start gap-2 px-2 py-1.5 text-left disabled:cursor-not-allowed disabled:opacity-55"
+                              >
+                                <span
+                                  class={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${workspaceDotClass(item.status)}`}
+                                  title={statusLabel(item.status)}
+                                />
+                                <span class="min-w-0 flex-1">
+                                  <span class="flex items-center gap-1.5">
+                                    <span class="truncate text-[12.5px] font-medium text-[var(--text-primary)]">
+                                      {item.name}
+                                    </span>
+                                    <Show when={isActive()}>
+                                      <svg
+                                        viewBox="0 0 16 16"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="2"
+                                        class="h-3 w-3 shrink-0 text-[var(--text-primary)]"
+                                        aria-hidden="true"
+                                      >
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
+                                      </svg>
+                                    </Show>
+                                  </span>
+                                  <span
+                                    class="block truncate font-mono text-[10.5px] text-[var(--text-muted)]"
+                                    title={item.path}
+                                  >
+                                    {compactWorkspacePath(item.path, 3)}
+                                  </span>
+                                  <Show when={item.status === "failed" && item.error}>
+                                    <span
+                                      class="mt-0.5 block truncate text-[10.5px] text-[var(--danger)]"
+                                      title={item.error ?? undefined}
+                                    >
+                                      {item.error}
+                                    </span>
+                                  </Show>
+                                </span>
+                              </button>
 
-            <Show when={active()}>
-              {(item) => (
-                <div class="mt-2" data-confirm="stop">
-                  <Show
-                    when={item().status === "stopped" || item().status === "failed"}
-                    fallback={
-                      <Show
-                        when={stopTargetId() === item().id}
-                        fallback={
-                          <button
-                            type="button"
-                            onClick={() => toggleStopConfirm(item().id)}
-                            disabled={busy()}
-                            class="w-full rounded-lg border border-[var(--danger)] bg-[var(--danger-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--danger)] hover:border-[var(--danger)] disabled:cursor-not-allowed disabled:opacity-45"
-                          >
-                            {t("workspace.stopWorker")}
-                          </button>
-                        }
-                      >
-                        <div
-                          data-picker-row
-                          class="model-picker-detail rounded-lg border border-[var(--danger)] bg-[var(--danger-soft)] px-2 py-1.5"
+                              <div class="flex shrink-0 items-center gap-0.5 pr-1.5">
+                                <Show when={isRowBusy()}>
+                                  <span class="inline-flex items-center gap-1 px-1 font-mono text-[10px] text-[var(--text-muted)]">
+                                    <span class="h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
+                                    <span>{statusLabel(item.status)}</span>
+                                  </span>
+                                </Show>
+
+                                <Show when={!isRowBusy() && canStopOrRestart()}>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleRestart(item)}
+                                    disabled={busy()}
+                                    title={t("workspace.restart")}
+                                    aria-label={t("workspace.restart")}
+                                    class="press-scale flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] opacity-55 transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
+                                  >
+                                    <svg
+                                      viewBox="0 0 16 16"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      stroke-width="1.5"
+                                      class="h-3.5 w-3.5"
+                                    >
+                                      <path
+                                        stroke-linecap="round"
+                                        stroke-linejoin="round"
+                                        d="M13 8a5 5 0 1 1-1.35-3.42M13 3.2v2.4h-2.4"
+                                      />
+                                    </svg>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setConfirmAction({ id: item.id, kind: "stop" })
+                                    }
+                                    disabled={busy()}
+                                    title={t("workspace.stopWorker")}
+                                    aria-label={t("workspace.stopWorker")}
+                                    class="press-scale flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] opacity-55 transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
+                                  >
+                                    <svg
+                                      viewBox="0 0 16 16"
+                                      fill="currentColor"
+                                      class="h-3 w-3"
+                                    >
+                                      <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" />
+                                    </svg>
+                                  </button>
+                                </Show>
+
+                                <Show when={!isRowBusy() && canRemove()}>
+                                  <span class="px-1 font-mono text-[10px] text-[var(--text-muted)]">
+                                    {statusLabel(item.status)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setConfirmAction({ id: item.id, kind: "remove" })
+                                    }
+                                    disabled={busy()}
+                                    title={t("workspace.remove")}
+                                    aria-label={t("workspace.remove")}
+                                    class="press-scale flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] opacity-65 transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
+                                  >
+                                    <svg
+                                      viewBox="0 0 16 16"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      stroke-width="1.45"
+                                      class="h-3.5 w-3.5"
+                                    >
+                                      <path
+                                        stroke-linecap="round"
+                                        stroke-linejoin="round"
+                                        d="M3 4.5h10M6 4.5V3.3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.2m-5.5 0 .6 8a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8"
+                                      />
+                                    </svg>
+                                  </button>
+                                </Show>
+                              </div>
+                            </div>
+                          }
                         >
-                          <div class="text-[11px] leading-snug text-[var(--danger)]">
-                            {t("workspace.stopConfirm")}
-                          </div>
-                          <div class="mt-1.5 flex justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => toggleStopConfirm(null)}
-                              disabled={stopping()}
-                              class="rounded-md px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                          <div class="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-2">
+                            <div
+                              class="truncate text-[12px] font-medium text-[var(--text-primary)]"
+                              title={item.name}
                             >
-                              {t("workspace.cancel")}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void confirmStop()}
-                              disabled={stopping()}
-                              class="rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-45"
+                              {item.name}
+                            </div>
+                            <div
+                              class="truncate font-mono text-[10px] text-[var(--text-muted)]"
+                              title={item.path}
                             >
-                              {t("workspace.stop")}
-                            </button>
+                              {compactWorkspacePath(item.path, 3)}
+                            </div>
+                            <div class="mt-1 text-[11px] leading-snug text-[var(--danger)]">
+                              {confirmKind() === "stop"
+                                ? t("workspace.stopConfirm")
+                                : t("workspace.removeConfirm")}
+                            </div>
+                            <div class="mt-2 flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmAction(null)}
+                                disabled={pendingActionId() !== null}
+                                class="rounded-md px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                              >
+                                {t("workspace.cancel")}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void runConfirmedAction()}
+                                disabled={pendingActionId() !== null}
+                                class="inline-flex items-center gap-1 rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-45"
+                              >
+                                <Show when={pendingActionId() === item.id}>
+                                  <span class="h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-white/35 border-t-white" />
+                                </Show>
+                                <span>
+                                  {confirmKind() === "stop"
+                                    ? t("workspace.stop")
+                                    : t("workspace.remove")}
+                                </span>
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      </Show>
-                    }
-                  >
-                    <button
-                      type="button"
-                      onClick={() => void startActiveWorkspace()}
-                      disabled={busy()}
-                      class="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45"
-                    >
-                      {t("workspace.start")}
-                    </button>
-                  </Show>
-                </div>
-              )}
-            </Show>
+                        </Show>
+                      </div>
+                    );
+                  }}
+                </For>
+
+                <Show when={store.workspaces.length === 0}>
+                  <div class="px-2.5 py-3 text-center text-[11.5px] text-[var(--text-muted)]">
+                    {t("workspace.empty")}
+                  </div>
+                </Show>
+
+                <Show when={store.workspaces.length > 0 && filteredWorkspaces().length === 0}>
+                  <div class="px-2.5 py-3 text-center text-[11.5px] text-[var(--text-muted)]">
+                    {t("workspace.noMatches")}
+                  </div>
+                </Show>
+              </div>
+            </div>
+
+            <div
+              data-picker-row
+              class="model-picker-detail border-t border-[var(--border-subtle)] p-1.5"
+            >
+              <button
+                ref={openDirectoryButton}
+                type="button"
+                onClick={openPicker}
+                disabled={busy()}
+                class="press-scale flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  class="h-3.5 w-3.5"
+                >
+                  <path stroke-linecap="round" d="M8 3.5v9M3.5 8h9" />
+                </svg>
+                <span>{t("workspace.openDirectory")}</span>
+              </button>
+            </div>
           </div>
-        </div>
+        </Portal>
       </Show>
 
       <DirectoryPicker
         open={pickerOpen()}
-        initialPath={active()?.path ?? store.snapshot?.workspace_dir ?? ""}
+        initialPath={fullPath()}
         error={store.workspaceError}
-        trigger={openDirectoryTrigger}
+        trigger={() => openDirectoryButton}
         keyboard={menuKeyboard()}
-        onExitComplete={() => close(true)}
         onClose={closePicker}
-        onOpen={openWorkspace}
+        onOpen={handlePickerOpen}
       />
     </div>
   );

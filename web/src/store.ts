@@ -103,6 +103,7 @@ const selection = new SessionSelection();
 const workspaceSelection = new WorkspaceSelection();
 const stream = new SessionStream();
 let workspaceRevision = 0;
+const inFlightWorkspaceIds = new Set<string>();
 let pendingDeepLink: WorkspaceLoadOptions | null = null;
 let recovery: { generation: number; promise: Promise<void> } | null = null;
 let reconnectingGeneration: number | null = null;
@@ -1571,6 +1572,7 @@ function handleUnauthorized(): void {
   releaseWakeLock();
   setWorkspaceScope(null);
   workspaceRevision += 1;
+  inFlightWorkspaceIds.clear();
   selection.begin();
   deferredRecoveryGeneration = null;
   clearPendingSettings();
@@ -1642,9 +1644,38 @@ function updateWorkspace(view: WorkspaceView): void {
     produce((s) => {
       const index = s.workspaces.findIndex((item) => item.id === view.id);
       if (index >= 0) s.workspaces[index] = view;
-      else s.workspaces.push(view);
+      else {
+        s.workspaces.push(view);
+        s.workspaces.sort((a, b) => a.path.localeCompare(b.path));
+      }
     }),
   );
+}
+
+export function clearWorkspaceError(): void {
+  setStore("workspaceError", null);
+}
+
+export async function refreshWorkspaces(): Promise<void> {
+  if (store.authStatus !== "authenticated") return;
+  const revision = workspaceRevision;
+  try {
+    const list = await api.fetchWorkspaces();
+    if (revision !== workspaceRevision) return;
+    setStore(
+      produce((s) => {
+        const previous = new Map(s.workspaces.map((item) => [item.id, item]));
+        s.workspaces = list.workspaces.map((item) => {
+          if (inFlightWorkspaceIds.has(item.id)) {
+            return previous.get(item.id) ?? item;
+          }
+          return item;
+        });
+      }),
+    );
+  } catch {
+    // Ignore background refresh failures
+  }
 }
 
 function clearWorkspaceSessionSelection(workspaceId: string): void {
@@ -1700,9 +1731,12 @@ async function activateWorkspace(
   }
 
   if (view.status !== "running") {
+    inFlightWorkspaceIds.add(workspaceId);
+    updateWorkspace({ ...view, status: "starting", error: null });
     try {
       view = await api.startWorkspace(workspaceId);
     } catch (err) {
+      inFlightWorkspaceIds.delete(workspaceId);
       if (revision !== workspaceRevision) return false;
       const message = errorMessage(err);
       updateWorkspace({
@@ -1714,6 +1748,7 @@ async function activateWorkspace(
       setError(message);
       return false;
     }
+    inFlightWorkspaceIds.delete(workspaceId);
     if (revision !== workspaceRevision) return false;
     updateWorkspace(view);
     if (view.status === "failed") {
@@ -1782,6 +1817,7 @@ async function loadAuthenticatedWorkspace(
     return;
   }
 
+  setStore("workspaceTransition", true);
   try {
     await activateWorkspace(workspaceId, revision, {
       sessionId: deepLink?.sessionId,
@@ -1791,6 +1827,10 @@ async function loadAuthenticatedWorkspace(
     if (revision !== workspaceRevision) return;
     if (err instanceof ApiClientError && err.status === 401) throw err;
     setStore("workspaceError", errorMessage(err));
+  } finally {
+    if (revision === workspaceRevision) {
+      setStore("workspaceTransition", false);
+    }
   }
   void syncPushStatus();
 }
@@ -2035,14 +2075,21 @@ export async function startActiveWorkspace(): Promise<void> {
 
 export async function stopWorkspace(workspaceId: string): Promise<boolean> {
   const view = store.workspaces.find((item) => item.id === workspaceId);
-  if (!view) return false;
+  if (!view || inFlightWorkspaceIds.has(workspaceId)) return false;
+  const previousStatus = view.status;
+  const previousError = view.error ?? null;
+  inFlightWorkspaceIds.add(workspaceId);
+  updateWorkspace({ ...view, status: "stopping", error: null });
   try {
     await api.stopWorkspace(workspaceId);
   } catch (err) {
+    inFlightWorkspaceIds.delete(workspaceId);
+    updateWorkspace({ ...view, status: previousStatus, error: previousError });
     setStore("workspaceError", errorMessage(err));
     handleActionError(err);
     return false;
   }
+  inFlightWorkspaceIds.delete(workspaceId);
 
   composerDrafts.clearWorkspaceAttachments(workspaceId);
   updateWorkspace({ ...view, status: "stopped", error: null });
@@ -2072,6 +2119,36 @@ export async function stopWorkspace(workspaceId: string): Promise<boolean> {
     );
   }
   return true;
+}
+
+export async function restartWorkspace(workspaceId: string): Promise<boolean> {
+  const stopped = await stopWorkspace(workspaceId);
+  if (!stopped) return false;
+  if (store.activeWorkspaceId === workspaceId) {
+    await startActiveWorkspace();
+    return store.workspaces.find((item) => item.id === workspaceId)?.status === "running";
+  }
+  const view = store.workspaces.find((item) => item.id === workspaceId);
+  if (!view) return false;
+  inFlightWorkspaceIds.add(workspaceId);
+  updateWorkspace({ ...view, status: "starting", error: null });
+  try {
+    const started = await api.startWorkspace(workspaceId);
+    inFlightWorkspaceIds.delete(workspaceId);
+    updateWorkspace(started);
+    if (started.status === "failed") {
+      const message = started.error || t("workspace.startFailed");
+      setError(message);
+      return false;
+    }
+    return started.status === "running";
+  } catch (err) {
+    inFlightWorkspaceIds.delete(workspaceId);
+    const message = errorMessage(err);
+    updateWorkspace({ ...view, status: "failed", error: message });
+    setError(message);
+    return false;
+  }
 }
 
 export async function removeWorkspace(workspaceId: string): Promise<boolean> {

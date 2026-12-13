@@ -19,6 +19,8 @@ import { QueuedPromptTray } from "./components/QueuedPromptTray";
 import { ToastOverlay } from "./components/ToastOverlay";
 import { TodoTray } from "./components/TodoTray";
 import { TaskTray } from "./components/TaskTray";
+import { WorkspaceStage } from "./components/WorkspaceStage";
+import { WorkspaceSwitcher } from "./components/WorkspaceSwitcher";
 import { initLocale, locale, setLocale, t } from "./i18n";
 import { initApp, store } from "./store";
 import { initTheme, resolvedTheme, toggleTheme } from "./theme";
@@ -141,7 +143,7 @@ export function App() {
   const [showSessionProgress, setShowSessionProgress] = createSignal(false);
 
   createEffect(() => {
-    if (!store.sessionTransition) {
+    if (!store.sessionTransition && !store.workspaceTransition) {
       setShowSessionProgress(false);
       return;
     }
@@ -156,7 +158,9 @@ export function App() {
     (store.snapshot?.queued_prompts.length ?? 0) > 0 ||
     todoForceEmpty();
   const isEmptySession = () =>
+    Boolean(store.snapshot) &&
     !store.sessionTransition &&
+    !store.workspaceTransition &&
     store.messages.length === 0 &&
     (store.snapshot?.shells.length ?? 0) === 0 &&
     !store.snapshot?.active_turn &&
@@ -253,6 +257,9 @@ export function App() {
   });
 
   const connectionLabel = () => {
+    if (!store.snapshot || store.workspaceTransition) {
+      return null;
+    }
     switch (store.connectionStatus) {
       case "connected":
         return null;
@@ -340,6 +347,10 @@ export function App() {
                   </svg>
                 </button>
               </Show>
+
+              <div class={sidebarCollapsed() ? "shrink-0" : "shrink-0 lg:hidden"}>
+                <WorkspaceSwitcher variant="header" />
+              </div>
 
               <div class="flex min-w-0 items-center gap-2.5">
                 <SessionHeading />
@@ -459,86 +470,86 @@ export function App() {
               </div>
             </Show>
 
-            <div
-              ref={messagesStageRef}
-              class="stage-messages flex min-h-0 flex-col overflow-hidden"
-              style={{
-                "flex-grow": isEmptySession() ? "0" : "1",
-                "flex-basis": "0px",
-                opacity: isEmptySession() ? "0" : "1",
-              }}
-            >
-              <MessageList onInspectSubagent={openSubagents} />
-            </div>
+            <Show when={store.snapshot} fallback={<WorkspaceStage />}>
+              <div
+                ref={messagesStageRef}
+                class="stage-messages flex min-h-0 flex-col overflow-hidden"
+                style={{
+                  "flex-grow": isEmptySession() ? "0" : "1",
+                  "flex-basis": "0px",
+                  opacity: isEmptySession() ? "0" : "1",
+                }}
+              >
+                <MessageList onInspectSubagent={openSubagents} />
+              </div>
 
-            <div
-              class="stage-spacer"
-              style={{ "flex-grow": isEmptySession() ? "1" : "0" }}
-            />
+              <div
+                class="stage-spacer"
+                style={{ "flex-grow": isEmptySession() ? "1" : "0" }}
+              />
 
-            <div
-              class="accordion-grid shrink-0"
-              data-open={isEmptySession() ? "true" : "false"}
-            >
-              <div class="accordion-inner">
-                <div class="mx-auto flex max-w-[780px] flex-col items-center px-4 pb-7 pt-4 text-center">
-                  <div ref={introLogoRef} class={logoExit() ? "stage-logo-out pointer-events-none fixed z-30" : undefined}
-                    style={logoExit() ? {
-                      left: `${logoExit()!.rect.left}px`, top: `${logoExit()!.rect.top}px`,
-                      "animation-duration": `${matchMedia("(prefers-reduced-motion: reduce)").matches ? 150 : logoExit()!.duration * .3}ms`,
-                    } : undefined}>
-                    <LetcodeLogo class="h-11 w-auto select-none sm:h-16" />
+              <div
+                class="accordion-grid shrink-0"
+                data-open={isEmptySession() ? "true" : "false"}
+              >
+                <div class="accordion-inner">
+                  <div class="mx-auto flex max-w-[780px] flex-col items-center px-4 pb-7 pt-4 text-center">
+                    <div ref={introLogoRef} class={logoExit() ? "stage-logo-out pointer-events-none fixed z-30" : undefined}
+                      style={logoExit() ? {
+                        left: `${logoExit()!.rect.left}px`, top: `${logoExit()!.rect.top}px`,
+                        "animation-duration": `${matchMedia("(prefers-reduced-motion: reduce)").matches ? 150 : logoExit()!.duration * .3}ms`,
+                      } : undefined}>
+                      <LetcodeLogo class="h-11 w-auto select-none sm:h-16" />
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
 
-            <InteractionCards />
+              <InteractionCards />
 
-            <div ref={composerDockRef} class="shrink-0 bg-[var(--bg-canvas)] px-3.5 pb-1 pt-2 sm:px-6">
-              <div class="mx-auto w-full max-w-[780px]">
-                <Show when={hasDockedTray()}>
-                  <div class="overflow-hidden rounded-t-xl border border-b-0 border-[var(--border-strong)] bg-[var(--bg-sidebar)] divide-y divide-[var(--border-subtle)]">
-                    <TaskTray onInspectSubagent={openSubagents} />
-                    <TodoTray
-                      open={todoOpen()}
-                      forceShowEmpty={todoForceEmpty()}
-                      onToggle={() => setTodoOpen((v) => !v)}
-                      onDismissEmpty={() => setTodoForceEmpty(false)}
-                    />
-                    <QueuedPromptTray />
-                  </div>
-                </Show>
+              <div ref={composerDockRef} class="shrink-0 bg-[var(--bg-canvas)] px-3.5 pb-1 pt-2 sm:px-6">
+                <div class="mx-auto w-full max-w-[780px]">
+                  <Show when={hasDockedTray()}>
+                    <div class="overflow-hidden rounded-t-xl border border-b-0 border-[var(--border-strong)] bg-[var(--bg-sidebar)] divide-y divide-[var(--border-subtle)]">
+                      <TaskTray onInspectSubagent={openSubagents} />
+                      <TodoTray
+                        open={todoOpen()}
+                        forceShowEmpty={todoForceEmpty()}
+                        onToggle={() => setTodoOpen((v) => !v)}
+                        onDismissEmpty={() => setTodoForceEmpty(false)}
+                      />
+                      <QueuedPromptTray />
+                    </div>
+                  </Show>
 
-                <Show when={store.snapshot}>
-                <Composer
-                  introLayout={isEmptySession()}
-                  onFirstSubmit={captureFirstSend}
-                  dockedTop={hasDockedTray()}
-                  onOpenHistory={openHistory}
+                  <Composer
+                    introLayout={isEmptySession()}
+                    onFirstSubmit={captureFirstSend}
+                    dockedTop={hasDockedTray()}
+                    onOpenHistory={openHistory}
+                    onOpenSettings={openSettings}
+                    onOpenSkills={() => setSkillsOpen(true)}
+                    onOpenAgents={() => setAgentsOpen(true)}
+                    onOpenSubagents={() => openSubagents(null)}
+                    onToggleTodos={handleToggleTodos}
+                    onOpenHelp={() => setHelpOpen(true)}
+                  />
+                </div>
+              </div>
+
+              <div ref={statusSlotRef} class="shrink-0">
+                <StatusLine
                   onOpenSettings={openSettings}
-                  onOpenSkills={() => setSkillsOpen(true)}
-                  onOpenAgents={() => setAgentsOpen(true)}
-                  onOpenSubagents={() => openSubagents(null)}
                   onToggleTodos={handleToggleTodos}
                   onOpenHelp={() => setHelpOpen(true)}
                 />
-                </Show>
               </div>
-            </div>
 
-            <div ref={statusSlotRef} class="shrink-0">
-              <StatusLine
-                onOpenSettings={openSettings}
-                onToggleTodos={handleToggleTodos}
-                onOpenHelp={() => setHelpOpen(true)}
+              <div
+                class="stage-spacer"
+                style={{ "flex-grow": isEmptySession() ? "1.35" : "0" }}
               />
-            </div>
-
-            <div
-              class="stage-spacer"
-              style={{ "flex-grow": isEmptySession() ? "1.35" : "0" }}
-            />
+            </Show>
 
           </div>
         </div>

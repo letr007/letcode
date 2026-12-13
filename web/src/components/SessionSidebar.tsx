@@ -111,6 +111,18 @@ export function SessionSidebar(props: SessionSidebarProps) {
   const isIdle = () => store.snapshot?.session.status === "idle";
   const currentId = () => store.snapshot?.session.id ?? "";
 
+  createEffect(
+    on(
+      () => store.activeWorkspaceId,
+      () => {
+        setQuery("");
+        setEditingSessionId(null);
+        closeContextMenu();
+      },
+      { defer: true },
+    ),
+  );
+
   const filteredGroups = createMemo<SessionGroup[]>(() => {
     const q = query().trim().toLowerCase();
     const list = q
@@ -317,13 +329,13 @@ export function SessionSidebar(props: SessionSidebarProps) {
     <div class="flex h-full flex-col bg-[var(--bg-sidebar)] text-[var(--text-primary)]">
       <div class="px-3 pb-2.5 pt-3">
         <div class="flex items-center justify-between gap-2 px-0.5">
-          <div class="flex min-w-0 items-center gap-2.5">
+          <div data-workspace-anchor class="flex min-w-0 flex-1 items-center gap-2">
             <img
               src="/icon.svg"
               alt="letcode"
               class="h-7 w-7 shrink-0 rounded-lg border border-[var(--border-subtle)]"
             />
-            <WorkspaceSwitcher />
+            <WorkspaceSwitcher onSwitch={props.onCloseMobile} />
           </div>
 
           <Show when={props.onCollapseDesktop}>
@@ -414,9 +426,19 @@ export function SessionSidebar(props: SessionSidebarProps) {
         <Show
           when={store.sessions.length > 0}
           fallback={
-            <div class="px-3 py-6 text-center text-xs text-[var(--text-muted)]">
-              {t("sidebar.empty")}
-            </div>
+            <Show
+              when={!store.workspaceTransition}
+              fallback={
+                <div class="flex items-center justify-center gap-2 px-3 py-6 text-xs text-[var(--text-muted)]">
+                  <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
+                  <span>{t("messages.loading")}</span>
+                </div>
+              }
+            >
+              <div class="px-3 py-6 text-center text-xs text-[var(--text-muted)]">
+                {store.snapshot ? t("sidebar.empty") : t("workspace.inactiveSessions")}
+              </div>
+            </Show>
           }
         >
           <Show
