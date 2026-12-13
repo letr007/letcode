@@ -66,61 +66,57 @@ const IMAGE_EXTENSIONS = new Set([
   "heic",
 ]);
 
-const TEXT_EXTENSIONS = new Set([
-  "txt",
-  "md",
-  "markdown",
-  "json",
-  "jsonl",
-  "csv",
-  "tsv",
-  "yaml",
-  "yml",
-  "toml",
-  "xml",
-  "html",
-  "htm",
-  "css",
-  "scss",
-  "js",
-  "mjs",
-  "cjs",
-  "ts",
-  "tsx",
-  "jsx",
-  "py",
-  "rs",
-  "go",
-  "java",
-  "kt",
-  "swift",
-  "c",
-  "cc",
-  "cpp",
-  "h",
-  "hpp",
-  "cs",
-  "rb",
-  "php",
-  "sh",
-  "bash",
-  "zsh",
-  "fish",
-  "ps1",
-  "sql",
-  "graphql",
-  "proto",
-  "ini",
-  "cfg",
-  "conf",
-  "env",
-  "log",
-  "diff",
-  "patch",
-  "rst",
-  "org",
-  "tex",
+const BLOCKED_BINARY_EXTENSIONS = new Set([
+  "mp3",
+  "wav",
+  "ogg",
+  "m4a",
+  "flac",
+  "aac",
+  "mp4",
+  "webm",
+  "mov",
+  "avi",
+  "mkv",
+  "doc",
+  "docx",
+  "xls",
+  "xlsx",
+  "ppt",
+  "pptx",
+  "odt",
+  "ods",
+  "odp",
+  "zip",
+  "tar",
+  "gz",
+  "tgz",
+  "bz2",
+  "xz",
+  "7z",
+  "rar",
+  "exe",
+  "dll",
+  "so",
+  "dylib",
+  "dmg",
+  "iso",
+  "wasm",
+  "bin",
+  "o",
+  "a",
+  "class",
+  "pyc",
+  "ttf",
+  "otf",
+  "woff",
+  "woff2",
+  "sqlite",
+  "db",
 ]);
+
+const MAX_TEXT_ATTACHMENT_BYTES = 512 * 1024;
+const TEXT_SNIFF_BYTES = 8 * 1024;
 
 const TEXT_MIMES = new Set([
   "application/json",
@@ -132,23 +128,69 @@ const TEXT_MIMES = new Set([
   "application/toml",
 ]);
 
-const TEXT_FILE_ACCEPT =
-  "text/*,.txt,.md,.json,.jsonl,.csv,.tsv,.yaml,.yml,.toml,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,.rs,.go,.java,.c,.cpp,.h,.sh,.sql,.log,.diff,.patch";
-
 type AttachmentKind = "image" | "pdf" | "text";
 
-function classifyAttachmentFile(file: File): AttachmentKind | null {
+function isBlockedBinaryMime(mime: string): boolean {
+  return (
+    mime.startsWith("audio/") ||
+    mime.startsWith("video/") ||
+    mime.startsWith("font/") ||
+    mime.startsWith("application/vnd.") ||
+    mime === "application/zip" ||
+    mime === "application/x-zip-compressed" ||
+    mime === "application/gzip" ||
+    mime === "application/x-gzip" ||
+    mime === "application/x-tar" ||
+    mime === "application/x-7z-compressed" ||
+    mime === "application/x-rar-compressed" ||
+    mime === "application/msword" ||
+    mime === "application/rtf" ||
+    mime === "application/wasm"
+  );
+}
+
+async function looksLikeUtf8Text(file: File): Promise<boolean> {
+  if (file.size === 0 || file.size > MAX_TEXT_ATTACHMENT_BYTES) return false;
+  const sample = new Uint8Array(await file.slice(0, TEXT_SNIFF_BYTES).arrayBuffer());
+  for (let i = 0; i < sample.length; i += 1) {
+    const b = sample[i];
+    if (
+      (b <= 0x08) ||
+      b === 0x0b ||
+      (b >= 0x0e && b <= 0x1a) ||
+      (b >= 0x1c && b <= 0x1f) ||
+      b === 0x7f
+    ) {
+      return false;
+    }
+  }
+  try {
+    // Trim up to 3 trailing bytes if the slice cut a multi-byte UTF-8 sequence.
+    let end = sample.length;
+    if (file.size > TEXT_SNIFF_BYTES) {
+      while (end > 0 && (sample[end - 1] & 0xc0) === 0x80) end -= 1;
+      if (end > 0 && sample[end - 1] >= 0xc0) end -= 1;
+    }
+    new TextDecoder("utf-8", { fatal: true }).decode(sample.subarray(0, end));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function classifyAttachmentFile(file: File): Promise<AttachmentKind | null> {
   const mime = (file.type || "").split(";")[0].trim().toLowerCase();
   if (mime.startsWith("image/")) return "image";
   if (mime === "application/pdf") return "pdf";
-  if (mime.startsWith("text/") || TEXT_MIMES.has(mime)) return "text";
+  if (isBlockedBinaryMime(mime)) return null;
   const dot = file.name.lastIndexOf(".");
-  if (dot >= 0) {
+  if (dot > 0) {
     const ext = file.name.slice(dot + 1).toLowerCase();
     if (IMAGE_EXTENSIONS.has(ext)) return "image";
     if (ext === "pdf") return "pdf";
-    if (TEXT_EXTENSIONS.has(ext)) return "text";
+    if (BLOCKED_BINARY_EXTENSIONS.has(ext)) return null;
   }
+  if (await looksLikeUtf8Text(file)) return "text";
   return null;
 }
 
@@ -740,19 +782,12 @@ export function Composer(props: ComposerProps) {
   });
   const modelSupportsImages = () => activeModelOption()?.supports_input_images ?? false;
   const modelSupportsPdf = () => activeModelOption()?.supports_input_pdf ?? false;
-  const fileAccept = createMemo(() => {
-    const parts: string[] = [];
-    if (modelSupportsImages()) parts.push("image/*");
-    if (modelSupportsPdf()) parts.push("application/pdf,.pdf");
-    parts.push(TEXT_FILE_ACCEPT);
-    return parts.join(",");
-  });
 
   async function uploadFiles(files: File[]) {
     const allowed: File[] = [];
     let rejection: string | null = null;
     for (const file of files) {
-      const kind = classifyAttachmentFile(file);
+      const kind = await classifyAttachmentFile(file);
       if (kind === null) {
         rejection ??= t("composer.unsupportedMedia");
         continue;
@@ -1677,7 +1712,6 @@ export function Composer(props: ComposerProps) {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept={fileAccept()}
                 multiple
                 class="hidden"
                 onChange={(e) => {

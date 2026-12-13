@@ -2086,14 +2086,43 @@ async fn multimedia_attachment_upload_accepts_pdf_audio_video_and_rejects_unknow
         body
     };
 
-    for (name, mime, bytes) in [
+    for (name, mime, bytes, expected_mime) in [
         (
             "spec.pdf",
             "application/pdf",
             b"%PDF-1.4\nsample".as_slice(),
+            "application/pdf",
         ),
-        ("notes.md", "text/markdown", b"# hello\nworld".as_slice()),
-        ("data.json", "application/json", b"{\"ok\":true}".as_slice()),
+        (
+            "notes.md",
+            "text/markdown",
+            b"# hello\nworld".as_slice(),
+            "text/markdown",
+        ),
+        (
+            "data.json",
+            "application/json",
+            b"{\"ok\":true}".as_slice(),
+            "application/json",
+        ),
+        (
+            "LICENSE",
+            "application/octet-stream",
+            b"MIT License\n".as_slice(),
+            "text/plain",
+        ),
+        (
+            "Makefile",
+            "application/octet-stream",
+            b"all:\n\techo ok\n".as_slice(),
+            "text/plain",
+        ),
+        (
+            "Dockerfile",
+            "application/octet-stream",
+            b"FROM alpine:3.20\n".as_slice(),
+            "text/plain",
+        ),
     ] {
         let resp = client
             .post(format!("{}/v1/attachments", h.base_url))
@@ -2106,20 +2135,26 @@ async fn multimedia_attachment_upload_accepts_pdf_audio_video_and_rejects_unknow
             .send()
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::CREATED, "failed for {mime}");
+        assert_eq!(resp.status(), StatusCode::CREATED, "failed for {name}");
         let body: Value = resp.json().await.unwrap();
-        assert_eq!(body["mime"], mime);
+        assert_eq!(body["mime"], expected_mime);
         assert_eq!(body["label"], name);
     }
 
-    for (name, mime) in [
-        ("voice.mp3", "audio/mpeg"),
-        ("clip.mp4", "video/mp4"),
+    for (name, mime, bytes) in [
+        ("voice.mp3", "audio/mpeg", b"binarydata".as_slice()),
+        ("clip.mp4", "video/mp4", b"binarydata".as_slice()),
         (
             "report.docx",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            b"binarydata".as_slice(),
         ),
-        ("archive.zip", "application/zip"),
+        ("archive.zip", "application/zip", b"binarydata".as_slice()),
+        (
+            "a.out",
+            "application/octet-stream",
+            b"\x7fELF\x02\x01\x01\x00".as_slice(),
+        ),
     ] {
         let bad_resp = client
             .post(format!("{}/v1/attachments", h.base_url))
@@ -2128,14 +2163,14 @@ async fn multimedia_attachment_upload_accepts_pdf_audio_video_and_rejects_unknow
                 "content-type",
                 format!("multipart/form-data; boundary={boundary}"),
             )
-            .body(build_body(name, mime, b"binarydata"))
+            .body(build_body(name, mime, bytes))
             .send()
             .await
             .unwrap();
         assert_eq!(
             bad_resp.status(),
             StatusCode::BAD_REQUEST,
-            "expected reject for {mime}"
+            "expected reject for {name}"
         );
     }
 }

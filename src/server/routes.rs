@@ -822,6 +822,96 @@ fn infer_media_mime(label: &str, raw_mime: &str) -> String {
     }
 }
 
+fn is_blocked_binary_mime(mime: &str) -> bool {
+    mime.starts_with("audio/")
+        || mime.starts_with("video/")
+        || mime.starts_with("font/")
+        || mime.starts_with("application/vnd.")
+        || matches!(
+            mime,
+            "application/zip"
+                | "application/x-zip-compressed"
+                | "application/gzip"
+                | "application/x-gzip"
+                | "application/x-tar"
+                | "application/x-7z-compressed"
+                | "application/x-rar-compressed"
+                | "application/msword"
+                | "application/rtf"
+                | "application/wasm"
+                | "application/x-executable"
+                | "application/x-mach-binary"
+                | "application/x-dosexec"
+        )
+}
+
+fn is_blocked_binary_extension(label: &str) -> bool {
+    let ext = Path::new(label)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    matches!(
+        ext.as_deref(),
+        Some(
+            "mp3"
+                | "wav"
+                | "ogg"
+                | "m4a"
+                | "flac"
+                | "aac"
+                | "mp4"
+                | "webm"
+                | "mov"
+                | "avi"
+                | "mkv"
+                | "doc"
+                | "docx"
+                | "xls"
+                | "xlsx"
+                | "ppt"
+                | "pptx"
+                | "odt"
+                | "ods"
+                | "odp"
+                | "zip"
+                | "tar"
+                | "gz"
+                | "tgz"
+                | "bz2"
+                | "xz"
+                | "7z"
+                | "rar"
+                | "exe"
+                | "dll"
+                | "so"
+                | "dylib"
+                | "dmg"
+                | "iso"
+                | "wasm"
+                | "bin"
+                | "o"
+                | "a"
+                | "class"
+                | "pyc"
+                | "ttf"
+                | "otf"
+                | "woff"
+                | "woff2"
+                | "sqlite"
+                | "db"
+        )
+    )
+}
+
+fn looks_like_utf8_text(bytes: &[u8]) -> bool {
+    if std::str::from_utf8(bytes).is_err() {
+        return false;
+    }
+    !bytes
+        .iter()
+        .any(|&b| matches!(b, 0x00..=0x08 | 0x0B | 0x0E..=0x1A | 0x1C..=0x1F | 0x7F))
+}
+
 fn is_supported_media_mime(mime: &str) -> bool {
     mime.starts_with("image/")
         || mime == "application/pdf"
@@ -846,8 +936,8 @@ async fn upload_attachment(
             .content_type()
             .map(str::to_string)
             .unwrap_or_else(|| "application/octet-stream".to_string());
-        let mime = infer_media_mime(&label, &raw_mime);
-        if !is_supported_media_mime(&mime) {
+        let mut mime = infer_media_mime(&label, &raw_mime);
+        if is_blocked_binary_mime(&mime) || is_blocked_binary_extension(&label) {
             return Err(ApiError::bad_request(format!(
                 "unsupported media type: {mime} (supported: image, PDF, plain text)"
             )));
@@ -860,20 +950,23 @@ async fn upload_attachment(
             return Err(ApiError::bad_request("uploaded attachment is empty"));
         }
         let size_bytes = bytes.len();
-        if crate::user_content::is_plain_text_mime(&mime) {
+        let is_binary_media = mime.starts_with("image/") || mime == "application/pdf";
+        if is_binary_media {
+            if size_bytes > MAX_ATTACHMENT_BYTES {
+                return Err(ApiError::bad_request("attachment exceeds 20 MB limit"));
+            }
+        } else {
             if size_bytes > MAX_TEXT_ATTACHMENT_BYTES {
                 return Err(ApiError::bad_request("text file exceeds 512 KB limit"));
             }
-            if bytes.contains(&0) {
-                return Err(ApiError::bad_request(
-                    "plain text file cannot contain binary NUL bytes",
-                ));
+            if !looks_like_utf8_text(&bytes) {
+                return Err(ApiError::bad_request(format!(
+                    "unsupported binary file: {label} (supported: image, PDF, plain text)"
+                )));
             }
-            if std::str::from_utf8(&bytes).is_err() {
-                return Err(ApiError::bad_request("plain text file must be valid UTF-8"));
+            if !crate::user_content::is_plain_text_mime(&mime) {
+                mime = "text/plain".to_string();
             }
-        } else if size_bytes > MAX_ATTACHMENT_BYTES {
-            return Err(ApiError::bad_request("attachment exceeds 20 MB limit"));
         }
         let attachment = UserImageAttachment::from_bytes(&label, &mime, &bytes);
         let attachment_id = state.attachments.insert(attachment)?;
