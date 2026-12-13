@@ -43,6 +43,11 @@ pub(crate) fn model_request_from_prompt_plan(
                             parts.push(ContentPart::Text(text));
                         }
                         crate::user_content::UserMessagePart::Image { attachment }
+                            if attachment.is_plain_text() =>
+                        {
+                            parts.push(ContentPart::Text(attachment.inline_text_block()?));
+                        }
+                        crate::user_content::UserMessagePart::Image { attachment }
                             if attachment.is_image() && !route.capabilities.input_images =>
                         {
                             parts.push(ContentPart::Text(attachment.placeholder_summary()));
@@ -170,6 +175,10 @@ pub(crate) fn model_request_from_prompt_plan(
             ) => {
                 let mut content = vec![ContentPart::Text(output_json.clone())];
                 for image in images {
+                    if image.is_plain_text() {
+                        content.push(ContentPart::Text(image.inline_text_block()?));
+                        continue;
+                    }
                     if image.is_image() && !route.capabilities.input_images {
                         content.push(ContentPart::Text(image.placeholder_summary()));
                         continue;

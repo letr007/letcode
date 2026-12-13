@@ -78,13 +78,8 @@ pub(crate) struct AppState {
     pub web_enabled: bool,
 }
 
-enum StoredAttachmentPayload {
-    Binary(UserImageAttachment),
-    InlineText { label: String, text: String },
-}
-
 struct StoredAttachment {
-    payload: StoredAttachmentPayload,
+    attachment: UserImageAttachment,
     created_at: Instant,
 }
 
@@ -94,7 +89,7 @@ pub(crate) struct AttachmentStore {
 }
 
 impl AttachmentStore {
-    fn insert(&self, payload: StoredAttachmentPayload) -> Result<String, ApiError> {
+    fn insert(&self, attachment: UserImageAttachment) -> Result<String, ApiError> {
         let id = format!(
             "att-{}",
             random_token(12).map_err(|error| ApiError::internal(error.to_string()))?
@@ -116,14 +111,14 @@ impl AttachmentStore {
         items.insert(
             id.clone(),
             StoredAttachment {
-                payload,
+                attachment,
                 created_at: now,
             },
         );
         Ok(id)
     }
 
-    fn take_many(&self, ids: &[String]) -> Result<Vec<StoredAttachmentPayload>, ApiError> {
+    fn take_many(&self, ids: &[String]) -> Result<Vec<UserImageAttachment>, ApiError> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -140,7 +135,7 @@ impl AttachmentStore {
         let mut resolved = Vec::with_capacity(ids.len());
         for id in ids {
             if let Some(entry) = items.remove(id) {
-                resolved.push(entry.payload);
+                resolved.push(entry.attachment);
             }
         }
         Ok(resolved)
@@ -827,22 +822,10 @@ fn infer_media_mime(label: &str, raw_mime: &str) -> String {
     }
 }
 
-fn is_plain_text_mime(mime: &str) -> bool {
-    mime.starts_with("text/")
-        || matches!(
-            mime,
-            "application/json"
-                | "application/xml"
-                | "application/javascript"
-                | "application/typescript"
-                | "application/x-yaml"
-                | "application/yaml"
-                | "application/toml"
-        )
-}
-
 fn is_supported_media_mime(mime: &str) -> bool {
-    mime.starts_with("image/") || mime == "application/pdf" || is_plain_text_mime(mime)
+    mime.starts_with("image/")
+        || mime == "application/pdf"
+        || crate::user_content::is_plain_text_mime(mime)
 }
 
 async fn upload_attachment(
@@ -877,7 +860,7 @@ async fn upload_attachment(
             return Err(ApiError::bad_request("uploaded attachment is empty"));
         }
         let size_bytes = bytes.len();
-        let payload = if is_plain_text_mime(&mime) {
+        if crate::user_content::is_plain_text_mime(&mime) {
             if size_bytes > MAX_TEXT_ATTACHMENT_BYTES {
                 return Err(ApiError::bad_request("text file exceeds 512 KB limit"));
             }
@@ -886,20 +869,14 @@ async fn upload_attachment(
                     "plain text file cannot contain binary NUL bytes",
                 ));
             }
-            let text = std::str::from_utf8(&bytes)
-                .map_err(|_| ApiError::bad_request("plain text file must be valid UTF-8"))?
-                .to_string();
-            StoredAttachmentPayload::InlineText {
-                label: label.clone(),
-                text,
+            if std::str::from_utf8(&bytes).is_err() {
+                return Err(ApiError::bad_request("plain text file must be valid UTF-8"));
             }
-        } else {
-            if size_bytes > MAX_ATTACHMENT_BYTES {
-                return Err(ApiError::bad_request("attachment exceeds 20 MB limit"));
-            }
-            StoredAttachmentPayload::Binary(UserImageAttachment::from_bytes(&label, &mime, &bytes))
-        };
-        let attachment_id = state.attachments.insert(payload)?;
+        } else if size_bytes > MAX_ATTACHMENT_BYTES {
+            return Err(ApiError::bad_request("attachment exceeds 20 MB limit"));
+        }
+        let attachment = UserImageAttachment::from_bytes(&label, &mime, &bytes);
+        let attachment_id = state.attachments.insert(attachment)?;
         return Ok((
             StatusCode::CREATED,
             Json(AttachmentUploadResponse {
@@ -918,25 +895,10 @@ async fn submit_prompt(
     Json(payload): Json<SubmitPromptRequest>,
 ) -> Result<StatusCode, ApiError> {
     let bridge = state.sessions.bridge_for(payload.session_id.as_deref())?;
-    let stored = state.attachments.take_many(&payload.attachment_ids)?;
-    let mut text = payload.text;
-    let mut attachments = Vec::new();
-    for item in stored {
-        match item {
-            StoredAttachmentPayload::Binary(attachment) => attachments.push(attachment),
-            StoredAttachmentPayload::InlineText { label, text: body } => {
-                if !text.is_empty() && !text.ends_with('\n') {
-                    text.push_str("\n\n");
-                } else if !text.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str(&format!("<file name=\"{label}\">\n{body}\n</file>"));
-            }
-        }
-    }
+    let attachments = state.attachments.take_many(&payload.attachment_ids)?;
     bridge.submit_prompt(
         payload.submission_id,
-        text,
+        payload.text,
         attachments,
         payload.selected_skills,
     )?;

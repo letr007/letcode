@@ -511,3 +511,66 @@ fn skill_only_user_content_projects_to_a_text_marker() {
             .all(|message| message.role != MessageRole::User)
     );
 }
+
+#[test]
+fn plain_text_attachments_stay_structured_and_inline_at_projection() {
+    let attachment = crate::user_content::UserImageAttachment::from_bytes(
+        "memtest.log",
+        "text/plain",
+        b"line 1\nline 2",
+    );
+    let content = crate::user_content::UserMessageContent::new("check this", vec![attachment]);
+    assert_eq!(content.text, "check this");
+    assert_eq!(content.attachments.len(), 1);
+
+    let frames = vec![ProtocolFrame::from_history_item(
+        0,
+        &HistoryItem::UserMessage { content },
+    )];
+    let metadata = ModelRequestMetadata {
+        supports_input_images: false,
+        supports_input_pdf: false,
+        ..Default::default()
+    };
+    let plan = build_prompt_plan(PromptPlanBuildInput {
+        model_id: "text-only",
+        prelude: &[],
+        snapshot: &RuntimeSnapshot::new("test"),
+        selected_frames: &frames,
+        segment_order_offset: 0,
+        protected_suffix_len: 1,
+    });
+    let route = crate::model_runtime::RuntimeConfig::from_toml(
+        r#"active_provider = "p"
+[providers.p]
+protocol = "responses"
+default_model = "text-only"
+[providers.p.auth]
+type = "none"
+[providers.p.endpoints]
+base_url = "https://example.invalid/v1"
+[providers.p.models.text-only.capabilities]
+input_images = false
+input_pdf = false
+"#,
+    )
+    .unwrap()
+    .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+    .unwrap()
+    .route("p", "text-only")
+    .unwrap()
+    .clone();
+    let request = model_request_from_prompt_plan(&route, &metadata, &plan, &[]).unwrap();
+    let user = request
+        .messages
+        .iter()
+        .find(|m| m.role == MessageRole::User)
+        .unwrap();
+    assert_eq!(
+        user.content,
+        vec![
+            ContentPart::Text("check this".into()),
+            ContentPart::Text("<file name=\"memtest.log\">\nline 1\nline 2\n</file>".into()),
+        ]
+    );
+}

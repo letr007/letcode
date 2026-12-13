@@ -26,7 +26,8 @@ pub(super) fn provider_visible_protocol_frames(snapshot: &RuntimeSnapshot) -> Ve
 
 pub(crate) fn project_model_images(frames: &mut [ProtocolFrame], model: &ModelRequestMetadata) {
     let attachment_supported = |attachment: &crate::user_content::UserImageAttachment| {
-        (attachment.is_image() && model.supports_input_images)
+        attachment.is_plain_text()
+            || (attachment.is_image() && model.supports_input_images)
             || (attachment.is_pdf() && model.supports_input_pdf)
     };
     let omitted_text = |attachment: &crate::user_content::UserImageAttachment| {

@@ -7,6 +7,20 @@ const IMAGE_PATCH_SIZE_PIXELS: u64 = 32;
 /// coupling the request builder to a model-specific image-pricing catalog.
 const UNKNOWN_IMAGE_VISUAL_TOKENS: u64 = 4_096;
 
+pub fn is_plain_text_mime(mime: &str) -> bool {
+    mime.starts_with("text/")
+        || matches!(
+            mime,
+            "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/typescript"
+                | "application/x-yaml"
+                | "application/yaml"
+                | "application/toml"
+        )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserImageAttachment {
     pub id: String,
@@ -41,6 +55,24 @@ impl UserImageAttachment {
         self.mime == "application/pdf"
     }
 
+    pub fn is_plain_text(&self) -> bool {
+        is_plain_text_mime(&self.mime)
+    }
+
+    pub fn inline_text_block(&self) -> Result<String, String> {
+        let prefix = format!("data:{};base64,", self.mime);
+        let encoded = self
+            .data_url
+            .strip_prefix(&prefix)
+            .ok_or_else(|| format!("invalid text attachment data URL for {}", self.id))?;
+        let bytes = STANDARD
+            .decode(encoded)
+            .map_err(|error| format!("invalid text attachment data: {error}"))?;
+        let text = String::from_utf8(bytes)
+            .map_err(|error| format!("invalid UTF-8 in text attachment {}: {error}", self.id))?;
+        Ok(format!("<file name=\"{}\">\n{text}\n</file>", self.label))
+    }
+
     pub fn placeholder_summary(&self) -> String {
         if self.is_image() {
             format!("[Image: {}]", self.label)
@@ -72,6 +104,12 @@ impl UserImageAttachment {
     /// transport size. Clipboard images are PNG data URLs, so decoding only
     /// the fixed PNG signature and IHDR prefix avoids expanding their payload.
     pub fn visual_token_charge(&self) -> u64 {
+        if self.is_plain_text() {
+            let prefix_len = "data:;base64,".len() + self.mime.len();
+            let b64_len = self.data_url.len().saturating_sub(prefix_len) as u64;
+            let approx_bytes = (b64_len * 3) / 4;
+            return approx_bytes.div_ceil(4).max(1);
+        }
         if !self.is_image() {
             return (self.data_url.len() as u64 / 128).clamp(512, 16_384);
         }
