@@ -93,7 +93,9 @@ export function SessionSidebar(props: SessionSidebarProps) {
   );
   const [editingSessionId, setEditingSessionId] = createSignal<string | null>(null);
   const [titleDraft, setTitleDraft] = createSignal("");
+  const [originalTitle, setOriginalTitle] = createSignal("");
   const [renaming, setRenaming] = createSignal(false);
+  let skipBlurCommit = false;
   const [confirmingDelete, setConfirmingDelete] = createSignal(false);
   const [deletingId, setDeletingId] = createSignal<string | null>(null);
   const [contextMenu, setContextMenu] = createSignal<{
@@ -302,27 +304,60 @@ export function SessionSidebar(props: SessionSidebarProps) {
         return;
       }
     }
-    setTitleDraft(store.snapshot?.session.title ?? item.title ?? "");
+    const initial = store.snapshot?.session.title ?? item.title ?? "";
+    skipBlurCommit = false;
+    setOriginalTitle(initial);
+    setTitleDraft(initial);
     setEditingSessionId(item.id);
   }
 
-  async function submitRename(e: Event) {
-    e.preventDefault();
+  function cancelRename(restoreFocus = false) {
+    const id = editingSessionId();
+    skipBlurCommit = true;
+    setEditingSessionId(null);
+    if (restoreFocus && id) {
+      queueMicrotask(() => {
+        listRef
+          ?.querySelector<HTMLButtonElement>(`[data-session-trigger="${CSS.escape(id)}"]`)
+          ?.focus({ preventScroll: true });
+      });
+    }
+  }
+
+  async function commitRename(restoreFocus = false) {
     const sessionId = editingSessionId();
     const next = titleDraft().trim();
-    if (!sessionId || !next || renaming()) {
-      setEditingSessionId(null);
+    if (!sessionId || renaming()) return;
+    if (!next || next === originalTitle().trim()) {
+      cancelRename(restoreFocus);
       return;
     }
+    skipBlurCommit = true;
     setRenaming(true);
     try {
       const ok = await renameSession(sessionId, next);
       if (ok) {
         setEditingSessionId(null);
+        if (restoreFocus) {
+          queueMicrotask(() => {
+            listRef
+              ?.querySelector<HTMLButtonElement>(
+                `[data-session-trigger="${CSS.escape(sessionId)}"]`,
+              )
+              ?.focus({ preventScroll: true });
+          });
+        }
+      } else {
+        skipBlurCommit = false;
       }
     } finally {
       setRenaming(false);
     }
+  }
+
+  async function submitRename(e: Event) {
+    e.preventDefault();
+    await commitRename(true);
   }
 
   return (
@@ -496,7 +531,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                               onTouchCancel={clearLongPress}
                               class={`relative rounded-lg px-2.5 py-2 transition ${
                                 isEditing()
-                                  ? "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                                  ? "bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--border-strong)]"
                                   : isActive() || isTargetPending()
                                     ? "bg-[var(--session-active-bg)] text-[var(--session-active-fg)]"
                                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
@@ -511,6 +546,11 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                       data-session-trigger={item.id}
                                       aria-haspopup="menu"
                                       onKeyDown={(event) => {
+                                        if (event.key === "F2") {
+                                          event.preventDefault();
+                                          void beginRename(item);
+                                          return;
+                                        }
                                         if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
                                         event.preventDefault();
                                         const rect = event.currentTarget.getBoundingClientRect();
@@ -574,26 +614,87 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                   </div>
                                 }
                               >
-                                <form onSubmit={submitRename} class="flex items-center gap-1.5">
-                                  <input
-                                    type="text"
-                                    autofocus
-                                    value={titleDraft()}
-                                    onInput={(e) => setTitleDraft(e.currentTarget.value)}
-                                    onKeyDown={(e) => {
-                                      if (e.key === "Escape") {
-                                        setEditingSessionId(null);
+                                <form onSubmit={submitRename} class="min-w-0">
+                                  <div class="flex items-center gap-1.5">
+                                    <Show when={isActive()}>
+                                      <span class="shrink-0 font-mono text-[11px] font-bold text-[var(--text-muted)]" aria-hidden="true">
+                                        &gt;
+                                      </span>
+                                    </Show>
+                                    <input
+                                      ref={(el) => {
+                                        queueMicrotask(() => {
+                                          if (!el.isConnected) return;
+                                          el.focus({ preventScroll: true });
+                                          el.select();
+                                        });
+                                      }}
+                                      type="text"
+                                      value={titleDraft()}
+                                      disabled={renaming()}
+                                      placeholder={t("sidebar.untitled")}
+                                      aria-label={t("sidebar.rename")}
+                                      onInput={(e) => setTitleDraft(e.currentTarget.value)}
+                                      onBlur={() => {
+                                        if (skipBlurCommit || renaming()) return;
+                                        void commitRename(false);
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.isComposing) {
+                                          if (e.key === "Enter") e.preventDefault();
+                                          return;
+                                        }
+                                        if (e.key === "Escape") {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          cancelRename(true);
+                                        }
+                                      }}
+                                      class="min-w-0 flex-1 bg-transparent p-0 text-[12.5px] font-medium leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"
+                                    />
+                                    <Show
+                                      when={!renaming()}
+                                      fallback={
+                                        <span class="h-3 w-3 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
                                       }
-                                    }}
-                                    class="min-w-0 flex-1 rounded-lg border border-[var(--accent-border)] bg-[var(--bg-input)] px-2 py-1 text-xs text-[var(--text-primary)] focus:outline-none"
-                                  />
-                                  <button
-                                    type="submit"
-                                    disabled={renaming()}
-                                    class="rounded-lg bg-[var(--accent)] px-2 py-1 text-[11px] font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
-                                  >
-                                    {t("sidebar.save")}
-                                  </button>
+                                    >
+                                      <div class="flex shrink-0 items-center gap-0.5">
+                                        <button
+                                          type="submit"
+                                          onMouseDown={(e) => e.preventDefault()}
+                                          title={t("sidebar.save")}
+                                          aria-label={t("sidebar.save")}
+                                          class="press-scale flex h-5 w-5 items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                                        >
+                                          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3 w-3">
+                                            <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
+                                          </svg>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onMouseDown={(e) => e.preventDefault()}
+                                          onClick={() => cancelRename(true)}
+                                          title={t("sidebar.cancel")}
+                                          aria-label={t("sidebar.cancel")}
+                                          class="press-scale flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                                        >
+                                          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3 w-3">
+                                            <path stroke-linecap="round" d="m4.5 4.5 7 7m0-7-7 7" />
+                                          </svg>
+                                        </button>
+                                      </div>
+                                    </Show>
+                                  </div>
+                                  <div class="mt-0.5 flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                    <Show when={item.updated_at_ms}>
+                                      <span class="truncate">
+                                        {formatRelativeTime(item.updated_at_ms)}
+                                      </span>
+                                    </Show>
+                                    <Show when={item.archived}>
+                                      <span>· {t("sidebar.archived")}</span>
+                                    </Show>
+                                  </div>
                                 </form>
                               </Show>
                             </div>
