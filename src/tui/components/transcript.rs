@@ -37,7 +37,7 @@ use crate::tui::{
 };
 use crate::user_content::UserAttachment;
 
-use super::super::state::TuiState;
+use super::super::state::{AttachmentNumbering, AttachmentOrdinal, TuiState};
 use super::{
     composer::one_line_snippet, delegation_card, historian_report, reviewer_cards,
     structured_subagent, todo_card, tool_card,
@@ -1720,13 +1720,15 @@ fn build_user_message(
         push_user_card_line_into(out, "", Some("ATTACHMENTS"), width, theme, None);
     }
 
-    for (index, attachment) in message.attachments.iter().enumerate() {
-        let attachment_text = transcript_attachment_text(index, attachment, content_width);
+    let mut numbering = AttachmentNumbering::default();
+    for attachment in &message.attachments {
+        let title = transcript_attachment_title(numbering.next(attachment));
+        let attachment_text = transcript_attachment_text(&title, attachment, content_width);
         let attachment_block = out.add_source(attachment_text.clone());
         push_user_card_content_line_into(
             out,
             transcript_attachment_item_render_spans(
-                index,
+                title,
                 &attachment_text,
                 attachment_block,
                 theme,
@@ -2318,12 +2320,18 @@ fn transcript_skill_item_render_spans(
     spans
 }
 
+fn transcript_attachment_title(ordinal: AttachmentOrdinal) -> String {
+    match ordinal {
+        AttachmentOrdinal::Image(number) => format!("image {number}"),
+        AttachmentOrdinal::File(number) => format!("file {number}"),
+    }
+}
+
 fn transcript_attachment_text(
-    index: usize,
+    title: &str,
     attachment: &UserAttachment,
     content_width: usize,
 ) -> String {
-    let title = format!("image {}", index + 1);
     let prefix_width = display_width(&format!("{title} · "));
     let detail = one_line_snippet(
         &attachment_source_label(attachment),
@@ -2331,19 +2339,18 @@ fn transcript_attachment_text(
     );
 
     if detail.is_empty() {
-        title
+        title.to_string()
     } else {
         format!("{title} · {detail}")
     }
 }
 
 fn transcript_attachment_item_render_spans(
-    index: usize,
+    title: String,
     attachment_text: &str,
     block_index: usize,
     theme: Theme,
 ) -> Vec<(RenderSpan<ratatui::style::Style>, bool)> {
-    let title = format!("image {}", index + 1);
     let detail = attachment_text
         .strip_prefix(&title)
         .unwrap_or(attachment_text)
@@ -2404,7 +2411,7 @@ fn attachment_source_label(attachment: &UserAttachment) -> String {
         return mime.to_string();
     }
 
-    "image".into()
+    "attachment".into()
 }
 
 fn user_prompt_panel_style(theme: Theme) -> ratatui::style::Style {

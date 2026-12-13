@@ -80,11 +80,41 @@ impl ComposerToken {
     }
 }
 
-/// Chip labels and the reference text submitted before each attachment share this numbering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentOrdinal {
+    Image(usize),
+    File(usize),
+}
+
+/// Composer chips, the submitted reference text and transcript entries share this numbering.
 #[derive(Debug, Default)]
-pub struct ComposerTokenLabeler {
+pub struct AttachmentNumbering {
     images: usize,
     files: usize,
+}
+
+impl AttachmentNumbering {
+    pub fn next(&mut self, attachment: &UserAttachment) -> AttachmentOrdinal {
+        let ordinal = self.peek(attachment);
+        match ordinal {
+            AttachmentOrdinal::Image(number) => self.images = number,
+            AttachmentOrdinal::File(number) => self.files = number,
+        }
+        ordinal
+    }
+
+    fn peek(&self, attachment: &UserAttachment) -> AttachmentOrdinal {
+        if attachment.is_image() {
+            AttachmentOrdinal::Image(self.images + 1)
+        } else {
+            AttachmentOrdinal::File(self.files + 1)
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct ComposerTokenLabeler {
+    attachments: AttachmentNumbering,
 }
 
 impl ComposerTokenLabeler {
@@ -99,21 +129,18 @@ impl ComposerTokenLabeler {
     }
 
     pub fn attachment_label(&mut self, attachment: &UserAttachment) -> String {
-        let label = self.next_attachment_label(attachment);
-        if attachment.is_image() {
-            self.images += 1;
-        } else {
-            self.files += 1;
-        }
-        label
+        attachment_chip(self.attachments.next(attachment))
     }
 
     fn next_attachment_label(&self, attachment: &UserAttachment) -> String {
-        if attachment.is_image() {
-            format!("[Image {}]", self.images + 1)
-        } else {
-            format!("[File {}]", self.files + 1)
-        }
+        attachment_chip(self.attachments.peek(attachment))
+    }
+}
+
+fn attachment_chip(ordinal: AttachmentOrdinal) -> String {
+    match ordinal {
+        AttachmentOrdinal::Image(number) => format!("[Image {number}]"),
+        AttachmentOrdinal::File(number) => format!("[File {number}]"),
     }
 }
 

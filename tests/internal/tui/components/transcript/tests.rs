@@ -2024,6 +2024,7 @@ fn user_message_renders_attachment_placeholders_beneath_body() {
                 "describe this",
                 vec![
                     test_attachment("img-1", "clipboard"),
+                    UserAttachment::from_bytes("spec.pdf", "application/pdf", b"%PDF-"),
                     test_attachment("img-2", "diagram.png"),
                 ],
             ),
@@ -2051,6 +2052,12 @@ fn user_message_renders_attachment_placeholders_beneath_body() {
         lines
             .iter()
             .any(|line| line.contains("image 1") && line.contains("clipboard")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("file 1") && line.contains("spec.pdf")),
         "{lines:?}"
     );
     assert!(
