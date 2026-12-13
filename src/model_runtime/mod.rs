@@ -1771,7 +1771,16 @@ fn without_variant(settings: &ProtocolSettings) -> ProtocolSettings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeConfigError {
     Missing(String),
-    InvalidValue { field: String, reason: String },
+    InvalidValue {
+        field: String,
+        reason: String,
+    },
+    InvalidBinding {
+        field: String,
+        code: Option<String>,
+        detail: Option<String>,
+        reason: String,
+    },
     UnknownProtocol(String),
     DuplicateHeader(String),
     ReservedHeader(String),
@@ -1782,6 +1791,17 @@ impl fmt::Display for RuntimeConfigError {
         match self {
             Self::Missing(field) => write!(f, "missing required config field: {field}"),
             Self::InvalidValue { field, reason } => write!(f, "invalid {field}: {reason}"),
+            Self::InvalidBinding {
+                field,
+                detail,
+                reason,
+                ..
+            } => match detail.as_deref() {
+                Some(detail) if !detail.is_empty() => {
+                    write!(f, "invalid {field}: {reason}: {detail}")
+                }
+                _ => write!(f, "invalid {field}: {reason}"),
+            },
             Self::UnknownProtocol(protocol) => write!(f, "unknown protocol: {protocol}"),
             Self::DuplicateHeader(header) => write!(f, "duplicate header: {header}"),
             Self::ReservedHeader(header) => {
@@ -2799,8 +2819,10 @@ impl ResolvedProvider {
                     capabilities.clone(),
                     declared_generation,
                 ))
-                .map_err(|error| RuntimeConfigError::InvalidValue {
+                .map_err(|error| RuntimeConfigError::InvalidBinding {
                     field: format!("providers.{name}.models.{model_name}.binding"),
+                    code: error.code.clone(),
+                    detail: (!error.detail.is_empty()).then(|| error.detail.clone()),
                     reason: error.to_string(),
                 })?;
             let generation = binding.generation_support().clone();

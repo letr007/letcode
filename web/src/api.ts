@@ -24,11 +24,18 @@ import { scopedPath } from "./workspace/scope";
 export class ApiClientError extends Error {
   status: number;
   code: string;
+  details?: Record<string, unknown>;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details?: Record<string, unknown>,
+  ) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -80,18 +87,22 @@ async function request<T>(
   if (!response.ok) {
     let code = "http_error";
     let message = `Request failed (${response.status})`;
+    let details: Record<string, unknown> | undefined;
     try {
       const data = (await response.json()) as {
-        error?: { code?: string; message?: string };
+        error?: { code?: string; message?: string; details?: Record<string, unknown> };
       };
       if (data?.error) {
         code = data.error.code ?? code;
         message = data.error.message ?? message;
+        if (data.error.details && typeof data.error.details === "object") {
+          details = data.error.details;
+        }
       }
     } catch {
       // Non-JSON error body
     }
-    throw new ApiClientError(response.status, code, message);
+    throw new ApiClientError(response.status, code, message, details);
   }
 
   return (await response.json()) as T;

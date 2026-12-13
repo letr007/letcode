@@ -176,7 +176,8 @@ pub(super) struct AnthropicSettings {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AnthropicThinkingSettings {
-    pub(super) mode: String,
+    #[serde(default)]
+    pub(super) mode: Option<String>,
     #[serde(default)]
     pub(super) budget_tokens: Option<u64>,
     #[serde(default)]
@@ -221,13 +222,16 @@ impl AnthropicSettings {
             return Err("anthropic_betas must be unique valid HTTP header values".into());
         }
         if let Some(thinking) = &self.anthropic_thinking {
-            if !matches!(thinking.mode.as_str(), "disabled" | "adaptive" | "budget") {
+            let mode = thinking.mode.as_deref();
+            if let Some(mode) = mode
+                && !matches!(mode, "disabled" | "adaptive" | "budget")
+            {
                 return Err("anthropic_thinking.mode must be disabled, adaptive, or budget".into());
             }
-            if thinking.mode == "budget" && thinking.budget_tokens.unwrap_or(0) < 1024 {
+            if mode == Some("budget") && thinking.budget_tokens.unwrap_or(0) < 1024 {
                 return Err("anthropic_thinking.budget_tokens must be at least 1024".into());
             }
-            if thinking.mode != "budget" && thinking.budget_tokens.is_some() {
+            if mode != Some("budget") && thinking.budget_tokens.is_some() {
                 return Err(
                     "anthropic_thinking.budget_tokens is only valid for budget thinking".into(),
                 );
@@ -238,7 +242,7 @@ impl AnthropicSettings {
                         "anthropic_thinking.display must be summarized, omitted, or updates".into(),
                     );
                 }
-                if thinking.mode == "disabled" {
+                if mode == Some("disabled") {
                     return Err(
                         "anthropic_thinking.display is not valid for disabled thinking".into(),
                     );
@@ -273,7 +277,7 @@ impl AnthropicRequest {
             .max_output_tokens
             .ok_or_else(|| unsupported("max_output_tokens", "Anthropic requires max_tokens"))?;
         if let Some(thinking) = &binding.settings.anthropic_thinking
-            && thinking.mode == "budget"
+            && thinking.mode.as_deref() == Some("budget")
             && thinking.budget_tokens.unwrap_or(0) >= max_tokens as u64
         {
             return Err(unsupported(
@@ -513,24 +517,27 @@ impl AnthropicRequest {
             }
         }
         let thinking_settings = binding.settings.anthropic_thinking.as_ref();
-        let (thinking, adaptive) = match thinking_settings {
-            Some(settings) if settings.mode == "adaptive" => (
+        let thinking_display = thinking_settings.and_then(|settings| settings.display.clone());
+        let (thinking, adaptive) = match thinking_settings
+            .and_then(|settings| settings.mode.as_deref())
+        {
+            Some("adaptive") => (
                 Some(AnthropicThinking {
                     kind: "adaptive",
                     budget_tokens: None,
-                    display: settings.display.clone(),
+                    display: thinking_display,
                 }),
                 true,
             ),
-            Some(settings) if settings.mode == "budget" => (
+            Some("budget") => (
                 Some(AnthropicThinking {
                     kind: "enabled",
-                    budget_tokens: settings.budget_tokens,
-                    display: settings.display.clone(),
+                    budget_tokens: thinking_settings.and_then(|settings| settings.budget_tokens),
+                    display: thinking_display,
                 }),
                 false,
             ),
-            Some(settings) if settings.mode == "disabled" => (
+            Some("disabled") => (
                 Some(AnthropicThinking {
                     kind: "disabled",
                     budget_tokens: None,
@@ -551,7 +558,7 @@ impl AnthropicRequest {
                 Some(AnthropicThinking {
                     kind: "adaptive",
                     budget_tokens: None,
-                    display: None,
+                    display: thinking_display,
                 }),
                 true,
             ),
@@ -645,7 +652,8 @@ impl AnthropicRequest {
                 .into(),
         );
         let mut betas = binding.settings.anthropic_betas.clone();
-        if binding.settings.progress_updates()
+        if request.thinking.is_some()
+            && binding.settings.progress_updates()
             && !betas
                 .iter()
                 .any(|beta| beta == THINKING_DISPLAY_UPDATES_BETA)

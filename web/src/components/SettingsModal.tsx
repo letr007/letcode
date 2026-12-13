@@ -5,6 +5,7 @@ import { useCommandGrow } from "./useCommandGrow";
 import { setCommandOrigin } from "./commandOrigin";
 import * as api from "../api";
 import { type I18nKey, type Locale, locale, setLocale, t } from "../i18n";
+import { formatConfigError } from "./configError";
 import {
   type DiffDisplayMode,
   type ThoughtsDisplayMode,
@@ -319,7 +320,7 @@ export function SettingsModal(props: SettingsModalProps) {
       const snap = await api.fetchConfig();
       setConfigData(snap);
     } catch (err) {
-      setConfigError(err instanceof Error ? err.message : t("store.unexpectedError"));
+      setConfigError(formatConfigError(err));
     } finally {
       setConfigLoading(false);
     }
@@ -333,7 +334,7 @@ export function SettingsModal(props: SettingsModalProps) {
       setConfigData(next);
       showNotice(t("settings.providers.saved"));
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : t("store.unexpectedError"));
+      showNotice(formatConfigError(err));
     } finally {
       setSubagentModeBusy(false);
     }
@@ -347,7 +348,7 @@ export function SettingsModal(props: SettingsModalProps) {
       setConfigData(next);
       showNotice(t("settings.providers.saved"));
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : t("store.unexpectedError"));
+      showNotice(formatConfigError(err));
     } finally {
       setSubmitWhileRunningBusy(false);
     }

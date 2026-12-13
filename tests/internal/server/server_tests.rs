@@ -2779,6 +2779,79 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
     assert_eq!(mini["model_override"].as_str(), Some("openai/gpt-5-mini"));
     assert!(mini.get("protocol_settings").is_none());
 
+    let display_only: Value = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "upsert_model": {
+                "provider": "edgeapp",
+                "model_id": "gpt-5-mini",
+                "thinking_display": "updates"
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let model = display_only["providers"][0]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == "gpt-5-mini")
+        .unwrap();
+    assert_eq!(model["thinking_display"], "updates");
+
+    let invalid_display_resp = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "upsert_model": {
+                "provider": "edgeapp",
+                "model_id": "gpt-5-mini",
+                "thinking_display": "invalid-mode"
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid_display_resp.status(), StatusCode::BAD_REQUEST);
+    let invalid_body: Value = invalid_display_resp.json().await.unwrap();
+    assert_eq!(invalid_body["error"]["code"], "config_invalid_binding");
+    assert_eq!(
+        invalid_body["error"]["details"]["failure_code"],
+        "invalid_anthropic_settings"
+    );
+    assert_eq!(
+        invalid_body["error"]["details"]["detail"],
+        "anthropic_thinking.display must be summarized, omitted, or updates"
+    );
+
+    let cleared_display: Value = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "upsert_model": {
+                "provider": "edgeapp",
+                "model_id": "gpt-5-mini",
+                "thinking_display": null
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let model = cleared_display["providers"][0]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == "gpt-5-mini")
+        .unwrap();
+    assert_eq!(model["thinking_display"], Value::Null);
+
     let switched_back: Value = client
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)

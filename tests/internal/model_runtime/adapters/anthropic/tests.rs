@@ -663,6 +663,35 @@ fn anthropic_updates_display_marks_progress_updates() {
 }
 
 #[test]
+fn anthropic_display_without_mode_uses_default_adaptive_thinking() {
+    let binding = anthropic_binding(r#"anthropic_thinking = { display = "updates" }"#).unwrap();
+    let mut input = ModelRequestInput::new(
+        "claude-opus-5-5",
+        vec![ModelMessage::text(MessageRole::User, "hi")],
+    );
+    input.generation.max_output_tokens = Some(2048);
+
+    let without_reasoning = binding.prepare_request(&input).unwrap();
+    let body: Value = serde_json::from_slice(&without_reasoning.body).unwrap();
+    assert!(body.get("thinking").is_none());
+    assert!(
+        !without_reasoning
+            .protocol_headers
+            .contains_key("anthropic-beta")
+    );
+
+    input.generation.reasoning.enabled = true;
+    let with_reasoning = binding.prepare_request(&input).unwrap();
+    let body: Value = serde_json::from_slice(&with_reasoning.body).unwrap();
+    assert_eq!(body["thinking"]["type"], "adaptive");
+    assert_eq!(body["thinking"]["display"], "updates");
+    assert_eq!(
+        with_reasoning.protocol_headers["anthropic-beta"],
+        "thinking-display-updates-2026-08-18"
+    );
+}
+
+#[test]
 fn anthropic_adapter_terminal_error_and_order_guards() {
     let binding = anthropic_binding("").unwrap();
     let mut missing = binding.new_decoder(ResponseMode::Sse);

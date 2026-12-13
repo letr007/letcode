@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { ApiClientError } from "../src/api.ts";
+import { formatConfigError } from "../src/components/configError.ts";
+import { setLocale } from "../src/i18n.ts";
 import {
   createReasoningFields,
   editReasoningFields,
@@ -95,4 +98,24 @@ test("new model ids are matched within the provider and by route key", () => {
   assert.equal(hasConfiguredModel(config, "alpha", "other"), false);
   assert.equal(hasConfiguredModel(config, "alpha", "wire"), false);
   assert.equal(hasConfiguredModel(null, "alpha", "shared"), false);
+});
+
+test("formatConfigError localizes structured config binding errors", () => {
+  const err = new ApiClientError(400, "config_invalid_binding", "raw fallback", {
+    field: "providers.CPA.models.claude-opus-5-5.binding",
+    failure_code: "invalid_anthropic_settings",
+    detail: "anthropic_thinking.display is not valid for disabled thinking",
+  });
+
+  setLocale("zh-CN");
+  assert.equal(
+    formatConfigError(err),
+    "providers.CPA.models.claude-opus-5-5.binding 的思考模式为 disabled，不能设置思考显示。",
+  );
+
+  setLocale("en");
+  assert.equal(
+    formatConfigError(err),
+    "Cannot set thinking display on providers.CPA.models.claude-opus-5-5.binding while thinking mode is disabled.",
+  );
 });

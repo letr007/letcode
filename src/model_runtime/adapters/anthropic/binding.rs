@@ -88,7 +88,10 @@ impl ProtocolAdapter for AnthropicAdapter {
                 .with_detail(detail)
         })?;
         if let Some(thinking) = &settings.anthropic_thinking
-            && thinking.mode != "disabled"
+            && thinking
+                .mode
+                .as_deref()
+                .is_some_and(|mode| mode != "disabled")
             && (!input.capabilities.reasoning || !input.generation_support.reasoning)
         {
             return Err(
@@ -106,7 +109,7 @@ impl ProtocolAdapter for AnthropicAdapter {
                 && settings
                     .anthropic_thinking
                     .as_ref()
-                    .is_none_or(|thinking| thinking.mode != "disabled"),
+                    .is_none_or(|thinking| thinking.mode.as_deref() != Some("disabled")),
             reasoning_summary: false,
             text_verbosity: false,
             parallel_tool_calls: false,
@@ -158,7 +161,7 @@ impl ProtocolBinding for AnthropicBinding {
             .settings
             .anthropic_thinking
             .as_ref()
-            .is_some_and(|settings| matches!(settings.mode.as_str(), "disabled" | "budget"))
+            .is_some_and(|settings| matches!(settings.mode.as_deref(), Some("disabled" | "budget")))
         {
             return &[];
         }

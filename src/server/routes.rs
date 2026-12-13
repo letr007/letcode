@@ -1641,8 +1641,52 @@ async fn config_update_response(
     let updated = tokio::task::spawn_blocking(move || apply_config_update(&config_path, payload))
         .await
         .map_err(|error| ApiError::internal(format!("config update join failed: {error}")))?
-        .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
+        .map_err(config_update_api_error)?;
     Ok(Json(updated))
+}
+
+fn config_update_api_error(error: anyhow::Error) -> ApiError {
+    use crate::model_runtime::RuntimeConfigError;
+    let message = format!("{error:#}");
+    for cause in error.chain() {
+        if let Some(config_error) = cause.downcast_ref::<RuntimeConfigError>() {
+            return match config_error {
+                RuntimeConfigError::Missing(field) => {
+                    ApiError::new(StatusCode::BAD_REQUEST, "config_missing_field", message)
+                        .with_details(serde_json::json!({ "field": field }))
+                }
+                RuntimeConfigError::InvalidValue { field, reason } => {
+                    ApiError::new(StatusCode::BAD_REQUEST, "config_invalid_value", message)
+                        .with_details(serde_json::json!({ "field": field, "reason": reason }))
+                }
+                RuntimeConfigError::InvalidBinding {
+                    field,
+                    code,
+                    detail,
+                    reason,
+                } => ApiError::new(StatusCode::BAD_REQUEST, "config_invalid_binding", message)
+                    .with_details(serde_json::json!({
+                        "field": field,
+                        "failure_code": code,
+                        "detail": detail,
+                        "reason": reason,
+                    })),
+                RuntimeConfigError::UnknownProtocol(protocol) => {
+                    ApiError::new(StatusCode::BAD_REQUEST, "config_unknown_protocol", message)
+                        .with_details(serde_json::json!({ "protocol": protocol }))
+                }
+                RuntimeConfigError::DuplicateHeader(header) => {
+                    ApiError::new(StatusCode::BAD_REQUEST, "config_duplicate_header", message)
+                        .with_details(serde_json::json!({ "header": header }))
+                }
+                RuntimeConfigError::ReservedHeader(header) => {
+                    ApiError::new(StatusCode::BAD_REQUEST, "config_reserved_header", message)
+                        .with_details(serde_json::json!({ "header": header }))
+                }
+            };
+        }
+    }
+    ApiError::bad_request(message)
 }
 
 fn subagent_mode_str(mode: crate::config::SubagentMode) -> &'static str {
@@ -1935,6 +1979,29 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
         providers,
         entries,
     })
+}
+
+fn prune_empty_config_table(document: &mut toml_edit::DocumentMut, path: &[&str]) {
+    let Some((key, parents)) = path.split_last() else {
+        return;
+    };
+    let mut table: &mut dyn toml_edit::TableLike = document.as_table_mut();
+    for &segment in parents {
+        let Some(next) = table
+            .get_mut(segment)
+            .and_then(toml_edit::Item::as_table_like_mut)
+        else {
+            return;
+        };
+        table = next;
+    }
+    if table
+        .get(key)
+        .and_then(toml_edit::Item::as_table_like)
+        .is_some_and(|child| child.is_empty())
+    {
+        table.remove(key);
+    }
 }
 
 fn remove_config_key(document: &mut toml_edit::DocumentMut, path: &[&str]) -> anyhow::Result<()> {
@@ -2510,7 +2577,12 @@ fn apply_config_update(
                 Some(value) if !value.is_empty() => {
                     set_config_scalar(&mut document, &path, ConfigScalar::String(value))?
                 }
-                _ => remove_config_key(&mut document, &path)?,
+                _ => {
+                    remove_config_key(&mut document, &path)?;
+                    prune_empty_config_table(&mut document, &path[..path.len() - 1]);
+                    prune_empty_config_table(&mut document, &path[..path.len() - 2]);
+                    prune_empty_config_table(&mut document, &path[..path.len() - 3]);
+                }
             }
         }
         if model.set_default {

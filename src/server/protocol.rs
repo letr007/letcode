@@ -18,6 +18,8 @@ pub(crate) struct ApiErrorEnvelope {
 pub(crate) struct ApiErrorBody {
     pub code: &'static str,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
 }
 
 #[derive(Debug)]
@@ -25,6 +27,7 @@ pub(crate) struct ApiError {
     pub status: StatusCode,
     pub code: &'static str,
     pub message: String,
+    pub details: Option<Value>,
 }
 
 impl ApiError {
@@ -33,7 +36,13 @@ impl ApiError {
             status,
             code,
             message: message.into(),
+            details: None,
         }
+    }
+
+    pub(crate) fn with_details(mut self, details: Value) -> Self {
+        self.details = Some(details);
+        self
     }
 
     pub(crate) fn bad_request(message: impl Into<String>) -> Self {
@@ -73,6 +82,7 @@ impl IntoResponse for ApiError {
                 error: ApiErrorBody {
                     code: self.code,
                     message: self.message,
+                    details: self.details,
                 },
             }),
         )

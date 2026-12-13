@@ -19,6 +19,7 @@ import { createProviderMotion } from "./providerMotion";
 import { SegmentedControl, SelectMenu, type SelectOption } from "./SelectMenu";
 import "./ProviderMotion.css";
 import { t } from "../i18n";
+import { formatConfigError } from "./configError";
 import { showNotice } from "../store";
 import type {
   ConfigEntryView,
@@ -297,7 +298,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       closeForm(true);
       showNotice(t("settings.providers.saved"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("store.unexpectedError"));
+      setError(formatConfigError(err));
     } finally {
       setBusy(false);
     }
@@ -312,7 +313,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       props.onUpdated(next);
       showNotice(t("settings.providers.saved"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("store.unexpectedError"));
+      setError(formatConfigError(err));
     } finally {
       setBusy(false);
     }
@@ -330,7 +331,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       props.onUpdated(next);
       showNotice(t("settings.providers.saved"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("store.unexpectedError"));
+      setError(formatConfigError(err));
     } finally {
       setBusy(false);
     }
@@ -549,7 +550,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       closeModelEditor(true);
       showNotice(t("settings.providers.saved"));
     } catch (err) {
-      setModelError(err instanceof Error ? err.message : t("store.unexpectedError"));
+      setModelError(formatConfigError(err));
     } finally {
       setBusy(false);
     }
@@ -566,7 +567,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       props.onUpdated(next);
       showNotice(t("settings.providers.saved"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("store.unexpectedError"));
+      setError(formatConfigError(err));
     } finally {
       setBusy(false);
     }
@@ -649,7 +650,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       props.onUpdated(next);
       showNotice(t("settings.providers.saved"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("store.unexpectedError"));
+      setError(formatConfigError(err));
     } finally {
       setBusy(false);
       setConfirmDeleteInspect(false);
@@ -1076,7 +1077,7 @@ export function AdvancedConfigSection(props: {
       setEditingKey(null);
       showNotice(t("settings.providers.saved"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("store.unexpectedError"));
+      setError(formatConfigError(err));
     } finally {
       setSaving(false);
     }
