@@ -56,6 +56,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
   const variant = () => props.variant ?? "sidebar";
   const [open, setOpen] = createSignal(false);
   const [mounted, setMounted] = createSignal(false);
+  const [usePortal, setUsePortal] = createSignal(true);
   const [panelStyle, setPanelStyle] = createSignal({
     left: 8,
     top: 56,
@@ -117,21 +118,28 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     if (!triggerButton) return false;
     const triggerRect = triggerButton.getBoundingClientRect();
     if (triggerRect.width === 0 || triggerRect.height === 0) return false;
+    const drawer = triggerButton.closest<HTMLElement>('[aria-modal="true"]');
+    setUsePortal(!drawer);
+    const drawerRect = drawer?.getBoundingClientRect();
+    const offsetLeft = drawerRect ? drawerRect.left : 0;
+    const offsetTop = drawerRect ? drawerRect.top : 0;
+    const containerWidth = drawer ? drawer.clientWidth : window.innerWidth;
+    const containerHeight = drawer ? drawer.clientHeight : window.innerHeight;
     const anchor =
       triggerButton.closest<HTMLElement>("[data-workspace-anchor]") ?? triggerButton;
     const anchorRect = anchor.getBoundingClientRect();
     const margin = 8;
     const gap = 6;
-    const width = Math.min(316, window.innerWidth - margin * 2);
+    const width = Math.min(316, containerWidth - margin * 2);
     const left = Math.max(
       margin,
-      Math.min(anchorRect.left, window.innerWidth - margin - width),
+      Math.min(anchorRect.left - offsetLeft, containerWidth - margin - width),
     );
     const top = Math.max(
       margin,
-      Math.min(window.innerHeight - margin - 160, triggerRect.bottom + gap),
+      Math.min(containerHeight - margin - 160, triggerRect.bottom - offsetTop + gap),
     );
-    const maxListHeight = Math.max(120, Math.min(300, window.innerHeight - top - margin - 110));
+    const maxListHeight = Math.max(120, Math.min(300, containerHeight - top - margin - 110));
     setPanelStyle({ left, top, width, maxListHeight });
     return true;
   }
@@ -431,8 +439,9 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
             title={fullPath() || t("workspace.title")}
             aria-label={t("workspace.title")}
             aria-expanded={open()}
+            data-picker-active={mounted() ? "" : undefined}
             aria-haspopup="dialog"
-            class="press-scale flex w-full min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-1 text-left transition hover:bg-[var(--bg-surface-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)]"
+            class="press-scale flex w-full min-w-0 items-center gap-1.5 rounded-lg bg-[var(--bg-sidebar)] px-1.5 py-1 text-left transition hover:bg-[var(--bg-surface-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)]"
           >
             <span
               class={`h-1.5 w-1.5 shrink-0 rounded-full ${workspaceDotClass(activeStatus())}`}
@@ -473,6 +482,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
           title={fullPath() || t("workspace.title")}
           aria-label={t("workspace.title")}
           aria-expanded={open()}
+          data-picker-active={mounted() ? "" : undefined}
           aria-haspopup="dialog"
           class="press-scale inline-flex h-7 max-w-[140px] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)] sm:max-w-[180px]"
         >
@@ -501,23 +511,24 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
       </Show>
 
       <Show when={mounted()}>
-        <Portal>
-          <div
-            ref={panelRef}
-            role="dialog"
-            aria-label={t("workspace.title")}
-            data-sessions-overlay
-            inert={!open() || pickerOpen()}
-            data-picker="workspace"
-            data-expanded="false"
-            data-instant=""
-            style={{
-              left: `${panelStyle().left}px`,
-              top: `${panelStyle().top}px`,
-              width: `${panelStyle().width}px`,
-            }}
-            class="model-picker fixed z-[55] rounded-xl border border-transparent [&[data-expanded=true]>.model-picker-surface]:border-[var(--border-strong)]"
-          >
+        {(() => {
+          const panelNode = () => (
+            <div
+              ref={panelRef}
+              role="dialog"
+              aria-label={t("workspace.title")}
+              data-sessions-overlay
+              inert={!open() || pickerOpen()}
+              data-picker="workspace"
+              data-expanded="false"
+              data-instant=""
+              style={{
+                left: `${panelStyle().left}px`,
+                top: `${panelStyle().top}px`,
+                width: `${panelStyle().width}px`,
+              }}
+              class="model-picker fixed z-30 rounded-xl border border-transparent [&[data-expanded=true]>.model-picker-surface]:border-[var(--border-strong)]"
+            >
             <div class="model-picker-surface" aria-hidden="true" />
 
             <Show when={showSearch()}>
@@ -813,8 +824,17 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                 <span>{t("workspace.openDirectory")}</span>
               </button>
             </div>
-          </div>
-        </Portal>
+            </div>
+          );
+          return (
+            <>
+              <Show when={usePortal()}>
+                <Portal>{panelNode()}</Portal>
+              </Show>
+              <Show when={!usePortal()}>{panelNode()}</Show>
+            </>
+          );
+        })()}
       </Show>
 
       <DirectoryPicker
