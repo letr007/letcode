@@ -662,6 +662,8 @@ pub(crate) struct ProviderModelConfigView {
     pub parallel_tool_calls: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_display: Option<String>,
+    #[serde(default)]
+    pub advanced: serde_json::Value,
     pub resolved: serde_json::Value,
 }
 
@@ -676,6 +678,8 @@ pub(crate) struct ProviderConfigView {
     pub credential_source: String,
     pub default_credential_env: String,
     pub default_model: String,
+    #[serde(default)]
+    pub advanced: serde_json::Value,
     pub models: Vec<ProviderModelConfigView>,
 }
 
@@ -689,6 +693,8 @@ pub(crate) struct ConfigEntryView {
     pub edit_value: Option<String>,
     pub kind: String,
     pub sensitive: bool,
+    #[serde(default)]
+    pub is_default: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -705,7 +711,10 @@ pub(crate) struct ConfigSnapshotResponse {
 pub(crate) struct ConfigEntryUpdate {
     pub path: Vec<String>,
     pub kind: String,
+    #[serde(default)]
     pub value: String,
+    #[serde(default)]
+    pub delete: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -719,6 +728,8 @@ pub(crate) struct UpsertProviderRequest {
     #[serde(default, deserialize_with = "deserialize_some_option")]
     pub credential_env: Option<Option<String>>,
     pub default_model: String,
+    #[serde(default)]
+    pub advanced: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -749,6 +760,8 @@ pub(crate) struct UpsertModelRequest {
     pub parallel_tool_calls: Option<Option<bool>>,
     #[serde(default, deserialize_with = "deserialize_some_option")]
     pub thinking_display: Option<Option<String>>,
+    #[serde(default)]
+    pub advanced: Option<serde_json::Map<String, serde_json::Value>>,
     #[serde(default)]
     pub set_default: bool,
 }

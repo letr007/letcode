@@ -4,6 +4,14 @@ import { ApiClientError } from "../src/api.ts";
 import { formatConfigError } from "../src/components/configError.ts";
 import { setLocale } from "../src/i18n.ts";
 import {
+  buildModelAdvancedPatch,
+  buildProviderAdvancedPatch,
+  createModelAdvancedDraft,
+  createProviderAdvancedDraft,
+  formatKvMap,
+  parseKvMap,
+} from "../src/components/advancedConfigFields.ts";
+import {
   createReasoningFields,
   editReasoningFields,
   hasConfiguredModel,
@@ -117,5 +125,85 @@ test("formatConfigError localizes structured config binding errors", () => {
   assert.equal(
     formatConfigError(err),
     "Cannot set thinking display on providers.CPA.models.claude-opus-5-5.binding while thinking mode is disabled.",
+  );
+});
+
+test("buildModelAdvancedPatch diffs only changed fields, clears removed fields, and validates bounds", () => {
+  const original = {
+    temperature: 0.7,
+    cache_enabled: true,
+    anthropic_thinking_mode: "budget",
+    anthropic_thinking_budget: 4096,
+    anthropic_betas: ["beta-a", "beta-b"],
+  };
+  const draft = createModelAdvancedDraft(original);
+  assert.deepEqual(buildModelAdvancedPatch(draft, original, false), {
+    ok: true,
+    patch: {},
+    changed: false,
+  });
+
+  const edited = {
+    ...draft,
+    temperature: "",
+    anthropicThinkingBudget: "8192",
+    anthropicBetas: "beta-a, beta-c",
+    cacheRetention: "extended",
+  };
+  assert.deepEqual(buildModelAdvancedPatch(edited, original, false), {
+    ok: true,
+    patch: {
+      temperature: null,
+      anthropic_thinking_budget: 8192,
+      anthropic_betas: ["beta-a", "beta-c"],
+      cache_retention: "extended",
+    },
+    changed: true,
+  });
+
+  assert.deepEqual(
+    buildModelAdvancedPatch({ ...draft, temperature: "2.5" }, original, false),
+    { ok: false, field: "temperature" },
+  );
+  assert.deepEqual(
+    buildModelAdvancedPatch({ ...draft, anthropicThinkingBudget: "512" }, original, false),
+    { ok: false, field: "anthropic_thinking_budget" },
+  );
+});
+
+test("buildProviderAdvancedPatch and kv map helpers roundtrip headers and reject malformed lines", () => {
+  const original = {
+    connect_timeout_secs: 30,
+    headers: { "X-Custom": "one", "X-Env": "dev" },
+  };
+  assert.equal(formatKvMap(original.headers), "X-Custom: one\nX-Env: dev");
+  assert.deepEqual(parseKvMap("a=1\nb: 2"), { ok: true, value: { a: "1", b: "2" } });
+  assert.deepEqual(parseKvMap("missing-separator"), { ok: false });
+
+  const draft = createProviderAdvancedDraft(original);
+  assert.deepEqual(buildProviderAdvancedPatch(draft, original, false), {
+    ok: true,
+    patch: {},
+    changed: false,
+  });
+
+  const updated = buildProviderAdvancedPatch(
+    { ...draft, connectTimeoutSecs: "15", headers: "", query: "api-version=2025-01" },
+    original,
+    false,
+  );
+  assert.deepEqual(updated, {
+    ok: true,
+    patch: {
+      connect_timeout_secs: 15,
+      headers: null,
+      query: { "api-version": "2025-01" },
+    },
+    changed: true,
+  });
+
+  assert.deepEqual(
+    buildProviderAdvancedPatch({ ...draft, headers: "badline" }, original, false),
+    { ok: false, field: "headers" },
   );
 });

@@ -1,5 +1,6 @@
 import { Show, createMemo, createSignal, createUniqueId, type JSX } from "solid-js";
 import { t } from "../i18n";
+import type { BoolChoice, ModelAdvancedDraft } from "./advancedConfigFields";
 import type { TriState } from "./providerModelConfig";
 import { SegmentedControl, SelectMenu, type SelectOption } from "./SelectMenu";
 
@@ -19,6 +20,7 @@ export interface ModelConfigDraft {
   reasoningEfforts: string;
   parallelToolCalls: TriState;
   thinkingDisplay: string;
+  advanced: ModelAdvancedDraft;
 }
 
 export interface ModelConfigEditorProps {
@@ -34,6 +36,15 @@ export interface ModelConfigEditorProps {
 const PROTOCOL_OPTIONS = ["responses", "completions", "anthropic", "google"] as const;
 
 const THINKING_DISPLAY_OPTIONS = ["summarized", "omitted", "updates"] as const;
+const THINKING_MODE_OPTIONS = ["adaptive", "budget", "disabled"] as const;
+const STRUCTURED_OUTPUT_OPTIONS = ["json_object", "json_schema"] as const;
+const REASONING_SUMMARY_OPTIONS = ["auto", "concise", "detailed"] as const;
+const TEXT_VERBOSITY_OPTIONS = ["low", "medium", "high"] as const;
+const SERVICE_TIER_OPTIONS = ["default", "auto", "priority", "flex", "fast", "ultrafast", "standby"] as const;
+const CACHE_RETENTION_OPTIONS = ["in_memory", "24h"] as const;
+const VARIANT_OPTIONS = ["standard", "deepseek", "qwen", "kimi", "glm", "doubao", "minimax"] as const;
+const MAX_TOKENS_FIELD_OPTIONS = ["max_tokens", "max_completion_tokens"] as const;
+const DEVELOPER_ROLE_OPTIONS = ["developer", "system"] as const;
 
 function thinkingDisplayHint(value: string): string {
   switch (value) {
@@ -216,12 +227,39 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
   const seed = `model-config-${createUniqueId()}`;
   const fieldId = (name: string) => `${seed}-${name}`;
 
-  const [draft, setDraft] = createSignal<ModelConfigDraft>({ ...props.initial });
+  const [draft, setDraft] = createSignal<ModelConfigDraft>({
+    ...props.initial,
+    advanced: { ...props.initial.advanced },
+  });
   const [attempted, setAttempted] = createSignal(false);
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
 
   const patch = (change: Partial<ModelConfigDraft>) =>
     setDraft((current) => ({ ...current, ...change }));
+  const patchAdv = (change: Partial<ModelAdvancedDraft>) =>
+    setDraft((current) => ({
+      ...current,
+      advanced: { ...current.advanced, ...change },
+    }));
+
+  const adv = () => draft().advanced;
+  const effectiveProtocol = () => draft().protocol || props.providerProtocol || "completions";
+  const anthropicProtocol = () => effectiveProtocol() === "anthropic";
+  const responsesProtocol = () => effectiveProtocol() === "responses";
+  const completionsProtocol = () => effectiveProtocol() === "completions";
+  const googleProtocol = () => effectiveProtocol() === "google";
+  const modelHint = () => (draft().modelOverride || draft().modelId).toLowerCase();
+  const showQwen = () =>
+    completionsProtocol() &&
+    (adv().variant === "qwen" ||
+      modelHint().includes("qwen") ||
+      adv().qwenThinkingBudget !== "" ||
+      adv().qwenPreserveThinking !== "");
+  const showGlm = () =>
+    completionsProtocol() &&
+    (adv().variant === "glm" ||
+      modelHint().includes("glm") ||
+      adv().glmClearThinking !== "");
 
   const protocolOptions = createMemo<SelectOption[]>(() => [
     { value: "", label: t("settings.providers.inherit") },
@@ -231,8 +269,25 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
     { value: "", label: t("settings.providers.inherit") },
     ...THINKING_DISPLAY_OPTIONS.map((value) => ({ value, label: value })),
   ]);
-  const anthropicProtocol = () =>
-    (draft().protocol || props.providerProtocol || "completions") === "anthropic";
+  const makeSelectOptions = (values: readonly string[]) =>
+    createMemo<SelectOption[]>(() => [
+      { value: "", label: t("settings.providers.inherit") },
+      ...values.map((value) => ({ value, label: value })),
+    ]);
+  const boolOptions = createMemo<SelectOption[]>(() => [
+    { value: "", label: t("settings.providers.inherit") },
+    { value: "true", label: t("settings.providers.capabilityOn") },
+    { value: "false", label: t("settings.providers.capabilityOff") },
+  ]);
+  const thinkingModeOptions = makeSelectOptions(THINKING_MODE_OPTIONS);
+  const structuredOutputOptions = makeSelectOptions(STRUCTURED_OUTPUT_OPTIONS);
+  const reasoningSummaryOptions = makeSelectOptions(REASONING_SUMMARY_OPTIONS);
+  const textVerbosityOptions = makeSelectOptions(TEXT_VERBOSITY_OPTIONS);
+  const serviceTierOptions = makeSelectOptions(SERVICE_TIER_OPTIONS);
+  const cacheRetentionOptions = makeSelectOptions(CACHE_RETENTION_OPTIONS);
+  const variantOptions = makeSelectOptions(VARIANT_OPTIONS);
+  const maxTokensFieldOptions = makeSelectOptions(MAX_TOKENS_FIELD_OPTIONS);
+  const developerRoleOptions = makeSelectOptions(DEVELOPER_ROLE_OPTIONS);
 
   const idError = () =>
     props.mode === "create" && !draft().modelId.trim()
@@ -375,6 +430,16 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                     onClear={() => clearField("modelOverride")}
                     placeholder="openai/gpt-5"
                   />
+
+                  <TextField
+                    id={fieldId("metadata-model")}
+                    label={t("settings.providers.metadataModel")}
+                    value={adv().metadataModel}
+                    mono
+                    onInput={(value) => patchAdv({ metadataModel: value })}
+                    onClear={() => patchAdv({ metadataModel: "" })}
+                    placeholder="claude-opus-4-6"
+                  />
                 </div>
 
                 <div class="grid grid-cols-1 gap-3.5 border-t border-[var(--border-subtle)] pt-3.5 @min-[24rem]:grid-cols-2">
@@ -397,6 +462,36 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                     onClear={() => clearField("maxOutputTokens")}
                     placeholder="auto | omit | 32000"
                     error={maxOutputError()}
+                  />
+
+                  <TextField
+                    id={fieldId("input-limit")}
+                    label={t("settings.providers.inputLimit")}
+                    value={adv().inputLimit}
+                    inputmode="numeric"
+                    onInput={(value) => patchAdv({ inputLimit: value })}
+                    onClear={() => patchAdv({ inputLimit: "" })}
+                    placeholder="200000"
+                  />
+
+                  <TextField
+                    id={fieldId("output-limit")}
+                    label={t("settings.providers.outputLimit")}
+                    value={adv().outputLimit}
+                    inputmode="numeric"
+                    onInput={(value) => patchAdv({ outputLimit: value })}
+                    onClear={() => patchAdv({ outputLimit: "" })}
+                    placeholder="32000"
+                  />
+
+                  <TextField
+                    id={fieldId("effective-input-limit")}
+                    label={t("settings.providers.effectiveInputLimit")}
+                    value={adv().effectiveInputLimit}
+                    inputmode="numeric"
+                    onInput={(value) => patchAdv({ effectiveInputLimit: value })}
+                    onClear={() => patchAdv({ effectiveInputLimit: "" })}
+                    placeholder="180000"
                   />
                 </div>
 
@@ -453,49 +548,411 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                       disabled={props.busy}
                       onChange={(value) => patch({ parallelToolCalls: value })}
                     />
-                  </div>
-                </div>
-
-                <div class="grid grid-cols-1 gap-3.5 border-t border-[var(--border-subtle)] pt-3.5 @min-[24rem]:grid-cols-2">
-                  <TextField
-                    id={fieldId("reasoning-effort")}
-                    label={t("settings.providers.reasoningEffort")}
-                    value={draft().reasoningEffort}
-                    disabled={!reasoningAvailable()}
-                    placeholder="low, medium, high, auto, omit"
-                    onInput={(value) => patch({ reasoningEffort: value })}
-                    onClear={reasoningAvailable() ? () => clearField("reasoningEffort") : undefined}
-                  />
-
-                  <TextField
-                    id={fieldId("reasoning-efforts")}
-                    label={t("settings.providers.reasoningEfforts")}
-                    value={draft().reasoningEfforts}
-                    disabled={!reasoningAvailable()}
-                    placeholder="low, high, max"
-                    onInput={(value) => patch({ reasoningEfforts: value })}
-                    onClear={reasoningAvailable() ? () => clearField("reasoningEfforts") : undefined}
-                  />
-                </div>
-
-                <Show when={anthropicProtocol() || draft().thinkingDisplay}>
-                  <div class="grid grid-cols-1 gap-3.5 border-t border-[var(--border-subtle)] pt-3.5 @min-[24rem]:grid-cols-2">
+                    <TriStateField
+                      id={fieldId("cap-service-tier")}
+                      label={t("settings.providers.supportsServiceTier")}
+                      description={t("settings.providers.supportsServiceTierDesc")}
+                      value={adv().capabilitiesServiceTier}
+                      disabled={props.busy}
+                      onChange={(value) => patchAdv({ capabilitiesServiceTier: value })}
+                    />
                     <Field
-                      id={fieldId("thinking-display")}
-                      label={t("settings.providers.thinkingDisplay")}
-                      hint={thinkingDisplayHint(draft().thinkingDisplay)}
+                      id={fieldId("cap-structured-output")}
+                      label={t("settings.providers.structuredOutput")}
                     >
                       <SelectMenu
-                        id={fieldId("thinking-display")}
-                        value={draft().thinkingDisplay}
-                        options={thinkingDisplayOptions()}
+                        id={fieldId("cap-structured-output")}
+                        value={adv().capabilitiesStructuredOutput}
+                        options={structuredOutputOptions()}
                         disabled={props.busy}
-                        mono={Boolean(draft().thinkingDisplay)}
-                        onChange={(value) => patch({ thinkingDisplay: value })}
+                        mono={Boolean(adv().capabilitiesStructuredOutput)}
+                        onChange={(value) => patchAdv({ capabilitiesStructuredOutput: value })}
                       />
                     </Field>
                   </div>
-                </Show>
+                </div>
+
+                <div class="border-t border-[var(--border-subtle)] pt-3.5">
+                  <div class="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    {t("settings.providers.generationGroup")}
+                  </div>
+                  <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+                    <TextField
+                      id={fieldId("reasoning-effort")}
+                      label={t("settings.providers.reasoningEffort")}
+                      value={draft().reasoningEffort}
+                      disabled={!reasoningAvailable()}
+                      placeholder="low, medium, high, auto, omit"
+                      onInput={(value) => patch({ reasoningEffort: value })}
+                      onClear={reasoningAvailable() ? () => clearField("reasoningEffort") : undefined}
+                    />
+
+                    <TextField
+                      id={fieldId("reasoning-efforts")}
+                      label={t("settings.providers.reasoningEfforts")}
+                      value={draft().reasoningEfforts}
+                      disabled={!reasoningAvailable()}
+                      placeholder="low, high, max"
+                      onInput={(value) => patch({ reasoningEfforts: value })}
+                      onClear={reasoningAvailable() ? () => clearField("reasoningEfforts") : undefined}
+                    />
+
+                    <TextField
+                      id={fieldId("temperature")}
+                      label={t("settings.providers.temperature")}
+                      value={adv().temperature}
+                      placeholder="0.0 - 2.0"
+                      onInput={(value) => patchAdv({ temperature: value })}
+                      onClear={() => patchAdv({ temperature: "" })}
+                    />
+
+                    <TextField
+                      id={fieldId("top-p")}
+                      label={t("settings.providers.topP")}
+                      value={adv().topP}
+                      placeholder="0.0 - 1.0"
+                      onInput={(value) => patchAdv({ topP: value })}
+                      onClear={() => patchAdv({ topP: "" })}
+                    />
+
+                    <Field
+                      id={fieldId("service-tier")}
+                      label={t("settings.providers.serviceTier")}
+                    >
+                      <SelectMenu
+                        id={fieldId("service-tier")}
+                        value={adv().serviceTier}
+                        options={serviceTierOptions()}
+                        disabled={props.busy}
+                        mono={Boolean(adv().serviceTier)}
+                        onChange={(value) => patchAdv({ serviceTier: value })}
+                      />
+                    </Field>
+
+                    <Show when={responsesProtocol() || adv().reasoningSummary}>
+                      <Field
+                        id={fieldId("reasoning-summary")}
+                        label={t("settings.providers.reasoningSummary")}
+                      >
+                        <SelectMenu
+                          id={fieldId("reasoning-summary")}
+                          value={adv().reasoningSummary}
+                          options={reasoningSummaryOptions()}
+                          disabled={props.busy}
+                          mono={Boolean(adv().reasoningSummary)}
+                          onChange={(value) => patchAdv({ reasoningSummary: value })}
+                        />
+                      </Field>
+                    </Show>
+
+                    <Show when={responsesProtocol() || completionsProtocol() || adv().textVerbosity}>
+                      <Field
+                        id={fieldId("text-verbosity")}
+                        label={t("settings.providers.textVerbosity")}
+                      >
+                        <SelectMenu
+                          id={fieldId("text-verbosity")}
+                          value={adv().textVerbosity}
+                          options={textVerbosityOptions()}
+                          disabled={props.busy}
+                          mono={Boolean(adv().textVerbosity)}
+                          onChange={(value) => patchAdv({ textVerbosity: value })}
+                        />
+                      </Field>
+                    </Show>
+                  </div>
+                </div>
+
+                <div class="border-t border-[var(--border-subtle)] pt-3.5">
+                  <div class="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    {t("settings.providers.cacheGroup")}
+                  </div>
+                  <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+                    <Field
+                      id={fieldId("cache-enabled")}
+                      label={t("settings.providers.cacheEnabled")}
+                    >
+                      <SelectMenu
+                        id={fieldId("cache-enabled")}
+                        value={adv().cacheEnabled}
+                        options={boolOptions()}
+                        disabled={props.busy}
+                        onChange={(value) => patchAdv({ cacheEnabled: value as BoolChoice })}
+                      />
+                    </Field>
+
+                    <Field
+                      id={fieldId("cache-retention")}
+                      label={t("settings.providers.cacheRetention")}
+                    >
+                      <SelectMenu
+                        id={fieldId("cache-retention")}
+                        value={adv().cacheRetention}
+                        options={cacheRetentionOptions()}
+                        disabled={props.busy}
+                        mono={Boolean(adv().cacheRetention)}
+                        onChange={(value) => patchAdv({ cacheRetention: value })}
+                      />
+                    </Field>
+
+                    <TextField
+                      id={fieldId("cache-namespace")}
+                      label={t("settings.providers.cacheNamespace")}
+                      value={adv().cacheNamespace}
+                      mono
+                      onInput={(value) => patchAdv({ cacheNamespace: value })}
+                      onClear={() => patchAdv({ cacheNamespace: "" })}
+                    />
+                  </div>
+                </div>
+
+                <div class="border-t border-[var(--border-subtle)] pt-3.5">
+                  <div class="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    {t("settings.providers.protocolGroup")}
+                  </div>
+                  <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+                    <Show when={completionsProtocol() || responsesProtocol() || adv().variant}>
+                      <Field
+                        id={fieldId("variant")}
+                        label={t("settings.providers.variant")}
+                      >
+                        <SelectMenu
+                          id={fieldId("variant")}
+                          value={adv().variant}
+                          options={variantOptions()}
+                          disabled={props.busy}
+                          mono={Boolean(adv().variant)}
+                          onChange={(value) => patchAdv({ variant: value })}
+                        />
+                      </Field>
+                    </Show>
+
+                    <Show when={anthropicProtocol() || draft().thinkingDisplay || adv().anthropicThinkingMode}>
+                      <Field
+                        id={fieldId("thinking-mode")}
+                        label={t("settings.providers.thinkingMode")}
+                      >
+                        <SelectMenu
+                          id={fieldId("thinking-mode")}
+                          value={adv().anthropicThinkingMode}
+                          options={thinkingModeOptions()}
+                          disabled={props.busy}
+                          mono={Boolean(adv().anthropicThinkingMode)}
+                          onChange={(value) => patchAdv({ anthropicThinkingMode: value })}
+                        />
+                      </Field>
+
+                      <Show when={adv().anthropicThinkingMode === "budget" || adv().anthropicThinkingBudget}>
+                        <TextField
+                          id={fieldId("thinking-budget")}
+                          label={t("settings.providers.thinkingBudget")}
+                          value={adv().anthropicThinkingBudget}
+                          inputmode="numeric"
+                          placeholder=">= 1024"
+                          onInput={(value) => patchAdv({ anthropicThinkingBudget: value })}
+                          onClear={() => patchAdv({ anthropicThinkingBudget: "" })}
+                        />
+                      </Show>
+
+                      <Field
+                        id={fieldId("thinking-display")}
+                        label={t("settings.providers.thinkingDisplay")}
+                        hint={thinkingDisplayHint(draft().thinkingDisplay)}
+                      >
+                        <SelectMenu
+                          id={fieldId("thinking-display")}
+                          value={draft().thinkingDisplay}
+                          options={thinkingDisplayOptions()}
+                          disabled={props.busy}
+                          mono={Boolean(draft().thinkingDisplay)}
+                          onChange={(value) => patch({ thinkingDisplay: value })}
+                        />
+                      </Field>
+
+                      <TextField
+                        id={fieldId("anthropic-version")}
+                        label={t("settings.providers.anthropicVersion")}
+                        value={adv().anthropicVersion}
+                        mono
+                        placeholder="2023-06-01"
+                        onInput={(value) => patchAdv({ anthropicVersion: value })}
+                        onClear={() => patchAdv({ anthropicVersion: "" })}
+                      />
+
+                      <TextField
+                        id={fieldId("anthropic-betas")}
+                        label={t("settings.providers.anthropicBetas")}
+                        value={adv().anthropicBetas}
+                        mono
+                        onInput={(value) => patchAdv({ anthropicBetas: value })}
+                        onClear={() => patchAdv({ anthropicBetas: "" })}
+                      />
+                    </Show>
+
+                    <Show when={responsesProtocol() || adv().transportWebsocket || adv().responsesStore || adv().responsesInclude || adv().responsesAsyncTools}>
+                      <Field
+                        id={fieldId("transport-websocket")}
+                        label={t("settings.providers.transportWebsocket")}
+                      >
+                        <SelectMenu
+                          id={fieldId("transport-websocket")}
+                          value={adv().transportWebsocket}
+                          options={boolOptions()}
+                          disabled={props.busy}
+                          onChange={(value) => patchAdv({ transportWebsocket: value as BoolChoice })}
+                        />
+                      </Field>
+
+                      <Field
+                        id={fieldId("responses-store")}
+                        label={t("settings.providers.responsesStore")}
+                      >
+                        <SelectMenu
+                          id={fieldId("responses-store")}
+                          value={adv().responsesStore}
+                          options={boolOptions()}
+                          disabled={props.busy}
+                          onChange={(value) => patchAdv({ responsesStore: value as BoolChoice })}
+                        />
+                      </Field>
+
+                      <TextField
+                        id={fieldId("responses-include")}
+                        label={t("settings.providers.responsesInclude")}
+                        value={adv().responsesInclude}
+                        mono
+                        onInput={(value) => patchAdv({ responsesInclude: value })}
+                        onClear={() => patchAdv({ responsesInclude: "" })}
+                      />
+
+                      <TextField
+                        id={fieldId("responses-async-tools")}
+                        label={t("settings.providers.responsesAsyncTools")}
+                        value={adv().responsesAsyncTools}
+                        mono
+                        onInput={(value) => patchAdv({ responsesAsyncTools: value })}
+                        onClear={() => patchAdv({ responsesAsyncTools: "" })}
+                      />
+                    </Show>
+
+                    <Show when={completionsProtocol() || adv().completionsIncludeUsage || adv().completionsMaxTokensField || adv().completionsDeveloperRole}>
+                      <Field
+                        id={fieldId("completions-include-usage")}
+                        label={t("settings.providers.completionsIncludeUsage")}
+                      >
+                        <SelectMenu
+                          id={fieldId("completions-include-usage")}
+                          value={adv().completionsIncludeUsage}
+                          options={boolOptions()}
+                          disabled={props.busy}
+                          onChange={(value) => patchAdv({ completionsIncludeUsage: value as BoolChoice })}
+                        />
+                      </Field>
+
+                      <Field
+                        id={fieldId("completions-max-tokens-field")}
+                        label={t("settings.providers.completionsMaxTokensField")}
+                      >
+                        <SelectMenu
+                          id={fieldId("completions-max-tokens-field")}
+                          value={adv().completionsMaxTokensField}
+                          options={maxTokensFieldOptions()}
+                          disabled={props.busy}
+                          mono={Boolean(adv().completionsMaxTokensField)}
+                          onChange={(value) => patchAdv({ completionsMaxTokensField: value })}
+                        />
+                      </Field>
+
+                      <Field
+                        id={fieldId("completions-developer-role")}
+                        label={t("settings.providers.completionsDeveloperRole")}
+                      >
+                        <SelectMenu
+                          id={fieldId("completions-developer-role")}
+                          value={adv().completionsDeveloperRole}
+                          options={developerRoleOptions()}
+                          disabled={props.busy}
+                          mono={Boolean(adv().completionsDeveloperRole)}
+                          onChange={(value) => patchAdv({ completionsDeveloperRole: value })}
+                        />
+                      </Field>
+                    </Show>
+
+                    <Show when={showQwen()}>
+                      <TextField
+                        id={fieldId("qwen-thinking-budget")}
+                        label={t("settings.providers.qwenThinkingBudget")}
+                        value={adv().qwenThinkingBudget}
+                        inputmode="numeric"
+                        placeholder=">= 0"
+                        onInput={(value) => patchAdv({ qwenThinkingBudget: value })}
+                        onClear={() => patchAdv({ qwenThinkingBudget: "" })}
+                      />
+
+                      <Field
+                        id={fieldId("qwen-preserve-thinking")}
+                        label={t("settings.providers.qwenPreserveThinking")}
+                      >
+                        <SelectMenu
+                          id={fieldId("qwen-preserve-thinking")}
+                          value={adv().qwenPreserveThinking}
+                          options={boolOptions()}
+                          disabled={props.busy}
+                          onChange={(value) => patchAdv({ qwenPreserveThinking: value as BoolChoice })}
+                        />
+                      </Field>
+                    </Show>
+
+                    <Show when={showGlm()}>
+                      <Field
+                        id={fieldId("glm-clear-thinking")}
+                        label={t("settings.providers.glmClearThinking")}
+                      >
+                        <SelectMenu
+                          id={fieldId("glm-clear-thinking")}
+                          value={adv().glmClearThinking}
+                          options={boolOptions()}
+                          disabled={props.busy}
+                          onChange={(value) => patchAdv({ glmClearThinking: value as BoolChoice })}
+                        />
+                      </Field>
+                    </Show>
+
+                    <Show when={googleProtocol() || adv().googleThinkingBudget || adv().googleIncludeThoughts || adv().googleCachedContent}>
+                      <TextField
+                        id={fieldId("google-thinking-budget")}
+                        label={t("settings.providers.googleThinkingBudget")}
+                        value={adv().googleThinkingBudget}
+                        inputmode="numeric"
+                        placeholder=">= -1"
+                        onInput={(value) => patchAdv({ googleThinkingBudget: value })}
+                        onClear={() => patchAdv({ googleThinkingBudget: "" })}
+                      />
+
+                      <Field
+                        id={fieldId("google-include-thoughts")}
+                        label={t("settings.providers.googleIncludeThoughts")}
+                      >
+                        <SelectMenu
+                          id={fieldId("google-include-thoughts")}
+                          value={adv().googleIncludeThoughts}
+                          options={boolOptions()}
+                          disabled={props.busy}
+                          onChange={(value) => patchAdv({ googleIncludeThoughts: value as BoolChoice })}
+                        />
+                      </Field>
+
+                      <TextField
+                        id={fieldId("google-cached-content")}
+                        label={t("settings.providers.googleCachedContent")}
+                        value={adv().googleCachedContent}
+                        mono
+                        onInput={(value) => patchAdv({ googleCachedContent: value })}
+                        onClear={() => patchAdv({ googleCachedContent: "" })}
+                      />
+                    </Show>
+                  </div>
+                </div>
 
                 <Show when={reasoningWillClear()}>
                   <p class="anim-inline-in rounded-lg bg-[var(--danger-soft)] px-2.5 py-1.5 text-xs text-[var(--danger)]">

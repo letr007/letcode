@@ -20,6 +20,14 @@ import { SegmentedControl, SelectMenu, type SelectOption } from "./SelectMenu";
 import "./ProviderMotion.css";
 import { t } from "../i18n";
 import { formatConfigError } from "./configError";
+import {
+  buildModelAdvancedPatch,
+  buildProviderAdvancedPatch,
+  createModelAdvancedDraft,
+  createProviderAdvancedDraft,
+  type BoolChoice,
+  type ProviderAdvancedDraft,
+} from "./advancedConfigFields";
 import { showNotice } from "../store";
 import type {
   ConfigEntryView,
@@ -51,7 +59,7 @@ interface ModelEditorTarget {
 }
 
 type ModelRequestResult =
-  | { status: "invalid" }
+  | { status: "invalid"; field?: string }
   | { status: "unchanged" }
   | { status: "update"; request: NonNullable<UpdateConfigRequest["upsert_model"]> };
 
@@ -80,8 +88,39 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   const [credMode, setCredMode] = createSignal<CredentialMode>("keep");
   const [formCredentialEnv, setFormCredentialEnv] = createSignal("");
   const [clearStoredKey, setClearStoredKey] = createSignal(false);
+  const [providerAdvancedOpen, setProviderAdvancedOpen] = createSignal(false);
+  const [formAdvanced, setFormAdvanced] = createSignal<ProviderAdvancedDraft>(
+    createProviderAdvancedDraft(),
+  );
+  const patchProvAdv = (change: Partial<ProviderAdvancedDraft>) =>
+    setFormAdvanced((current) => ({ ...current, ...change }));
   const [modelEditor, setModelEditor] = createSignal<ModelEditorTarget | null>(null);
   const [modelError, setModelError] = createSignal<string | null>(null);
+
+  const authTypeOptions = createMemo<SelectOption[]>(() => [
+    { value: "", label: t("settings.providers.inherit") },
+    { value: "bearer", label: "bearer" },
+    { value: "header", label: "header" },
+    { value: "query", label: "query" },
+    { value: "none", label: "none" },
+  ]);
+  const boolOptions = createMemo<SelectOption[]>(() => [
+    { value: "", label: t("settings.providers.inherit") },
+    { value: "true", label: t("settings.providers.capabilityOn") },
+    { value: "false", label: t("settings.providers.capabilityOff") },
+  ]);
+  const cacheRetentionOptions = createMemo<SelectOption[]>(() => [
+    { value: "", label: t("settings.providers.inherit") },
+    { value: "in_memory", label: "in_memory" },
+    { value: "24h", label: "24h" },
+  ]);
+  const variantOptions = createMemo<SelectOption[]>(() => [
+    { value: "", label: t("settings.providers.inherit") },
+    ...["standard", "deepseek", "qwen", "kimi", "glm", "doubao", "minimax"].map((v) => ({
+      value: v,
+      label: v,
+    })),
+  ]);
 
   const editingProv = createMemo(
     () => props.config?.providers.find((prov) => prov.name === editingProvider()) ?? null,
@@ -207,6 +246,8 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     setFormBaseUrl("https://api.openai.com/v1");
     setFormDefaultModel("");
     setFormApiKey("");
+    setProviderAdvancedOpen(false);
+    setFormAdvanced(createProviderAdvancedDraft());
     setError(null);
     scrollTo(0);
     focusFormField();
@@ -225,6 +266,8 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     setCredMode("keep");
     setFormCredentialEnv(prov.credential_env ?? "");
     setClearStoredKey(false);
+    setProviderAdvancedOpen(false);
+    setFormAdvanced(createProviderAdvancedDraft(prov.advanced));
     setModelEditor(null);
     setModelError(null);
     setError(null);
@@ -261,6 +304,18 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       setError(t("settings.providers.credentialEnvRequired"));
       return;
     }
+    const advResult = buildProviderAdvancedPatch(
+      formAdvanced(),
+      editingProv()?.advanced,
+      creating(),
+    );
+    if (!advResult.ok) {
+      setProviderAdvancedOpen(true);
+      setError(
+        t("settings.providers.invalidAdvancedField", { field: advResult.field }),
+      );
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -273,6 +328,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
           base_url: formBaseUrl().trim(),
           default_model: formDefaultModel().trim(),
           api_key: formApiKey().trim() || undefined,
+          advanced: advResult.changed ? advResult.patch : undefined,
         },
       };
       const upsert = request.upsert_provider!;
@@ -352,6 +408,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       reasoningEfforts: (model?.reasoning_efforts ?? []).join(", "),
       parallelToolCalls: autoChoice(model?.parallel_tool_calls),
       thinkingDisplay: model?.thinking_display ?? "",
+      advanced: createModelAdvancedDraft(model?.advanced),
     };
   }
 
@@ -443,6 +500,13 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     const modelOverride = draft.modelOverride.trim();
     const protocol = draft.protocol.trim();
 
+    const advResult = buildModelAdvancedPatch(
+      draft.advanced,
+      target.original?.advanced,
+      target.mode === "create",
+    );
+    if (!advResult.ok) return { status: "invalid", field: advResult.field };
+
     if (target.mode === "create") {
       request.display_name = displayName || null;
       request.model_override = modelOverride || null;
@@ -454,6 +518,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       request.supports_input_images = booleanChoice(draft.supportsInputImages);
       request.parallel_tool_calls = booleanChoice(draft.parallelToolCalls);
       if (draft.thinkingDisplay) request.thinking_display = draft.thinkingDisplay;
+      if (advResult.changed) request.advanced = advResult.patch;
       const reasoning = createReasoningFields(draft);
       request.reasoning_effort = reasoning.reasoning_effort;
       request.reasoning_efforts = reasoning.reasoning_efforts;
@@ -516,6 +581,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       changed = true;
     }
 
+    if (advResult.changed) {
+      request.advanced = advResult.patch;
+      changed = true;
+    }
+
     return changed ? { status: "update", request } : { status: "unchanged" };
   }
 
@@ -532,7 +602,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     }
     const result = buildModelRequest(target, draft);
     if (result.status === "invalid") {
-      setModelError(t("settings.providers.invalidPositiveInt"));
+      setModelError(
+        result.field
+          ? t("settings.providers.invalidAdvancedField", { field: result.field })
+          : t("settings.providers.invalidPositiveInt"),
+      );
       return;
     }
     if (result.status === "unchanged") {
@@ -852,6 +926,357 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
               </p>
             </div>
 
+            <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/35">
+              <button
+                type="button"
+                aria-expanded={providerAdvancedOpen()}
+                onClick={() => setProviderAdvancedOpen((v) => !v)}
+                class="flex min-h-10 w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)]/50 hover:text-[var(--text-primary)]"
+              >
+                <span>{t("settings.providers.advancedOptions")}</span>
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="currentColor"
+                  aria-hidden="true"
+                  class={`h-3 w-3 text-[var(--text-muted)] transition-transform duration-200 motion-reduce:transition-none ${
+                    providerAdvancedOpen() ? "rotate-90" : ""
+                  }`}
+                >
+                  <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
+                </svg>
+              </button>
+
+              <div
+                class="accordion-grid"
+                data-open={providerAdvancedOpen() ? "true" : "false"}
+                inert={!providerAdvancedOpen() ? true : undefined}
+              >
+                <div class="accordion-inner">
+                  <div class="space-y-3.5 border-t border-[var(--border-subtle)] p-3">
+                    <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div>
+                        <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          {t("settings.providers.authType")}
+                        </label>
+                        <SelectMenu
+                          value={formAdvanced().authType}
+                          options={authTypeOptions()}
+                          disabled={busy()}
+                          mono={Boolean(formAdvanced().authType)}
+                          onChange={(value) => patchProvAdv({ authType: value })}
+                        />
+                      </div>
+                      <Show
+                        when={
+                          formAdvanced().authType === "header" ||
+                          formAdvanced().authType === "query" ||
+                          formAdvanced().authName
+                        }
+                      >
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            {t("settings.providers.authName")}
+                          </label>
+                          <input
+                            type="text"
+                            value={formAdvanced().authName}
+                            onInput={(e) => patchProvAdv({ authName: e.currentTarget.value })}
+                            placeholder="x-api-key"
+                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                          />
+                        </div>
+                      </Show>
+                      <div>
+                        <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          {t("settings.providers.variant")}
+                        </label>
+                        <SelectMenu
+                          value={formAdvanced().variant}
+                          options={variantOptions()}
+                          disabled={busy()}
+                          mono={Boolean(formAdvanced().variant)}
+                          onChange={(value) => patchProvAdv({ variant: value })}
+                        />
+                      </div>
+                      <div>
+                        <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          {t("settings.providers.connectTimeout")}
+                        </label>
+                        <input
+                          type="text"
+                          inputmode="numeric"
+                          value={formAdvanced().connectTimeoutSecs}
+                          onInput={(e) => patchProvAdv({ connectTimeoutSecs: e.currentTarget.value })}
+                          placeholder="10"
+                          class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          {t("settings.providers.noProxyLoopback")}
+                        </label>
+                        <SelectMenu
+                          value={formAdvanced().noProxyLoopback}
+                          options={boolOptions()}
+                          disabled={busy()}
+                          onChange={(value) => patchProvAdv({ noProxyLoopback: value as BoolChoice })}
+                        />
+                      </div>
+                    </div>
+
+                    <div class="border-t border-[var(--border-subtle)] pt-3">
+                      <div class="mb-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        {t("settings.providers.cacheGroup")}
+                      </div>
+                      <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            {t("settings.providers.cacheEnabled")}
+                          </label>
+                          <SelectMenu
+                            value={formAdvanced().cacheEnabled}
+                            options={boolOptions()}
+                            disabled={busy()}
+                            onChange={(value) => patchProvAdv({ cacheEnabled: value as BoolChoice })}
+                          />
+                        </div>
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            {t("settings.providers.cacheRetention")}
+                          </label>
+                          <SelectMenu
+                            value={formAdvanced().cacheRetention}
+                            options={cacheRetentionOptions()}
+                            disabled={busy()}
+                            mono={Boolean(formAdvanced().cacheRetention)}
+                            onChange={(value) => patchProvAdv({ cacheRetention: value })}
+                          />
+                        </div>
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            {t("settings.providers.cacheNamespace")}
+                          </label>
+                          <input
+                            type="text"
+                            value={formAdvanced().cacheNamespace}
+                            onInput={(e) => patchProvAdv({ cacheNamespace: e.currentTarget.value })}
+                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="border-t border-[var(--border-subtle)] pt-3">
+                      <div class="mb-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        {t("settings.providers.retryGroup")}
+                      </div>
+                      <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            {t("settings.providers.retryEnabled")}
+                          </label>
+                          <SelectMenu
+                            value={formAdvanced().retryEnabled}
+                            options={boolOptions()}
+                            disabled={busy()}
+                            onChange={(value) => patchProvAdv({ retryEnabled: value as BoolChoice })}
+                          />
+                        </div>
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            {t("settings.providers.retryMaxAttempts")}
+                          </label>
+                          <input
+                            type="text"
+                            inputmode="numeric"
+                            value={formAdvanced().retryMaxAttempts}
+                            onInput={(e) => patchProvAdv({ retryMaxAttempts: e.currentTarget.value })}
+                            placeholder="50"
+                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            {t("settings.providers.retryMaxRecovery")}
+                          </label>
+                          <input
+                            type="text"
+                            inputmode="numeric"
+                            value={formAdvanced().retryMaxRecoveryAttempts}
+                            onInput={(e) =>
+                              patchProvAdv({ retryMaxRecoveryAttempts: e.currentTarget.value })
+                            }
+                            placeholder="3"
+                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            {t("settings.providers.retryInitialDelay")}
+                          </label>
+                          <input
+                            type="text"
+                            inputmode="numeric"
+                            value={formAdvanced().retryInitialDelaySecs}
+                            onInput={(e) =>
+                              patchProvAdv({ retryInitialDelaySecs: e.currentTarget.value })
+                            }
+                            placeholder="1"
+                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            {t("settings.providers.retryExpBackoff")}
+                          </label>
+                          <SelectMenu
+                            value={formAdvanced().retryExponentialBackoff}
+                            options={boolOptions()}
+                            disabled={busy()}
+                            onChange={(value) =>
+                              patchProvAdv({ retryExponentialBackoff: value as BoolChoice })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            {t("settings.providers.retryBackoffMultiplier")}
+                          </label>
+                          <input
+                            type="text"
+                            value={formAdvanced().retryBackoffMultiplier}
+                            onInput={(e) =>
+                              patchProvAdv({ retryBackoffMultiplier: e.currentTarget.value })
+                            }
+                            placeholder="2.0"
+                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            {t("settings.providers.retryJitter")}
+                          </label>
+                          <input
+                            type="text"
+                            inputmode="numeric"
+                            value={formAdvanced().retryJitterSecs}
+                            onInput={(e) => patchProvAdv({ retryJitterSecs: e.currentTarget.value })}
+                            placeholder="1"
+                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="border-t border-[var(--border-subtle)] pt-3">
+                      <div class="mb-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        {t("settings.providers.endpointsGroup")}
+                      </div>
+                      <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            responses path
+                          </label>
+                          <input
+                            type="text"
+                            value={formAdvanced().endpointResponsesPath}
+                            onInput={(e) =>
+                              patchProvAdv({ endpointResponsesPath: e.currentTarget.value })
+                            }
+                            placeholder="/responses"
+                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            completions path
+                          </label>
+                          <input
+                            type="text"
+                            value={formAdvanced().endpointCompletionsPath}
+                            onInput={(e) =>
+                              patchProvAdv({ endpointCompletionsPath: e.currentTarget.value })
+                            }
+                            placeholder="/chat/completions"
+                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            anthropic path
+                          </label>
+                          <input
+                            type="text"
+                            value={formAdvanced().endpointAnthropicPath}
+                            onInput={(e) =>
+                              patchProvAdv({ endpointAnthropicPath: e.currentTarget.value })
+                            }
+                            placeholder="/messages"
+                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            google path
+                          </label>
+                          <input
+                            type="text"
+                            value={formAdvanced().endpointGooglePath}
+                            onInput={(e) =>
+                              patchProvAdv({ endpointGooglePath: e.currentTarget.value })
+                            }
+                            placeholder="/models/{model}:streamGenerateContent"
+                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                            jev path
+                          </label>
+                          <input
+                            type="text"
+                            value={formAdvanced().endpointJevPath}
+                            onInput={(e) =>
+                              patchProvAdv({ endpointJevPath: e.currentTarget.value })
+                            }
+                            placeholder="/v1/systemone"
+                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 gap-2.5 border-t border-[var(--border-subtle)] pt-3 sm:grid-cols-2">
+                      <div>
+                        <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          {t("settings.providers.extraHeaders")}
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={formAdvanced().headers}
+                          onInput={(e) => patchProvAdv({ headers: e.currentTarget.value })}
+                          placeholder="X-Custom: value"
+                          class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[11.5px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          {t("settings.providers.extraQuery")}
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={formAdvanced().query}
+                          onInput={(e) => patchProvAdv({ query: e.currentTarget.value })}
+                          placeholder="api-version: 2025-01-01"
+                          class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[11.5px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div class="flex justify-end gap-2 pt-1">
               <button
                 type="button"
@@ -1056,10 +1481,19 @@ export function AdvancedConfigSection(props: {
   onUpdated: (next: ConfigSnapshotResponse) => void;
 }) {
   const [open, setOpen] = createSignal(false);
+  const [filter, setFilter] = createSignal("");
   const [editingKey, setEditingKey] = createSignal<string | null>(null);
   const [draftValue, setDraftValue] = createSignal("");
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+
+  const filteredEntries = createMemo(() => {
+    const q = filter().trim().toLowerCase();
+    if (!q) return props.entries;
+    return props.entries.filter((entry) =>
+      entry.path.join(".").toLowerCase().includes(q),
+    );
+  });
 
   async function saveEntry(entry: ConfigEntryView) {
     if (saving()) return;
@@ -1071,6 +1505,28 @@ export function AdvancedConfigSection(props: {
           path: entry.path,
           kind: entry.kind,
           value: draftValue(),
+        },
+      });
+      props.onUpdated(next);
+      setEditingKey(null);
+      showNotice(t("settings.providers.saved"));
+    } catch (err) {
+      setError(formatConfigError(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function resetEntry(entry: ConfigEntryView) {
+    if (saving()) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const next = await api.updateConfig({
+        set_entry: {
+          path: entry.path,
+          kind: entry.kind,
+          delete: true,
         },
       });
       props.onUpdated(next);
@@ -1113,6 +1569,17 @@ export function AdvancedConfigSection(props: {
       >
         <div class="accordion-inner">
           <div class="border-t border-[var(--border-subtle)]">
+            <Show when={props.entries.length > 0}>
+              <div class="border-b border-[var(--border-subtle)] px-4 py-2">
+                <input
+                  type="text"
+                  value={filter()}
+                  onInput={(e) => setFilter(e.currentTarget.value)}
+                  placeholder={t("settings.advanced.search")}
+                  class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
+                />
+              </div>
+            </Show>
             <Show when={error()}>
               {(err) => (
                 <div class="anim-inline-in border-b border-[var(--danger-border)] bg-[var(--danger-soft)] px-4 py-2 text-[11.5px] text-[var(--danger)]">
@@ -1121,41 +1588,52 @@ export function AdvancedConfigSection(props: {
               )}
             </Show>
             <Show
-              when={props.entries.length > 0}
+              when={filteredEntries().length > 0}
               fallback={
                 <div class="px-4 py-4 text-center text-[11.5px] text-[var(--text-muted)]">
                   {t("settings.advanced.empty")}
                 </div>
               }
             >
-              <div class="max-h-64 divide-y divide-[var(--border-subtle)]/70 overflow-y-auto">
-                <For each={props.entries}>
+              <div class="max-h-72 divide-y divide-[var(--border-subtle)]/70 overflow-y-auto">
+                <For each={filteredEntries()}>
                   {(entry) => {
                     const fullKey = entry.path.join(".");
                     const isEditing = () => editingKey() === fullKey;
                     const editable = entry.kind !== "readonly";
                     return (
-                      <div class="flex items-center justify-between gap-3 px-4 py-2">
+                      <div class="flex items-center justify-between gap-2 px-4 py-2">
                         <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-secondary)]">
                           {fullKey}
                         </span>
                         <Show
                           when={isEditing()}
                           fallback={
-                            <button
-                              type="button"
-                              disabled={!editable}
-                              onClick={() => {
-                                setEditingKey(fullKey);
-                                setDraftValue(
-                                  entry.sensitive ? "" : (entry.edit_value ?? entry.display),
-                                );
-                                setError(null);
-                              }}
-                              class="press-scale max-w-[50%] truncate rounded px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:cursor-default disabled:opacity-60"
-                            >
-                              {entry.display}
-                            </button>
+                            <div class="flex max-w-[55%] items-center gap-1.5">
+                              <Show when={entry.is_default}>
+                                <span class="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[9.5px] text-[var(--text-muted)]">
+                                  {t("settings.advanced.defaultBadge")}
+                                </span>
+                              </Show>
+                              <button
+                                type="button"
+                                disabled={!editable}
+                                onClick={() => {
+                                  setEditingKey(fullKey);
+                                  setDraftValue(
+                                    entry.sensitive ? "" : (entry.edit_value ?? entry.display),
+                                  );
+                                  setError(null);
+                                }}
+                                class={`press-scale min-w-0 truncate rounded px-1.5 py-0.5 font-mono text-[11px] transition hover:bg-[var(--bg-surface-hover)] disabled:cursor-default disabled:opacity-60 ${
+                                  entry.is_default
+                                    ? "text-[var(--text-muted)]"
+                                    : "text-[var(--text-primary)]"
+                                }`}
+                              >
+                                {entry.display || t("settings.providers.notSet")}
+                              </button>
+                            </div>
                           }
                         >
                           <div class="anim-inline-in flex items-center gap-1.5">
@@ -1170,8 +1648,18 @@ export function AdvancedConfigSection(props: {
                                   setEditingKey(null);
                                 }
                               }}
-                              class="w-36 rounded border border-[var(--border-strong)] bg-[var(--bg-input)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-primary)] focus:outline-none"
+                              class="w-32 rounded border border-[var(--border-strong)] bg-[var(--bg-input)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-primary)] focus:outline-none"
                             />
+                            <Show when={!entry.is_default}>
+                              <button
+                                type="button"
+                                disabled={saving()}
+                                onClick={() => void resetEntry(entry)}
+                                class="press-scale rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                              >
+                                {t("settings.advanced.reset")}
+                              </button>
+                            </Show>
                             <button
                               type="button"
                               disabled={saving()}

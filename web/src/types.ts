@@ -376,6 +376,7 @@ export interface ResolvedModelConfigView {
   output_limit?: number | null;
   max_output_tokens?: MaxOutputTokensSetting;
   reasoning_effort?: string | null;
+  reasoning_efforts?: string[];
   supports_tools?: boolean;
   supports_reasoning?: boolean;
   supports_input_images?: boolean;
@@ -400,6 +401,7 @@ export interface ProviderModelConfigView {
   supports_input_images?: ModelCapabilitySetting;
   parallel_tool_calls?: boolean | null;
   thinking_display?: string | null;
+  advanced?: Record<string, unknown>;
   resolved: ResolvedModelConfigView;
 }
 
@@ -413,6 +415,7 @@ export interface ProviderConfigView {
   credential_source: "environment" | "inline" | "none";
   default_credential_env: string;
   default_model: string;
+  advanced?: Record<string, unknown>;
   models: ProviderModelConfigView[];
 }
 
@@ -424,6 +427,7 @@ export interface ConfigEntryView {
   edit_value?: string | null;
   kind: string;
   sensitive: boolean;
+  is_default?: boolean;
 }
 
 export interface ConfigSnapshotResponse {
@@ -442,7 +446,8 @@ export interface UpdateConfigRequest {
   set_entry?: {
     path: string[];
     kind: string;
-    value: string;
+    value?: string;
+    delete?: boolean;
   };
   upsert_provider?: {
     name: string;
@@ -451,6 +456,7 @@ export interface UpdateConfigRequest {
     api_key?: string | null;
     credential_env?: string | null;
     default_model: string;
+    advanced?: Record<string, unknown>;
   };
   delete_provider?: string;
   upsert_model?: {
@@ -468,6 +474,7 @@ export interface UpdateConfigRequest {
     supports_input_images?: ModelCapabilitySetting;
     parallel_tool_calls?: boolean | null;
     thinking_display?: string | null;
+    advanced?: Record<string, unknown>;
     set_default?: boolean;
   };
   delete_model?: {

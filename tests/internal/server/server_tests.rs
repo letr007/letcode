@@ -2963,6 +2963,192 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
 }
 
 #[tokio::test]
+async fn config_advanced_fields_and_default_entries_roundtrip() {
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let config_path = h._tmp.path().join("letcode.toml");
+    std::fs::write(
+        &config_path,
+        r#"config_version = 1
+active_provider = "ant"
+
+[providers.ant]
+protocol = "anthropic"
+model = "claude-sonnet-4-5"
+
+[providers.ant.endpoints]
+base_url = "https://api.anthropic.com"
+
+[providers.ant.auth]
+type = "bearer"
+credential = "sk-ant-test"
+
+[providers.ant.models.claude-sonnet-4-5]
+"#,
+    )
+    .unwrap();
+
+    let initial: Value = client
+        .get(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let timeout_path = json!(["global", "retry", "max_attempts"]);
+    let timeout_entry = initial["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["path"] == timeout_path)
+        .expect("default global.retry.max_attempts entry");
+    assert_eq!(timeout_entry["is_default"], true);
+    assert_eq!(timeout_entry["display"], "50");
+
+    let updated_model: Value = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "upsert_model": {
+                "provider": "ant",
+                "model_id": "claude-sonnet-4-5",
+                "advanced": {
+                    "temperature": 0.4,
+                    "cache_enabled": true,
+                    "anthropic_thinking_mode": "budget",
+                    "anthropic_thinking_budget": 2048,
+                    "anthropic_betas": ["interleaved-thinking-2025-05-14"]
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let model_adv = &updated_model["providers"][0]["models"][0]["advanced"];
+    assert_eq!(model_adv["temperature"], 0.4);
+    assert_eq!(model_adv["cache_enabled"], true);
+    assert_eq!(model_adv["anthropic_thinking_mode"], "budget");
+    assert_eq!(model_adv["anthropic_thinking_budget"], 2048);
+    assert_eq!(
+        model_adv["anthropic_betas"],
+        json!(["interleaved-thinking-2025-05-14"])
+    );
+
+    let cleared_model: Value = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "upsert_model": {
+                "provider": "ant",
+                "model_id": "claude-sonnet-4-5",
+                "advanced": {
+                    "temperature": null,
+                    "cache_enabled": null,
+                    "anthropic_thinking_mode": null,
+                    "anthropic_thinking_budget": null,
+                    "anthropic_betas": null
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        cleared_model["providers"][0]["models"][0]["advanced"],
+        json!({})
+    );
+    let toml_after_clear = std::fs::read_to_string(&config_path).unwrap();
+    assert!(!toml_after_clear.contains("protocol_settings"));
+    assert!(!toml_after_clear.contains("generation"));
+    assert!(!toml_after_clear.contains("cache"));
+
+    let updated_provider: Value = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "upsert_provider": {
+                "name": "ant",
+                "protocol": "anthropic",
+                "base_url": "https://api.anthropic.com",
+                "default_model": "claude-sonnet-4-5",
+                "advanced": {
+                    "connect_timeout_secs": 15,
+                    "headers": { "X-Custom-Header": "val" }
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let prov_adv = &updated_provider["providers"][0]["advanced"];
+    assert_eq!(prov_adv["connect_timeout_secs"], 15);
+    assert_eq!(prov_adv["headers"]["X-Custom-Header"], "val");
+
+    let set_global: Value = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "set_entry": {
+                "path": ["global", "retry", "max_attempts"],
+                "kind": "integer",
+                "value": "10"
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let overridden = set_global["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["path"] == timeout_path)
+        .unwrap();
+    assert_eq!(overridden["is_default"], false);
+    assert_eq!(overridden["display"], "10");
+
+    let reset_global: Value = client
+        .patch(format!("{}/v1/config", h.base_url))
+        .bearer_auth(&h.token)
+        .json(&json!({
+            "set_entry": {
+                "path": ["global", "retry", "max_attempts"],
+                "kind": "integer",
+                "delete": true
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let restored = reset_global["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["path"] == timeout_path)
+        .unwrap();
+    assert_eq!(restored["is_default"], true);
+    assert_eq!(restored["display"], "50");
+    let toml_after_reset = std::fs::read_to_string(&config_path).unwrap();
+    assert!(!toml_after_reset.contains("[global"));
+}
+
+#[tokio::test]
 async fn multi_session_concurrency_and_cross_session_routing() {
     let tmp = TempDir::new().expect("temp dir");
     let sessions_dir = tmp.path().join("sessions");

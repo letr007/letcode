@@ -24,14 +24,51 @@ export function ModelConfigDetails(props: {
   const rows = (): ValueRow[] => {
     const m = props.model;
     const r = m.resolved;
-    return [
+    const list: ValueRow[] = [
       { label: "settings.providers.window", key: "context_window", value: r.context_window },
       { label: "settings.providers.output", key: "generation.max_output_tokens", value: r.max_output_tokens },
       { label: "settings.providers.reasoningEffort", key: "generation.reasoning_effort", value: r.reasoning_effort },
       { label: "settings.providers.supportsTools", key: "capabilities.tools", value: r.supports_tools },
+      { label: "settings.providers.parallelToolCalls", key: "capabilities.parallel_tool_calls", value: r.parallel_tool_calls },
       { label: "settings.providers.supportsInputImages", key: "capabilities.input_images", value: r.supports_input_images },
       { label: "settings.providers.supportsReasoning", key: "capabilities.reasoning", value: r.supports_reasoning },
     ];
+    if (r.input_limit != null) {
+      list.splice(1, 0, {
+        label: "settings.providers.inputLimit",
+        key: "input_limit",
+        value: r.input_limit,
+      });
+    }
+    if (r.output_limit != null) {
+      list.splice(r.input_limit != null ? 2 : 1, 0, {
+        label: "settings.providers.outputLimit",
+        key: "output_limit",
+        value: r.output_limit,
+      });
+    }
+    if (r.reasoning_efforts && r.reasoning_efforts.length > 0) {
+      list.push({
+        label: "settings.providers.reasoningEffortsShort",
+        key: "generation.reasoning_efforts",
+        value: r.reasoning_efforts.join(", "),
+      });
+    }
+    if (r.service_tier) {
+      list.push({
+        label: "settings.providers.serviceTier",
+        key: "generation.service_tier",
+        value: r.service_tier,
+      });
+    }
+    if (m.thinking_display) {
+      list.push({
+        label: "settings.providers.thinkingDisplay",
+        key: "protocol_settings.anthropic.anthropic_thinking.display",
+        value: m.thinking_display,
+      });
+    }
+    return list;
   };
 
   function display(row: ValueRow) {

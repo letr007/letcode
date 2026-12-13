@@ -1757,6 +1757,661 @@ fn config_table_string_array(item: Option<&toml_edit::Item>, key: &str) -> Vec<S
         .unwrap_or_default()
 }
 
+#[derive(Clone, Copy)]
+enum AdvancedFieldKind {
+    String,
+    Integer,
+    Float,
+    Bool,
+    StringArray,
+    BoolOrAuto,
+    StringMap,
+}
+
+struct AdvancedFieldSpec {
+    key: &'static str,
+    path: &'static [&'static str],
+    kind: AdvancedFieldKind,
+}
+
+const MODEL_ADVANCED_FIELDS: &[AdvancedFieldSpec] = &[
+    AdvancedFieldSpec {
+        key: "input_limit",
+        path: &["input_limit"],
+        kind: AdvancedFieldKind::Integer,
+    },
+    AdvancedFieldSpec {
+        key: "output_limit",
+        path: &["output_limit"],
+        kind: AdvancedFieldKind::Integer,
+    },
+    AdvancedFieldSpec {
+        key: "effective_input_limit_tokens",
+        path: &["effective_input_limit_tokens"],
+        kind: AdvancedFieldKind::Integer,
+    },
+    AdvancedFieldSpec {
+        key: "metadata_model",
+        path: &["metadata_model"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "capabilities_parallel_tool_calls",
+        path: &["capabilities", "parallel_tool_calls"],
+        kind: AdvancedFieldKind::BoolOrAuto,
+    },
+    AdvancedFieldSpec {
+        key: "capabilities_service_tier",
+        path: &["capabilities", "service_tier"],
+        kind: AdvancedFieldKind::BoolOrAuto,
+    },
+    AdvancedFieldSpec {
+        key: "capabilities_structured_output",
+        path: &["capabilities", "structured_output"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "temperature",
+        path: &["generation", "temperature"],
+        kind: AdvancedFieldKind::Float,
+    },
+    AdvancedFieldSpec {
+        key: "top_p",
+        path: &["generation", "top_p"],
+        kind: AdvancedFieldKind::Float,
+    },
+    AdvancedFieldSpec {
+        key: "reasoning_summary",
+        path: &["generation", "reasoning_summary"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "text_verbosity",
+        path: &["generation", "text_verbosity"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "service_tier",
+        path: &["generation", "service_tier"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "cache_enabled",
+        path: &["cache", "enabled"],
+        kind: AdvancedFieldKind::Bool,
+    },
+    AdvancedFieldSpec {
+        key: "cache_retention",
+        path: &["cache", "retention"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "cache_namespace",
+        path: &["cache", "namespace"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "transport_websocket",
+        path: &["transport", "websocket"],
+        kind: AdvancedFieldKind::Bool,
+    },
+    AdvancedFieldSpec {
+        key: "variant",
+        path: &["protocol_settings", "variant"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "anthropic_thinking_mode",
+        path: &[
+            "protocol_settings",
+            "anthropic",
+            "anthropic_thinking",
+            "mode",
+        ],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "anthropic_thinking_budget",
+        path: &[
+            "protocol_settings",
+            "anthropic",
+            "anthropic_thinking",
+            "budget_tokens",
+        ],
+        kind: AdvancedFieldKind::Integer,
+    },
+    AdvancedFieldSpec {
+        key: "anthropic_version",
+        path: &["protocol_settings", "anthropic", "anthropic_version"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "anthropic_betas",
+        path: &["protocol_settings", "anthropic", "anthropic_betas"],
+        kind: AdvancedFieldKind::StringArray,
+    },
+    AdvancedFieldSpec {
+        key: "responses_store",
+        path: &["protocol_settings", "responses", "store"],
+        kind: AdvancedFieldKind::Bool,
+    },
+    AdvancedFieldSpec {
+        key: "responses_include",
+        path: &["protocol_settings", "responses", "include"],
+        kind: AdvancedFieldKind::StringArray,
+    },
+    AdvancedFieldSpec {
+        key: "responses_async_tools",
+        path: &["protocol_settings", "responses", "async_tools"],
+        kind: AdvancedFieldKind::StringArray,
+    },
+    AdvancedFieldSpec {
+        key: "completions_include_usage",
+        path: &["protocol_settings", "completions", "include_usage"],
+        kind: AdvancedFieldKind::Bool,
+    },
+    AdvancedFieldSpec {
+        key: "completions_max_tokens_field",
+        path: &["protocol_settings", "completions", "max_tokens_field"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "completions_developer_role",
+        path: &["protocol_settings", "completions", "developer_role"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "qwen_thinking_budget",
+        path: &["protocol_settings", "qwen", "thinking_budget"],
+        kind: AdvancedFieldKind::Integer,
+    },
+    AdvancedFieldSpec {
+        key: "qwen_preserve_thinking",
+        path: &["protocol_settings", "qwen", "preserve_thinking"],
+        kind: AdvancedFieldKind::Bool,
+    },
+    AdvancedFieldSpec {
+        key: "glm_clear_thinking",
+        path: &["protocol_settings", "glm", "clear_thinking"],
+        kind: AdvancedFieldKind::Bool,
+    },
+    AdvancedFieldSpec {
+        key: "google_thinking_budget",
+        path: &["protocol_settings", "google", "thinking_budget"],
+        kind: AdvancedFieldKind::Integer,
+    },
+    AdvancedFieldSpec {
+        key: "google_include_thoughts",
+        path: &["protocol_settings", "google", "include_thoughts"],
+        kind: AdvancedFieldKind::Bool,
+    },
+    AdvancedFieldSpec {
+        key: "google_cached_content",
+        path: &["protocol_settings", "google", "cached_content"],
+        kind: AdvancedFieldKind::String,
+    },
+];
+
+const PROVIDER_ADVANCED_FIELDS: &[AdvancedFieldSpec] = &[
+    AdvancedFieldSpec {
+        key: "auth_type",
+        path: &["auth", "type"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "auth_name",
+        path: &["auth", "name"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "connect_timeout_secs",
+        path: &["transport", "connect_timeout_secs"],
+        kind: AdvancedFieldKind::Integer,
+    },
+    AdvancedFieldSpec {
+        key: "no_proxy_loopback",
+        path: &["transport", "no_proxy_loopback"],
+        kind: AdvancedFieldKind::Bool,
+    },
+    AdvancedFieldSpec {
+        key: "retry_enabled",
+        path: &["retry", "enabled"],
+        kind: AdvancedFieldKind::Bool,
+    },
+    AdvancedFieldSpec {
+        key: "retry_max_attempts",
+        path: &["retry", "max_attempts"],
+        kind: AdvancedFieldKind::Integer,
+    },
+    AdvancedFieldSpec {
+        key: "retry_max_recovery_attempts",
+        path: &["retry", "max_recovery_attempts"],
+        kind: AdvancedFieldKind::Integer,
+    },
+    AdvancedFieldSpec {
+        key: "retry_initial_delay_secs",
+        path: &["retry", "initial_delay_secs"],
+        kind: AdvancedFieldKind::Integer,
+    },
+    AdvancedFieldSpec {
+        key: "retry_exponential_backoff",
+        path: &["retry", "exponential_backoff"],
+        kind: AdvancedFieldKind::Bool,
+    },
+    AdvancedFieldSpec {
+        key: "retry_backoff_multiplier",
+        path: &["retry", "backoff_multiplier"],
+        kind: AdvancedFieldKind::Float,
+    },
+    AdvancedFieldSpec {
+        key: "retry_jitter_secs",
+        path: &["retry", "jitter_secs"],
+        kind: AdvancedFieldKind::Integer,
+    },
+    AdvancedFieldSpec {
+        key: "cache_enabled",
+        path: &["cache", "enabled"],
+        kind: AdvancedFieldKind::Bool,
+    },
+    AdvancedFieldSpec {
+        key: "cache_retention",
+        path: &["cache", "retention"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "cache_namespace",
+        path: &["cache", "namespace"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "variant",
+        path: &["protocol_settings", "variant"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "endpoint_responses_path",
+        path: &["endpoints", "responses", "path"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "endpoint_completions_path",
+        path: &["endpoints", "completions", "path"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "endpoint_anthropic_path",
+        path: &["endpoints", "anthropic", "path"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "endpoint_google_path",
+        path: &["endpoints", "google", "path"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "endpoint_jev_path",
+        path: &["endpoints", "jev", "path"],
+        kind: AdvancedFieldKind::String,
+    },
+    AdvancedFieldSpec {
+        key: "headers",
+        path: &["headers"],
+        kind: AdvancedFieldKind::StringMap,
+    },
+    AdvancedFieldSpec {
+        key: "query",
+        path: &["query"],
+        kind: AdvancedFieldKind::StringMap,
+    },
+];
+
+struct DefaultConfigEntrySpec {
+    path: &'static [&'static str],
+    kind: &'static str,
+    default_display: &'static str,
+}
+
+const DEFAULT_ADVANCED_ENTRIES: &[DefaultConfigEntrySpec] = &[
+    DefaultConfigEntrySpec {
+        path: &["global", "max_iterations"],
+        kind: "integer",
+        default_display: "",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "max_tool_calls"],
+        kind: "integer",
+        default_display: "",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "tool_timeout_secs"],
+        kind: "integer",
+        default_display: "60",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "sessions_dir"],
+        kind: "text",
+        default_display: "sessions",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "log_file"],
+        kind: "text",
+        default_display: "logs/combined.log",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "redact"],
+        kind: "bool",
+        default_display: "true",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "submit_while_running"],
+        kind: "text",
+        default_display: "insert",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "compaction", "preserve_recent_tokens"],
+        kind: "integer",
+        default_display: "",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "retry", "enabled"],
+        kind: "bool",
+        default_display: "true",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "retry", "max_attempts"],
+        kind: "integer",
+        default_display: "50",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "retry", "max_recovery_attempts"],
+        kind: "integer",
+        default_display: "3",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "retry", "initial_delay_secs"],
+        kind: "integer",
+        default_display: "1",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "retry", "exponential_backoff"],
+        kind: "bool",
+        default_display: "true",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "retry", "backoff_multiplier"],
+        kind: "float",
+        default_display: "2.0",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "retry", "jitter_secs"],
+        kind: "integer",
+        default_display: "1",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "session_archive", "enabled"],
+        kind: "bool",
+        default_display: "true",
+    },
+    DefaultConfigEntrySpec {
+        path: &["global", "session_archive", "older_than_days"],
+        kind: "integer",
+        default_display: "7",
+    },
+    DefaultConfigEntrySpec {
+        path: &["permissions", "mode"],
+        kind: "text",
+        default_display: "default",
+    },
+    DefaultConfigEntrySpec {
+        path: &["subagents", "mode"],
+        kind: "text",
+        default_display: "expert",
+    },
+    DefaultConfigEntrySpec {
+        path: &["subagents", "max_depth"],
+        kind: "integer",
+        default_display: "3",
+    },
+    DefaultConfigEntrySpec {
+        path: &["subagents", "max_concurrent"],
+        kind: "integer",
+        default_display: "16",
+    },
+    DefaultConfigEntrySpec {
+        path: &["subagents", "max_pending_messages"],
+        kind: "integer",
+        default_display: "16",
+    },
+    DefaultConfigEntrySpec {
+        path: &["subagents", "max_message_bytes"],
+        kind: "integer",
+        default_display: "16384",
+    },
+    DefaultConfigEntrySpec {
+        path: &["subagents", "run_timeout_secs"],
+        kind: "integer",
+        default_display: "",
+    },
+    DefaultConfigEntrySpec {
+        path: &["fake", "clock", "timezone"],
+        kind: "text",
+        default_display: "",
+    },
+    DefaultConfigEntrySpec {
+        path: &["fake", "clock", "date"],
+        kind: "text",
+        default_display: "",
+    },
+    DefaultConfigEntrySpec {
+        path: &["server", "bind"],
+        kind: "text",
+        default_display: "127.0.0.1:8765",
+    },
+    DefaultConfigEntrySpec {
+        path: &["server", "public_url"],
+        kind: "text",
+        default_display: "",
+    },
+    DefaultConfigEntrySpec {
+        path: &["server", "cors_origins"],
+        kind: "array",
+        default_display: "",
+    },
+    DefaultConfigEntrySpec {
+        path: &["server", "push_enabled"],
+        kind: "bool",
+        default_display: "true",
+    },
+    DefaultConfigEntrySpec {
+        path: &["server", "push_idle_delay_secs"],
+        kind: "integer",
+        default_display: "5",
+    },
+];
+
+fn lookup_nested_item<'a>(
+    root: Option<&'a toml_edit::Item>,
+    path: &[&str],
+) -> Option<&'a toml_edit::Item> {
+    let mut current = root?;
+    for segment in path {
+        current = current.get(segment)?;
+    }
+    Some(current)
+}
+
+fn read_advanced_fields(
+    root: Option<&toml_edit::Item>,
+    specs: &[AdvancedFieldSpec],
+) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    for spec in specs {
+        let Some(item) = lookup_nested_item(root, spec.path) else {
+            continue;
+        };
+        let value = match spec.kind {
+            AdvancedFieldKind::String => item
+                .as_str()
+                .map(|s| serde_json::Value::String(s.to_string())),
+            AdvancedFieldKind::Integer => item.as_integer().map(serde_json::Value::from),
+            AdvancedFieldKind::Float => item
+                .as_float()
+                .or_else(|| item.as_integer().map(|n| n as f64))
+                .and_then(serde_json::Number::from_f64)
+                .map(serde_json::Value::Number),
+            AdvancedFieldKind::Bool => item.as_bool().map(serde_json::Value::Bool),
+            AdvancedFieldKind::StringArray => item.as_array().map(|array| {
+                serde_json::Value::Array(
+                    array
+                        .iter()
+                        .filter_map(|v| {
+                            v.as_str().map(|s| serde_json::Value::String(s.to_string()))
+                        })
+                        .collect(),
+                )
+            }),
+            AdvancedFieldKind::BoolOrAuto => item.as_value().and_then(|v| match v {
+                toml_edit::Value::Boolean(b) => Some(serde_json::Value::Bool(*b.value())),
+                toml_edit::Value::String(s) => {
+                    Some(serde_json::Value::String(s.value().to_string()))
+                }
+                _ => None,
+            }),
+            AdvancedFieldKind::StringMap => item.as_table_like().map(|table| {
+                let mut obj = serde_json::Map::new();
+                for (k, v) in table.iter() {
+                    if let Some(s) = v.as_str() {
+                        obj.insert(k.to_string(), serde_json::Value::String(s.to_string()));
+                    }
+                }
+                serde_json::Value::Object(obj)
+            }),
+        };
+        if let Some(value) = value {
+            map.insert(spec.key.to_string(), value);
+        }
+    }
+    serde_json::Value::Object(map)
+}
+
+fn remove_and_prune_relative(
+    document: &mut toml_edit::DocumentMut,
+    base: &[&str],
+    relative: &[&str],
+) -> anyhow::Result<()> {
+    let mut full = Vec::with_capacity(base.len() + relative.len());
+    full.extend_from_slice(base);
+    full.extend_from_slice(relative);
+    remove_config_key(document, &full)?;
+    for depth in 1..relative.len() {
+        prune_empty_config_table(document, &full[..full.len() - depth]);
+    }
+    Ok(())
+}
+
+fn apply_advanced_fields(
+    document: &mut toml_edit::DocumentMut,
+    base: &[&str],
+    specs: &[AdvancedFieldSpec],
+    patch: &serde_json::Map<String, serde_json::Value>,
+) -> anyhow::Result<()> {
+    use crate::config::{ConfigScalar, set_config_item, set_config_scalar};
+    for (key, value) in patch {
+        let Some(spec) = specs.iter().find(|spec| spec.key == key.as_str()) else {
+            anyhow::bail!("unknown advanced config field: {key}");
+        };
+        let mut full = Vec::with_capacity(base.len() + spec.path.len());
+        full.extend_from_slice(base);
+        full.extend_from_slice(spec.path);
+        if value.is_null() {
+            remove_and_prune_relative(document, base, spec.path)?;
+            continue;
+        }
+        match spec.kind {
+            AdvancedFieldKind::String => {
+                let text = value
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("{key} must be a string"))?
+                    .trim();
+                if text.is_empty() {
+                    remove_and_prune_relative(document, base, spec.path)?;
+                } else {
+                    set_config_scalar(document, &full, ConfigScalar::String(text.to_string()))?;
+                }
+            }
+            AdvancedFieldKind::Integer => {
+                let n = value
+                    .as_i64()
+                    .ok_or_else(|| anyhow::anyhow!("{key} must be an integer"))?;
+                set_config_scalar(document, &full, ConfigScalar::Integer(n))?;
+            }
+            AdvancedFieldKind::Float => {
+                let f = value
+                    .as_f64()
+                    .ok_or_else(|| anyhow::anyhow!("{key} must be a number"))?;
+                set_config_scalar(document, &full, ConfigScalar::Float(f))?;
+            }
+            AdvancedFieldKind::Bool => {
+                let b = value
+                    .as_bool()
+                    .ok_or_else(|| anyhow::anyhow!("{key} must be a boolean"))?;
+                set_config_scalar(document, &full, ConfigScalar::Bool(b))?;
+            }
+            AdvancedFieldKind::StringArray => {
+                let arr = value
+                    .as_array()
+                    .ok_or_else(|| anyhow::anyhow!("{key} must be an array of strings"))?;
+                let items: Vec<String> = arr
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::trim))
+                    .filter(|item| !item.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if items.is_empty() {
+                    remove_and_prune_relative(document, base, spec.path)?;
+                } else {
+                    set_config_scalar(document, &full, ConfigScalar::Array(items))?;
+                }
+            }
+            AdvancedFieldKind::BoolOrAuto => match value {
+                serde_json::Value::Bool(b) => {
+                    set_config_scalar(document, &full, ConfigScalar::Bool(*b))?;
+                }
+                serde_json::Value::String(s) if s.trim().eq_ignore_ascii_case("auto") => {
+                    set_config_scalar(document, &full, ConfigScalar::String("auto".to_string()))?;
+                }
+                _ => anyhow::bail!("{key} must be true, false, or auto"),
+            },
+            AdvancedFieldKind::StringMap => {
+                let obj = value
+                    .as_object()
+                    .ok_or_else(|| anyhow::anyhow!("{key} must be a key-value map"))?;
+                if obj.is_empty() {
+                    remove_and_prune_relative(document, base, spec.path)?;
+                } else {
+                    let mut table = toml_edit::Table::new();
+                    for (entry_key, entry_val) in obj {
+                        let k = entry_key.trim();
+                        let v = entry_val
+                            .as_str()
+                            .ok_or_else(|| anyhow::anyhow!("{key}.{k} must be a string"))?
+                            .trim();
+                        if !k.is_empty() {
+                            table.insert(k, toml_edit::value(v));
+                        }
+                    }
+                    if table.is_empty() {
+                        remove_and_prune_relative(document, base, spec.path)?;
+                    } else {
+                        set_config_item(document, &full, toml_edit::Item::Table(table))?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn config_table_raw_value(item: Option<&toml_edit::Item>, key: &str) -> Option<serde_json::Value> {
     item.and_then(|item| item.get(key))
         .and_then(|item| item.as_value())
@@ -1887,6 +2542,7 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
                                 .and_then(|item| item.get("anthropic_thinking")),
                             "display",
                         ),
+                        advanced: read_advanced_fields(raw_model, MODEL_ADVANCED_FIELDS),
                         resolved: route
                             .map(|route| {
                                 let fast_modes: Vec<&str> =
@@ -1901,6 +2557,7 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
                                     "output_limit": route.output_limit,
                                     "max_output_tokens": route.generation_defaults.max_output_tokens,
                                     "reasoning_effort": route.generation_defaults.reasoning_effort,
+                                    "reasoning_efforts": route.generation_defaults.reasoning_efforts,
                                     "supports_tools": route.capabilities.tools,
                                     "supports_reasoning": route.capabilities.reasoning,
                                     "supports_input_images": route.capabilities.input_images,
@@ -1924,12 +2581,13 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
                 credential_source: credential_source.to_string(),
                 default_credential_env,
                 default_model: provider.default_model.clone(),
+                advanced: read_advanced_fields(provider_table, PROVIDER_ADVANCED_FIELDS),
                 models,
             }
         })
         .collect();
 
-    let entries = crate::config::config_entries_in(&document)
+    let mut entries: Vec<ConfigEntryView> = crate::config::config_entries_in(&document)
         .into_iter()
         .filter(|entry| {
             matches!(
@@ -1963,9 +2621,36 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
                 edit_value,
                 kind,
                 sensitive: entry.sensitive,
+                is_default: false,
             }
         })
         .collect();
+
+    let existing_paths: std::collections::HashSet<Vec<String>> =
+        entries.iter().map(|entry| entry.path.clone()).collect();
+    for spec in DEFAULT_ADVANCED_ENTRIES {
+        let path: Vec<String> = spec
+            .path
+            .iter()
+            .map(|segment| (*segment).to_string())
+            .collect();
+        if existing_paths.contains(&path) {
+            continue;
+        }
+        let section = path.first().cloned().unwrap_or_default();
+        let label = path.last().cloned().unwrap_or_default();
+        entries.push(ConfigEntryView {
+            path,
+            section,
+            label,
+            display: spec.default_display.to_string(),
+            edit_value: Some(spec.default_display.to_string()),
+            kind: spec.kind.to_string(),
+            sensitive: false,
+            is_default: true,
+        });
+    }
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
 
     Ok(ConfigSnapshotResponse {
         config_path: config_path.display().to_string(),
@@ -2132,22 +2817,29 @@ fn apply_config_update(
             anyhow::bail!("config entry path must not be empty");
         }
         let path_refs: Vec<&str> = entry.path.iter().map(String::as_str).collect();
-        let scalar = match entry.kind.as_str() {
-            "bool" => ConfigScalar::Bool(entry.value.trim().parse::<bool>()?),
-            "integer" => ConfigScalar::Integer(entry.value.trim().parse::<i64>()?),
-            "float" => ConfigScalar::Float(entry.value.trim().parse::<f64>()?),
-            "array" => ConfigScalar::Array(
-                entry
-                    .value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|item| !item.is_empty())
-                    .map(str::to_string)
-                    .collect(),
-            ),
-            _ => ConfigScalar::String(entry.value),
-        };
-        set_config_scalar(&mut document, &path_refs, scalar)?;
+        if entry.delete {
+            remove_config_key(&mut document, &path_refs)?;
+            for depth in 1..path_refs.len() {
+                prune_empty_config_table(&mut document, &path_refs[..path_refs.len() - depth]);
+            }
+        } else {
+            let scalar = match entry.kind.as_str() {
+                "bool" => ConfigScalar::Bool(entry.value.trim().parse::<bool>()?),
+                "integer" => ConfigScalar::Integer(entry.value.trim().parse::<i64>()?),
+                "float" => ConfigScalar::Float(entry.value.trim().parse::<f64>()?),
+                "array" => ConfigScalar::Array(
+                    entry
+                        .value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|item| !item.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                ),
+                _ => ConfigScalar::String(entry.value),
+            };
+            set_config_scalar(&mut document, &path_refs, scalar)?;
+        }
         changed = true;
     }
 
@@ -2314,6 +3006,52 @@ fn apply_config_update(
             )?;
             remove_config_key(&mut document, &["providers", name, "api_key"])?;
             remove_config_key(&mut document, &["providers", name, "api_key_env"])?;
+        }
+        if let Some(advanced) = prov.advanced.as_ref() {
+            apply_advanced_fields(
+                &mut document,
+                &["providers", name],
+                PROVIDER_ADVANCED_FIELDS,
+                advanced,
+            )?;
+            if advanced
+                .get("auth_type")
+                .and_then(serde_json::Value::as_str)
+                == Some("none")
+            {
+                remove_config_key(&mut document, &["providers", name, "api_key"])?;
+                remove_config_key(&mut document, &["providers", name, "api_key_env"])?;
+                remove_config_key(&mut document, &["providers", name, "auth", "credential"])?;
+                remove_config_key(
+                    &mut document,
+                    &["providers", name, "auth", "credential_env"],
+                )?;
+                remove_config_key(&mut document, &["providers", name, "auth", "name"])?;
+            } else if document
+                .get("providers")
+                .and_then(|item| item.get(name))
+                .and_then(|item| item.get("auth"))
+                .is_some()
+            {
+                let provider = document.get("providers").and_then(|table| table.get(name));
+                if let Some(key) = config_table_string(provider, "api_key") {
+                    set_config_scalar(
+                        &mut document,
+                        &["providers", name, "auth", "credential"],
+                        ConfigScalar::String(key),
+                    )?;
+                    remove_config_key(&mut document, &["providers", name, "api_key"])?;
+                }
+                let provider = document.get("providers").and_then(|table| table.get(name));
+                if let Some(env) = config_table_string(provider, "api_key_env") {
+                    set_config_scalar(
+                        &mut document,
+                        &["providers", name, "auth", "credential_env"],
+                        ConfigScalar::String(env),
+                    )?;
+                    remove_config_key(&mut document, &["providers", name, "api_key_env"])?;
+                }
+            }
         }
         let models_table = document
             .get("providers")
@@ -2584,6 +3322,14 @@ fn apply_config_update(
                     prune_empty_config_table(&mut document, &path[..path.len() - 3]);
                 }
             }
+        }
+        if let Some(advanced) = model.advanced.as_ref() {
+            apply_advanced_fields(
+                &mut document,
+                &["providers", provider, "models", model_id],
+                MODEL_ADVANCED_FIELDS,
+                advanced,
+            )?;
         }
         if model.set_default {
             set_config_scalar(
