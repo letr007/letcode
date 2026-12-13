@@ -1478,9 +1478,9 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
 
 export function AdvancedConfigSection(props: {
   entries: ConfigEntryView[];
+  configPath?: string;
   onUpdated: (next: ConfigSnapshotResponse) => void;
 }) {
-  const [open, setOpen] = createSignal(false);
   const [filter, setFilter] = createSignal("");
   const [editingKey, setEditingKey] = createSignal<string | null>(null);
   const [draftValue, setDraftValue] = createSignal("");
@@ -1541,61 +1541,52 @@ export function AdvancedConfigSection(props: {
 
   return (
     <section class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
-      <button
-        type="button"
-        aria-expanded={open()}
-        onClick={() => setOpen((v) => !v)}
-        class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition hover:bg-[var(--bg-surface-hover)]/50"
-      >
-        <span class="text-[11.5px] font-semibold text-[var(--text-primary)]">
-          {t("settings.advanced.title")}
-        </span>
-        <span class="inline-flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
-          <span>{props.entries.length}</span>
-          <svg
-            viewBox="0 0 16 16"
-            fill="currentColor"
-            class={`h-3 w-3 transition-transform duration-200 ${open() ? "rotate-90" : ""}`}
-          >
-            <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
-          </svg>
-        </span>
-      </button>
-
-      <div
-        class="accordion-grid"
-        data-open={open() ? "true" : "false"}
-        inert={!open() ? true : undefined}
-      >
-        <div class="accordion-inner">
-          <div class="border-t border-[var(--border-subtle)]">
-            <Show when={props.entries.length > 0}>
-              <div class="border-b border-[var(--border-subtle)] px-4 py-2">
-                <input
-                  type="text"
-                  value={filter()}
-                  onInput={(e) => setFilter(e.currentTarget.value)}
-                  placeholder={t("settings.advanced.search")}
-                  class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
-                />
+      <div class="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-2.5">
+        <div class="min-w-0">
+          <div class="text-[11.5px] font-semibold text-[var(--text-primary)]">
+            {t("settings.advanced.title")}
+          </div>
+          <Show when={props.configPath}>
+            {(path) => (
+              <div class="mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-muted)]" title={path()}>
+                {path()}
               </div>
-            </Show>
-            <Show when={error()}>
-              {(err) => (
-                <div class="anim-inline-in border-b border-[var(--danger-border)] bg-[var(--danger-soft)] px-4 py-2 text-[11.5px] text-[var(--danger)]">
-                  {err()}
-                </div>
-              )}
-            </Show>
-            <Show
-              when={filteredEntries().length > 0}
-              fallback={
-                <div class="px-4 py-4 text-center text-[11.5px] text-[var(--text-muted)]">
-                  {t("settings.advanced.empty")}
-                </div>
-              }
-            >
-              <div class="max-h-72 divide-y divide-[var(--border-subtle)]/70 overflow-y-auto">
+            )}
+          </Show>
+        </div>
+        <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+          {props.entries.length}
+        </span>
+      </div>
+
+      <div>
+        <Show when={props.entries.length > 0}>
+          <div class="border-b border-[var(--border-subtle)] px-4 py-2">
+            <input
+              type="text"
+              value={filter()}
+              onInput={(e) => setFilter(e.currentTarget.value)}
+              placeholder={t("settings.advanced.search")}
+              class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
+            />
+          </div>
+        </Show>
+        <Show when={error()}>
+          {(err) => (
+            <div class="anim-inline-in border-b border-[var(--danger-border)] bg-[var(--danger-soft)] px-4 py-2 text-[11.5px] text-[var(--danger)]">
+              {err()}
+            </div>
+          )}
+        </Show>
+        <Show
+          when={filteredEntries().length > 0}
+          fallback={
+            <div class="px-4 py-4 text-center text-[11.5px] text-[var(--text-muted)]">
+              {t("settings.advanced.empty")}
+            </div>
+          }
+        >
+          <div class="max-h-96 divide-y divide-[var(--border-subtle)]/70 overflow-y-auto">
                 <For each={filteredEntries()}>
                   {(entry) => {
                     const fullKey = entry.path.join(".");
@@ -1673,11 +1664,9 @@ export function AdvancedConfigSection(props: {
                       </div>
                     );
                   }}
-                </For>
-              </div>
-            </Show>
+            </For>
           </div>
-        </div>
+        </Show>
       </div>
     </section>
   );

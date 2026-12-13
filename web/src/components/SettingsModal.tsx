@@ -34,7 +34,14 @@ import { type FastModeTier, resolveFastModes } from "./fastMode";
 import { createTabIndicator, prefersReducedMotion, TAB_MOTION } from "./createTabIndicator";
 import "./SettingsTabs.css";
 
-export type SettingsTab = "model" | "providers" | "agents" | "safety" | "mcp" | "general";
+export type SettingsTab =
+  | "model"
+  | "providers"
+  | "agents"
+  | "safety"
+  | "mcp"
+  | "general"
+  | "advanced";
 
 interface SettingsModalProps {
   open: boolean;
@@ -130,6 +137,7 @@ const TABS: {
   { id: "safety", labelKey: "settings.tab.safety", descKey: "settings.section.safetyDesc" },
   { id: "mcp", labelKey: "settings.tab.mcp", descKey: "settings.section.mcpDesc" },
   { id: "general", labelKey: "settings.tab.general", descKey: "settings.section.generalDesc" },
+  { id: "advanced", labelKey: "settings.tab.advanced", descKey: "settings.section.advancedDesc" },
 ];
 
 const THOUGHTS_MODES: ThoughtsDisplayMode[] = ["compact", "titles", "scroll", "full"];
@@ -186,6 +194,12 @@ function TabIcon(props: { id: SettingsTab }) {
           <circle cx="5.5" cy="4.5" r="1.4" fill="var(--bg-sidebar)" />
           <circle cx="10.5" cy="8" r="1.4" fill="var(--bg-sidebar)" />
           <circle cx="6.5" cy="11.5" r="1.4" fill="var(--bg-sidebar)" />
+        </svg>
+      );
+    case "advanced":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0">
+          <path stroke-linecap="round" stroke-linejoin="round" d="m5.5 5-3 3 3 3M10.5 5l3 3-3 3M8.8 3.2 7.2 12.8" />
         </svg>
       );
   }
@@ -961,6 +975,49 @@ export function SettingsModal(props: SettingsModalProps) {
                       {t("settings.agents.openPanel")}
                     </button>
                   </section>
+
+                  <Show when={configData()}>
+                    {(cfg) => (
+                      <section class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
+                        <div class="border-b border-[var(--border-subtle)] px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                          {t("settings.submitWhileRunning")}
+                        </div>
+                        <div class="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2">
+                          <For each={SUBMIT_WHILE_RUNNING_OPTIONS}>
+                            {(opt) => {
+                              const active = () =>
+                                (cfg().submit_while_running ?? "insert") === opt.value;
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={submitWhileRunningBusy()}
+                                  onClick={() => void updateSubmitWhileRunning(opt.value)}
+                                  class={`press-scale rounded-xl border p-3 text-left transition disabled:opacity-50 ${
+                                    active()
+                                      ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
+                                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                                  }`}
+                                >
+                                  <div
+                                    class={`text-[12px] font-medium ${
+                                      active()
+                                        ? "text-[var(--text-primary)]"
+                                        : "text-[var(--text-secondary)]"
+                                    }`}
+                                  >
+                                    {t(opt.labelKey)}
+                                  </div>
+                                  <div class="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                                    {t(opt.descKey)}
+                                  </div>
+                                </button>
+                              );
+                            }}
+                          </For>
+                        </div>
+                      </section>
+                    )}
+                  </Show>
                 </div>
               </Show>
 
@@ -1417,49 +1474,6 @@ export function SettingsModal(props: SettingsModalProps) {
                     </div>
                   </section>
 
-                  <Show when={configData()}>
-                    {(cfg) => (
-                      <section class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
-                        <div class="border-b border-[var(--border-subtle)] px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                          {t("settings.submitWhileRunning")}
-                        </div>
-                        <div class="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2">
-                          <For each={SUBMIT_WHILE_RUNNING_OPTIONS}>
-                            {(opt) => {
-                              const active = () =>
-                                (cfg().submit_while_running ?? "insert") === opt.value;
-                              return (
-                                <button
-                                  type="button"
-                                  disabled={submitWhileRunningBusy()}
-                                  onClick={() => void updateSubmitWhileRunning(opt.value)}
-                                  class={`press-scale rounded-xl border p-3 text-left transition disabled:opacity-50 ${
-                                    active()
-                                      ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
-                                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
-                                  }`}
-                                >
-                                  <div
-                                    class={`text-[12px] font-medium ${
-                                      active()
-                                        ? "text-[var(--text-primary)]"
-                                        : "text-[var(--text-secondary)]"
-                                    }`}
-                                  >
-                                    {t(opt.labelKey)}
-                                  </div>
-                                  <div class="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
-                                    {t(opt.descKey)}
-                                  </div>
-                                </button>
-                              );
-                            }}
-                          </For>
-                        </div>
-                      </section>
-                    )}
-                  </Show>
-
                   <section class="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
                     <div class="min-w-0">
                       <div class="text-[12.5px] font-medium text-[var(--text-primary)]">
@@ -1488,6 +1502,41 @@ export function SettingsModal(props: SettingsModalProps) {
                           : t("settings.pushEnable")}
                     </button>
                   </section>
+
+                  <section class="flex items-center justify-between gap-4 rounded-xl border border-[var(--danger-border)]/70 bg-[var(--danger-soft)]/40 px-4 py-3">
+                    <div class="min-w-0">
+                      <div class="text-[12.5px] font-medium text-[var(--text-primary)]">
+                        {t("settings.accountTitle")}
+                      </div>
+                      <div class="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                        {t("settings.accountHint")}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        props.onClose();
+                        void logout();
+                      }}
+                      class="press-scale shrink-0 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-1.5 text-xs font-medium text-[var(--danger)] hover:opacity-90"
+                    >
+                      {t("settings.signOut")}
+                    </button>
+                  </section>
+                </div>
+              </Show>
+
+              <Show when={activeTab() === "advanced"}>
+                <div class="space-y-6">
+                  <Show when={configData()}>
+                    {(cfg) => (
+                      <AdvancedConfigSection
+                        entries={cfg().entries}
+                        configPath={cfg().config_path}
+                        onUpdated={(next) => setConfigData(next)}
+                      />
+                    )}
+                  </Show>
 
                   <Show when={store.snapshot}>
                     {(snap) => (
@@ -1538,36 +1587,6 @@ export function SettingsModal(props: SettingsModalProps) {
                       </section>
                     )}
                   </Show>
-
-                  <Show when={configData()}>
-                    {(cfg) => (
-                      <AdvancedConfigSection
-                        entries={cfg().entries}
-                        onUpdated={(next) => setConfigData(next)}
-                      />
-                    )}
-                  </Show>
-
-                  <section class="flex items-center justify-between gap-4 rounded-xl border border-[var(--danger-border)]/70 bg-[var(--danger-soft)]/40 px-4 py-3">
-                    <div class="min-w-0">
-                      <div class="text-[12.5px] font-medium text-[var(--text-primary)]">
-                        {t("settings.accountTitle")}
-                      </div>
-                      <div class="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                        {t("settings.accountHint")}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        props.onClose();
-                        void logout();
-                      }}
-                      class="press-scale shrink-0 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-1.5 text-xs font-medium text-[var(--danger)] hover:opacity-90"
-                    >
-                      {t("settings.signOut")}
-                    </button>
-                  </section>
                 </div>
               </Show>
             </div>
