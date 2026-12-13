@@ -55,7 +55,7 @@ export function workspaceDotClass(status: WorkspaceStatus | undefined): string {
 export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
   const variant = () => props.variant ?? "sidebar";
   const [open, setOpen] = createSignal(false);
-  const [closing, setClosing] = createSignal(false);
+  const [mounted, setMounted] = createSignal(false);
   const [panelStyle, setPanelStyle] = createSignal({
     left: 8,
     top: 56,
@@ -74,8 +74,10 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
   let listRef: HTMLDivElement | undefined;
   let searchInputRef: HTMLInputElement | undefined;
   let openDirectoryButton: HTMLButtonElement | undefined;
-  let closeTimer: number | undefined;
+  let menuChange = 0;
+  let closeFallbackTimer: number | undefined;
   let pendingCloseAfterPicker = false;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 
   const active = () =>
     store.workspaces.find((item) => item.id === store.activeWorkspaceId);
@@ -105,9 +107,9 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
   });
 
   function clearCloseTimer() {
-    if (closeTimer !== undefined) {
-      window.clearTimeout(closeTimer);
-      closeTimer = undefined;
+    if (closeFallbackTimer !== undefined) {
+      window.clearTimeout(closeFallbackTimer);
+      closeFallbackTimer = undefined;
     }
   }
 
@@ -137,10 +139,72 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
   function finishClose() {
     clearCloseTimer();
     panelRef = undefined;
-    setOpen(false);
-    setClosing(false);
+    setMounted(false);
     setConfirmAction(null);
     setQuery("");
+  }
+
+  function applyGeometry(
+    expanded: boolean,
+    keyboard: boolean,
+    touch: boolean,
+    change: number,
+  ) {
+    const panel = panelRef;
+    const surface = panel?.querySelector<HTMLElement>(".model-picker-surface");
+    if (!panel || !panel.isConnected || !surface || !triggerButton) {
+      if (!expanded && change === menuChange) finishClose();
+      return;
+    }
+    if (expanded && !updatePosition()) {
+      setOpen(false);
+      finishClose();
+      return;
+    }
+    const from = triggerButton.getBoundingClientRect();
+    const to = panel.getBoundingClientRect();
+    if (!from.width || !from.height || !to.width || !to.height) {
+      panel.dataset.expanded = String(expanded);
+      if (!expanded && change === menuChange) finishClose();
+      return;
+    }
+    const duration = keyboard ? 180 : touch ? 340 : 240;
+    panel.style.setProperty("--picker-time", `${duration}ms`);
+    panel.style.setProperty(
+      "--picker-from",
+      `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`,
+    );
+    const radius = parseFloat(getComputedStyle(triggerButton).borderTopLeftRadius) || 6;
+    panel.style.setProperty(
+      "--picker-radius",
+      `${(radius * to.width) / from.width}px / ${(radius * to.height) / from.height}px`,
+    );
+    if (expanded) {
+      const list = panel.querySelector<HTMLElement>("[data-picker-list]");
+      const bounds = list?.getBoundingClientRect();
+      let index = 0;
+      for (const row of panel.querySelectorAll<HTMLElement>("[data-picker-row]")) {
+        if (list && bounds && list.contains(row)) {
+          const rect = row.getBoundingClientRect();
+          if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) continue;
+        }
+        row.style.setProperty("--picker-stagger", `${Math.min(index++, 6) * 22}ms`);
+      }
+    }
+    // Commit starting geometry before enabling CSS transitions.
+    void getComputedStyle(surface).transform;
+    delete panel.dataset.instant;
+    panel.dataset.expanded = String(expanded);
+    if (!expanded) {
+      clearCloseTimer();
+      closeFallbackTimer = window.setTimeout(() => {
+        if (change === menuChange) finishClose();
+      }, (reduced.matches ? 160 : duration) + 60);
+      const motions = [...surface.getAnimations(), ...panel.getAnimations()];
+      void Promise.allSettled(motions.map((motion) => motion.finished)).then(() => {
+        if (change === menuChange) finishClose();
+      });
+    }
   }
 
   function setMenuOpen(
@@ -148,12 +212,17 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     event?: MouseEvent | KeyboardEvent,
     restoreFocus = false,
   ) {
+    const change = ++menuChange;
     const keyboard =
       event instanceof KeyboardEvent || (event instanceof MouseEvent && event.detail === 0);
+    const touch =
+      event && "pointerType" in event
+        ? (event as PointerEvent).pointerType === "touch"
+        : matchMedia("(pointer: coarse)").matches;
     if (next) {
       clearCloseTimer();
       if (!updatePosition()) return;
-      if (!open() || closing()) {
+      if (!mounted()) {
         setConfirmAction(null);
         setQuery("");
         const currentIdx = store.workspaces.findIndex(
@@ -161,12 +230,15 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
         );
         setActiveIndex(currentIdx >= 0 ? currentIdx : 0);
       }
-      setClosing(false);
+      setMounted(true);
       setMenuKeyboard(keyboard);
-      setOpen(true);
       void refreshWorkspaces();
-      queueMicrotask(() => {
-        if (!open() || closing()) return;
+    }
+    setOpen(next);
+    if (restoreFocus) triggerButton?.focus({ preventScroll: true });
+    const reveal = () => {
+      applyGeometry(next, keyboard, touch, change);
+      if (next) {
         if (showSearch()) {
           searchInputRef?.focus({ preventScroll: true });
         } else if (keyboard) {
@@ -174,15 +246,15 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
             ?.querySelector<HTMLElement>("[data-workspace-select]:not([disabled])")
             ?.focus({ preventScroll: true });
         }
+      }
+    };
+    if (next && !panelRef?.isConnected) {
+      requestAnimationFrame(() => {
+        if (change === menuChange) reveal();
       });
-      return;
+    } else {
+      reveal();
     }
-
-    if (!open() || closing()) return;
-    setClosing(true);
-    if (restoreFocus) triggerButton?.focus({ preventScroll: true });
-    clearCloseTimer();
-    closeTimer = window.setTimeout(finishClose, 150);
   }
 
   function close(restoreFocus = false, event?: MouseEvent | KeyboardEvent) {
@@ -217,7 +289,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
 
   onMount(() => {
     const onPointerDown = (event: PointerEvent) => {
-      if (!open() || closing() || pickerOpen()) return;
+      if (!open() || pickerOpen()) return;
       const target = event.target;
       if (
         target instanceof Node &&
@@ -228,13 +300,15 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
       setMenuOpen(false, event);
     };
     const onResize = () => {
-      if (!open()) return;
-      if (closing() || !updatePosition()) {
+      if (!mounted()) return;
+      if (panelRef) panelRef.dataset.instant = "";
+      if (!open() || !updatePosition()) {
+        setOpen(false);
         finishClose();
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!open() || closing() || pickerOpen()) return;
+      if (!open() || pickerOpen()) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -277,11 +351,14 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
         }
       }
     };
+    reduced.addEventListener("change", onResize);
     window.addEventListener("resize", onResize);
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown, true);
     onCleanup(() => {
+      ++menuChange;
       clearCloseTimer();
+      reduced.removeEventListener("change", onResize);
       window.removeEventListener("resize", onResize);
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown, true);
@@ -350,10 +427,10 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
           <button
             ref={triggerButton}
             type="button"
-            onClick={(event) => setMenuOpen(!open() || closing(), event)}
+            onClick={(event) => setMenuOpen(!open(), event)}
             title={fullPath() || t("workspace.title")}
             aria-label={t("workspace.title")}
-            aria-expanded={open() && !closing()}
+            aria-expanded={open()}
             aria-haspopup="dialog"
             class="press-scale flex w-full min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-1 text-left transition hover:bg-[var(--bg-surface-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)]"
           >
@@ -392,10 +469,10 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
         <button
           ref={triggerButton}
           type="button"
-          onClick={(event) => setMenuOpen(!open() || closing(), event)}
+          onClick={(event) => setMenuOpen(!open(), event)}
           title={fullPath() || t("workspace.title")}
           aria-label={t("workspace.title")}
-          aria-expanded={open() && !closing()}
+          aria-expanded={open()}
           aria-haspopup="dialog"
           class="press-scale inline-flex h-7 max-w-[140px] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)] sm:max-w-[180px]"
         >
@@ -423,25 +500,31 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
         </button>
       </Show>
 
-      <Show when={open()}>
+      <Show when={mounted()}>
         <Portal>
           <div
             ref={panelRef}
             role="dialog"
             aria-label={t("workspace.title")}
             data-sessions-overlay
-            inert={closing() || pickerOpen()}
+            inert={!open() || pickerOpen()}
+            data-picker="workspace"
+            data-expanded="false"
+            data-instant=""
             style={{
               left: `${panelStyle().left}px`,
               top: `${panelStyle().top}px`,
               width: `${panelStyle().width}px`,
             }}
-            class={`fixed z-[55] origin-top-left overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] ${
-              closing() ? "anim-popover-out" : "anim-popover"
-            }`}
+            class="model-picker fixed z-[55] rounded-xl border border-transparent [&[data-expanded=true]>.model-picker-surface]:border-[var(--border-strong)]"
           >
+            <div class="model-picker-surface" aria-hidden="true" />
+
             <Show when={showSearch()}>
-              <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] px-2.5 py-2">
+              <div
+                data-picker-row
+                class="model-picker-detail flex items-center gap-2 border-b border-[var(--border-subtle)] px-2.5 py-2"
+              >
                 <svg
                   viewBox="0 0 16 16"
                   fill="none"
@@ -480,6 +563,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
 
             <div
               ref={listRef}
+              data-picker-list
               style={{ "max-height": `${panelStyle().maxListHeight}px` }}
               class="relative overflow-y-auto p-1.5"
             >
@@ -502,8 +586,9 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                           when={isConfirming()}
                           fallback={
                             <div
+                              data-picker-row
                               onPointerEnter={() => setActiveIndex(index())}
-                              class={`group relative flex items-center gap-1 rounded-lg transition ${
+                              class={`model-picker-detail group relative flex items-center gap-1 rounded-lg transition ${
                                 isActive()
                                   ? "bg-[var(--bg-surface-hover)]"
                                   : activeIndex() === index()
@@ -705,7 +790,10 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
               </div>
             </div>
 
-            <div class="border-t border-[var(--border-subtle)] p-1.5">
+            <div
+              data-picker-row
+              class="model-picker-detail border-t border-[var(--border-subtle)] p-1.5"
+            >
               <button
                 ref={openDirectoryButton}
                 type="button"

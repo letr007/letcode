@@ -498,6 +498,26 @@
   box-shadow: var(--shadow-popover);
 }
 
+.model-picker[data-picker="workspace"] .model-picker-surface {
+  opacity: 0;
+  transition: transform var(--picker-time) var(--picker-curve),
+    border-radius var(--picker-time) var(--picker-curve),
+    border-color var(--picker-time) var(--picker-curve),
+    background-color var(--picker-time) var(--picker-curve),
+    box-shadow var(--picker-time) var(--picker-curve),
+    opacity calc(var(--picker-time) * .45) ease-out calc(var(--picker-time) * .45);
+}
+
+.model-picker[data-picker="workspace"][data-expanded="true"] .model-picker-surface {
+  opacity: 1;
+  transition: transform var(--picker-time) var(--picker-curve),
+    border-radius var(--picker-time) var(--picker-curve),
+    border-color var(--picker-time) var(--picker-curve),
+    background-color var(--picker-time) var(--picker-curve),
+    box-shadow var(--picker-time) var(--picker-curve),
+    opacity 70ms ease-out;
+}
+
 .model-picker[data-expanded="true"] > :not(.model-picker-surface) {
   pointer-events: auto;
 }
@@ -518,7 +538,7 @@
 
 .model-picker[data-instant],
 .model-picker[data-instant] * {
-  transition: none;
+  transition: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -527,8 +547,11 @@
     transition: opacity 150ms ease-out;
   }
   .model-picker[data-expanded="true"] { opacity: 1; }
-  .model-picker .model-picker-surface {
+  .model-picker .model-picker-surface,
+  .model-picker[data-picker="workspace"] .model-picker-surface,
+  .model-picker[data-picker="workspace"][data-expanded="true"] .model-picker-surface {
     transform: none;
+    opacity: 1;
     border-radius: inherit;
     border-color: var(--border-subtle);
     background: var(--bg-elevated);
