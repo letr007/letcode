@@ -1,5 +1,5 @@
 use super::*;
-use crate::user_content::UserImageAttachment;
+use crate::user_content::UserAttachment;
 
 #[test]
 fn sidebar_layout_splits_wide_and_overlays_narrow_workspaces() {
@@ -16,7 +16,7 @@ fn sidebar_layout_splits_wide_and_overlays_narrow_workspaces() {
 
 #[test]
 fn inline_attachment_row_count_keeps_tokens_atomic_at_narrow_widths() {
-    let attachment = UserImageAttachment {
+    let attachment = UserAttachment {
         id: "img-1".into(),
         label: "clipboard".into(),
         mime: "image/png".into(),
@@ -24,7 +24,7 @@ fn inline_attachment_row_count_keeps_tokens_atomic_at_narrow_widths() {
     };
 
     assert_eq!(
-        composer_inline_row_count(&[ComposerToken::Image(attachment)], "ab\u{fffc}", 5),
+        composer_inline_row_count(&[ComposerToken::Attachment(attachment)], "ab\u{fffc}", 5),
         3
     );
     assert_eq!(composer_inline_row_count(&[], "abcd", 4), 2);

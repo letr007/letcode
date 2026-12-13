@@ -25,7 +25,7 @@ use crate::{
             ToolView,
         },
     },
-    user_content::{UserImageAttachment, UserMessageContent, UserMessageSubmission},
+    user_content::{UserAttachment, UserMessageContent, UserMessageSubmission},
 };
 use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 use serde_json::json;
@@ -121,8 +121,8 @@ fn live_reasoning_visible_window_tracks_elapsed_layout() {
     }
 }
 
-fn test_attachment(id: &str, label: &str) -> UserImageAttachment {
-    UserImageAttachment {
+fn test_attachment(id: &str, label: &str) -> UserAttachment {
+    UserAttachment {
         id: id.into(),
         label: label.into(),
         mime: "image/png".into(),
@@ -1947,7 +1947,7 @@ fn user_message_renders_inline_image_placeholder_and_original_attachment_row() {
                 crate::user_content::UserMessagePart::Text {
                     text: "[Image 1]".into(),
                 },
-                crate::user_content::UserMessagePart::Image {
+                crate::user_content::UserMessagePart::Attachment {
                     attachment: test_attachment("img-1", "clipboard"),
                 },
                 crate::user_content::UserMessagePart::Text {

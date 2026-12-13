@@ -30,7 +30,7 @@ use crate::transcript::{
     restore_latest_todo_snapshot,
 };
 use crate::user_content::{
-    UserImageAttachment, UserMessageContent, UserMessagePart, UserMessageSubmission,
+    UserAttachment, UserMessageContent, UserMessagePart, UserMessageSubmission,
 };
 
 pub const COMPOSER_ATTACHMENT_MARKER: char = '\u{fffc}';
@@ -57,24 +57,16 @@ pub enum ComposerHistoryKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComposerToken {
-    Image(UserImageAttachment),
+    Attachment(UserAttachment),
     Skill(String),
     PastedText(String),
 }
 
 impl ComposerToken {
-    pub fn display_text(&self, image_index: usize) -> String {
-        match self {
-            Self::Image(_) => format!("[Image {}]", image_index + 1),
-            Self::Skill(name) => format!("[Skill: {name}]"),
-            Self::PastedText(text) => format!("[Pasted ~{} lines]", pasted_text_line_count(text)),
-        }
-    }
-
     #[cfg(test)]
-    pub fn image(&self) -> Option<&UserImageAttachment> {
+    pub fn attachment(&self) -> Option<&UserAttachment> {
         match self {
-            Self::Image(attachment) => Some(attachment),
+            Self::Attachment(attachment) => Some(attachment),
             Self::Skill(_) | Self::PastedText(_) => None,
         }
     }
@@ -82,8 +74,45 @@ impl ComposerToken {
     #[cfg(test)]
     pub fn skill_name(&self) -> Option<&str> {
         match self {
-            Self::Image(_) | Self::PastedText(_) => None,
+            Self::Attachment(_) | Self::PastedText(_) => None,
             Self::Skill(name) => Some(name),
+        }
+    }
+}
+
+/// Chip labels and the reference text submitted before each attachment share this numbering.
+#[derive(Debug, Default)]
+pub struct ComposerTokenLabeler {
+    images: usize,
+    files: usize,
+}
+
+impl ComposerTokenLabeler {
+    pub fn label(&mut self, token: &ComposerToken) -> String {
+        match token {
+            ComposerToken::Attachment(attachment) => self.attachment_label(attachment),
+            ComposerToken::Skill(name) => format!("[Skill: {name}]"),
+            ComposerToken::PastedText(text) => {
+                format!("[Pasted ~{} lines]", pasted_text_line_count(text))
+            }
+        }
+    }
+
+    pub fn attachment_label(&mut self, attachment: &UserAttachment) -> String {
+        let label = self.next_attachment_label(attachment);
+        if attachment.is_image() {
+            self.images += 1;
+        } else {
+            self.files += 1;
+        }
+        label
+    }
+
+    fn next_attachment_label(&self, attachment: &UserAttachment) -> String {
+        if attachment.is_image() {
+            format!("[Image {}]", self.images + 1)
+        } else {
+            format!("[File {}]", self.files + 1)
         }
     }
 }
@@ -2439,17 +2468,21 @@ impl TuiState {
             self.composer_tokens.push(ComposerToken::Skill(name));
         }
 
-        let mut image_index = 0usize;
+        let mut labeler = ComposerTokenLabeler::default();
         while let Some(part) = parts.next() {
             match part {
                 UserMessagePart::Text { text }
-                    if matches!(parts.peek(), Some(UserMessagePart::Image { .. }))
-                        && text == format!("[Image {}]", image_index + 1) => {}
+                    if matches!(
+                        parts.peek(),
+                        Some(UserMessagePart::Attachment { attachment })
+                            if text == labeler.next_attachment_label(attachment)
+                    ) => {}
                 UserMessagePart::Text { text } => self.input_buffer.push_str(&text),
-                UserMessagePart::Image { attachment } => {
-                    image_index += 1;
+                UserMessagePart::Attachment { attachment } => {
+                    labeler.attachment_label(&attachment);
                     self.input_buffer.push(COMPOSER_ATTACHMENT_MARKER);
-                    self.composer_tokens.push(ComposerToken::Image(attachment));
+                    self.composer_tokens
+                        .push(ComposerToken::Attachment(attachment));
                 }
             }
         }
@@ -2569,7 +2602,7 @@ impl TuiState {
         let mut parts = Vec::new();
         let mut selected_skills = Vec::new();
         let mut text = String::new();
-        let mut image_index = 0usize;
+        let mut labeler = ComposerTokenLabeler::default();
 
         let flush_text = |parts: &mut Vec<UserMessagePart>, text: &mut String| {
             if !text.is_empty() {
@@ -2583,12 +2616,11 @@ impl TuiState {
             if ch == COMPOSER_ATTACHMENT_MARKER {
                 flush_text(&mut parts, &mut text);
                 match tokens.next() {
-                    Some(ComposerToken::Image(attachment)) => {
-                        image_index += 1;
+                    Some(ComposerToken::Attachment(attachment)) => {
                         parts.push(UserMessagePart::Text {
-                            text: format!("[Image {image_index}]"),
+                            text: labeler.attachment_label(attachment),
                         });
-                        parts.push(UserMessagePart::Image {
+                        parts.push(UserMessagePart::Attachment {
                             attachment: attachment.clone(),
                         });
                     }
@@ -2617,8 +2649,8 @@ impl TuiState {
         self.sync_slash_panel();
     }
 
-    pub fn add_composer_attachment(&mut self, attachment: UserImageAttachment) {
-        self.insert_composer_token(ComposerToken::Image(attachment));
+    pub fn add_composer_attachment(&mut self, attachment: UserAttachment) {
+        self.insert_composer_token(ComposerToken::Attachment(attachment));
     }
 
     pub fn add_composer_pasted_text(&mut self, text: String) {

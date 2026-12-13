@@ -1,14 +1,14 @@
 use super::*;
 use crate::tui::{AppPhase, PermissionRequestEvent};
-use crate::user_content::UserImageAttachment;
+use crate::user_content::UserAttachment;
 use crossterm::event::MouseButton;
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
 
-fn attachment(id: &str) -> UserImageAttachment {
-    UserImageAttachment {
+fn attachment(id: &str) -> UserAttachment {
+    UserAttachment {
         id: id.into(),
         label: format!("{id}.png"),
         mime: "image/png".into(),
@@ -277,7 +277,7 @@ fn external_marker_text_is_ignored_without_touching_attachments() {
         &InputAction::Paste(format!("x{COMPOSER_ATTACHMENT_MARKER}y"))
     ));
     assert_eq!(state.input_buffer, format!("{original}xy"));
-    assert_eq!(state.composer_tokens[0].image().unwrap().id, "one");
+    assert_eq!(state.composer_tokens[0].attachment().unwrap().id, "one");
     state.assert_composer_token_invariant();
 
     state.set_input(format!("a{COMPOSER_ATTACHMENT_MARKER}b"));
@@ -315,7 +315,7 @@ fn arrow_navigation_can_select_and_delete_attachment_tokens() {
 
     assert!(apply_edit_action(&mut state, &InputAction::Delete));
     assert_eq!(state.composer_tokens.len(), 1);
-    assert_eq!(state.composer_tokens[0].image().unwrap().id, "two");
+    assert_eq!(state.composer_tokens[0].attachment().unwrap().id, "two");
 }
 
 #[test]

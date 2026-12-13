@@ -11,7 +11,7 @@ use crate::agent::{
 #[cfg(test)]
 use crate::agent::{ConversationMessage, ConversationRole};
 use crate::transcript::TranscriptRecord;
-use crate::user_content::UserImageAttachment;
+use crate::user_content::UserAttachment;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::assistant_fade::ASSISTANT_FADE_DURATION;
@@ -237,7 +237,7 @@ pub struct MessageView {
     pub submission_id: Option<String>,
     pub role: MessageRole,
     pub text: String,
-    pub attachments: Vec<UserImageAttachment>,
+    pub attachments: Vec<UserAttachment>,
     pub selected_skills: Vec<String>,
     pub streaming: bool,
     pub queued: bool,
@@ -285,7 +285,7 @@ impl MessageView {
         lines.extend(
             self.attachments
                 .iter()
-                .map(UserImageAttachment::placeholder_summary),
+                .map(UserAttachment::placeholder_summary),
         );
         lines.join("\n")
     }

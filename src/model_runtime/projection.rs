@@ -42,17 +42,17 @@ pub(crate) fn model_request_from_prompt_plan(
                         crate::user_content::UserMessagePart::Text { text } => {
                             parts.push(ContentPart::Text(text));
                         }
-                        crate::user_content::UserMessagePart::Image { attachment }
+                        crate::user_content::UserMessagePart::Attachment { attachment }
                             if attachment.is_plain_text() =>
                         {
                             parts.push(ContentPart::Text(attachment.inline_text_block()?));
                         }
-                        crate::user_content::UserMessagePart::Image { attachment }
+                        crate::user_content::UserMessagePart::Attachment { attachment }
                             if attachment.is_image() && !route.capabilities.input_images =>
                         {
                             parts.push(ContentPart::Text(attachment.placeholder_summary()));
                         }
-                        crate::user_content::UserMessagePart::Image { attachment }
+                        crate::user_content::UserMessagePart::Attachment { attachment }
                             if attachment.is_pdf() && !route.capabilities.input_pdf =>
                         {
                             parts.push(ContentPart::Text(
@@ -60,7 +60,7 @@ pub(crate) fn model_request_from_prompt_plan(
                                     .omitted_summary("current model does not support PDF inputs"),
                             ));
                         }
-                        crate::user_content::UserMessagePart::Image { attachment }
+                        crate::user_content::UserMessagePart::Attachment { attachment }
                             if !attachment.is_image() && !attachment.is_pdf() =>
                         {
                             parts.push(ContentPart::Text(
@@ -68,7 +68,7 @@ pub(crate) fn model_request_from_prompt_plan(
                                     .omitted_summary("attachment media type is not supported"),
                             ));
                         }
-                        crate::user_content::UserMessagePart::Image { attachment } => {
+                        crate::user_content::UserMessagePart::Attachment { attachment } => {
                             let prefix = format!("data:{};base64,", attachment.mime);
                             let encoded =
                                 attachment.data_url.strip_prefix(&prefix).ok_or_else(|| {

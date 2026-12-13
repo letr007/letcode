@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::transcript::{TranscriptEvent, TranscriptRecord};
 use crate::tui::state::McpDiscoveryState;
-use crate::user_content::UserImageAttachment;
+use crate::user_content::{AttachmentMedia, UserAttachment};
 
 pub(crate) const TERMINAL_TITLE_TICKS_PER_FRAME: usize = 3;
 const TERMINAL_TITLE_APP_NAME: &str = "LetCode";
@@ -68,26 +68,87 @@ pub(crate) fn choose_clipboard_paste(
     }
 }
 
-pub(crate) fn clipboard_image_attachments(paths: &[PathBuf]) -> Vec<UserImageAttachment> {
-    paths
-        .iter()
-        .filter_map(|path| clipboard_image_attachment(path))
-        .collect()
+pub(crate) fn file_label(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-fn clipboard_image_attachment(path: &Path) -> Option<UserImageAttachment> {
-    let mime = crate::tool::supported_image_mime(path)?;
-    let metadata = std::fs::metadata(path).ok()?;
-    if !metadata.is_file() || metadata.len() > crate::tool::MAX_READ_IMAGE_BYTES {
-        return None;
+pub(crate) fn file_attachment(path: &Path) -> anyhow::Result<UserAttachment> {
+    let media = AttachmentMedia::classify(file_label(path), "application/octet-stream")?;
+    let metadata = std::fs::metadata(path)?;
+    anyhow::ensure!(metadata.is_file(), "not a regular file");
+    media.check_size(metadata.len())?;
+    let bytes = std::fs::read(path)?;
+    Ok(media.into_attachment(&bytes)?)
+}
+
+/// Terminals deliver a file drop as a bracketed paste of shell-quoted absolute paths.
+pub(crate) fn dropped_file_paths(text: &str) -> Option<Vec<PathBuf>> {
+    let paths = split_shell_words(text)?
+        .into_iter()
+        .map(PathBuf::from)
+        .collect::<Vec<_>>();
+    (!paths.is_empty()
+        && paths
+            .iter()
+            .all(|path| path.is_absolute() && path.is_file()))
+    .then_some(paths)
+}
+
+fn split_shell_words(text: &str) -> Option<Vec<String>> {
+    let backslash_escapes = !cfg!(windows);
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        quoted => word.push(quoted),
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' if backslash_escapes => match chars.next()? {
+                            escaped @ ('"' | '\\' | '$' | '`') => word.push(escaped),
+                            other => {
+                                word.push('\\');
+                                word.push(other);
+                            }
+                        },
+                        quoted => word.push(quoted),
+                    }
+                }
+            }
+            '\\' if backslash_escapes => {
+                in_word = true;
+                word.push(chars.next()?);
+            }
+            separator if separator.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            other => {
+                in_word = true;
+                word.push(other);
+            }
+        }
     }
-    let bytes = std::fs::read(path).ok()?;
-    let label = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("clipboard")
-        .to_string();
-    Some(UserImageAttachment::from_bytes(label, mime, &bytes))
+    if in_word {
+        words.push(word);
+    }
+    Some(words)
 }
 
 pub(crate) fn session_title_from_records(records: &[TranscriptRecord]) -> Option<String> {

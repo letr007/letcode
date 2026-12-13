@@ -223,7 +223,7 @@ pub enum ProtocolItem {
         call_id: String,
         output_json: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        images: Vec<crate::user_content::UserImageAttachment>,
+        images: Vec<crate::user_content::UserAttachment>,
     },
     UserShell {
         text: String,
@@ -258,7 +258,7 @@ enum ProtocolItemRepr {
         call_id: String,
         output_json: String,
         #[serde(default)]
-        images: Vec<crate::user_content::UserImageAttachment>,
+        images: Vec<crate::user_content::UserAttachment>,
     },
     UserShell {
         text: String,
@@ -436,7 +436,7 @@ impl ProtocolFrame {
                 output_json,
                 images
                     .iter()
-                    .map(crate::user_content::UserImageAttachment::prompt_plan_placeholder)
+                    .map(crate::user_content::UserAttachment::prompt_plan_placeholder)
                     .collect::<Vec<_>>()
                     .join("|")
             ),
@@ -1088,7 +1088,7 @@ impl ProtocolItem {
                 for part in &content.parts {
                     match part {
                         UserMessagePart::Text { text } => field!(0x0d, text),
-                        UserMessagePart::Image { attachment } => {
+                        UserMessagePart::Attachment { attachment } => {
                             let placeholder = attachment.prompt_plan_placeholder();
                             field!(0x0e, &placeholder);
                         }

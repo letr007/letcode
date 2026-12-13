@@ -7,7 +7,7 @@ use ratatui::{
 };
 use serde_json::Value;
 
-use super::super::state::{PermissionChoice, TuiState};
+use super::super::state::{ComposerTokenLabeler, PermissionChoice, TuiState};
 use super::choice;
 use crate::tui::{
     measure::{display_width, wrap_text_to_width},
@@ -93,7 +93,7 @@ fn composer_metrics_with_attachments(state: &TuiState, width: usize) -> Composer
     let mut col = 0usize;
     let mut cursor = None;
     let mut tokens = state.composer_tokens.iter();
-    let mut image_index = 0usize;
+    let mut labeler = ComposerTokenLabeler::default();
     let mut byte_index = 0usize;
     let mut ended_by_exact_fill = false;
 
@@ -104,15 +104,12 @@ fn composer_metrics_with_attachments(state: &TuiState, width: usize) -> Composer
 
         if ch == crate::tui::state::COMPOSER_ATTACHMENT_MARKER {
             let token = tokens.next().expect("composer marker has matching token");
-            let token_width = display_width(&token.display_text(image_index));
+            let token_width = display_width(&labeler.label(token));
             if col > 0 && col + token_width > width {
                 row = row.saturating_add(1);
                 col = 0;
             }
             col += token_width;
-            if matches!(token, crate::tui::state::ComposerToken::Image(_)) {
-                image_index += 1;
-            }
         } else if ch == '\n' {
             if !ended_by_exact_fill {
                 row = row.saturating_add(1);
@@ -668,7 +665,7 @@ fn composer_inline_lines(state: &TuiState, width: usize, theme: Theme) -> Vec<Li
     let mut line_width = 0usize;
     let mut text = String::new();
     let mut tokens = state.composer_tokens.iter();
-    let mut image_index = 0usize;
+    let mut labeler = ComposerTokenLabeler::default();
     let flush_text = |lines: &mut Vec<Vec<Span<'static>>>, text: &mut String| {
         if !text.is_empty() {
             lines
@@ -682,7 +679,7 @@ fn composer_inline_lines(state: &TuiState, width: usize, theme: Theme) -> Vec<Li
         if ch == crate::tui::state::COMPOSER_ATTACHMENT_MARKER {
             flush_text(&mut lines, &mut text);
             let token = tokens.next().expect("composer marker has matching token");
-            let token_text = token.display_text(image_index);
+            let token_text = labeler.label(token);
             let token_width = display_width(&token_text);
             if line_width > 0 && line_width + token_width > width {
                 lines.push(Vec::new());
@@ -693,9 +690,6 @@ fn composer_inline_lines(state: &TuiState, width: usize, theme: Theme) -> Vec<Li
                 attachment_chip_style(theme, surface::SurfaceKind::Element),
             ));
             line_width += token_width;
-            if matches!(token, crate::tui::state::ComposerToken::Image(_)) {
-                image_index += 1;
-            }
         } else if ch == '\n' {
             flush_text(&mut lines, &mut text);
             lines.push(Vec::new());

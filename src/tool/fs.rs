@@ -469,7 +469,7 @@ fn image_bytes_match_mime(mime: &str, bytes: &[u8]) -> bool {
     }
 }
 
-pub(crate) fn supported_image_mime(path: &Path) -> Option<&'static str> {
+fn supported_image_mime(path: &Path) -> Option<&'static str> {
     match path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -507,7 +507,7 @@ async fn read_image_file(
         .and_then(|name| name.to_str())
         .unwrap_or("image")
         .to_string();
-    let image = crate::user_content::UserImageAttachment::from_bytes(label, mime, &bytes);
+    let image = crate::user_content::UserAttachment::from_bytes(label, mime, &bytes);
     Ok(ToolResult::ok(
         "fs__read",
         json!({
@@ -549,7 +549,7 @@ async fn read_pdf_file(path: &Path, metadata: &std::fs::Metadata) -> Result<Tool
         .unwrap_or("document.pdf")
         .to_string();
     let attachment =
-        crate::user_content::UserImageAttachment::from_bytes(label, "application/pdf", &bytes);
+        crate::user_content::UserAttachment::from_bytes(label, "application/pdf", &bytes);
     Ok(ToolResult::ok(
         "fs__read",
         json!({

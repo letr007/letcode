@@ -21,7 +21,7 @@ use crate::session::{
 };
 use crate::tool::{QuestionRequest, QuestionResponse};
 use crate::transcript::restore_latest_todo_snapshot;
-use crate::user_content::{UserImageAttachment, UserMessageContent, UserMessageSubmission};
+use crate::user_content::{UserAttachment, UserMessageContent, UserMessageSubmission};
 use crate::workflow_state::TodoStatus;
 
 use super::protocol::{
@@ -491,7 +491,7 @@ impl ServerBridge {
         &self,
         submission_id: String,
         text: String,
-        attachments: Vec<UserImageAttachment>,
+        attachments: Vec<UserAttachment>,
         selected_skills: Vec<String>,
     ) -> Result<bool, ApiError> {
         let submission_id = submission_id.trim().to_string();

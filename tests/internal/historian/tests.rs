@@ -1,8 +1,8 @@
 use super::*;
 
 #[test]
-fn history_input_keeps_readable_sources_and_native_image_occurrences() {
-    let image = UserImageAttachment::from_bytes("screenshot", "image/png", b"image-data");
+fn history_input_keeps_readable_sources_and_native_attachment_occurrences() {
+    let image = UserAttachment::from_bytes("screenshot", "image/png", b"image-data");
     let opaque = "OPAQUE-TRANSPORT-ONLY".repeat(10_000);
     let replay = crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
         &json!([{"type":"redacted_thinking","data":opaque}]).to_string(),
@@ -15,7 +15,7 @@ fn history_input_keeps_readable_sources_and_native_image_occurrences() {
                 UserMessagePart::Text {
                     text: "before image".into(),
                 },
-                UserMessagePart::Image {
+                UserMessagePart::Attachment {
                     attachment: image.clone(),
                 },
                 UserMessagePart::Text {
@@ -83,7 +83,10 @@ fn history_input_keeps_readable_sources_and_native_image_occurrences() {
     );
     assert!(assistant["parts"][0].get("replay").is_none());
     assert_eq!(messages[2]["content"]["output_json"], output);
-    assert_eq!(messages[2]["content"]["images"][0]["attachment_index"], 1);
+    assert_eq!(
+        messages[2]["content"]["attachments"][0]["attachment_index"],
+        1
+    );
     assert_eq!(messages[3]["content"]["text"], "continue checking");
     assert_eq!(messages[4]["content"]["text"], "existing summary");
 }

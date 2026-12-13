@@ -35,7 +35,7 @@ use crate::tui::{
         inclusive_grapheme_bounds,
     },
 };
-use crate::user_content::UserImageAttachment;
+use crate::user_content::UserAttachment;
 
 use super::super::state::TuiState;
 use super::{
@@ -2320,7 +2320,7 @@ fn transcript_skill_item_render_spans(
 
 fn transcript_attachment_text(
     index: usize,
-    attachment: &UserImageAttachment,
+    attachment: &UserAttachment,
     content_width: usize,
 ) -> String {
     let title = format!("image {}", index + 1);
@@ -2393,7 +2393,7 @@ fn transcript_attachment_item_render_spans(
     spans
 }
 
-fn attachment_source_label(attachment: &UserImageAttachment) -> String {
+fn attachment_source_label(attachment: &UserAttachment) -> String {
     let label = attachment.label.trim();
     if !label.is_empty() {
         return label.to_string();

@@ -2,10 +2,10 @@ use super::*;
 
 #[test]
 fn historian_preflight_uses_native_images_and_readable_text_in_all_protocols() {
-    use crate::user_content::UserImageAttachment;
+    use crate::user_content::UserAttachment;
     use serde_json::{Value, json};
-    let image = UserImageAttachment::from_bytes("user image", "image/png", &vec![37; 120_000]);
-    let tool_image = UserImageAttachment::from_bytes("tool image", "image/png", b"tool-image-data");
+    let image = UserAttachment::from_bytes("user image", "image/png", &vec![37; 120_000]);
+    let tool_image = UserAttachment::from_bytes("tool image", "image/png", b"tool-image-data");
     let replay = crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
         &json!([{"type":"redacted_thinking","data":"OPAQUE-ONLY".repeat(20_000)}]).to_string(),
     )
@@ -81,7 +81,7 @@ max_output_tokens=128
                         .parts()
                         .into_iter()
                         .map(|part| match part {
-                            crate::user_content::UserMessagePart::Image { attachment } => {
+                            crate::user_content::UserMessagePart::Attachment { attachment } => {
                                 crate::user_content::UserMessagePart::Text {
                                     text: attachment.placeholder_summary(),
                                 }
@@ -125,7 +125,7 @@ max_output_tokens=128
             if let HistoryItem::UserMessage { content } = &mut larger_history[0] {
                 *content = UserMessageContent::new(
                     "USER-TEXT",
-                    vec![UserImageAttachment::from_bytes(
+                    vec![UserAttachment::from_bytes(
                         "user image",
                         "image/png",
                         &vec![38; 240_000],
@@ -191,7 +191,7 @@ max_output_tokens=128
                 0
             );
             assert_eq!(
-                payload["new_messages"][2]["content"]["images"][0]["attachment_index"],
+                payload["new_messages"][2]["content"]["attachments"][0]["attachment_index"],
                 1
             );
             let images: Vec<_> = blocks

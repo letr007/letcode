@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::ContextCompactionEvent;
 use crate::transcript::TranscriptAssistantTurn;
 use crate::tui::timeline::{TimelineItem, ToolExecutionStatus};
-use crate::user_content::{UserImageAttachment, UserMessageContent};
+use crate::user_content::{UserAttachment, UserMessageContent};
 use serde_json::json;
 
 #[test]
@@ -706,7 +706,7 @@ fn restored_user_messages_keep_image_attachments() {
         TranscriptEvent::UserMessage {
             content: UserMessageContent::new(
                 "inspect this",
-                vec![UserImageAttachment {
+                vec![UserAttachment {
                     id: "img-1".into(),
                     label: "screen.png".into(),
                     mime: "image/png".into(),

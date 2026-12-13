@@ -1,7 +1,7 @@
 use super::*;
 
-fn image(id: &str) -> UserImageAttachment {
-    UserImageAttachment {
+fn image(id: &str) -> UserAttachment {
+    UserAttachment {
         id: id.into(),
         label: format!("{id}.png"),
         mime: "image/png".into(),
@@ -11,8 +11,8 @@ fn image(id: &str) -> UserImageAttachment {
 
 #[test]
 fn image_attachment_from_bytes_builds_stable_data_url_descriptor() {
-    let first = UserImageAttachment::from_bytes("pixel.png", "image/png", b"bytes");
-    let second = UserImageAttachment::from_bytes("pixel.png", "image/png", b"bytes");
+    let first = UserAttachment::from_bytes("pixel.png", "image/png", b"bytes");
+    let second = UserAttachment::from_bytes("pixel.png", "image/png", b"bytes");
 
     assert_eq!(first, second);
     assert_eq!(first.label, "pixel.png");
@@ -29,6 +29,7 @@ fn serialization_persists_only_canonical_ordered_parts() {
 
     assert!(json.get("text").is_none());
     assert!(json.get("attachments").is_none());
+    assert_eq!(json["parts"][1]["kind"], "attachment");
     assert_eq!(json["parts"][1]["attachment"]["id"], "one");
     assert_eq!(json["selected_skills"][0], "rust-audit");
     assert_eq!(

@@ -592,7 +592,7 @@ fn history_entry_frame_parts(item: &HistoryItem) -> Option<(RuntimeFrameKind, St
                 "tool-output:{call_id}:{output_json}:{}",
                 images
                     .iter()
-                    .map(crate::user_content::UserImageAttachment::prompt_plan_placeholder)
+                    .map(crate::user_content::UserAttachment::prompt_plan_placeholder)
                     .collect::<Vec<_>>()
                     .join("|")
             ),

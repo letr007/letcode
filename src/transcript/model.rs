@@ -286,7 +286,7 @@ pub struct ToolResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub images: Vec<crate::user_content::UserImageAttachment>,
+    pub images: Vec<crate::user_content::UserAttachment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ToolError>,
 }

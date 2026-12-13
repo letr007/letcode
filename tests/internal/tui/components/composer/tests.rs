@@ -1,11 +1,11 @@
 use super::*;
 use crate::tui::{PermissionRequestEvent, SessionEvent};
-use crate::user_content::UserImageAttachment;
+use crate::user_content::UserAttachment;
 use ratatui::style::Color;
 use ratatui::{Terminal, backend::TestBackend};
 
-fn test_attachment(id: &str, label: &str) -> UserImageAttachment {
-    UserImageAttachment {
+fn test_attachment(id: &str, label: &str) -> UserAttachment {
+    UserAttachment {
         id: id.into(),
         label: label.into(),
         mime: "image/png".into(),

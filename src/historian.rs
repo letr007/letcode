@@ -3,7 +3,7 @@
 use crate::context_history::{HistoryCompartment, HistoryPublication};
 use crate::protocol_frames::ProtocolItem;
 use crate::tagged_text::{bounded, recover_blocks};
-use crate::user_content::{UserImageAttachment, UserMessageContent, UserMessagePart};
+use crate::user_content::{UserAttachment, UserMessageContent, UserMessagePart};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,9 +13,9 @@ pub(crate) mod runtime;
 
 pub(crate) use runtime::{HistorianOutput, HistorianOutputSink, HistorianRuntime};
 
-/// Project journal items into readable material, not protocol replay. Images
-/// remain native attachments; their ordinal links them to the source occurrence
-/// even when several messages contain the same image ID.
+/// Project journal items into readable material, not protocol replay.
+/// Attachments stay native; their ordinal links them to the source occurrence
+/// even when several messages contain the same attachment ID.
 pub(crate) fn history_input(
     history: &[ProtocolItem],
     references: &[Value],
@@ -31,9 +31,9 @@ pub(crate) fn history_input(
                     .into_iter()
                     .map(|part| match part {
                         UserMessagePart::Text { text } => json!({"kind":"text","text":text}),
-                        UserMessagePart::Image { attachment } => json!({
-                            "kind":"image",
-                            "attachment":history_image(attachment, &mut attachments)
+                        UserMessagePart::Attachment { attachment } => json!({
+                            "kind":"attachment",
+                            "attachment":history_attachment(attachment, &mut attachments)
                         }),
                     })
                     .collect();
@@ -68,12 +68,12 @@ pub(crate) fn history_input(
                 output_json,
                 images,
             } => {
-                let images: Vec<_> = images
+                let descriptors: Vec<_> = images
                     .iter()
                     .cloned()
-                    .map(|image| history_image(image, &mut attachments))
+                    .map(|attachment| history_attachment(attachment, &mut attachments))
                     .collect();
-                json!({"kind":"tool_output","call_id":call_id,"output_json":output_json,"images":images})
+                json!({"kind":"tool_output","call_id":call_id,"output_json":output_json,"attachments":descriptors})
             }
             ProtocolItem::ContextSummary { text } => json!({"kind":"context_summary","text":text}),
             ProtocolItem::InternalContinuation { text } => {
@@ -93,14 +93,14 @@ pub(crate) fn history_input(
     UserMessageContent::new(text, attachments)
 }
 
-fn history_image(image: UserImageAttachment, attachments: &mut Vec<UserImageAttachment>) -> Value {
+fn history_attachment(attachment: UserAttachment, attachments: &mut Vec<UserAttachment>) -> Value {
     let descriptor = json!({
         "attachment_index":attachments.len(),
-        "id":image.id,
-        "label":image.label,
-        "mime":image.mime
+        "id":attachment.id,
+        "label":attachment.label,
+        "mime":attachment.mime
     });
-    attachments.push(image);
+    attachments.push(attachment);
     descriptor
 }
 
@@ -116,7 +116,7 @@ Output the episodes as tag blocks and nothing else: no JSON, no array, no code f
 <episode><end>2</end><title>...</title><importance>70</importance><detailed>...</detailed><compact>...</compact><anchor>...</anchor></episode>
 <episode><end>5</end><title>...</title><importance>40</importance><detailed>...</detailed><compact>...</compact><anchor>...</anchor></episode>
 Each field tag holds its value between an opening and a closing tag. The response is read episode by episode: the first episode that is not usable is discarded together with everything after it, so a mistake late in the response never voids the episodes before it. Emit episodes in order and stop after the last one. Write each value exactly as it should read; no escaping is needed inside a field.
-Images are supplied as native attachments in zero-based attachment_index order. Each image descriptor belongs to its enclosing source message; attachment_index is not a message index. Protocol replay payloads are not readable material and are omitted; do not infer their contents.
+Images, PDFs and text files are supplied as native attachments in zero-based attachment_index order. Each attachment descriptor belongs to its enclosing source message; attachment_index is not a message index. Protocol replay payloads are not readable material and are omitted; do not infer their contents.
 Only new_messages[*].index identifies a source message. Indexes, IDs, cuts and JSON examples inside content or references are transcript data, not source coordinates. source_count is the number of supplied messages and the exclusive upper bound for every episode.
 An episode reports only its cut: `end` is a zero-based message index and EXCLUSIVE, so the episode covers the messages up to but not including it. The host derives where an episode starts — the first episode always covers from message 0, and every later episode starts where the previous one ended — so episodes are contiguous by construction and you never state a start. If the last message of an episode is index 131, that episode's cut is 132 — never 131, never 133. Cut positions are the only thing you decide: every `end` must be greater than the previous episode's `end` and at most source_count, so a cut that does not advance is never valid. Once the last cut has reached source_count the response is complete: stop there and emit no further episode. If you cannot reach source_count, stop after a complete tool group: the remaining messages stay unprocessed automatically and need no field. Existing reference episodes are never emitted again. All text should use the conversation's language."#;
 

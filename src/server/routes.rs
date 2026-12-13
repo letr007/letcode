@@ -33,7 +33,9 @@ use crate::transcript::transcript_projection::{
 use crate::transcript::{
     TranscriptEvent, TranscriptRecord, read_child_session_records_allow_partial_tail, read_records,
 };
-use crate::user_content::{UserImageAttachment, UserMessageContent};
+use crate::user_content::{
+    AttachmentMedia, MAX_BINARY_ATTACHMENT_BYTES, UserAttachment, UserMessageContent,
+};
 
 #[cfg(test)]
 use super::assets;
@@ -57,7 +59,6 @@ use super::protocol::{
 };
 use super::push::PushManager;
 
-const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 const MAX_STORED_ATTACHMENTS: usize = 32;
 const ATTACHMENT_TTL: Duration = Duration::from_secs(30 * 60);
 const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
@@ -79,7 +80,7 @@ pub(crate) struct AppState {
 }
 
 struct StoredAttachment {
-    attachment: UserImageAttachment,
+    attachment: UserAttachment,
     created_at: Instant,
 }
 
@@ -89,7 +90,7 @@ pub(crate) struct AttachmentStore {
 }
 
 impl AttachmentStore {
-    fn insert(&self, attachment: UserImageAttachment) -> Result<String, ApiError> {
+    fn insert(&self, attachment: UserAttachment) -> Result<String, ApiError> {
         let id = format!(
             "att-{}",
             random_token(12).map_err(|error| ApiError::internal(error.to_string()))?
@@ -118,7 +119,7 @@ impl AttachmentStore {
         Ok(id)
     }
 
-    fn take_many(&self, ids: &[String]) -> Result<Vec<UserImageAttachment>, ApiError> {
+    fn take_many(&self, ids: &[String]) -> Result<Vec<UserAttachment>, ApiError> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -197,7 +198,9 @@ fn worker_routes(settings: MethodRouter<AppState>) -> Router<AppState> {
         .route("/v1/events", get(sse_events))
         .route(
             "/v1/attachments",
-            post(upload_attachment).layer(DefaultBodyLimit::max(MAX_ATTACHMENT_BYTES + 256 * 1024)),
+            post(upload_attachment).layer(DefaultBodyLimit::max(
+                MAX_BINARY_ATTACHMENT_BYTES + 256 * 1024,
+            )),
         )
         .route("/v1/prompts", post(submit_prompt))
         .route("/v1/prompts/{submission_id}", delete(cancel_prompt))
@@ -779,145 +782,6 @@ impl Stream for MpscEventStream {
     }
 }
 
-const MAX_TEXT_ATTACHMENT_BYTES: usize = 512 * 1024;
-
-fn infer_media_mime(label: &str, raw_mime: &str) -> String {
-    let trimmed = raw_mime
-        .split(';')
-        .next()
-        .unwrap_or(raw_mime)
-        .trim()
-        .to_ascii_lowercase();
-    if is_supported_media_mime(&trimmed) {
-        return trimmed;
-    }
-    let ext = Path::new(label)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("png") => "image/png".to_string(),
-        Some("jpg" | "jpeg") => "image/jpeg".to_string(),
-        Some("webp") => "image/webp".to_string(),
-        Some("gif") => "image/gif".to_string(),
-        Some("svg") => "image/svg+xml".to_string(),
-        Some("heic") => "image/heic".to_string(),
-        Some("pdf") => "application/pdf".to_string(),
-        Some("json" | "jsonl") => "application/json".to_string(),
-        Some("xml") => "application/xml".to_string(),
-        Some("yaml" | "yml") => "text/yaml".to_string(),
-        Some("toml") => "text/plain".to_string(),
-        Some("md" | "markdown") => "text/markdown".to_string(),
-        Some("csv") => "text/csv".to_string(),
-        Some("tsv") => "text/tab-separated-values".to_string(),
-        Some("html" | "htm") => "text/html".to_string(),
-        Some("css" | "scss") => "text/css".to_string(),
-        Some(
-            "txt" | "log" | "ini" | "cfg" | "conf" | "env" | "diff" | "patch" | "rst" | "org"
-            | "tex" | "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "java"
-            | "kt" | "swift" | "c" | "cc" | "cpp" | "h" | "hpp" | "cs" | "rb" | "php" | "sh"
-            | "bash" | "zsh" | "fish" | "ps1" | "sql" | "graphql" | "proto",
-        ) => "text/plain".to_string(),
-        _ => trimmed,
-    }
-}
-
-fn is_blocked_binary_mime(mime: &str) -> bool {
-    mime.starts_with("audio/")
-        || mime.starts_with("video/")
-        || mime.starts_with("font/")
-        || mime.starts_with("application/vnd.")
-        || matches!(
-            mime,
-            "application/zip"
-                | "application/x-zip-compressed"
-                | "application/gzip"
-                | "application/x-gzip"
-                | "application/x-tar"
-                | "application/x-7z-compressed"
-                | "application/x-rar-compressed"
-                | "application/msword"
-                | "application/rtf"
-                | "application/wasm"
-                | "application/x-executable"
-                | "application/x-mach-binary"
-                | "application/x-dosexec"
-        )
-}
-
-fn is_blocked_binary_extension(label: &str) -> bool {
-    let ext = Path::new(label)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase());
-    matches!(
-        ext.as_deref(),
-        Some(
-            "mp3"
-                | "wav"
-                | "ogg"
-                | "m4a"
-                | "flac"
-                | "aac"
-                | "mp4"
-                | "webm"
-                | "mov"
-                | "avi"
-                | "mkv"
-                | "doc"
-                | "docx"
-                | "xls"
-                | "xlsx"
-                | "ppt"
-                | "pptx"
-                | "odt"
-                | "ods"
-                | "odp"
-                | "zip"
-                | "tar"
-                | "gz"
-                | "tgz"
-                | "bz2"
-                | "xz"
-                | "7z"
-                | "rar"
-                | "exe"
-                | "dll"
-                | "so"
-                | "dylib"
-                | "dmg"
-                | "iso"
-                | "wasm"
-                | "bin"
-                | "o"
-                | "a"
-                | "class"
-                | "pyc"
-                | "ttf"
-                | "otf"
-                | "woff"
-                | "woff2"
-                | "sqlite"
-                | "db"
-        )
-    )
-}
-
-fn looks_like_utf8_text(bytes: &[u8]) -> bool {
-    if std::str::from_utf8(bytes).is_err() {
-        return false;
-    }
-    !bytes
-        .iter()
-        .any(|&b| matches!(b, 0x00..=0x08 | 0x0B | 0x0E..=0x1A | 0x1C..=0x1F | 0x7F))
-}
-
-fn is_supported_media_mime(mime: &str) -> bool {
-    mime.starts_with("image/")
-        || mime == "application/pdf"
-        || crate::user_content::is_plain_text_mime(mime)
-}
-
 async fn upload_attachment(
     State(state): State<AppState>,
     mut multipart: Multipart,
@@ -936,39 +800,18 @@ async fn upload_attachment(
             .content_type()
             .map(str::to_string)
             .unwrap_or_else(|| "application/octet-stream".to_string());
-        let mut mime = infer_media_mime(&label, &raw_mime);
-        if is_blocked_binary_mime(&mime) || is_blocked_binary_extension(&label) {
-            return Err(ApiError::bad_request(format!(
-                "unsupported media type: {mime} (supported: image, PDF, plain text)"
-            )));
-        }
+        let media = AttachmentMedia::classify(label, &raw_mime)
+            .map_err(|rejection| ApiError::bad_request(rejection.to_string()))?;
         let bytes = field
             .bytes()
             .await
             .map_err(|error| ApiError::bad_request(format!("failed to read upload: {error}")))?;
-        if bytes.is_empty() {
-            return Err(ApiError::bad_request("uploaded attachment is empty"));
-        }
         let size_bytes = bytes.len();
-        let is_binary_media = mime.starts_with("image/") || mime == "application/pdf";
-        if is_binary_media {
-            if size_bytes > MAX_ATTACHMENT_BYTES {
-                return Err(ApiError::bad_request("attachment exceeds 20 MB limit"));
-            }
-        } else {
-            if size_bytes > MAX_TEXT_ATTACHMENT_BYTES {
-                return Err(ApiError::bad_request("text file exceeds 512 KB limit"));
-            }
-            if !looks_like_utf8_text(&bytes) {
-                return Err(ApiError::bad_request(format!(
-                    "unsupported binary file: {label} (supported: image, PDF, plain text)"
-                )));
-            }
-            if !crate::user_content::is_plain_text_mime(&mime) {
-                mime = "text/plain".to_string();
-            }
-        }
-        let attachment = UserImageAttachment::from_bytes(&label, &mime, &bytes);
+        let attachment = media
+            .into_attachment(&bytes)
+            .map_err(|rejection| ApiError::bad_request(rejection.to_string()))?;
+        let label = attachment.label.clone();
+        let mime = attachment.mime.clone();
         let attachment_id = state.attachments.insert(attachment)?;
         return Ok((
             StatusCode::CREATED,

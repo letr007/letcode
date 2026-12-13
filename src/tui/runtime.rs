@@ -19,7 +19,7 @@ use crate::session::archive::{
 };
 use crate::skills::SkillCard;
 use crate::transcript::{SessionSummary, read_records, transcript_projection};
-use crate::user_content::{UserImageAttachment, UserMessageSubmission};
+use crate::user_content::{UserAttachment, UserMessageSubmission};
 
 use super::catalog::{mcp_dialog_items, mcp_tool_dialog_items, skill_dialog_items};
 use super::events::{ErrorEvent, SessionEvent};
@@ -62,7 +62,7 @@ pub(crate) use model_catalog::{AvailableExpert, AvailableModel};
 mod support;
 use support::{
     ClipboardPasteChoice, ClipboardPasteContext, TERMINAL_TITLE_TICKS_PER_FRAME,
-    choose_clipboard_paste, clipboard_image_attachments, format_terminal_title,
+    choose_clipboard_paste, dropped_file_paths, file_attachment, file_label, format_terminal_title,
     mcp_discovery_description, next_attachment_id, next_submission_id, session_title_from_records,
 };
 #[path = "runtime/command_dispatch.rs"]
@@ -537,8 +537,7 @@ fn process_terminal_event(
             }
         }
         Event::Paste(text) => {
-            let action = map_paste_event(runtime.state(), text);
-            if let Some(command) = runtime.handle_input_action(action)? {
+            if let Some(command) = runtime.paste_text(text)? {
                 command_dispatch::dispatch_command(runtime, command, ingress, false);
             }
         }
@@ -4156,6 +4155,48 @@ impl TuiRuntime {
         }
     }
 
+    fn accepts_file_attachments(&self) -> bool {
+        matches!(
+            self.clipboard_paste_context(),
+            ClipboardPasteContext::Composer
+        ) && !self.state.shell_mode
+            && !self.state.is_read_only_child_view()
+    }
+
+    fn attach_files(&mut self, paths: &[PathBuf]) -> bool {
+        let mut attached = false;
+        for path in paths {
+            match file_attachment(path) {
+                Ok(attachment) => {
+                    self.state.add_composer_attachment(attachment);
+                    attached = true;
+                }
+                Err(error) => {
+                    let message = self.state.t_fmt(
+                        "runtime.attachment_rejected",
+                        &[("label", &file_label(path)), ("reason", &error.to_string())],
+                    );
+                    self.show_toast(message, ToastKind::Error);
+                }
+            }
+        }
+        if attached {
+            self.reset_history_navigation();
+        }
+        attached
+    }
+
+    pub(crate) fn paste_text(&mut self, text: String) -> Result<Option<RuntimeCommand>> {
+        if self.accepts_file_attachments()
+            && let Some(paths) = dropped_file_paths(&text)
+            && self.attach_files(&paths)
+        {
+            return Ok(None);
+        }
+        let action = map_paste_event(&self.state, text);
+        self.handle_input_action(action)
+    }
+
     fn handle_paste_from_clipboard(&mut self) -> Result<()> {
         match arboard::Clipboard::new() {
             Ok(mut clipboard) => {
@@ -4169,12 +4210,12 @@ impl TuiRuntime {
                 } else {
                     None
                 };
-                let image_files = if composer && image.is_none() {
+                let files = if composer && image.is_none() {
                     clipboard.get().file_list().unwrap_or_default()
                 } else {
                     Vec::new()
                 };
-                if let Err(error) = self.apply_clipboard_content(text, image, &image_files) {
+                if let Err(error) = self.apply_clipboard_content(text, image, &files) {
                     tracing::warn!(%error, "failed to paste clipboard content");
                     self.show_toast(self.state.t("runtime.paste_failed"), ToastKind::Error);
                 }
@@ -4194,28 +4235,13 @@ impl TuiRuntime {
         &mut self,
         text: Option<String>,
         image: Option<arboard::ImageData<'_>>,
-        image_files: &[PathBuf],
+        files: &[PathBuf],
     ) -> Result<()> {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         use image::{ColorType, ImageEncoder, codecs::png::PngEncoder};
 
-        if image.is_none()
-            && matches!(
-                self.clipboard_paste_context(),
-                ClipboardPasteContext::Composer
-            )
-        {
-            let attachments = clipboard_image_attachments(image_files);
-            if !attachments.is_empty() {
-                if self.state.is_read_only_child_view() {
-                    return Ok(());
-                }
-                for attachment in attachments {
-                    self.state.add_composer_attachment(attachment);
-                }
-                self.reset_history_navigation();
-                return Ok(());
-            }
+        if image.is_none() && self.accepts_file_attachments() && self.attach_files(files) {
+            return Ok(());
         }
 
         match choose_clipboard_paste(
@@ -4248,7 +4274,7 @@ impl TuiRuntime {
                     ColorType::Rgba8.into(),
                 )?;
                 let data_url = format!("data:image/png;base64,{}", STANDARD.encode(png_bytes));
-                self.state.add_composer_attachment(UserImageAttachment {
+                self.state.add_composer_attachment(UserAttachment {
                     id: next_attachment_id(),
                     label: "clipboard".into(),
                     mime: "image/png".into(),
@@ -4257,11 +4283,7 @@ impl TuiRuntime {
                 self.reset_history_navigation();
             }
             ClipboardPasteChoice::Text => {
-                let action = map_paste_event(
-                    &self.state,
-                    text.expect("clipboard text choice requires text"),
-                );
-                let _ = self.handle_input_action(action)?;
+                let _ = self.paste_text(text.expect("clipboard text choice requires text"))?;
             }
             ClipboardPasteChoice::None => {
                 self.show_toast(self.state.t("runtime.paste_failed"), ToastKind::Error);

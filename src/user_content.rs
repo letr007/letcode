@@ -1,6 +1,10 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize};
 
+mod attachment_media;
+
+pub use attachment_media::{AttachmentMedia, MAX_BINARY_ATTACHMENT_BYTES};
+
 const IMAGE_PATCH_SIZE_PIXELS: u64 = 32;
 /// A bounded charge for attachments whose dimensions cannot be inspected. This
 /// avoids treating an opaque provider auto-detail image as free without
@@ -22,14 +26,14 @@ pub fn is_plain_text_mime(mime: &str) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UserImageAttachment {
+pub struct UserAttachment {
     pub id: String,
     pub label: String,
     pub mime: String,
     pub data_url: String,
 }
 
-impl UserImageAttachment {
+impl UserAttachment {
     pub fn from_bytes(label: impl Into<String>, mime: impl Into<String>, bytes: &[u8]) -> Self {
         let label = label.into();
         let mime = mime.into();
@@ -149,8 +153,13 @@ fn png_dimensions(data_url: &str) -> Option<(u64, u64)> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UserMessagePart {
-    Text { text: String },
-    Image { attachment: UserImageAttachment },
+    Text {
+        text: String,
+    },
+    #[serde(rename = "attachment", alias = "image")]
+    Attachment {
+        attachment: UserAttachment,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -158,7 +167,7 @@ pub struct UserMessageContent {
     #[serde(skip_serializing)]
     pub text: String,
     #[serde(skip_serializing)]
-    pub attachments: Vec<UserImageAttachment>,
+    pub attachments: Vec<UserAttachment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<UserMessagePart>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -175,7 +184,7 @@ impl<'de> Deserialize<'de> for UserMessageContent {
             #[serde(default)]
             text: String,
             #[serde(default)]
-            attachments: Vec<UserImageAttachment>,
+            attachments: Vec<UserAttachment>,
             #[serde(default)]
             parts: Vec<UserMessagePart>,
             #[serde(default)]
@@ -204,7 +213,7 @@ impl<'de> Deserialize<'de> for UserMessageContent {
 }
 
 impl UserMessageContent {
-    pub fn new(text: impl Into<String>, attachments: Vec<UserImageAttachment>) -> Self {
+    pub fn new(text: impl Into<String>, attachments: Vec<UserAttachment>) -> Self {
         let text = text.into();
         let mut parts = Vec::with_capacity(1 + attachments.len());
         if !text.is_empty() {
@@ -214,7 +223,7 @@ impl UserMessageContent {
             attachments
                 .iter()
                 .cloned()
-                .map(|attachment| UserMessagePart::Image { attachment }),
+                .map(|attachment| UserMessagePart::Attachment { attachment }),
         );
         Self {
             text,
@@ -229,14 +238,14 @@ impl UserMessageContent {
             .iter()
             .filter_map(|part| match part {
                 UserMessagePart::Text { text } => Some(text.as_str()),
-                UserMessagePart::Image { .. } => None,
+                UserMessagePart::Attachment { .. } => None,
             })
             .collect::<String>();
         let attachments = parts
             .iter()
             .filter_map(|part| match part {
                 UserMessagePart::Text { .. } => None,
-                UserMessagePart::Image { attachment } => Some(attachment.clone()),
+                UserMessagePart::Attachment { attachment } => Some(attachment.clone()),
             })
             .collect();
         Self {
@@ -291,7 +300,7 @@ impl UserMessageContent {
             self.attachments
                 .iter()
                 .cloned()
-                .map(|attachment| UserMessagePart::Image { attachment }),
+                .map(|attachment| UserMessagePart::Attachment { attachment }),
         );
         parts
     }
@@ -302,7 +311,7 @@ impl UserMessageContent {
             .map(|name| format!("[Skill: {name}]"))
             .chain(self.parts().into_iter().map(|part| match part {
                 UserMessagePart::Text { text } => text,
-                UserMessagePart::Image { attachment } => attachment.placeholder_summary(),
+                UserMessagePart::Attachment { attachment } => attachment.placeholder_summary(),
             }))
             .collect::<Vec<_>>()
             .join("\n")
@@ -313,7 +322,7 @@ impl UserMessageContent {
             .into_iter()
             .map(|part| match part {
                 UserMessagePart::Text { text } => text,
-                UserMessagePart::Image { attachment } => attachment.prompt_plan_placeholder(),
+                UserMessagePart::Attachment { attachment } => attachment.prompt_plan_placeholder(),
             })
             .collect::<Vec<_>>()
             .join("\n")

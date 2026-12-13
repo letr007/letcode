@@ -25,7 +25,7 @@ use crate::runtime_context::{
 use crate::runtime_context::{PromptContributorKind, RuntimeSnapshot};
 
 #[cfg(test)]
-use crate::user_content::{UserImageAttachment, UserMessageContent};
+use crate::user_content::{UserAttachment, UserMessageContent};
 #[cfg(test)]
 use crate::{protocol_frames::history_items_to_frames, runtime_context::RuntimeFrameIdSeed};
 use serde_json::Value;
@@ -912,14 +912,14 @@ pub(crate) fn estimate_history_item_tokens(item: &HistoryItem) -> u64 {
             "{call_id}\n{output_json}\n{}",
             images
                 .iter()
-                .map(crate::user_content::UserImageAttachment::prompt_plan_placeholder)
+                .map(crate::user_content::UserAttachment::prompt_plan_placeholder)
                 .collect::<Vec<_>>()
                 .join("\n")
         );
         let text_tokens = (compact_text.len() as u64).div_ceil(3).saturating_add(8);
         let visual_tokens = images
             .iter()
-            .map(crate::user_content::UserImageAttachment::visual_token_charge)
+            .map(crate::user_content::UserAttachment::visual_token_charge)
             .sum::<u64>();
         return text_tokens.saturating_add(visual_tokens);
     }
@@ -938,7 +938,7 @@ pub(crate) fn estimate_history_item_tokens(item: &HistoryItem) -> u64 {
         let visual_tokens = content
             .attachments
             .iter()
-            .map(crate::user_content::UserImageAttachment::visual_token_charge)
+            .map(crate::user_content::UserAttachment::visual_token_charge)
             .sum::<u64>();
         return text_tokens.saturating_add(visual_tokens);
     }

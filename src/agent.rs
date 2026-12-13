@@ -5360,7 +5360,7 @@ fn estimate_trailing_history_item_tokens(item: &HistoryItem) -> u64 {
         let visual_tokens = content
             .attachments
             .iter()
-            .map(crate::user_content::UserImageAttachment::visual_token_charge)
+            .map(crate::user_content::UserAttachment::visual_token_charge)
             .sum::<u64>();
         return text_tokens.saturating_add(visual_tokens);
     }

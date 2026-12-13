@@ -75,7 +75,7 @@ max_output_tokens=128
             recorder.record_session_started("test/m").unwrap();
             recorder.record_turn_started(crate::agent::TurnStartedEvent { turn_id: 1 }).unwrap();
             recorder.record_user_message_content(crate::user_content::UserMessageContent::new("Read the source files", vec![
-                crate::user_content::UserImageAttachment {
+                crate::user_content::UserAttachment {
                     id: "source-image".into(), label: "source image".into(), mime: "image/png".into(),
                     data_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=".into(),
                 }

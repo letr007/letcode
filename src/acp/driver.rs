@@ -31,7 +31,7 @@ use crate::session::{
     SessionCommand, SessionEngine, SessionEngineIngress, SessionTransportEvent,
 };
 use crate::tool::{QuestionRequest, QuestionResponse, QuestionSpec};
-use crate::user_content::{UserImageAttachment, UserMessageContent, UserMessageSubmission};
+use crate::user_content::{UserAttachment, UserMessageContent, UserMessageSubmission};
 
 use super::SessionLocations;
 use super::projection::{AcpUpdateProjection, message_chunk};
@@ -1649,7 +1649,7 @@ pub(super) fn prompt_content(blocks: &[ContentBlock]) -> Result<UserMessageConte
 
 /// Converts an ACP image block into the engine's image attachment. The label is
 /// the media type: the protocol carries no file name for prompt images.
-fn prompt_image(content: &ImageContent) -> Result<UserImageAttachment, Error> {
+fn prompt_image(content: &ImageContent) -> Result<UserAttachment, Error> {
     let media_type = content.mime_type.trim();
     if !media_type.starts_with("image/") {
         return Err(invalid_params(format!(
@@ -1659,9 +1659,7 @@ fn prompt_image(content: &ImageContent) -> Result<UserImageAttachment, Error> {
     let bytes = STANDARD
         .decode(content.data.trim())
         .map_err(|_| invalid_params("prompt image content is not base64"))?;
-    Ok(UserImageAttachment::from_bytes(
-        media_type, media_type, &bytes,
-    ))
+    Ok(UserAttachment::from_bytes(media_type, media_type, &bytes))
 }
 
 #[cfg(test)]

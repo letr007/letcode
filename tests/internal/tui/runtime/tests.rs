@@ -1164,14 +1164,14 @@ fn temp_clipboard_dir() -> PathBuf {
 }
 
 #[test]
-fn clipboard_image_files_become_attachments() {
+fn clipboard_files_become_attachments() {
     let directory = temp_clipboard_dir();
     let image_path = directory.join("shot.png");
     image::RgbaImage::from_pixel(2, 1, image::Rgba([10, 20, 30, 255]))
         .save(&image_path)
         .expect("write png");
     let notes_path = directory.join("notes.txt");
-    std::fs::write(&notes_path, "not an image").expect("write notes");
+    std::fs::write(&notes_path, "plain notes").expect("write notes");
 
     let mut runtime = runtime();
     runtime.state_mut().set_input("describe ");
@@ -1188,8 +1188,8 @@ fn clipboard_image_files_become_attachments() {
         .unwrap();
 
     let content = runtime.state().composer_content();
-    assert_eq!(content.text, "describe [Image 1]");
-    assert_eq!(content.attachments.len(), 1);
+    assert_eq!(content.text, "describe [Image 1][File 1]");
+    assert_eq!(content.attachments.len(), 2);
     assert_eq!(content.attachments[0].label, "shot.png");
     assert_eq!(content.attachments[0].mime, "image/png");
     assert!(
@@ -1197,6 +1197,49 @@ fn clipboard_image_files_become_attachments() {
             .data_url
             .starts_with("data:image/png;base64,")
     );
+    assert_eq!(content.attachments[1].label, "notes.txt");
+    assert_eq!(content.attachments[1].mime, "text/plain");
+
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+#[test]
+fn dropped_file_paths_become_attachments() {
+    let directory = temp_clipboard_dir();
+    let notes_path = directory.join("my notes.txt");
+    std::fs::write(&notes_path, "notes").expect("write notes");
+    let pdf_path = directory.join("spec.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.4\n").expect("write pdf");
+
+    let mut runtime = runtime();
+    let dropped = format!("'{}' \"{}\" ", notes_path.display(), pdf_path.display());
+    assert!(runtime.paste_text(dropped).unwrap().is_none());
+
+    let content = runtime.state().composer_content();
+    assert_eq!(content.text, "[File 1][File 2]");
+    assert_eq!(content.attachments[0].label, "my notes.txt");
+    assert_eq!(content.attachments[1].mime, "application/pdf");
+
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+#[test]
+fn dropped_paths_that_cannot_be_attached_paste_as_text() {
+    let directory = temp_clipboard_dir();
+    let archive_path = directory.join("bundle.zip");
+    std::fs::write(&archive_path, b"PK").expect("write zip");
+    let missing = directory.join("missing.txt");
+
+    for text in [
+        archive_path.display().to_string(),
+        missing.display().to_string(),
+        "notes.txt".to_string(),
+    ] {
+        let mut runtime = runtime();
+        runtime.paste_text(text.clone()).unwrap();
+        assert!(runtime.state().composer_tokens.is_empty());
+        assert_eq!(runtime.state().input_buffer, text);
+    }
 
     std::fs::remove_dir_all(&directory).ok();
 }
@@ -3054,14 +3097,12 @@ fn ctrl_backspace_removes_latest_queued_prompt_without_changing_draft_or_active_
 
     runtime.state_mut().set_input("draft in progress");
     assert!(runtime.state_mut().add_composer_skill("rust-audit".into()));
-    runtime
-        .state_mut()
-        .add_composer_attachment(UserImageAttachment {
-            id: "draft-image".into(),
-            label: "screen.png".into(),
-            mime: "image/png".into(),
-            data_url: "data:image/png;base64,AAAA".into(),
-        });
+    runtime.state_mut().add_composer_attachment(UserAttachment {
+        id: "draft-image".into(),
+        label: "screen.png".into(),
+        mime: "image/png".into(),
+        data_url: "data:image/png;base64,AAAA".into(),
+    });
     runtime.state_mut().input_cursor = 4;
     let draft = runtime.state().input_buffer.clone();
     let tokens = runtime.state().composer_tokens.clone();
@@ -3375,14 +3416,12 @@ fn queued_prompt_survives_parent_view_navigation() {
     runtime.session_turn_active = true;
     runtime.state_mut().phase = AppPhase::Running;
     runtime.state_mut().set_input("follow up with attachment");
-    runtime
-        .state_mut()
-        .add_composer_attachment(UserImageAttachment {
-            id: "img-queued".into(),
-            label: "screen.png".into(),
-            mime: "image/png".into(),
-            data_url: "data:image/png;base64,AAAA".into(),
-        });
+    runtime.state_mut().add_composer_attachment(UserAttachment {
+        id: "img-queued".into(),
+        label: "screen.png".into(),
+        mime: "image/png".into(),
+        data_url: "data:image/png;base64,AAAA".into(),
+    });
 
     runtime
         .handle_input_action(InputAction::Submit)

@@ -1345,7 +1345,7 @@ async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
     let mut h = TestHarness::start(Vec::new(), false, 5).await;
     let client = h.client();
     let image =
-        crate::user_content::UserImageAttachment::from_bytes("shot", "image/png", b"image bytes");
+        crate::user_content::UserAttachment::from_bytes("shot", "image/png", b"image bytes");
     let records = [
         TranscriptRecord {
             session_id: "sess-test-1".into(),
@@ -4447,7 +4447,7 @@ async fn server_hardens_svg_isolates_shells_and_exposes_array_edit_value() {
     let children_dir = sessions_dir.join("children");
     std::fs::create_dir_all(&children_dir).unwrap();
 
-    let svg_att = crate::user_content::UserImageAttachment::from_bytes(
+    let svg_att = crate::user_content::UserAttachment::from_bytes(
         "evil.svg",
         "image/svg+xml",
         b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>",

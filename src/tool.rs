@@ -88,7 +88,6 @@ pub(crate) fn canonical_subagent_observed_path(path: &str) -> Result<PathBuf> {
             .to_path_buf();
     }
 }
-pub(crate) use fs::supported_image_mime;
 pub use registry::ToolRegistry;
 
 const DEFAULT_READ_LINE_LIMIT: usize = 200;
@@ -162,7 +161,7 @@ impl ToolResult {
         }
     }
 
-    pub fn with_images(mut self, images: Vec<crate::user_content::UserImageAttachment>) -> Self {
+    pub fn with_images(mut self, images: Vec<crate::user_content::UserAttachment>) -> Self {
         self.images = images;
         self
     }

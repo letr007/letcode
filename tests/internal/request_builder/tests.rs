@@ -11,7 +11,7 @@ use crate::transcript::transcript_projection::{
     project_session_restore_snapshot, restore_session_history_projection,
 };
 use crate::transcript::{TranscriptEvent, TranscriptRecord};
-use crate::user_content::{UserImageAttachment, UserMessagePart};
+use crate::user_content::{UserAttachment, UserMessagePart};
 use serde_json::json;
 
 fn metadata(context_window: u64) -> ModelRequestMetadata {
@@ -24,8 +24,8 @@ fn metadata(context_window: u64) -> ModelRequestMetadata {
     }
 }
 
-fn image_attachment(label: &str, payload_len: usize) -> UserImageAttachment {
-    UserImageAttachment {
+fn image_attachment(label: &str, payload_len: usize) -> UserAttachment {
+    UserAttachment {
         id: format!("image-{label}"),
         label: label.to_string(),
         mime: "image/png".into(),
@@ -42,7 +42,7 @@ fn image_history(payload_len: usize) -> Vec<HistoryItem> {
                 UserMessagePart::Text {
                     text: "before".into(),
                 },
-                UserMessagePart::Image {
+                UserMessagePart::Attachment {
                     attachment: input_image,
                 },
                 UserMessagePart::Text {
@@ -83,7 +83,7 @@ fn model_image_projection_covers_all_capability_combinations() {
         UserMessagePart::Text {
             text: "before".into(),
         },
-        UserMessagePart::Image {
+        UserMessagePart::Attachment {
             attachment: image_attachment("input.png", 8),
         },
         UserMessagePart::Text {
@@ -236,7 +236,7 @@ fn disabled_model_images_do_not_affect_plan_size_and_fit_tight_budget() {
 #[test]
 fn planner_image_projection_preserves_snapshot() {
     let item = HistoryItem::user_content(
-        UserMessageContent::from_parts(vec![UserMessagePart::Image {
+        UserMessageContent::from_parts(vec![UserMessagePart::Attachment {
             attachment: image_attachment("snapshot.png", 80_000),
         }])
         .with_selected_skills(vec!["skill-a".into()]),

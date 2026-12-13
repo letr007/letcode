@@ -56,7 +56,7 @@ fn history_replay_preserves_native_state_and_converts_foreign_messages() {
             HistoryItem::UserMessage {
                 content: crate::user_content::UserMessageContent::new(
                     "question",
-                    vec![crate::user_content::UserImageAttachment::from_bytes(
+                    vec![crate::user_content::UserAttachment::from_bytes(
                         "image",
                         "image/png",
                         b"png",
@@ -232,9 +232,9 @@ fn disabled_parallel_tool_calls_stay_off_the_wire() {
 #[test]
 fn image_budget_and_wire_content_follow_route_capabilities() {
     use crate::request_builder::{TestRequestBuilderInput, build_test_request};
-    use crate::user_content::{UserImageAttachment, UserMessageContent};
+    use crate::user_content::{UserAttachment, UserMessageContent};
 
-    let image = UserImageAttachment::from_bytes("frame.png", "image/png", b"png");
+    let image = UserAttachment::from_bytes("frame.png", "image/png", b"png");
     let history = vec![
         HistoryItem::user_content(UserMessageContent::new("look", vec![image.clone()])),
         HistoryItem::AssistantTurn {
@@ -364,7 +364,7 @@ fn projection_preserves_replay_tools_images_and_cache_boundary() {
         r#"[{"type":"thinking","thinking":"plan","signature":"signed"}]"#,
     )
     .unwrap();
-    let image = crate::user_content::UserImageAttachment::from_bytes("image", "image/png", b"png");
+    let image = crate::user_content::UserAttachment::from_bytes("image", "image/png", b"png");
     let history = vec![
         HistoryItem::UserMessage {
             content: crate::user_content::UserMessageContent::new("hello", vec![image]),
@@ -514,7 +514,7 @@ fn skill_only_user_content_projects_to_a_text_marker() {
 
 #[test]
 fn plain_text_attachments_stay_structured_and_inline_at_projection() {
-    let attachment = crate::user_content::UserImageAttachment::from_bytes(
+    let attachment = crate::user_content::UserAttachment::from_bytes(
         "memtest.log",
         "text/plain",
         b"line 1\nline 2",

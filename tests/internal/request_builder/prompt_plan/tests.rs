@@ -5,7 +5,7 @@ use crate::context_view::{
 use crate::protocol_frames::{AssistantPart, history_items_from_frames, history_items_to_frames};
 use crate::request_builder::HistoryToolCall;
 use crate::runtime_context::{RuntimeFrameProvenance, RuntimeSnapshot, SourceSpan};
-use crate::user_content::{UserImageAttachment, UserMessageContent};
+use crate::user_content::{UserAttachment, UserMessageContent};
 
 #[test]
 fn prompt_plan_marks_stable_prefix_boundary() {

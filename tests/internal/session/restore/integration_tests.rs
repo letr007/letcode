@@ -214,7 +214,7 @@ impl crate::agent::PrimaryRouteFactory for SelectiveRouteFactory {
 #[test]
 fn routed_resume_preserves_image_history_without_decoding_payloads() {
     use crate::agent::{ConfiguredPrimaryRouteFactory, PrimaryRouteFactory as _};
-    use crate::user_content::{UserImageAttachment, UserMessageContent};
+    use crate::user_content::{UserAttachment, UserMessageContent};
 
     for supports_images in [false, true] {
         for missing_payload in [false, true] {
@@ -253,8 +253,7 @@ input_images = {supports_images}
             agent.set_primary_route_factory(factory);
             let mut target = TranscriptRecorder::create(dir.path()).unwrap();
             target.record_session_started("p/target").unwrap();
-            let mut image =
-                UserImageAttachment::from_bytes("clipboard", "image/png", b"image bytes");
+            let mut image = UserAttachment::from_bytes("clipboard", "image/png", b"image bytes");
             if missing_payload {
                 image.data_url.clear();
             }

@@ -102,7 +102,7 @@ max_output_tokens=4096
             let mut recorder=TranscriptRecorder::create(directory.path()).unwrap();
             recorder.record_session_started("test/test-model").unwrap();
             recorder.record_user_message_content(UserMessageContent::new("Fix parser", vec![
-                crate::user_content::UserImageAttachment::from_bytes("user image", "image/png", b"user-image")
+                crate::user_content::UserAttachment::from_bytes("user image", "image/png", b"user-image")
             ])).unwrap();
             let replay = r#"[{"type":"redacted_thinking","data":"OPAQUE-REPLAY"}]"#.to_string();
             recorder.record_assistant_parts(vec![
@@ -118,7 +118,7 @@ max_output_tokens=4096
                 crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall { call_id:"read-1".into(),name:"fs__read".into(),arguments_json:r#"{"path":"parser.rs"}"#.into() }),
             ]).unwrap();
             recorder.record_tool_call_finished("read-1","fs__read",true,crate::tool::ToolResult::ok("fs__read",serde_json::json!({"content":format!("{} EXACT-TAIL-CONSTRAINT","detail ".repeat(500))})).with_images(vec![
-                crate::user_content::UserImageAttachment::from_bytes("tool image", "image/png", b"tool-image")
+                crate::user_content::UserAttachment::from_bytes("tool image", "image/png", b"tool-image")
             ])).unwrap();
             recorder.record_assistant_message("Fixed UTF-8 parser offsets").unwrap();
             let recorder=Arc::new(Mutex::new(recorder));

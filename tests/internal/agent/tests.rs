@@ -1160,7 +1160,7 @@ fn image_usage_matches_cold_warm_and_provider_anchored_projections() {
             .unwrap();
         agent.commit_active_epoch(cold);
         agent.install_provider_usage_anchor(provider_usage(100));
-        let image = crate::user_content::UserImageAttachment::from_bytes(
+        let image = crate::user_content::UserAttachment::from_bytes(
             "frame.png",
             "image/png",
             b"image bytes",

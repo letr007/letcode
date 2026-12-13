@@ -1,7 +1,7 @@
 use ratatui::layout::Rect;
 
 use crate::tui::measure::display_width;
-use crate::tui::state::{ComposerToken, TuiState};
+use crate::tui::state::{ComposerToken, ComposerTokenLabeler, TuiState};
 
 use super::super::surface;
 use super::{composer::composer_textarea_width, slash_panel};
@@ -106,22 +106,19 @@ fn composer_inline_row_count(tokens: &[ComposerToken], input: &str, width: usize
         "composer token markers must match tokens"
     );
     let mut tokens = tokens.iter();
-    let mut image_index = 0usize;
+    let mut labeler = ComposerTokenLabeler::default();
     let mut rows = 1usize;
     let mut column = 0usize;
     let mut ended_by_exact_fill = false;
     for ch in input.chars() {
         if ch == crate::tui::state::COMPOSER_ATTACHMENT_MARKER {
             let token = tokens.next().expect("composer marker has matching token");
-            let token_width = display_width(&token.display_text(image_index));
+            let token_width = display_width(&labeler.label(token));
             if column > 0 && column + token_width > width {
                 rows += 1;
                 column = 0;
             }
             column += token_width;
-            if matches!(token, ComposerToken::Image(_)) {
-                image_index += 1;
-            }
         } else if ch == '\n' {
             rows += 1;
             column = 0;

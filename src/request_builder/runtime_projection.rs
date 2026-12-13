@@ -25,12 +25,12 @@ pub(super) fn provider_visible_protocol_frames(snapshot: &RuntimeSnapshot) -> Ve
 }
 
 pub(crate) fn project_model_images(frames: &mut [ProtocolFrame], model: &ModelRequestMetadata) {
-    let attachment_supported = |attachment: &crate::user_content::UserImageAttachment| {
+    let attachment_supported = |attachment: &crate::user_content::UserAttachment| {
         attachment.is_plain_text()
             || (attachment.is_image() && model.supports_input_images)
             || (attachment.is_pdf() && model.supports_input_pdf)
     };
-    let omitted_text = |attachment: &crate::user_content::UserImageAttachment| {
+    let omitted_text = |attachment: &crate::user_content::UserAttachment| {
         if attachment.is_image() {
             attachment.placeholder_summary()
         } else if attachment.is_pdf() {
@@ -43,7 +43,7 @@ pub(crate) fn project_model_images(frames: &mut [ProtocolFrame], model: &ModelRe
         match &mut frame.item {
             ProtocolFrameItem::UserMessage { content }
                 if content.parts().iter().any(|part| {
-                    matches!(part, UserMessagePart::Image { attachment } if !attachment_supported(attachment))
+                    matches!(part, UserMessagePart::Attachment { attachment } if !attachment_supported(attachment))
                 }) =>
             {
                 let selected_skills = content.selected_skills.clone();
@@ -52,7 +52,7 @@ pub(crate) fn project_model_images(frames: &mut [ProtocolFrame], model: &ModelRe
                     .into_iter()
                     .map(|part| match part {
                         UserMessagePart::Text { text } => UserMessagePart::Text { text },
-                        UserMessagePart::Image { attachment }
+                        UserMessagePart::Attachment { attachment }
                             if !attachment_supported(&attachment) =>
                         {
                             UserMessagePart::Text {

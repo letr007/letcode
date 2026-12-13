@@ -1482,7 +1482,7 @@ mod restoration {
 
         #[test]
         fn restore_session_history_preserves_multimodal_tool_output_images() {
-            let image = crate::user_content::UserImageAttachment::from_bytes(
+            let image = crate::user_content::UserAttachment::from_bytes(
                 "pixel.png",
                 "image/png",
                 b"image-bytes",

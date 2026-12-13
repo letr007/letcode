@@ -9,7 +9,7 @@ use crate::runtime_context::{
     PromptContributorKind, RuntimeFrameId, RuntimeFrameProvenance, RuntimePromptRole,
     RuntimeSnapshot, RuntimeSource,
 };
-use crate::user_content::{UserImageAttachment, UserMessageContent};
+use crate::user_content::{UserAttachment, UserMessageContent};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,7 +124,7 @@ pub(crate) enum PromptSegmentContent {
         call_id: String,
         output_json: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        images: Vec<UserImageAttachment>,
+        images: Vec<UserAttachment>,
     },
 }
 
@@ -1270,7 +1270,7 @@ fn history_item_text(item: &HistoryItem) -> String {
             "{call_id}\n{output_json}{}",
             images
                 .iter()
-                .map(UserImageAttachment::prompt_plan_placeholder)
+                .map(UserAttachment::prompt_plan_placeholder)
                 .collect::<Vec<_>>()
                 .join("\n")
         ),

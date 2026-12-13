@@ -392,6 +392,26 @@ fn composer_draft_keeps_boundary_skill_tokens_after_outer_text_trim() {
 }
 
 #[test]
+fn composer_numbers_images_and_files_separately_and_restores_them() {
+    let mut state = TuiState::default();
+    state.add_composer_attachment(UserAttachment::from_bytes("a.png", "image/png", b"png"));
+    state.add_composer_attachment(UserAttachment::from_bytes(
+        "notes.md",
+        "text/markdown",
+        b"# n",
+    ));
+    state.add_composer_attachment(UserAttachment::from_bytes("b.png", "image/png", b"png2"));
+
+    let content = state.composer_content();
+    assert_eq!(content.text, "[Image 1][File 1][Image 2]");
+
+    state.set_composer_content(content.clone());
+    assert_eq!(state.composer_tokens.len(), 3);
+    assert_eq!(state.input_buffer, COMPOSER_ATTACHMENT_MARKER_STR.repeat(3));
+    assert_eq!(state.composer_content(), content);
+}
+
+#[test]
 fn compaction_started_preserves_token_usage_and_marks_active() {
     let mut state = TuiState::default();
     state.apply_live_token_usage(ModelTokenUsage {
