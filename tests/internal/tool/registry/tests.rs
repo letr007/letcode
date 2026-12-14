@@ -24,32 +24,19 @@ impl ToolHandler for DynamicTool {
 }
 
 #[tokio::test]
-async fn rejects_reserved_context_tool_names_from_dynamic_registration() {
+async fn dynamic_registration_and_unknown_tool_lookup() {
     let mut registry = ToolRegistry::new();
-
-    for name in RESERVED_DYNAMIC_TOOL_NAMES {
-        let error = registry
-            .try_register(DynamicTool(name))
-            .expect_err("reserved tool registration must fail");
-        assert_eq!(
-            error.to_string(),
-            format!("tool '{name}' is reserved and cannot be dynamically registered")
-        );
-        assert!(!registry.contains(name));
-        assert!(!registry.specs().iter().any(|spec| spec.name == name));
-
-        let result = registry.call(name, json!({})).await;
-        assert!(!result.ok);
-        assert_eq!(
-            result.error.expect("unknown tool error").message,
-            format!("unknown tool: {name}")
-        );
-    }
-
     registry
         .try_register(DynamicTool("example__dynamic"))
-        .expect("unreserved dynamic tool registration must succeed");
+        .expect("dynamic tool registration must succeed");
     assert!(registry.contains("example__dynamic"));
+
+    let result = registry.call("missing__tool", json!({})).await;
+    assert!(!result.ok);
+    assert_eq!(
+        result.error.expect("unknown tool error").message,
+        "unknown tool: missing__tool"
+    );
 }
 
 #[test]

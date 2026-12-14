@@ -101,33 +101,25 @@ pub(crate) struct SessionContextCursor {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct SessionRestoreSnapshot {
-    #[allow(dead_code)] // Retained for serde-compatible session restore snapshots.
     pub session_id: String,
-    #[allow(dead_code)] // Retained for branch-aware restore diagnostics.
     pub branch_id: String,
-    #[allow(dead_code)] // Retained as part of the durable navigation cursor.
     pub leaf_sequence: u64,
     pub records: Vec<TranscriptRecord>,
-    #[allow(dead_code)] // Retained for the complete session restore projection.
     pub messages: Vec<ConversationMessage>,
-    #[allow(dead_code)] // Retained for the complete session restore projection.
     pub history: Vec<HistoryItem>,
-    #[allow(dead_code)] // Retained for model restoration compatibility.
     pub latest_model: Option<String>,
-    #[allow(dead_code)] // Retained for turn-sequence restoration compatibility.
     pub max_turn_id: u64,
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct RuntimeRestoreSnapshot {
-    #[allow(dead_code)] // Retained for serde-compatible runtime restore snapshots.
     pub session_id: String,
     pub branch_id: String,
-    #[allow(dead_code)] // Retained as part of the durable navigation cursor.
     pub leaf_sequence: u64,
     pub records: Vec<TranscriptRecord>,
-    #[allow(dead_code)] // Retained for serde-compatible runtime restore snapshots.
     pub protocol_frames: Vec<ProtocolFrame>,
     pub snapshot: RuntimeSnapshot,
     pub latest_model: Option<String>,
@@ -167,7 +159,7 @@ pub(crate) fn project_context_view(
     context_view::project_context_view(records)
 }
 
-#[allow(dead_code)] // Production transcript validation uses this branch-aware projection path.
+#[cfg(test)]
 pub(crate) fn project_context_tree_for_active_branch(
     records: &[TranscriptRecord],
     current_branch_id: Option<&str>,
@@ -501,6 +493,7 @@ fn context_scope_revision(_records: &[TranscriptRecord], resolved: &ResolvedBran
 /// Context-only projections validate their complete journal before applying
 /// replacement events. Selected branch content must use the explicit
 /// unvalidated projection path after its complete journal has been validated.
+#[cfg(test)]
 pub(crate) fn validate_context_projection_events(
     records: &[TranscriptRecord],
 ) -> anyhow::Result<()> {

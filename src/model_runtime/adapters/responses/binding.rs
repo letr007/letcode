@@ -91,14 +91,11 @@ impl ProtocolAdapter for ResponsesAdapter {
         generation_support.stop_sequences = false;
         Ok(Arc::new(ResponsesBinding {
             identity: input.binding_identity,
-            flavor: input.flavor,
             profile: flavor,
             endpoint: input.endpoint,
             capabilities: input.capabilities,
             generation_support,
             settings,
-            profile_settings: input.profile,
-            protocol_settings: input.protocol_settings,
         }))
     }
 }
@@ -114,14 +111,11 @@ pub(super) struct ResponsesSettings {
 
 pub(super) struct ResponsesBinding {
     pub(super) identity: BindingIdentity,
-    pub(super) flavor: BindingFlavor,
     pub(super) profile: ResponsesFlavor,
     pub(super) endpoint: String,
     pub(super) capabilities: crate::model_runtime::RouteCapabilities,
     pub(super) generation_support: GenerationSupport,
     pub(super) settings: ResponsesSettings,
-    pub(super) profile_settings: crate::model_runtime::ProfileSettings,
-    pub(super) protocol_settings: crate::model_runtime::ProtocolSettings,
 }
 
 impl ResponsesBinding {
@@ -139,10 +133,6 @@ impl ResponsesBinding {
 impl ProtocolBinding for ResponsesBinding {
     fn binding_identity(&self) -> &BindingIdentity {
         &self.identity
-    }
-
-    fn flavor(&self) -> &BindingFlavor {
-        &self.flavor
     }
 
     fn replay_scope(&self) -> ReplayScope {
@@ -183,7 +173,6 @@ impl ProtocolBinding for ResponsesBinding {
         protocol_headers.insert("accept".into(), accept.into());
         protocol_headers.insert("content-type".into(), "application/json".into());
         Ok(PreparedHttpRequest {
-            method: crate::model_runtime::HttpMethod::Post,
             url: self.endpoint.clone(),
             protocol_headers,
             body,

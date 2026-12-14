@@ -1476,9 +1476,6 @@ impl TuiRuntime {
                 }
                 self.state.set_output_token_rate(parent_output_token_rate);
             }
-            SessionTransportEvent::ContextBranchChanged { branch_id } => {
-                self.state.set_current_context_branch(branch_id.clone());
-            }
             SessionTransportEvent::ChildSessionViewed {
                 parent_session_id,
                 child_session_id,
@@ -1582,10 +1579,6 @@ impl TuiRuntime {
             SessionTransportEvent::McpServerToolsUpdated { name, tools } => {
                 self.state.set_mcp_server_tools(name.clone(), tools.clone());
                 self.refresh_open_mcp_tools_dialog(name);
-            }
-            SessionTransportEvent::McpDiscoveryUnavailable(error) => {
-                self.state.mark_mcp_discovery_unavailable(error.clone());
-                self.refresh_open_mcp_dialog();
             }
             SessionTransportEvent::McpDiagnostic(notice) => {
                 self.show_toast(notice.message.clone(), ToastKind::Error);
@@ -3822,10 +3815,6 @@ impl TuiRuntime {
                 Ok(None)
             }
             DialogKind::Help | DialogKind::McpToolsPicker => Ok(None),
-            DialogKind::ContextDetail => {
-                self.state.close_dialog();
-                Ok(None)
-            }
         }
     }
 
@@ -4423,76 +4412,6 @@ fn child_view_allows_prompt(prompt: &str) -> bool {
     )
 }
 
-#[cfg(test)]
-fn context_dialog_items(context: &super::state::ContextPaneState) -> Vec<DialogItem> {
-    let mut items = Vec::new();
-
-    for node in context.tree.nodes() {
-        if node.node_id == *context.tree.root_node_id() {
-            continue;
-        }
-        let depth = context_node_depth(&context.tree, node.node_id.as_str());
-        let indent = if depth == 0 {
-            String::new()
-        } else {
-            format!("{}↳ ", "  ".repeat(depth.saturating_sub(1)))
-        };
-        let mut label = format!(
-            "{indent}{}",
-            node.label
-                .clone()
-                .unwrap_or_else(|| node.node_id.as_str().to_string())
-        );
-        if context.tree.active_node_id() == Some(&node.node_id) {
-            label.push_str(" · Active");
-        }
-        if node.status == crate::context_tree::ContextNodeStatus::Archived {
-            label.push_str(" · Archived");
-        }
-        items.push(
-            DialogItem::new(
-                format!("node:{}", node.node_id.as_str()),
-                label,
-                node.purpose.clone(),
-            )
-            .with_section("Nodes"),
-        );
-    }
-
-    for (_, block) in context.view.provider_active_blocks() {
-        let mut detail = context_block_status_labels(&context.view, block).join(" · ");
-        if detail.is_empty() {
-            detail = block_source_label(block).to_string();
-        }
-        items.push(
-            DialogItem::new(
-                format!("block:{}", block.block_id.as_str()),
-                block.title.clone(),
-                Some(detail),
-            )
-            .with_section("Blocks"),
-        );
-    }
-
-    for artifact in context.view.summary_artifacts.iter().filter(|artifact| {
-        context.view.provider_active_blocks().iter().any(|(_, block)| {
-            matches!(&block.source, crate::context_view::ContextBlockSource::SummaryArtifact { artifact_id }
-                if artifact_id == &artifact.artifact_id)
-        })
-    }) {
-        items.push(
-            DialogItem::new(
-                format!("summary:{}", artifact.artifact_id),
-                format!("Summary {}", artifact.artifact_id),
-                Some(artifact.node_id.clone()),
-            )
-            .with_section("Summaries"),
-        );
-    }
-
-    items
-}
-
 fn parse_context_dialog_target(id: &str) -> Option<ContextDetailTarget> {
     let (kind, value) = id.split_once(':')?;
     match kind {
@@ -4526,189 +4445,6 @@ fn context_detail_available(
     target: &ContextDetailTarget,
 ) -> bool {
     super::state::context_detail_target_exists(context, target)
-}
-
-#[cfg(test)]
-fn context_detail_dialog(
-    context: &super::state::ContextPaneState,
-    target: &ContextDetailTarget,
-) -> Option<DialogState> {
-    if !context_detail_available(context, target) {
-        return None;
-    }
-    let (title, lines) = match target {
-        ContextDetailTarget::Node(node_id) => {
-            let node = context
-                .tree
-                .nodes()
-                .find(|node| node.node_id.as_str() == node_id)?;
-            let title = node
-                .label
-                .clone()
-                .unwrap_or_else(|| node.node_id.as_str().to_string());
-            let mut lines = Vec::new();
-            lines.push(DialogItem::new(
-                "status",
-                "Status",
-                Some(format!("{:?}", node.status)),
-            ));
-            if let Some(purpose) = node.purpose.clone() {
-                lines.push(DialogItem::new("purpose", "Purpose", Some(purpose)));
-            }
-            if let Some(source_ref) = node.source_ref.as_ref() {
-                lines.push(DialogItem::new(
-                    "source",
-                    "Source",
-                    Some(match source_ref.source_id.as_deref() {
-                        Some(source_id) => format!("{}:{}", source_ref.source_kind, source_id),
-                        None => source_ref.source_kind.clone(),
-                    }),
-                ));
-            }
-            (title, lines)
-        }
-        ContextDetailTarget::Block(block_id) => {
-            let block = context
-                .view
-                .blocks
-                .iter()
-                .find(|(candidate, _)| candidate.as_str() == block_id)
-                .map(|(_, block)| block)?;
-            if context.view.is_compacted(&block.block_id) {
-                return None;
-            }
-            if context.view.view_state.status(&block.block_id)
-                == Some(crate::context_view::ContextViewStatus::RemovedFromView)
-            {
-                return None;
-            }
-            let mut lines = vec![DialogItem::new(
-                "status",
-                "Status",
-                Some(context_block_status_labels(&context.view, block).join(" · ")),
-            )];
-            lines.push(DialogItem::new(
-                "detail",
-                "Open detail",
-                Some(truncate_dialog_text(&block.detail)),
-            ));
-            for source in context_block_detail_lines(block, &context.view) {
-                lines.push(DialogItem::new("source", source.0, Some(source.1)));
-            }
-            (block.title.clone(), lines)
-        }
-        ContextDetailTarget::Summary(artifact_id) => {
-            let artifact = context.view.open_summary_artifact(artifact_id)?;
-            let mut lines = vec![DialogItem::new(
-                "summary",
-                "Open detail",
-                Some(truncate_dialog_text(&artifact.summary)),
-            )];
-            if let Some(node_id) = artifact.source_node_id.clone() {
-                lines.push(DialogItem::new("node", "Source", Some(node_id)));
-            }
-            if let Some(block_id) = artifact.source_block_id.clone() {
-                lines.push(DialogItem::new("block", "Block", Some(block_id)));
-            }
-            (format!("Summary {}", artifact.artifact_id), lines)
-        }
-    };
-
-    Some(DialogState::new(
-        DialogKind::ContextDetail,
-        format!("Detail · {title}"),
-        None,
-        lines,
-    ))
-}
-
-#[cfg(test)]
-fn context_node_depth(tree: &crate::context_tree::ContextTreeState, node_id: &str) -> usize {
-    let mut depth = 0usize;
-    let mut current = tree
-        .nodes()
-        .find(|node| node.node_id.as_str() == node_id)
-        .and_then(|node| node.parent_node_id.clone());
-    while let Some(parent) = current {
-        if parent == *tree.root_node_id() {
-            break;
-        }
-        depth = depth.saturating_add(1);
-        current = tree
-            .node(&parent)
-            .and_then(|node| node.parent_node_id.clone());
-    }
-    depth
-}
-
-#[cfg(test)]
-fn context_block_status_labels(
-    view: &crate::context_view::ContextViewProjection,
-    block: &crate::context_view::ContextBlock,
-) -> Vec<String> {
-    let mut labels = Vec::new();
-    match view.view_state.status(&block.block_id) {
-        Some(crate::context_view::ContextViewStatus::Pinned) => labels.push("Pinned".into()),
-        Some(crate::context_view::ContextViewStatus::Archived) => labels.push("Archived".into()),
-        Some(crate::context_view::ContextViewStatus::Resolved) => labels.push("Resolved".into()),
-        Some(crate::context_view::ContextViewStatus::RemovedFromView) => {}
-        _ => {}
-    }
-    if matches!(
-        block.source,
-        crate::context_view::ContextBlockSource::SummaryArtifact { .. }
-    ) {
-        labels.push("Summary".into());
-    }
-    if block.is_protected() {
-        labels.push("Protected".into());
-    }
-    labels
-}
-
-#[cfg(test)]
-fn block_source_label(block: &crate::context_view::ContextBlock) -> &'static str {
-    match block.source {
-        crate::context_view::ContextBlockSource::TranscriptSpan { .. } => "Source",
-        crate::context_view::ContextBlockSource::SummaryArtifact { .. } => "Summary",
-    }
-}
-
-#[cfg(test)]
-fn context_block_detail_lines(
-    block: &crate::context_view::ContextBlock,
-    view: &crate::context_view::ContextViewProjection,
-) -> Vec<(&'static str, String)> {
-    let mut lines = Vec::new();
-    match &block.source {
-        crate::context_view::ContextBlockSource::TranscriptSpan {
-            start_sequence,
-            end_sequence,
-        } => lines.push(("Source", format!("@{}–@{}", start_sequence, end_sequence))),
-        crate::context_view::ContextBlockSource::SummaryArtifact { artifact_id } => {
-            lines.push(("Source", format!("Summary {artifact_id}")));
-            if let Some(artifact) = view.open_summary_artifact(artifact_id) {
-                if let Some(node_id) = artifact.source_node_id.clone() {
-                    lines.push(("Node", node_id));
-                }
-                if let Some(block_id) = artifact.source_block_id.clone() {
-                    lines.push(("Block", block_id));
-                }
-            }
-        }
-    }
-    lines
-}
-
-#[cfg(test)]
-fn truncate_dialog_text(text: &str) -> String {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= 120 {
-        return collapsed;
-    }
-    let mut out = collapsed.chars().take(120).collect::<String>();
-    out.push('…');
-    out
 }
 
 fn apply_preferences_theme(state: &mut TuiState, preferences_dir: &Path, theme_id: &str) {

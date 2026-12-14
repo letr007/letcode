@@ -1,6 +1,7 @@
+#[cfg(test)]
+use crate::protocol_frames::analyze_history_items;
 use crate::protocol_frames::{
-    ProtocolTranscript, ToolCallGroupStatus, analyze_history_items,
-    canonical_compaction_boundary_with_transcript,
+    ProtocolTranscript, ToolCallGroupStatus, canonical_compaction_boundary_with_transcript,
 };
 use crate::request_builder::{HistoryItem, estimate_history_item_tokens};
 use anyhow::Result;
@@ -21,7 +22,7 @@ pub(crate) struct TurnCut {
 /// A long active turn is not protected wholesale: completed tool-call groups in
 /// its prefix may retire, but the retained tail always begins at a canonical
 /// complete-tool boundary.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn plan_turn_cut(
     history: &[HistoryItem],
     turn_start: Option<usize>,

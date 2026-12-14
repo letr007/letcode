@@ -1,22 +1,6 @@
-use serde::{Deserialize, Serialize};
-
 use crate::agent::{REVIEW_DECISION_VOCABULARY, REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA};
 use crate::permission::{PermissionMode, ToolScope};
 use crate::tool_names;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubagentCapabilityContract {
-    pub name: String,
-    pub purpose: String,
-    pub tool_scope: ToolScope,
-    pub permission_mode: PermissionMode,
-    pub can_write: bool,
-    pub can_delegate: bool,
-    pub default_timeout_secs: Option<u64>,
-    pub default_max_tool_calls: Option<usize>,
-    pub input_expectations: String,
-    pub expected_result_shape: String,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SubagentCatalogEntry {
@@ -233,6 +217,7 @@ impl AgentTemplate {
         }
     }
 
+    #[cfg(test)]
     pub fn catalog() -> Vec<Self> {
         vec![
             Self::explorer(),
@@ -258,21 +243,6 @@ impl AgentTemplate {
             }.into();
         }
         self
-    }
-
-    pub fn capability_contract(&self) -> SubagentCapabilityContract {
-        SubagentCapabilityContract {
-            name: self.name.clone(),
-            purpose: self.purpose.clone(),
-            tool_scope: self.tool_scope,
-            permission_mode: self.permission_mode,
-            can_write: self.can_write,
-            can_delegate: self.can_delegate,
-            default_timeout_secs: self.timeout_secs,
-            default_max_tool_calls: self.max_tool_calls,
-            input_expectations: self.input_expectations.clone(),
-            expected_result_shape: self.expected_result_shape.clone(),
-        }
     }
 }
 

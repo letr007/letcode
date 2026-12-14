@@ -100,8 +100,6 @@ fn project_recorded_resume_snapshot(
 pub struct PreparedResume {
     pub session_id: String,
     pub subagents_policy: crate::config::SubagentsConfig,
-    #[allow(dead_code)]
-    pub records: Vec<TranscriptRecord>,
     pub snapshot: RuntimeRestoreSnapshot,
     pub recorder: crate::transcript::TranscriptRecorder,
 }
@@ -109,16 +107,11 @@ pub struct PreparedResume {
 #[derive(Debug)]
 pub struct ResumeInstallError {
     error: anyhow::Error,
-    #[allow(dead_code)]
-    pub fast_mode_auto_disabled: bool,
 }
 
 impl ResumeInstallError {
-    fn new(error: anyhow::Error, fast_mode_auto_disabled: bool) -> Self {
-        Self {
-            error,
-            fast_mode_auto_disabled,
-        }
+    fn new(error: anyhow::Error) -> Self {
+        Self { error }
     }
 }
 
@@ -190,7 +183,6 @@ pub fn prepare_resume_package(
     Ok(PreparedResume {
         session_id,
         subagents_policy,
-        records,
         snapshot,
         recorder,
     })
@@ -390,12 +382,11 @@ pub fn install_prepared_resume_for_agent(
         .to_string();
     let fast_mode_auto_disabled = agent
         .auto_disable_fast_mode_for_model(&model)
-        .map_err(|error| ResumeInstallError::new(error, false))?;
-    apply_prepared_resume_to_agent(agent, &prepared)
-        .map_err(|error| ResumeInstallError::new(error, fast_mode_auto_disabled))?;
+        .map_err(ResumeInstallError::new)?;
+    apply_prepared_resume_to_agent(agent, &prepared).map_err(ResumeInstallError::new)?;
     let new_path = prepared.recorder.path().to_path_buf();
-    let old_path = replace_live_transcript(live, prepared.recorder)
-        .map_err(|error| ResumeInstallError::new(error, fast_mode_auto_disabled))?;
+    let old_path =
+        replace_live_transcript(live, prepared.recorder).map_err(ResumeInstallError::new)?;
     let _ = cleanup_replaced_empty_session(old_path, &new_path);
     Ok(fast_mode_auto_disabled)
 }
@@ -429,12 +420,12 @@ pub fn prepare_routed_resume_install(
         .map_or_else(|| agent.model(), PreparedRestoredRoute::target_model);
     let runtime_snapshot = agent
         .validate_runtime_snapshot_restore(prepared.snapshot.snapshot.clone())
-        .map_err(|error| ResumeInstallError::new(error, false))?;
+        .map_err(ResumeInstallError::new)?;
     let token_usage = match route.as_ref() {
         Some(route) => {
             let (usage, prompt_composition) = route
                 .candidate_session_usage_with_composition(agent, &runtime_snapshot)
-                .map_err(|error| ResumeInstallError::new(error, false))?;
+                .map_err(ResumeInstallError::new)?;
             crate::session::event::TokenUsageEvent::with_breakdown(
                 usage.used_tokens,
                 usage.context_window_tokens,
@@ -445,16 +436,14 @@ pub fn prepare_routed_resume_install(
             .with_prompt_composition(prompt_composition)
         }
         None => restored_session_token_usage(agent, target_model, &runtime_snapshot)
-            .map_err(|error| ResumeInstallError::new(error, false))?,
+            .map_err(ResumeInstallError::new)?,
     };
-    let prepared_scope = prepare_context_scope(&prepared.recorder)
-        .map_err(|error| ResumeInstallError::new(error, false))?;
+    let prepared_scope =
+        prepare_context_scope(&prepared.recorder).map_err(ResumeInstallError::new)?;
     let prepared_fast_mode_disable = prepare_restored_fast_mode(agent, route.as_ref());
     let old_path = live
         .lock()
-        .map_err(|_| {
-            ResumeInstallError::new(anyhow::anyhow!("transcript recorder poisoned"), false)
-        })?
+        .map_err(|_| ResumeInstallError::new(anyhow::anyhow!("transcript recorder poisoned")))?
         .path()
         .to_path_buf();
     let new_path = prepared.recorder.path().to_path_buf();

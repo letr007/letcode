@@ -10,9 +10,6 @@ use super::{
 };
 use crate::permission::{ToolPermissionClass, ToolScope, classify_tool};
 use crate::request_builder::ToolSpec;
-// Removed context-control tools remain reserved so MCP/dynamic tools cannot
-// revive their names.
-const RESERVED_DYNAMIC_TOOL_NAMES: [&str; 2] = ["context__checkpoint", "context__return"];
 
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
@@ -68,9 +65,6 @@ impl ToolRegistry {
         T: ToolHandler + 'static,
     {
         let name = tool.name().to_string();
-        if RESERVED_DYNAMIC_TOOL_NAMES.contains(&name.as_str()) {
-            bail!("tool '{name}' is reserved and cannot be dynamically registered");
-        }
         if self.tools.contains_key(&name) {
             bail!("tool '{name}' is already registered");
         }

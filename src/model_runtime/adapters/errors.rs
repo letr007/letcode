@@ -17,21 +17,6 @@ pub(super) fn require_generation(
     Ok(())
 }
 
-/// The route declares which structured-output contracts it supports; a request
-/// asking for a contract the route did not declare fails in prepare.
-pub(super) fn require_declared_structured_output(
-    requested: crate::model_runtime::StructuredOutputSupport,
-    supported: Option<crate::model_runtime::StructuredOutputSupport>,
-) -> Result<(), ModelFailure> {
-    if supported.is_some_and(|supported| supported.supports(requested)) {
-        return Ok(());
-    }
-    Err(unsupported(
-        "structured_output",
-        &format!("{} capability is disabled", requested.as_str()),
-    ))
-}
-
 pub(super) fn unsupported(field: &str, detail: &str) -> ModelFailure {
     ModelFailure::new(FailurePhase::Prepare, FailureKind::InvalidRequest)
         .with_code("unsupported_request_field")

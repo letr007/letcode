@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::user_content::{UserMessageContent, UserMessagePart};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -14,14 +12,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub(crate) struct RuntimeFrameId(pub(crate) u64);
 
 impl RuntimeFrameId {
-    pub(crate) fn from_u64(value: u64) -> Self {
-        Self(value)
-    }
-
     pub(crate) fn as_u64(self) -> u64 {
         self.0
     }
 
+    #[cfg(test)]
     pub(crate) fn from_persisted(value: u64) -> Self {
         Self(value)
     }
@@ -47,14 +42,6 @@ impl SourceSpan {
 
     pub(crate) fn overlaps(self, other: Self) -> bool {
         self.start_sequence <= other.end_sequence && other.start_sequence <= self.end_sequence
-    }
-
-    pub(crate) fn contains(self, other: Self) -> bool {
-        self.start_sequence <= other.start_sequence && other.end_sequence <= self.end_sequence
-    }
-
-    pub(crate) fn covered_by_any(self, spans: &[Self]) -> bool {
-        spans.iter().copied().any(|span| span.contains(self))
     }
 }
 
@@ -484,6 +471,7 @@ pub(crate) struct ToolCallGroupProtection {
 }
 
 impl ToolCallGroupProtection {
+    #[cfg(test)]
     pub(crate) fn is_protected(self) -> bool {
         self.current_turn || self.incomplete
     }
@@ -593,10 +581,6 @@ impl ProtocolAppendState {
         self.frame_ids.last().copied()
     }
 
-    pub(crate) fn current_turn_start_index(&self) -> Option<usize> {
-        self.current_turn_start_index
-    }
-
     pub(crate) fn appended_frame_ids(
         &self,
         token: u64,
@@ -618,6 +602,7 @@ impl ProtocolAppendState {
         !self.historical_incomplete_groups.is_empty() || self.tail_open_group.is_some()
     }
 
+    #[cfg(test)]
     pub(crate) fn has_historical_incomplete_tool_call_groups(&self) -> bool {
         !self.historical_incomplete_groups.is_empty()
     }
@@ -835,6 +820,7 @@ impl ProtocolAppendState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn tool_call_groups(&self) -> Vec<ToolCallGroup> {
         let mut groups = self
             .completed_groups
@@ -873,6 +859,7 @@ impl ProtocolAppendState {
 }
 
 impl ProtocolTranscript {
+    #[cfg(test)]
     pub(crate) fn protected_history_indexes(&self) -> BTreeSet<usize> {
         let mut protected = BTreeSet::new();
         for group in &self.tool_call_groups {
@@ -885,6 +872,7 @@ impl ProtocolTranscript {
         protected
     }
 
+    #[cfg(test)]
     pub(crate) fn has_incomplete_tool_call_groups(&self) -> bool {
         self.tool_call_groups
             .iter()
@@ -994,6 +982,7 @@ pub(crate) fn canonical_compaction_boundary(
 /// transcript. The boundary only depends on tool-call group span indexes, so it
 /// is safe to reuse a transcript produced with any turn cursor — avoiding a
 /// second full pass that deep-clones every history item into a ProtocolFrame.
+#[cfg(test)]
 pub(crate) fn is_canonical_compaction_boundary(
     transcript: &ProtocolTranscript,
     boundary: usize,
@@ -1557,6 +1546,7 @@ impl OpaqueReplayState {
         }
     }
 
+    #[cfg(test)]
     pub fn payload_json(&self) -> Option<String> {
         serde_json::to_string(&self.payload).ok()
     }

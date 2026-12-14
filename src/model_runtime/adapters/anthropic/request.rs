@@ -1,11 +1,10 @@
 use crate::model_runtime::{
-    ContentPart, ControlSegmentKind, FailureKind, FailurePhase, HttpMethod, MessageRole,
-    ModelFailure, ModelRequestInput, PreparedHttpRequest, ResponseMode, StructuredOutput,
-    StructuredOutputSupport, service_tier::ServiceTier,
+    ContentPart, ControlSegmentKind, FailureKind, FailurePhase, MessageRole, ModelFailure,
+    ModelRequestInput, PreparedHttpRequest, ResponseMode, service_tier::ServiceTier,
 };
 
 use super::super::encoding::{base64_encode, omitted_file_notice, omitted_image_notice};
-use super::super::errors::{require_declared_structured_output, require_generation, unsupported};
+use super::super::errors::{require_generation, unsupported};
 use super::binding::{AnthropicBinding, anthropic_legacy_thinking_model};
 
 use serde::{Deserialize, Serialize};
@@ -50,15 +49,6 @@ pub(super) struct AnthropicThinking {
 pub(super) struct AnthropicOutputConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) effort: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) format: Option<AnthropicOutputFormat>,
-}
-
-/// Anthropic carries the schema alone: the OpenAI name/strict envelope is absent.
-#[derive(Debug, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(super) enum AnthropicOutputFormat {
-    JsonSchema { schema: Value },
 }
 
 #[derive(Debug, Serialize)]
@@ -632,26 +622,7 @@ impl AnthropicRequest {
         {
             last.cache_control = Some(AnthropicCacheControl { kind: "ephemeral" });
         }
-        let format = match input.generation.structured_output.as_ref() {
-            None => None,
-            Some(StructuredOutput::JsonSchema(schema)) => {
-                require_declared_structured_output(
-                    StructuredOutputSupport::JsonSchema,
-                    binding.generation_support.structured_output,
-                )?;
-                Some(AnthropicOutputFormat::JsonSchema {
-                    schema: schema.schema.clone(),
-                })
-            }
-            Some(StructuredOutput::JsonObject) => {
-                return Err(unsupported(
-                    "structured_output",
-                    "Anthropic can express json_schema only",
-                ));
-            }
-        };
-        let output_config = (effort.is_some() || format.is_some())
-            .then_some(AnthropicOutputConfig { effort, format });
+        let output_config = effort.is_some().then_some(AnthropicOutputConfig { effort });
         let request = AnthropicRequest {
             model: input.control.model.clone(),
             max_tokens,
@@ -703,7 +674,6 @@ impl AnthropicRequest {
             headers.insert("anthropic-beta".into(), betas.join(","));
         }
         Ok(PreparedHttpRequest {
-            method: HttpMethod::Post,
             url: binding.endpoint.clone(),
             protocol_headers: headers,
             body,

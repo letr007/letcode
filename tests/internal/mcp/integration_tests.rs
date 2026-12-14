@@ -36,7 +36,7 @@ async fn discovery_reports_the_server_startup_error() {
 }
 
 #[tokio::test]
-async fn mcp_tools_cannot_claim_reserved_context_tool_names() {
+async fn mcp_tool_names_use_the_context_prefix() {
     let server = McpLocalServerConfig {
         command: vec!["server".into()],
         environment: IndexMap::new(),
@@ -49,7 +49,7 @@ async fn mcp_tools_cannot_claim_reserved_context_tool_names() {
             McpSession::new(McpTransportConfig::Local(server.clone()), 5_000),
             DiscoveredTool {
                 name: tool_name.into(),
-                description: "reserved-name probe".into(),
+                description: "name probe".into(),
                 input_schema: json!({"type": "object"}),
             },
         )
@@ -57,15 +57,10 @@ async fn mcp_tools_cannot_claim_reserved_context_tool_names() {
         let name = tool.name().to_string();
 
         assert_eq!(name, format!("context__{tool_name}"));
-        assert!(registry.try_register(tool).is_err());
-        assert!(!registry.specs().iter().any(|spec| spec.name == name));
-
-        let result = registry.call(&name, json!({})).await;
-        assert!(!result.ok);
-        assert_eq!(
-            result.error.expect("unknown tool error").message,
-            format!("unknown tool: {name}")
-        );
+        registry
+            .try_register(tool)
+            .expect("MCP tool registers under its prefixed name");
+        assert!(registry.specs().iter().any(|spec| spec.name == name));
     }
 }
 

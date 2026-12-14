@@ -866,7 +866,7 @@ fn resume_restores_an_archived_session_before_loading_it() {
         .expect("resume restores the archived family");
 
     assert_eq!(prepared.session_id, session_id);
-    assert!(!prepared.records.is_empty());
+    assert!(!prepared.snapshot.records.is_empty());
     assert!(transcript_path.is_file());
     assert!(
         !crate::transcript::archive_index::transcript_path(&sessions_dir, &prepared.session_id)

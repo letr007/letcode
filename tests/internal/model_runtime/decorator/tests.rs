@@ -1,6 +1,5 @@
 use super::*;
 use crate::fake::{FakeIdentity, FakeRequestContext};
-use crate::model_runtime::HttpMethod;
 use std::collections::BTreeMap;
 
 fn request(protocol: &str, body: Value) -> PreparedHttpRequest {
@@ -11,7 +10,6 @@ fn request(protocol: &str, body: Value) -> PreparedHttpRequest {
         protocol_headers.insert("anthropic-version".into(), "2023-06-01".into());
     }
     PreparedHttpRequest {
-        method: HttpMethod::Post,
         response_mode: crate::model_runtime::ResponseMode::Sse,
         url: format!("https://example.invalid/{protocol}"),
         protocol_headers,

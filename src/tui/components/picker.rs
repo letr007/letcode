@@ -525,9 +525,6 @@ fn render_picker_body(
                         selected,
                         item.id == state.tools_display.as_str(),
                     ),
-                    DialogKind::ContextDetail => {
-                        render_session_row(frame, row, theme, item, selected, None)
-                    }
                     DialogKind::Help => unreachable!("help uses the document reader"),
                     DialogKind::SessionDeleteConfirm => {
                         unreachable!("session delete confirmation uses the plain dialog")

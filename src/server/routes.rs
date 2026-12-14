@@ -69,13 +69,13 @@ const MAX_MESSAGES_LIMIT: usize = 200;
 pub(crate) struct AppState {
     pub auth: Arc<AuthManager>,
     pub sessions: Arc<SessionManager>,
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub push: Arc<PushManager>,
     pub attachments: Arc<AttachmentStore>,
     pub config_path: PathBuf,
     pub sessions_dir: PathBuf,
     pub workspace_dir: PathBuf,
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub web_enabled: bool,
 }
 
@@ -1635,10 +1635,6 @@ fn config_update_api_error(error: anyhow::Error) -> ApiError {
                     ApiError::new(StatusCode::BAD_REQUEST, "config_unknown_protocol", message)
                         .with_details(serde_json::json!({ "protocol": protocol }))
                 }
-                RuntimeConfigError::DuplicateHeader(header) => {
-                    ApiError::new(StatusCode::BAD_REQUEST, "config_duplicate_header", message)
-                        .with_details(serde_json::json!({ "header": header }))
-                }
                 RuntimeConfigError::ReservedHeader(header) => {
                     ApiError::new(StatusCode::BAD_REQUEST, "config_reserved_header", message)
                         .with_details(serde_json::json!({ "header": header }))
@@ -1764,11 +1760,6 @@ const MODEL_ADVANCED_FIELDS: &[AdvancedFieldSpec] = &[
         key: "capabilities_service_tier",
         path: &["capabilities", "service_tier"],
         kind: AdvancedFieldKind::BoolOrAuto,
-    },
-    AdvancedFieldSpec {
-        key: "capabilities_structured_output",
-        path: &["capabilities", "structured_output"],
-        kind: AdvancedFieldKind::String,
     },
     AdvancedFieldSpec {
         key: "temperature",

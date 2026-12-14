@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Removed
+
+- 移除模型能力 `capabilities.structured_output`。配置中仍写有该字段时无法加载，需要删除。
+
 ## [0.35.0] - 2026-12-13
 
 ### Added

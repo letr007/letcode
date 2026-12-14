@@ -1,6 +1,6 @@
 use crate::model_runtime::{
-    BindingFlavor, BindingIdentity, FailureKind, FailurePhase, GenerationSupport, ModelFailure,
-    ModelRequestInput, ModelStreamDecoder, PreparedHttpRequest, PreparedRequestCacheInspection,
+    BindingIdentity, FailureKind, FailurePhase, GenerationSupport, ModelFailure, ModelRequestInput,
+    ModelStreamDecoder, PreparedHttpRequest, PreparedRequestCacheInspection,
     PreparedRequestInspection, ProtocolAdapter, ProtocolBindInput, ProtocolBinding, ProtocolId,
     ReplayScope, ResponseMode, RetryHint,
 };
@@ -64,7 +64,6 @@ impl ProtocolAdapter for GoogleAdapter {
         generation_support.service_tier = false;
         Ok(Arc::new(GoogleBinding {
             identity: input.binding_identity,
-            flavor: input.flavor,
             endpoint: input.endpoint,
             capabilities: input.capabilities,
             generation_support,
@@ -75,7 +74,6 @@ impl ProtocolAdapter for GoogleAdapter {
 
 pub(super) struct GoogleBinding {
     pub(super) identity: BindingIdentity,
-    pub(super) flavor: BindingFlavor,
     pub(super) endpoint: String,
     pub(super) capabilities: crate::model_runtime::RouteCapabilities,
     pub(super) generation_support: GenerationSupport,
@@ -85,9 +83,6 @@ pub(super) struct GoogleBinding {
 impl ProtocolBinding for GoogleBinding {
     fn binding_identity(&self) -> &BindingIdentity {
         &self.identity
-    }
-    fn flavor(&self) -> &BindingFlavor {
-        &self.flavor
     }
     fn replay_scope(&self) -> ReplayScope {
         ReplayScope::Protocol

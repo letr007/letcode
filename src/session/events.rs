@@ -14,13 +14,11 @@ use crate::transcript::{TranscriptRecord, TranscriptRecorder};
 use crate::user_content::UserMessageSubmission;
 
 use crate::session::{
-    AssistantDeltaEvent, AutoContinueChangedEvent, ContextDetailOpenedEvent,
-    ContextSummaryUpdatedEvent, ContextTreeUpdatedEvent, ContextViewUpdatedEvent, ErrorEvent,
-    NoticeEvent, PermissionRequestEvent, PermissionResolutionEvent, ProcessIssueEvent,
-    ReasoningDeltaEvent, ReasoningDoneEvent, RetryLifecycleEvent, RuntimeContextDisposition,
-    RuntimeContextUpdatedEvent, SessionEvent, TodoSnapshotEvent, TokenUsageEvent,
-    ToolCancelledEvent, ToolFinishedEvent, ToolOutcome, ToolOutputDeltaEvent, ToolPendingEvent,
-    ToolStartedEvent, TurnOutcome, UserMessageEvent,
+    AssistantDeltaEvent, AutoContinueChangedEvent, ErrorEvent, NoticeEvent, PermissionRequestEvent,
+    PermissionResolutionEvent, ProcessIssueEvent, ReasoningDeltaEvent, ReasoningDoneEvent,
+    RetryLifecycleEvent, RuntimeContextDisposition, RuntimeContextUpdatedEvent, SessionEvent,
+    TodoSnapshotEvent, TokenUsageEvent, ToolCancelledEvent, ToolFinishedEvent, ToolOutcome,
+    ToolOutputDeltaEvent, ToolPendingEvent, ToolStartedEvent, TurnOutcome, UserMessageEvent,
 };
 
 use super::formatting::{output_json, output_summary};
@@ -287,18 +285,6 @@ pub(crate) enum SessionTransportEvent {
     CompactionFailed,
     CompactionCancelled,
     RuntimeContextUpdated(RuntimeContextUpdatedEvent),
-    #[allow(dead_code)]
-    // Transport variants retained for context projection consumers.
-    ContextTreeUpdated(ContextTreeUpdatedEvent),
-    #[allow(dead_code)]
-    // Transport variants retained for context projection consumers.
-    ContextViewUpdated(ContextViewUpdatedEvent),
-    #[allow(dead_code)]
-    // Transport variants retained for context projection consumers.
-    ContextDetailOpened(ContextDetailOpenedEvent),
-    #[allow(dead_code)]
-    // Transport variants retained for context projection consumers.
-    ContextSummaryUpdated(ContextSummaryUpdatedEvent),
     McpToolsDiscovered(Vec<crate::mcp::McpServerCatalogEntry>),
     McpServerUpdated(crate::mcp::McpServerCatalogEntry),
     McpServerUpdating {
@@ -309,9 +295,6 @@ pub(crate) enum SessionTransportEvent {
         name: String,
         tools: Vec<crate::mcp::McpToolCatalogEntry>,
     },
-    #[allow(dead_code)]
-    // Retained so frontends can distinguish discovery failure from diagnostics.
-    McpDiscoveryUnavailable(String),
     McpDiagnostic(NoticeEvent),
     SessionTitleUpdated {
         session_id: String,
@@ -330,11 +313,6 @@ pub(crate) enum SessionTransportEvent {
         token_usage: Option<TokenUsageEvent>,
         runtime_context: RuntimeActiveContext,
         expert_models: indexmap::IndexMap<String, String>,
-    },
-    #[allow(dead_code)]
-    // Branch changes are consumed by the TUI transport projection.
-    ContextBranchChanged {
-        branch_id: String,
     },
     SessionHistoryLoaded {
         entries: Vec<crate::transcript::transcript_projection::SessionHistoryEntry>,
@@ -433,18 +411,6 @@ impl SessionTransportEvent {
             Self::RuntimeContextUpdated(event) => {
                 Some(SessionEvent::RuntimeContextUpdated(event.clone()))
             }
-            Self::ContextTreeUpdated(event) => {
-                Some(SessionEvent::ContextTreeUpdated(event.clone()))
-            }
-            Self::ContextViewUpdated(event) => {
-                Some(SessionEvent::ContextViewUpdated(event.clone()))
-            }
-            Self::ContextDetailOpened(event) => {
-                Some(SessionEvent::ContextDetailOpened(event.clone()))
-            }
-            Self::ContextSummaryUpdated(event) => {
-                Some(SessionEvent::ContextSummaryUpdated(event.clone()))
-            }
             Self::CompactionStarted => Some(SessionEvent::CompactionStarted),
             Self::CompactionPreviewDelta { delta } => Some(SessionEvent::CompactionPreviewDelta {
                 delta: delta.clone(),
@@ -461,7 +427,6 @@ impl SessionTransportEvent {
             | Self::McpServerUpdated(_)
             | Self::McpServerUpdating { .. }
             | Self::McpServerToolsUpdated { .. }
-            | Self::McpDiscoveryUnavailable(_)
             | Self::McpDiagnostic(_)
             | Self::SessionTitleUpdated { .. } => None,
             Self::TurnFinished { outcome } => {
@@ -490,9 +455,6 @@ impl SessionTransportEvent {
                 model_id: model_id.clone(),
                 token_usage: token_usage.clone(),
                 runtime_context: runtime_context.clone(),
-            }),
-            Self::ContextBranchChanged { branch_id } => Some(SessionEvent::ContextBranchChanged {
-                branch_id: branch_id.clone(),
             }),
             Self::SessionHistoryLoaded { .. } => None,
             Self::ChildSessionViewed { .. } | Self::ParentSessionViewed { .. } => None,
@@ -685,38 +647,6 @@ pub(super) fn wrap_child_session_transport_event(
                 agent_name: agent_name.clone(),
                 parent_tool_call_id: parent_tool_call_id.clone(),
                 event: SessionEvent::RuntimeContextUpdated(event),
-            }
-        }
-        SessionTransportEvent::ContextTreeUpdated(event) => {
-            SessionTransportEvent::ChildSessionEvent {
-                child_session_id,
-                agent_name: agent_name.clone(),
-                parent_tool_call_id: parent_tool_call_id.clone(),
-                event: SessionEvent::ContextTreeUpdated(event),
-            }
-        }
-        SessionTransportEvent::ContextViewUpdated(event) => {
-            SessionTransportEvent::ChildSessionEvent {
-                child_session_id,
-                agent_name: agent_name.clone(),
-                parent_tool_call_id: parent_tool_call_id.clone(),
-                event: SessionEvent::ContextViewUpdated(event),
-            }
-        }
-        SessionTransportEvent::ContextDetailOpened(event) => {
-            SessionTransportEvent::ChildSessionEvent {
-                child_session_id,
-                agent_name: agent_name.clone(),
-                parent_tool_call_id: parent_tool_call_id.clone(),
-                event: SessionEvent::ContextDetailOpened(event),
-            }
-        }
-        SessionTransportEvent::ContextSummaryUpdated(event) => {
-            SessionTransportEvent::ChildSessionEvent {
-                child_session_id,
-                agent_name: agent_name.clone(),
-                parent_tool_call_id: parent_tool_call_id.clone(),
-                event: SessionEvent::ContextSummaryUpdated(event),
             }
         }
         SessionTransportEvent::RetryScheduled(event) => SessionTransportEvent::ChildSessionEvent {

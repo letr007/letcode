@@ -123,7 +123,6 @@ pub use schema::{
 };
 pub(crate) use schema_gen::{SCHEMA_FILE, generate_schema};
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub config_path: PathBuf,
@@ -392,7 +391,6 @@ impl AppConfig {
         ModelRoute::new(self.active_provider.clone(), provider.default_model.clone())
     }
 
-    #[allow(dead_code)]
     pub fn provider_for_route(&self, route: &ModelRoute) -> Result<&ProviderConfig> {
         self.providers.get(&route.provider).ok_or_else(|| {
             anyhow!(
@@ -402,7 +400,6 @@ impl AppConfig {
         })
     }
 
-    #[allow(dead_code)]
     pub fn resolve_route(&self, route: &ModelRoute) -> Result<&ProviderConfig> {
         let provider = self.provider_for_route(route)?;
         if !provider.has_model(&route.model) {
@@ -627,11 +624,6 @@ impl AgentsConfig {
             "historian" => Some(&self.historian),
             _ => None,
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn model_for(&self, agent_name: &str) -> Option<&str> {
-        self.route_for(agent_name).map(|route| route.model.as_str())
     }
 }
 
@@ -867,7 +859,6 @@ pub struct McpLocalServerConfig {
     pub environment: IndexMap<String, String>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct McpRemoteServerConfig {
     pub url: String,
@@ -875,7 +866,6 @@ pub struct McpRemoteServerConfig {
     pub oauth: bool,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, PartialEq)]
 pub struct ProviderConfig {
     pub base_url: String,
@@ -919,7 +909,6 @@ impl ProviderConfig {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelConfig {
     pub display_name: Option<String>,

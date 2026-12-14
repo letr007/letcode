@@ -54,7 +54,10 @@ fn builtins_register_responses_and_validation_only_adapters() {
             GenerationSupport::default(),
         ))
         .expect("Responses adapter binds supported flavor");
-    assert_eq!(response_binding.protocol_id().as_str(), "responses");
+    assert_eq!(
+        response_binding.binding_identity().protocol_id.as_str(),
+        "responses"
+    );
     let model = ModelRequestInput::new("model", Vec::new());
     assert!(response_binding.prepare_request(&model).is_ok());
 
@@ -72,7 +75,10 @@ fn builtins_register_responses_and_validation_only_adapters() {
             GenerationSupport::default(),
         ))
         .expect("Completions adapter binds supported flavor");
-    assert_eq!(completion_binding.protocol_id().as_str(), "completions");
+    assert_eq!(
+        completion_binding.binding_identity().protocol_id.as_str(),
+        "completions"
+    );
     assert!(completion_binding.prepare_request(&model).is_ok());
 
     let anthropic = registry.lookup_str("anthropic").expect("built-in adapter");
@@ -94,7 +100,10 @@ fn builtins_register_responses_and_validation_only_adapters() {
             },
         ))
         .expect("Anthropic adapter binds supported flavor");
-    assert_eq!(anthropic_binding.protocol_id().as_str(), "anthropic");
+    assert_eq!(
+        anthropic_binding.binding_identity().protocol_id.as_str(),
+        "anthropic"
+    );
     let mut anthropic_model = model.clone();
     anthropic_model.generation.max_output_tokens = Some(1024);
     assert!(anthropic_binding.prepare_request(&anthropic_model).is_ok());
@@ -111,7 +120,10 @@ fn builtins_register_responses_and_validation_only_adapters() {
             GenerationSupport::default(),
         ))
         .expect("Google adapter binds supported flavor");
-    assert_eq!(google_binding.protocol_id().as_str(), "google");
+    assert_eq!(
+        google_binding.binding_identity().protocol_id.as_str(),
+        "google"
+    );
     let request = google_binding
         .prepare_request(&model)
         .expect("Google adapter prepares a streaming request");
@@ -356,49 +368,6 @@ base_url = "https://example.invalid/v1"
 {model_extra}
 "#
     )
-}
-
-#[test]
-fn structured_output_capability_is_resolved_from_model_configuration() {
-    let resolve = |setting: &str| {
-        RuntimeConfig::from_toml(&runtime_config("vendor", "type = \"none\"", "", setting))
-            .unwrap()
-            .resolve(&ProtocolRegistry::builtins())
-            .unwrap()
-    };
-    let undeclared = resolve("");
-    let schema = resolve(
-        "[providers.vendor.models.model.capabilities]\nstructured_output = \"json_schema\"",
-    );
-    let object = resolve(
-        "[providers.vendor.models.model.capabilities]\nstructured_output = \"json_object\"",
-    );
-    assert_eq!(
-        undeclared
-            .route("vendor", "model")
-            .unwrap()
-            .generation
-            .structured_output,
-        None
-    );
-    assert_eq!(
-        schema
-            .route("vendor", "model")
-            .unwrap()
-            .generation
-            .structured_output,
-        Some(StructuredOutputSupport::JsonSchema)
-    );
-    assert_eq!(
-        object
-            .route("vendor", "model")
-            .unwrap()
-            .generation
-            .structured_output,
-        Some(StructuredOutputSupport::JsonObject)
-    );
-    assert!(StructuredOutputSupport::JsonSchema.supports(StructuredOutputSupport::JsonObject));
-    assert!(!StructuredOutputSupport::JsonObject.supports(StructuredOutputSupport::JsonSchema));
 }
 
 #[test]

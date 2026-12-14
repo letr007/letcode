@@ -38,7 +38,6 @@ const PROTOCOL_OPTIONS = ["responses", "completions", "anthropic", "google"] as 
 
 const THINKING_DISPLAY_OPTIONS = ["summarized", "omitted", "updates"] as const;
 const THINKING_MODE_OPTIONS = ["adaptive", "budget", "disabled"] as const;
-const STRUCTURED_OUTPUT_OPTIONS = ["json_object", "json_schema"] as const;
 const REASONING_SUMMARY_OPTIONS = ["auto", "concise", "detailed"] as const;
 const TEXT_VERBOSITY_OPTIONS = ["low", "medium", "high"] as const;
 const SERVICE_TIER_OPTIONS = ["default", "auto", "priority", "flex", "fast", "ultrafast", "standby"] as const;
@@ -321,7 +320,6 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
     { value: "false", label: t("settings.providers.capabilityOff") },
   ]);
   const thinkingModeOptions = makeSelectOptions(THINKING_MODE_OPTIONS);
-  const structuredOutputOptions = makeSelectOptions(STRUCTURED_OUTPUT_OPTIONS);
   const reasoningSummaryOptions = makeSelectOptions(REASONING_SUMMARY_OPTIONS);
   const textVerbosityOptions = makeSelectOptions(TEXT_VERBOSITY_OPTIONS);
   const serviceTierOptions = makeSelectOptions(SERVICE_TIER_OPTIONS);
@@ -655,19 +653,6 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                     disabled={props.busy}
                     onChange={(value) => patchAdv({ capabilitiesServiceTier: value })}
                   />
-                  <Field
-                    id={fieldId("cap-structured-output")}
-                    label={t("settings.providers.structuredOutput")}
-                  >
-                    <SelectMenu
-                      id={fieldId("cap-structured-output")}
-                      value={adv().capabilitiesStructuredOutput}
-                      options={structuredOutputOptions()}
-                      disabled={props.busy}
-                      mono={Boolean(adv().capabilitiesStructuredOutput)}
-                      onChange={(value) => patchAdv({ capabilitiesStructuredOutput: value })}
-                    />
-                  </Field>
                 </div>
 
                 <div class="border-t border-[var(--border-subtle)] pt-3.5">

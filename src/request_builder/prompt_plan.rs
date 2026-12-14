@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::protocol_frames::{ProtocolFrame, ProtocolFrameItem, ProtocolTranscript};
 use crate::request_builder::{
     BudgetReport, HistoryItem, ModelRequestMetadata, PromptMessage, PromptMessageOrigin,
@@ -821,12 +819,6 @@ pub(crate) fn canonicalize_prompt_plan(mut plan: PromptPlan) -> PromptPlan {
     plan
 }
 
-fn last_user_frame_index(frames: &[ProtocolFrame]) -> Option<usize> {
-    frames
-        .iter()
-        .rposition(|frame| matches!(frame.item, ProtocolFrameItem::UserMessage { .. }))
-}
-
 struct PromptPlanBuilder {
     model_id: String,
     segment_order_offset: usize,
@@ -1325,10 +1317,6 @@ fn history_item_content(item: &HistoryItem) -> PromptSegmentContent {
 fn estimate_prompt_message_tokens(message: &PromptMessage) -> Option<u64> {
     let json_len = serde_json::to_string(message).ok()?.len();
     Some((json_len as u64).div_ceil(3).saturating_add(8))
-}
-
-fn estimate_text_tokens(text: &str) -> u64 {
-    (text.len() as u64).div_ceil(3).saturating_add(8)
 }
 
 fn message_stable_key(message: &PromptMessage) -> String {

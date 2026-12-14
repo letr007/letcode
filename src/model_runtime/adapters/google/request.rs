@@ -1,12 +1,11 @@
 use crate::model_runtime::{
     ContentPart, ControlSegmentKind, FailureKind, FailurePhase, GenerationSupport, MessageRole,
     ModelFailure, ModelRequestInput, OpaqueReplayState, PreparedHttpRequest, ProtocolId,
-    ReplayProducer, ReplayScope, ResponseMode, RouteCapabilities, StructuredOutput,
-    StructuredOutputSupport,
+    ReplayProducer, ReplayScope, ResponseMode, RouteCapabilities,
 };
 
 use super::super::encoding::{base64_encode, omitted_file_notice, omitted_image_notice};
-use super::super::errors::{require_declared_structured_output, require_generation, unsupported};
+use super::super::errors::{require_generation, unsupported};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -298,32 +297,7 @@ pub(super) fn prepare(
         top_p: input.generation.top_p,
         stop_sequences: input.generation.stop_sequences.clone(),
         thinking_config: None,
-        response_mime_type: None,
-        response_format: None,
     };
-    match input.generation.structured_output.as_ref() {
-        None => {}
-        Some(StructuredOutput::JsonObject) => {
-            require_declared_structured_output(
-                StructuredOutputSupport::JsonObject,
-                generation_support.structured_output,
-            )?;
-            generation_config.response_mime_type = Some("application/json".into());
-        }
-        Some(StructuredOutput::JsonSchema(schema)) => {
-            require_declared_structured_output(
-                StructuredOutputSupport::JsonSchema,
-                generation_support.structured_output,
-            )?;
-            generation_config.response_mime_type = Some("application/json".into());
-            generation_config.response_format = Some(GoogleResponseFormat {
-                text: GoogleTextResponseFormat {
-                    mime_type: "APPLICATION_JSON",
-                    schema: schema.schema.clone(),
-                },
-            });
-        }
-    }
     if settings.thinking_budget.is_some() && input.generation.reasoning.effort.is_some() {
         return Err(
             ModelFailure::new(FailurePhase::Prepare, FailureKind::InvalidRequest)
@@ -360,8 +334,7 @@ pub(super) fn prepare(
         || generation_config.temperature.is_some()
         || generation_config.top_p.is_some()
         || !generation_config.stop_sequences.is_empty()
-        || generation_config.thinking_config.is_some()
-        || generation_config.response_mime_type.is_some())
+        || generation_config.thinking_config.is_some())
     .then_some(generation_config);
 
     let tools = (!input.tools.is_empty()).then(|| {
@@ -436,7 +409,6 @@ pub(super) fn prepare(
             .collect()
     }));
     Ok(PreparedHttpRequest {
-        method: crate::model_runtime::HttpMethod::Post,
         url,
         protocol_headers: headers,
         body,
@@ -613,22 +585,6 @@ pub(super) struct GoogleGenerationConfig {
     pub(super) stop_sequences: Vec<String>,
     #[serde(rename = "thinkingConfig", skip_serializing_if = "Option::is_none")]
     pub(super) thinking_config: Option<GoogleThinkingConfig>,
-    #[serde(rename = "responseMimeType", skip_serializing_if = "Option::is_none")]
-    pub(super) response_mime_type: Option<String>,
-    #[serde(rename = "responseFormat", skip_serializing_if = "Option::is_none")]
-    pub(super) response_format: Option<GoogleResponseFormat>,
-}
-
-#[derive(Debug, Serialize)]
-pub(super) struct GoogleResponseFormat {
-    pub(super) text: GoogleTextResponseFormat,
-}
-
-#[derive(Debug, Serialize)]
-pub(super) struct GoogleTextResponseFormat {
-    #[serde(rename = "mimeType")]
-    pub(super) mime_type: &'static str,
-    pub(super) schema: Value,
 }
 
 #[derive(Debug, Serialize)]

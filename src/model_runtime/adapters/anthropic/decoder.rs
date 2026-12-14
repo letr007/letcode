@@ -635,8 +635,6 @@ pub(super) struct AnthropicDelta {
     pub(super) signature: Option<String>,
     #[serde(default)]
     pub(super) partial_json: Option<String>,
-    #[serde(default)]
-    pub(super) data: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]

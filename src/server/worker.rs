@@ -89,11 +89,13 @@ pub(crate) async fn run() -> Result<()> {
     let router = build_worker_router(AppState {
         auth,
         sessions: sessions.clone(),
+        #[cfg(test)]
         push,
         attachments: Arc::new(AttachmentStore::default()),
         config_path: config.config_path,
         sessions_dir: config.global.sessions_dir,
         workspace_dir: workspace,
+        #[cfg(test)]
         web_enabled: false,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await?;

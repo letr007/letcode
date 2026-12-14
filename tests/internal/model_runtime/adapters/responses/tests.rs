@@ -1,4 +1,4 @@
-use super::super::tests::{all_support, binding, identity, sse, structured_request};
+use super::super::tests::{all_support, binding, identity, sse};
 use super::binding::*;
 use super::decoder::*;
 use super::request::*;
@@ -235,19 +235,6 @@ fn responses_sse_ignores_changing_response_ids() {
 }
 
 #[test]
-fn responses_websocket_frame_preserves_structured_output() {
-    let (capabilities, mut generation) = all_support();
-    generation.structured_output = Some(crate::model_runtime::StructuredOutputSupport::JsonSchema);
-    let binding = binding("standard", capabilities, generation);
-    let request = binding.prepare_request(&structured_request()).unwrap();
-    let frame: Value =
-        serde_json::from_slice(&binding.websocket_frame(&request, None, None).unwrap()).unwrap();
-    assert_eq!(frame["text"]["format"]["type"], "json_schema");
-    assert_eq!(frame["text"]["format"]["name"], "demo");
-    assert!(frame.get("background").is_none());
-}
-
-#[test]
 fn responses_replays_reasoning_with_summary_and_decodes_incomplete_refusal() {
     let (capabilities, generation) = all_support();
     let deepseek = binding("deepseek", capabilities.clone(), generation.clone());
@@ -390,7 +377,6 @@ fn standard_request_golden_maps_controls_messages_generation_and_cache() {
         verbosity: Some(Verbosity::Low),
         parallel_tool_calls: Some(true),
         service_tier: Some(crate::model_runtime::service_tier::ServiceTier::Priority),
-        structured_output: None,
     };
     request.cache = CacheIntent {
         enabled: true,

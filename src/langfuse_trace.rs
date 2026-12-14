@@ -320,11 +320,8 @@ pub(crate) struct ToolEffects {
 pub(crate) struct ToolExecutionRecord {
     pub call_id: String,
     pub tool_name: String,
-    #[allow(dead_code)]
     pub permission_class: crate::permission::ToolPermissionClass,
-    #[allow(dead_code)]
     pub status: ToolExecutionStatus,
-    #[allow(dead_code)]
     pub rejection: Option<ToolExecutionRejection>,
     pub output: ToolResult,
     pub history_output: Option<ToolResult>,

@@ -87,7 +87,6 @@ struct MetaSeed {
     input_pdf: Option<bool>,
     temperature: Option<bool>,
     top_p: Option<bool>,
-    structured_output: Option<bool>,
     reasoning_efforts: Vec<String>,
     reasoning_default: Option<ReasoningDefault>,
     service_tiers: Vec<String>,
@@ -109,8 +108,6 @@ struct RawModelV1 {
     reasoning: Option<bool>,
     #[serde(default)]
     temperature: Option<bool>,
-    #[serde(default)]
-    structured_output: Option<bool>,
     #[serde(default)]
     modalities: Option<RawModalities>,
     #[serde(default)]
@@ -177,8 +174,6 @@ struct RawCapabilitiesV2 {
     tools: Option<RawToolsV2>,
     #[serde(default)]
     reasoning: Option<RawReasoningV2>,
-    #[serde(default)]
-    structured_output: Option<bool>,
     #[serde(default)]
     temperature: Option<bool>,
     #[serde(default)]
@@ -419,7 +414,6 @@ fn seed_from_v1(raw: &RawModelV1) -> MetaSeed {
             .map(|modalities| modalities.input.iter().any(|kind| is_pdf(kind))),
         temperature: raw.temperature,
         top_p: None,
-        structured_output: raw.structured_output,
         reasoning_efforts: reasoning_efforts(raw.reasoning_options.as_deref()),
         reasoning_default: None,
         service_tiers: service_tiers_from_experimental(raw.experimental.as_ref()),
@@ -448,7 +442,6 @@ fn seed_from_v2(raw: &RawModelV2) -> MetaSeed {
             .map(|modalities| modalities.input.iter().any(|kind| is_pdf(kind))),
         temperature: capabilities.and_then(|value| value.temperature),
         top_p: capabilities.and_then(|value| value.top_p),
-        structured_output: capabilities.and_then(|value| value.structured_output),
         reasoning_efforts: reasoning
             .and_then(|value| value.effort.clone())
             .unwrap_or_default(),
@@ -480,7 +473,6 @@ fn metadata_from_seed(id: &str, fallback_name: Option<&str>, seed: MetaSeed) -> 
         input_pdf: seed.input_pdf,
         temperature: seed.temperature,
         top_p: seed.top_p,
-        structured_output: seed.structured_output,
         reasoning_efforts: seed.reasoning_efforts,
         reasoning_default: seed.reasoning_default,
         service_tiers: seed.service_tiers,
@@ -504,7 +496,6 @@ fn merge_missing(metadata: &mut ModelMetadata, seed: MetaSeed) {
     merge!(input_pdf);
     merge!(temperature);
     merge!(top_p);
-    merge!(structured_output);
     if metadata.reasoning_efforts.is_empty() {
         metadata.reasoning_efforts = seed.reasoning_efforts;
     }
@@ -536,7 +527,6 @@ fn merge_override(metadata: &mut ModelMetadata, seed: MetaSeed) {
     replace!(input_pdf);
     replace!(temperature);
     replace!(top_p);
-    replace!(structured_output);
     if !seed.reasoning_efforts.is_empty() {
         metadata.reasoning_efforts = seed.reasoning_efforts;
     }

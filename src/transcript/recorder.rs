@@ -221,7 +221,6 @@ mod writer_lock_tests;
 
 pub struct TranscriptRecorder {
     pub(crate) session_id: String,
-    #[allow(dead_code)]
     pub(crate) path: PathBuf,
     pub(crate) sink: Box<dyn JournalSink>,
     writer_lock: Option<TranscriptWriterLock>,
@@ -394,7 +393,6 @@ impl TranscriptRecorder {
         self.writer_lock.take();
     }
 
-    #[allow(dead_code)]
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
@@ -429,7 +427,6 @@ impl TranscriptRecorder {
         self.sink = sink;
     }
 
-    #[allow(dead_code)]
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -564,20 +561,6 @@ impl TranscriptRecorder {
     }
 
     #[cfg(test)]
-    pub fn record_context_branch_summary(
-        &mut self,
-        branch_id: impl Into<String>,
-        leaf_sequence: u64,
-        summary: impl Into<String>,
-    ) -> Result<()> {
-        self.append_metadata(TranscriptEvent::ContextBranchSummary {
-            branch_id: branch_id.into(),
-            leaf_sequence,
-            summary: summary.into(),
-        })
-    }
-
-    #[cfg(test)]
     pub fn record_context_checkout(
         &mut self,
         branch_id: impl Into<String>,
@@ -664,110 +647,6 @@ impl TranscriptRecorder {
     }
 
     #[cfg(test)]
-    pub fn record_context_experiment_returned(
-        &mut self,
-        branch_id: impl Into<String>,
-        parent_branch_id: impl Into<String>,
-        base_sequence: u64,
-        outcome: impl Into<String>,
-        summary: impl Into<String>,
-        next_action: Option<String>,
-        had_writes: bool,
-    ) -> Result<()> {
-        self.append(TranscriptEvent::ContextExperimentReturned {
-            branch_id: branch_id.into(),
-            parent_branch_id: parent_branch_id.into(),
-            base_sequence,
-            outcome: outcome.into(),
-            summary: summary.into(),
-            next_action,
-            had_writes,
-        })
-    }
-
-    #[cfg(test)]
-    pub fn record_context_node_created(
-        &mut self,
-        node_id: impl Into<String>,
-        parent_node_id: impl Into<String>,
-        label: Option<String>,
-        purpose: Option<String>,
-        block_ref: Option<ContextBlockRef>,
-        source_ref: Option<ContextSourceRef>,
-    ) -> Result<()> {
-        self.append_metadata(TranscriptEvent::ContextNodeCreated {
-            node_id: node_id.into(),
-            parent_node_id: Some(parent_node_id.into()),
-            label,
-            purpose,
-            block_ref,
-            source_ref,
-        })
-    }
-
-    #[cfg(test)]
-    pub fn record_context_node_activated(&mut self, node_id: impl Into<String>) -> Result<()> {
-        self.activate_context_node(node_id)
-    }
-
-    #[cfg(test)]
-    pub fn create_context_node(
-        &mut self,
-        node_id: impl Into<String>,
-        parent_node_id: impl Into<String>,
-        label: Option<String>,
-        purpose: Option<String>,
-        block_ref: Option<ContextBlockRef>,
-        source_ref: Option<ContextSourceRef>,
-    ) -> Result<()> {
-        let node_id = node_id.into();
-        let parent_node_id = parent_node_id.into();
-        self.validate_context_tree_op(ContextTreeOp::CreateNode {
-            node_id: ContextNodeId::new(node_id.clone())?,
-            parent_node_id: Some(ContextNodeId::new(parent_node_id.clone())?),
-            label: label.clone(),
-            purpose: purpose.clone(),
-            block_ref: block_ref.clone(),
-            source_ref: source_ref.clone(),
-        })?;
-        self.record_context_node_created(
-            node_id,
-            parent_node_id,
-            label,
-            purpose,
-            block_ref,
-            source_ref,
-        )
-    }
-
-    #[cfg(test)]
-    pub fn activate_context_node(&mut self, node_id: impl Into<String>) -> Result<()> {
-        self.record_context_node_status_change(node_id.into(), ContextNodeStatus::Active)
-    }
-
-    #[cfg(test)]
-    pub fn suspend_context_node(&mut self, node_id: impl Into<String>) -> Result<()> {
-        self.record_context_node_status_change(node_id.into(), ContextNodeStatus::Inactive)
-    }
-
-    #[cfg(test)]
-    pub fn terminalize_context_node(&mut self, node_id: impl Into<String>) -> Result<()> {
-        self.record_context_node_status_change(node_id.into(), ContextNodeStatus::Archived)
-    }
-
-    #[cfg(test)]
-    pub fn record_context_node_lifecycle(
-        &mut self,
-        node_id: impl Into<String>,
-        status: ContextNodeStatus,
-    ) -> Result<()> {
-        self.append_metadata(TranscriptEvent::ContextNodeLifecycle {
-            node_id: node_id.into(),
-            status,
-        })
-    }
-
-    #[cfg(test)]
     pub fn record_context_view_operation_metadata(
         &mut self,
         operation: impl Into<String>,
@@ -781,43 +660,6 @@ impl TranscriptRecorder {
             block_id,
             detail,
         })
-    }
-
-    #[cfg(test)]
-    pub fn record_context_summary_artifact_metadata(
-        &mut self,
-        node_id: impl Into<String>,
-        artifact_id: impl Into<String>,
-        artifact_kind: impl Into<String>,
-        version: Option<u32>,
-        summary: Option<String>,
-        source_node_id: Option<String>,
-        source_block_id: Option<String>,
-        source_start_sequence: Option<u64>,
-        source_end_sequence: Option<u64>,
-    ) -> Result<()> {
-        self.append_metadata(TranscriptEvent::ContextSummaryArtifactMetadata {
-            node_id: node_id.into(),
-            artifact_id: artifact_id.into(),
-            artifact_kind: artifact_kind.into(),
-            version,
-            summary,
-            source_node_id,
-            source_block_id,
-            source_start_sequence,
-            source_end_sequence,
-        })
-    }
-
-    #[cfg(test)]
-    pub fn record_context_tool_pending_metadata(
-        &mut self,
-        _tool_name: impl AsRef<str>,
-        _ok: bool,
-        _output: &ToolResult,
-    ) -> Result<()> {
-        // Removed with context tools. Kept as a no-op compatibility entrypoint.
-        Ok(())
     }
 
     pub fn record_session_title(&mut self, title: impl Into<String>) -> Result<()> {
@@ -1383,19 +1225,6 @@ impl TranscriptRecorder {
     }
 
     #[cfg(test)]
-    fn record_context_node_status_change(
-        &mut self,
-        node_id: String,
-        status: ContextNodeStatus,
-    ) -> Result<()> {
-        self.validate_context_tree_op(ContextTreeOp::SetNodeStatus {
-            node_id: ContextNodeId::new(node_id.clone())?,
-            status: status.clone(),
-        })?;
-        self.record_context_node_lifecycle(node_id, status)
-    }
-
-    #[cfg(test)]
     fn current_context_tree_state(&self) -> Result<crate::context_tree::ContextTreeState> {
         let records = read_records(self.path())?;
         transcript_projection::project_context_tree_for_active_branch(
@@ -1673,38 +1502,6 @@ pub fn sync_recorder_branch(recorder: &mut TranscriptRecorder, branch_id: &str) 
         recorder.set_current_context_branch_id(None);
     } else {
         recorder.set_current_context_branch_id(Some(branch_id.to_string()));
-    }
-}
-
-#[cfg(test)]
-fn required_context_return_string(data: &Value, field: &str) -> Result<String> {
-    let value = data
-        .get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow!("context__return output field '{field}' must be a string"))?;
-    let value = value.trim();
-    ensure!(
-        !value.is_empty(),
-        "context__return output field '{field}' must not be empty"
-    );
-    Ok(value.to_string())
-}
-
-#[cfg(test)]
-fn optional_context_return_string(data: &Value, field: &str) -> Result<Option<String>> {
-    match data.get(field) {
-        Some(Value::String(value)) => {
-            let value = value.trim();
-            ensure!(
-                !value.is_empty(),
-                "context__return output field '{field}' must not be empty when provided"
-            );
-            Ok(Some(value.to_string()))
-        }
-        Some(Value::Null) | None => Ok(None),
-        Some(_) => Err(anyhow!(
-            "context__return output field '{field}' must be string or null"
-        )),
     }
 }
 

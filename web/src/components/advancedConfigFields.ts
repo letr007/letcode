@@ -9,7 +9,6 @@ export interface ModelAdvancedDraft {
   metadataModel: string;
   capabilitiesParallelToolCalls: TriState;
   capabilitiesServiceTier: TriState;
-  capabilitiesStructuredOutput: string;
   temperature: string;
   topP: string;
   reasoningSummary: string;
@@ -180,7 +179,6 @@ export function createModelAdvancedDraft(
     metadataModel: strVal(raw, "metadata_model"),
     capabilitiesParallelToolCalls: triStateVal(raw, "capabilities_parallel_tool_calls"),
     capabilitiesServiceTier: triStateVal(raw, "capabilities_service_tier"),
-    capabilitiesStructuredOutput: strVal(raw, "capabilities_structured_output"),
     temperature: strVal(raw, "temperature"),
     topP: strVal(raw, "top_p"),
     reasoningSummary: strVal(raw, "reasoning_summary"),
@@ -241,7 +239,6 @@ export function buildModelAdvancedPatch(
     metadata_model: draft.metadataModel.trim() || null,
     capabilities_parallel_tool_calls: parseTriState(draft.capabilitiesParallelToolCalls),
     capabilities_service_tier: parseTriState(draft.capabilitiesServiceTier),
-    capabilities_structured_output: draft.capabilitiesStructuredOutput.trim() || null,
     temperature: temperature.value,
     top_p: topP.value,
     reasoning_summary: draft.reasoningSummary.trim() || null,

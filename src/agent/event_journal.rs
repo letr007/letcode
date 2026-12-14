@@ -10,7 +10,6 @@ use crate::agent::AgentEvent;
 use crate::transcript::TranscriptRecorder;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // ReplaceScope is consumed by session runner projection updates.
 pub enum ContextProjection {
     None,
     Advance,

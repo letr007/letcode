@@ -495,7 +495,7 @@ fn sorted_context_blocks(
     blocks
 }
 
-#[allow(dead_code)] // Kept as the direct transcript projection API for internal callers and focused tests.
+#[cfg(test)]
 pub(crate) fn project_context_view(records: &[TranscriptRecord]) -> Result<ContextViewProjection> {
     crate::transcript::transcript_projection::validate_context_projection_events(records)?;
     project_context_view_unvalidated(records)

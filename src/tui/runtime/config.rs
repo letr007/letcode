@@ -1359,10 +1359,10 @@ impl TuiRuntime {
     }
 
     fn config_auto_capability_path(path: &[&str]) -> bool {
-        let Some((last, prefix)) = path.split_last() else {
+        let Some((_, prefix)) = path.split_last() else {
             return false;
         };
-        prefix.last() == Some(&"capabilities") && *last != "structured_output"
+        prefix.last() == Some(&"capabilities")
     }
 
     fn config_max_output_path(path: &[&str]) -> bool {

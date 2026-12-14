@@ -518,8 +518,6 @@ pub enum DialogKind {
     SessionDeleteConfirm,
     HistoryTree,
     ContextPicker,
-    #[allow(dead_code)] // Context detail is constructed by runtime dialog routing.
-    ContextDetail,
     McpPicker,
     McpToolsPicker,
     SkillPicker,
@@ -550,7 +548,6 @@ pub enum McpDiscoveryState {
     #[default]
     Loading,
     Ready,
-    Unavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1502,7 +1499,6 @@ pub struct TuiState {
     pub mcp_server_tools: HashMap<String, Vec<crate::mcp::McpToolCatalogEntry>>,
     pub mcp_updating: HashSet<String>,
     pub mcp_discovery: McpDiscoveryState,
-    pub mcp_discovery_error: Option<String>,
     pub skill_cards: Vec<SkillCard>,
     pub provider_label: String,
     pub model_id: String,
@@ -1620,7 +1616,6 @@ impl Default for TuiState {
             mcp_server_tools: HashMap::new(),
             mcp_updating: HashSet::new(),
             mcp_discovery: McpDiscoveryState::Loading,
-            mcp_discovery_error: None,
             skill_cards: Vec::new(),
             provider_label: "provider".into(),
             model_id: "pending-runtime-model".into(),
@@ -2425,7 +2420,6 @@ impl TuiState {
     pub fn set_mcp_servers(&mut self, servers: Vec<crate::mcp::McpServerCatalogEntry>) {
         self.mcp_servers = servers;
         self.mcp_discovery = McpDiscoveryState::Ready;
-        self.mcp_discovery_error = None;
     }
 
     pub fn update_mcp_server(&mut self, server: crate::mcp::McpServerCatalogEntry) {
@@ -2454,11 +2448,6 @@ impl TuiState {
         tools: Vec<crate::mcp::McpToolCatalogEntry>,
     ) {
         self.mcp_server_tools.insert(name, tools);
-    }
-
-    pub fn mark_mcp_discovery_unavailable(&mut self, error: String) {
-        self.mcp_discovery = McpDiscoveryState::Unavailable;
-        self.mcp_discovery_error = Some(error);
     }
 
     pub fn set_input(&mut self, input: impl Into<String>) {
@@ -3538,17 +3527,13 @@ impl TuiState {
                     crate::tui::events::NoticeKind::Info if viewing_child => {
                         self.show_toast(notice.message, ToastKind::Info);
                     }
-                    crate::tui::events::NoticeKind::Success if viewing_child => {
-                        self.show_toast(notice.message, ToastKind::Success);
-                    }
                     crate::tui::events::NoticeKind::RecoverableError => {
                         self.show_toast(
                             child_feedback_message(agent_name, child_session_id, &notice.message),
                             ToastKind::Error,
                         );
                     }
-                    crate::tui::events::NoticeKind::Info
-                    | crate::tui::events::NoticeKind::Success => {}
+                    crate::tui::events::NoticeKind::Info => {}
                 }
                 return;
             }
@@ -3932,45 +3917,6 @@ impl TuiState {
                 }
                 true
             }
-            SessionEvent::ContextTreeUpdated(update) => {
-                self.context.tree = update.tree.clone();
-                true
-            }
-            SessionEvent::ContextViewUpdated(update) => {
-                self.context.view = update.projection.clone();
-                let mut inspected_target_disappeared = false;
-                if let Some(target) = self.context.open_detail.clone()
-                    && !context_detail_target_exists(&self.context, &target)
-                {
-                    self.context.open_detail = None;
-                    inspected_target_disappeared = true;
-                    if matches!(
-                        self.dialog.as_ref().map(|dialog| &dialog.kind),
-                        Some(DialogKind::ContextDetail)
-                    ) {
-                        self.close_dialog();
-                    }
-                }
-                self.sync_context_picker_preview();
-                if inspected_target_disappeared {
-                    self.show_toast(
-                        "Context detail closed · Item no longer available",
-                        ToastKind::Info,
-                    );
-                }
-                true
-            }
-            SessionEvent::ContextDetailOpened(update) => {
-                self.context.open_detail = update
-                    .open_detail_block_id
-                    .clone()
-                    .map(ContextDetailTarget::Block);
-                true
-            }
-            SessionEvent::ContextSummaryUpdated(update) => {
-                self.context.view.summary_artifacts = update.summaries.clone();
-                true
-            }
             _ => false,
         }
     }
@@ -3997,8 +3943,6 @@ impl TuiState {
             return false;
         };
 
-        let mut detail_closed = false;
-
         let handled = match event {
             SessionEvent::RuntimeContextUpdated(update)
                 if update.context.session_id == child_session_id =>
@@ -4013,56 +3957,17 @@ impl TuiState {
                 true
             }
             SessionEvent::RuntimeContextUpdated(_) => true,
-            SessionEvent::ContextTreeUpdated(update) => {
-                child.context.tree = update.tree.clone();
-                true
-            }
-            SessionEvent::ContextViewUpdated(update) => {
-                child.context.view = update.projection.clone();
-                if let Some(target) = child.context.open_detail.clone()
-                    && !context_detail_target_exists(&child.context, &target)
-                {
-                    child.context.open_detail = None;
-                    detail_closed = true;
-                }
-                true
-            }
-            SessionEvent::ContextDetailOpened(update) => {
-                child.context.open_detail = update
-                    .open_detail_block_id
-                    .clone()
-                    .map(ContextDetailTarget::Block);
-                true
-            }
-            SessionEvent::ContextSummaryUpdated(update) => {
-                child.context.view.summary_artifacts = update.summaries.clone();
-                true
-            }
             _ => false,
         };
 
-        if handled {
-            if viewing_child {
-                rebuild_active_context_picker(
-                    self,
-                    match event {
-                        SessionEvent::RuntimeContextUpdated(update) => update.disposition,
-                        _ => crate::tui::events::RuntimeContextDisposition::Advance,
-                    },
-                );
-            }
-            if detail_closed && viewing_child {
-                if matches!(
-                    self.dialog.as_ref().map(|dialog| &dialog.kind),
-                    Some(DialogKind::ContextDetail)
-                ) {
-                    self.close_dialog();
-                }
-                self.show_toast(
-                    "Context detail closed · Item no longer available",
-                    ToastKind::Info,
-                );
-            }
+        if handled && viewing_child {
+            rebuild_active_context_picker(
+                self,
+                match event {
+                    SessionEvent::RuntimeContextUpdated(update) => update.disposition,
+                    _ => crate::tui::events::RuntimeContextDisposition::Advance,
+                },
+            );
         }
         handled
     }

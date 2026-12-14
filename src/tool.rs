@@ -495,8 +495,6 @@ impl ToolRegistry {
         workflow::register(&mut registry);
         context_history::register(&mut registry);
         config_validate::register(&mut registry);
-        registry.register(AgentExploreTool);
-        registry.register(AgentFixerTool);
         fs::register(&mut registry);
         command::register(&mut registry);
         search::register(&mut registry);
@@ -699,10 +697,6 @@ fn canonical_json(value: &Value) -> String {
 
 struct EchoTool;
 
-struct AgentExploreTool;
-
-struct AgentFixerTool;
-
 #[async_trait]
 impl ToolHandler for EchoTool {
     fn name(&self) -> &'static str {
@@ -736,56 +730,6 @@ impl ToolHandler for EchoTool {
             "result": args.get("text").cloned().unwrap_or(json!(""))
         }))
     }
-}
-
-#[async_trait]
-impl ToolHandler for AgentExploreTool {
-    fn name(&self) -> &'static str {
-        "agent__explore"
-    }
-
-    fn description(&self) -> &'static str {
-        "将限定范围的只读仓库调研任务委派给 explorer 子代理，并返回摘要。"
-    }
-
-    fn parameters(&self) -> Value {
-        subagent_parameters_schema("交给 explorer 子代理执行的聚焦只读调研任务")
-    }
-
-    async fn execute(&self, args: Value) -> Result<Value> {
-        validate_agent_explore(&args)?;
-        Ok(args)
-    }
-}
-
-fn validate_agent_explore(args: &Value) -> Result<()> {
-    normalize_subagent_input("agent__explore", args)?;
-    Ok(())
-}
-
-#[async_trait]
-impl ToolHandler for AgentFixerTool {
-    fn name(&self) -> &'static str {
-        "agent__fixer"
-    }
-
-    fn description(&self) -> &'static str {
-        "将限定范围的实现或修复任务委派给 fixer 子代理，并返回摘要。"
-    }
-
-    fn parameters(&self) -> Value {
-        subagent_parameters_schema("交给 fixer 子代理执行的聚焦实现或修复任务")
-    }
-
-    async fn execute(&self, args: Value) -> Result<Value> {
-        validate_agent_fixer(&args)?;
-        Ok(args)
-    }
-}
-
-fn validate_agent_fixer(args: &Value) -> Result<()> {
-    normalize_subagent_input("agent__fixer", args)?;
-    Ok(())
 }
 
 pub(crate) fn prepare_writable_leaf(path: &str) -> Result<PreparedWritableLeaf> {

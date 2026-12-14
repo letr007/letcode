@@ -171,7 +171,6 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
         SessionEvent::Notice(notice) => {
             let kind = match notice.kind {
                 crate::tui::events::NoticeKind::Info => ToastKind::Info,
-                crate::tui::events::NoticeKind::Success => ToastKind::Success,
                 crate::tui::events::NoticeKind::RecoverableError => ToastKind::Error,
             };
             *projection.toast = Some(ToastState::new(
@@ -312,14 +311,9 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
             projection.timeline.resolve_permission(resolution);
         }
         SessionEvent::RuntimeContextUpdated(_)
-        | SessionEvent::ContextTreeUpdated(_)
-        | SessionEvent::ContextViewUpdated(_)
-        | SessionEvent::ContextDetailOpened(_)
-        | SessionEvent::ContextSummaryUpdated(_)
         | SessionEvent::SessionStarted { .. }
         | SessionEvent::SessionResumed { .. }
         | SessionEvent::SessionTokenUsage(_)
-        | SessionEvent::ContextBranchChanged { .. }
         | SessionEvent::ToolBatchFinished => {}
         SessionEvent::Quit => {
             *projection.phase = AppPhase::Quitting;

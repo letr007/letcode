@@ -1873,7 +1873,6 @@ pub(super) fn preflight_resolved_oneshot_text_request(
         model,
         prelude,
         &UserMessageContent::new(user_text, vec![]),
-        None,
         false,
     )
     .map(|(build, _, _)| build)
@@ -1884,7 +1883,6 @@ pub(super) fn prepare_resolved_oneshot_request(
     mut model: ModelRequestMetadata,
     prelude: &[PromptMessage],
     user_content: &UserMessageContent,
-    structured_output: Option<&crate::model_runtime::StructuredOutput>,
     redact: bool,
 ) -> Result<(
     crate::request_builder::BuildResult,
@@ -1905,11 +1903,8 @@ pub(super) fn prepare_resolved_oneshot_request(
         user_content,
         redact,
     )?;
-    let mut input = model_request_from_prompt_plan(route, &model, &build.prompt_plan, &[])
+    let input = model_request_from_prompt_plan(route, &model, &build.prompt_plan, &[])
         .map_err(anyhow::Error::msg)?;
-    // Set before the binding preflight so the preflight validates the request
-    // that will actually be sent.
-    input.generation.structured_output = structured_output.cloned();
     route
         .binding
         .prepare_request(&input)

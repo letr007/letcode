@@ -766,7 +766,6 @@ fn dialog_searchability_is_shared_by_key_and_paste_mapping() {
         (DialogKind::FakePicker, false),
         (DialogKind::LanguagePicker, false),
         (DialogKind::ConfigEditor, true),
-        (DialogKind::ContextDetail, false),
     ];
 
     for (kind, searchable) in cases {

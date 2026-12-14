@@ -2726,7 +2726,6 @@ base_url = "https://example.invalid/v1"
                     metadata,
                     &[PromptMessage::system("helper instructions")],
                     &crate::user_content::UserMessageContent::from("summarize"),
-                    None,
                     false,
                 )
                 .unwrap();
@@ -2804,7 +2803,7 @@ mod integration_tests {
     }
 
     #[tokio::test]
-    async fn the_anthropic_structured_oneshot_carries_the_client_profile() {
+    async fn the_anthropic_oneshot_carries_the_client_profile() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -2825,9 +2824,8 @@ mod integration_tests {
         agent.set_fake_client(Some(crate::fake::FakeClient::Anthropic));
 
         let (text, _) = agent
-            .run_structured_oneshot(
+            .run_historian(
                 &crate::user_content::UserMessageContent::new("say ok", vec![]),
-                |_| None,
                 |_: &str| std::future::ready(Ok::<(), crate::model_runtime::ModelFailure>(())),
             )
             .await

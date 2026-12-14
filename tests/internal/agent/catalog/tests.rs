@@ -5,13 +5,10 @@ fn writable_templates_match_catalog_contracts() {
     for entry in SUBAGENT_CATALOG {
         let template = AgentTemplate::from_name(entry.agent_name).expect("catalog template");
         let writable = matches!(entry.agent_name, "fixer" | "general");
-        let contract = template.capability_contract();
         assert_eq!(template.can_write, writable);
-        assert_eq!(contract.can_write, writable);
-        assert!(!contract.can_delegate);
-        assert_eq!(contract.permission_mode, PermissionMode::Default);
+        assert_eq!(template.permission_mode, PermissionMode::Default);
         assert_eq!(
-            contract.tool_scope,
+            template.tool_scope,
             if writable {
                 ToolScope::FullAccess
             } else {

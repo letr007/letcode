@@ -5,7 +5,6 @@
 //!
 //! The contract surface includes adapter validation and introspection APIs that
 //! are not all called by the binary entrypoint.
-#![allow(dead_code)]
 
 pub(crate) mod adapters;
 pub(crate) mod catalog;
@@ -181,7 +180,6 @@ pub struct GenerationSupport {
     pub text_verbosity: bool,
     pub parallel_tool_calls: bool,
     pub service_tier: bool,
-    pub structured_output: Option<StructuredOutputSupport>,
 }
 
 /// Input accepted by an adapter. Requests and replay data are intentionally
@@ -260,10 +258,12 @@ impl ProtocolRegistry {
         self.adapters.keys()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.adapters.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.adapters.is_empty()
     }
@@ -327,13 +327,6 @@ pub trait ProtocolAdapter: Send + Sync {
 /// not stored in this route-bound object.
 pub trait ProtocolBinding: Send + Sync {
     fn binding_identity(&self) -> &BindingIdentity;
-    fn flavor(&self) -> &BindingFlavor;
-    fn protocol_id(&self) -> &ProtocolId {
-        &self.binding_identity().protocol_id
-    }
-    fn profile_identity(&self) -> &ProfileIdentity {
-        &self.binding_identity().profile_identity
-    }
     fn replay_scope(&self) -> ReplayScope;
     fn generation_support(&self) -> &GenerationSupport;
     fn default_reasoning_efforts(&self, _model: &str) -> &'static [&'static str] {
@@ -459,6 +452,7 @@ impl ModelMessage {
         }
     }
 
+    #[cfg(test)]
     pub fn user_image(media_type: impl Into<String>, data: impl Into<Vec<u8>>) -> Self {
         Self {
             role: MessageRole::User,
@@ -510,8 +504,6 @@ pub enum ContentPart {
     },
 }
 
-pub type Content = ContentPart;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolDefinition {
     pub name: String,
@@ -522,6 +514,7 @@ pub struct ToolDefinition {
 }
 
 impl ToolDefinition {
+    #[cfg(test)]
     pub fn new(name: impl Into<String>, description: impl Into<String>, parameters: Value) -> Self {
         Self {
             name: name.into(),
@@ -531,11 +524,6 @@ impl ToolDefinition {
             async_call: false,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ToolParameters {
-    pub schema: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -554,58 +542,6 @@ pub struct GenerationSettings {
     pub verbosity: Option<Verbosity>,
     pub parallel_tool_calls: Option<bool>,
     pub service_tier: Option<service_tier::ServiceTier>,
-    pub structured_output: Option<StructuredOutput>,
-}
-
-/// Structured-output request. The variants mirror the two contracts that exist
-/// across the supported protocols: schema-enforced output, and JSON-only output
-/// whose shape is not enforced by the provider.
-#[derive(Debug, Clone, PartialEq)]
-pub enum StructuredOutput {
-    JsonObject,
-    JsonSchema(StructuredOutputSchema),
-}
-
-impl StructuredOutput {
-    pub fn kind(&self) -> StructuredOutputSupport {
-        match self {
-            Self::JsonObject => StructuredOutputSupport::JsonObject,
-            Self::JsonSchema(_) => StructuredOutputSupport::JsonSchema,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct StructuredOutputSchema {
-    pub name: String,
-    pub schema: Value,
-    pub strict: bool,
-}
-
-/// Structured-output contract a route advertises through
-/// `capabilities.structured_output`. A route that omits it declares
-/// no structured-output support, and a request asking for one fails in prepare.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StructuredOutputSupport {
-    JsonObject,
-    JsonSchema,
-}
-
-impl StructuredOutputSupport {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::JsonObject => "json_object",
-            Self::JsonSchema => "json_schema",
-        }
-    }
-
-    pub fn supports(self, requested: StructuredOutputSupport) -> bool {
-        match self {
-            Self::JsonSchema => true,
-            Self::JsonObject => requested == Self::JsonObject,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -668,7 +604,6 @@ pub enum ResponseMode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedHttpRequest {
-    pub method: HttpMethod,
     pub url: String,
     pub protocol_headers: BTreeMap<String, String>,
     pub body: Vec<u8>,
@@ -695,12 +630,6 @@ pub struct PreparedRequestCacheInspection {
     pub retention_sent: Option<CacheRetention>,
     pub local_prefix_fingerprint: Option<String>,
     pub routing_key: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HttpMethod {
-    Get,
-    Post,
 }
 
 pub struct TransportResponse {
@@ -1272,8 +1201,6 @@ pub enum AuthScheme {
     None,
 }
 
-pub type AuthMode = AuthScheme;
-
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeAuthConfig {
@@ -1510,8 +1437,6 @@ pub struct RuntimeCapabilities {
     #[serde(default)]
     pub service_tier: bool,
     #[serde(default)]
-    pub structured_output: Option<StructuredOutputSupport>,
-    #[serde(default)]
     pub generation: RuntimeGenerationConfig,
 }
 
@@ -1524,7 +1449,6 @@ impl Default for RuntimeCapabilities {
             input_images: false,
             input_pdf: false,
             service_tier: false,
-            structured_output: None,
             generation: RuntimeGenerationConfig::default(),
         }
     }
@@ -1551,8 +1475,6 @@ pub struct RuntimeGenerationConfig {
     pub parallel_tool_calls: bool,
     #[serde(default = "default_true")]
     pub service_tier: bool,
-    #[serde(default)]
-    pub structured_output: Option<StructuredOutputSupport>,
 }
 
 impl Default for RuntimeGenerationConfig {
@@ -1567,7 +1489,6 @@ impl Default for RuntimeGenerationConfig {
             text_verbosity: true,
             parallel_tool_calls: true,
             service_tier: true,
-            structured_output: None,
         }
     }
 }
@@ -1633,7 +1554,6 @@ impl RuntimeCapabilities {
             text_verbosity: self.generation.text_verbosity,
             parallel_tool_calls: self.parallel_tool_calls && self.generation.parallel_tool_calls,
             service_tier: self.service_tier && self.generation.service_tier,
-            structured_output: self.structured_output.or(self.generation.structured_output),
         }
     }
 }
@@ -1787,7 +1707,6 @@ pub enum RuntimeConfigError {
         reason: String,
     },
     UnknownProtocol(String),
-    DuplicateHeader(String),
     ReservedHeader(String),
 }
 
@@ -1808,7 +1727,6 @@ impl fmt::Display for RuntimeConfigError {
                 _ => write!(f, "invalid {field}: {reason}"),
             },
             Self::UnknownProtocol(protocol) => write!(f, "unknown protocol: {protocol}"),
-            Self::DuplicateHeader(header) => write!(f, "duplicate header: {header}"),
             Self::ReservedHeader(header) => {
                 write!(f, "reserved header cannot be configured: {header}")
             }
@@ -1819,6 +1737,7 @@ impl fmt::Display for RuntimeConfigError {
 impl std::error::Error for RuntimeConfigError {}
 
 impl RuntimeConfig {
+    #[cfg(test)]
     pub fn from_toml(value: &str) -> Result<Self, RuntimeConfigError> {
         let document: toml::Value =
             toml::from_str(value).map_err(|error| RuntimeConfigError::InvalidValue {
@@ -2411,6 +2330,7 @@ pub struct ProviderTransport {
 }
 
 impl ProviderTransport {
+    #[cfg(test)]
     pub fn new(config: &RuntimeTransportConfig) -> Result<Self, ModelFailure> {
         Self::new_for_endpoint(config, None)
     }
@@ -2464,6 +2384,7 @@ impl ProviderTransport {
         })
     }
 
+    #[cfg(test)]
     pub fn client(&self) -> reqwest::Client {
         self.client.clone()
     }
@@ -2547,19 +2468,6 @@ impl ProviderTransport {
         self.send_request(request, &secrets).await
     }
 
-    async fn send_redacted(
-        &self,
-        request: reqwest::RequestBuilder,
-        secrets: &[&str],
-    ) -> Result<TransportResponse, ModelFailure> {
-        let request = request.build().map_err(|error| {
-            ModelFailure::new(FailurePhase::Transport, FailureKind::InvalidRequest)
-                .with_code("request_build_failed")
-                .with_detail_redacted(error.to_string(), secrets)
-        })?;
-        self.send_request(request, secrets).await
-    }
-
     async fn send_request(
         &self,
         request: reqwest::Request,
@@ -2630,10 +2538,12 @@ impl ProviderTransport {
         self.apply_request(request, provider_name, auth, headers, query)
     }
 
+    #[cfg(test)]
     pub fn connect_timeout(&self) -> Duration {
         self.connect_timeout
     }
 
+    #[cfg(test)]
     pub fn no_proxy_loopback(&self) -> bool {
         self.no_proxy_loopback
     }
@@ -2743,7 +2653,6 @@ pub struct ResolvedProvider {
     pub auth: RuntimeAuthConfig,
     pub endpoint: String,
     pub jev_endpoint: Option<String>,
-    pub endpoint_query: BTreeMap<String, String>,
     pub headers: BTreeMap<String, String>,
     pub query: BTreeMap<String, String>,
     pub transport: Arc<ProviderTransport>,
@@ -2940,7 +2849,6 @@ impl ResolvedProvider {
             auth: auth.clone(),
             endpoint: config.endpoints.base_url.clone(),
             jev_endpoint,
-            endpoint_query: BTreeMap::new(),
             headers: config.headers.clone(),
             query: config.query.clone(),
             transport,
@@ -2982,10 +2890,12 @@ pub struct ResolvedModelRoute {
 }
 
 impl ResolvedModelRoute {
+    #[cfg(test)]
     pub fn binding(&self) -> &Arc<dyn ProtocolBinding> {
         &self.binding
     }
 
+    #[cfg(test)]
     pub fn bind_input(&self) -> Result<ProtocolBindInput, RuntimeConfigError> {
         Ok(ProtocolBindInput::new(
             BindingIdentity::new(

@@ -439,7 +439,6 @@ impl BudgetReport {
 #[derive(Debug, Clone)]
 pub struct BuildResult {
     pub budget: BudgetReport,
-    #[allow(dead_code)]
     pub prompt_plan: PromptPlan,
 }
 

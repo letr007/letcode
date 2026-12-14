@@ -26,8 +26,6 @@ pub struct ModelMetadata {
     #[serde(default)]
     pub top_p: Option<bool>,
     #[serde(default)]
-    pub structured_output: Option<bool>,
-    #[serde(default)]
     pub reasoning_efforts: Vec<String>,
     #[serde(default)]
     pub reasoning_default: Option<ReasoningDefault>,

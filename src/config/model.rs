@@ -3,7 +3,7 @@ use crate::model_runtime::{
     CacheRetention, ProtocolSettings, ProviderReviewerBackend, RuntimeAuthConfig,
     RuntimeCacheConfig, RuntimeCapabilities, RuntimeEndpointOverride, RuntimeEndpoints,
     RuntimeGenerationConfig, RuntimeGenerationDefaults, RuntimeModelConfig,
-    RuntimeModelTransportConfig, RuntimeTransportConfig, StructuredOutputSupport,
+    RuntimeModelTransportConfig, RuntimeTransportConfig,
 };
 use anyhow::{Result, anyhow, bail};
 use indexmap::IndexMap;
@@ -114,8 +114,6 @@ pub(crate) struct RawCapabilities {
     reasoning_summary: Option<AutoBool>,
     #[serde(default)]
     text_verbosity: Option<AutoBool>,
-    #[serde(default)]
-    structured_output: Option<StructuredOutputSupport>,
 }
 
 impl RawCapabilities {
@@ -136,7 +134,6 @@ impl RawCapabilities {
             stop_sequences: AutoBool::inherit(self.stop_sequences, base.stop_sequences),
             reasoning_summary: AutoBool::inherit(self.reasoning_summary, base.reasoning_summary),
             text_verbosity: AutoBool::inherit(self.text_verbosity, base.text_verbosity),
-            structured_output: self.structured_output.or(base.structured_output),
         }
     }
 
@@ -157,10 +154,6 @@ impl RawCapabilities {
             parallel_tool_calls: auto(self.parallel_tool_calls).resolve(None, true),
             service_tier: auto(self.service_tier)
                 .resolve(metadata.map(|meta| !meta.service_tiers.is_empty()), true),
-            structured_output: self.structured_output.or_else(|| {
-                (official(|meta| meta.structured_output) == Some(true))
-                    .then_some(StructuredOutputSupport::JsonSchema)
-            }),
         };
         RuntimeCapabilities {
             tools: auto(self.tools).resolve(official(|meta| meta.tools), true),
@@ -171,7 +164,6 @@ impl RawCapabilities {
             input_pdf: auto(self.input_pdf).resolve(official(|meta| meta.input_pdf), false),
             service_tier: auto(self.service_tier)
                 .resolve(metadata.map(|meta| !meta.service_tiers.is_empty()), false),
-            structured_output: None,
             generation,
         }
     }

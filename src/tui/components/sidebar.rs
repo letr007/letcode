@@ -789,8 +789,7 @@ fn mcp_row_count(state: &TuiState) -> usize {
         crate::tui::state::McpDiscoveryState::Ready => {
             usize::from(!state.mcp_servers.is_empty()) + state.mcp_servers.len()
         }
-        crate::tui::state::McpDiscoveryState::Loading
-        | crate::tui::state::McpDiscoveryState::Unavailable => 1,
+        crate::tui::state::McpDiscoveryState::Loading => 1,
     }
 }
 
@@ -817,17 +816,6 @@ fn render_mcp_status(
                 &state.t("sidebar.mcp_loading"),
                 width,
                 theme.notice,
-                theme,
-            );
-        }
-        McpDiscoveryState::Unavailable => {
-            collapsible_field(
-                lines,
-                state.sidebar_mcp_expanded,
-                state.t("sidebar.mcp"),
-                &state.t("sidebar.mcp_unavailable"),
-                width,
-                theme.error,
                 theme,
             );
         }

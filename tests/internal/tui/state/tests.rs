@@ -4,9 +4,9 @@ use crate::tool::{QuestionOption, QuestionRequest, QuestionSpec};
 use crate::transcript::{TranscriptEvent, TranscriptRecord};
 use crate::tui::components::layout::SIDEBAR_WIDTH;
 use crate::tui::events::{
-    AutoContinueChangedEvent, ContextTreeUpdatedEvent, ContextViewUpdatedEvent, ErrorEvent,
-    NoticeEvent, NoticeKind, PermissionResolutionEvent, ProcessIssueEvent, RetryLifecycleEvent,
-    SessionEvent, TodoSnapshotEvent, ToolCancelledEvent, ToolPendingEvent,
+    AutoContinueChangedEvent, ErrorEvent, NoticeEvent, NoticeKind, PermissionResolutionEvent,
+    ProcessIssueEvent, RetryLifecycleEvent, SessionEvent, TodoSnapshotEvent, ToolCancelledEvent,
+    ToolPendingEvent,
 };
 
 #[test]
@@ -1020,39 +1020,32 @@ fn child_feedback_respects_view_ownership_and_labels_errors() {
         1,
     );
 
-    for (kind, message, expected_kind) in [
-        (NoticeKind::Info, "child info", ToastKind::Info),
-        (NoticeKind::Success, "child success", ToastKind::Success),
-    ] {
-        state.apply_child_session_event_with_agent(
-            "child-session",
-            Some("explorer"),
-            None,
-            SessionEvent::Notice(NoticeEvent::new(message, kind)),
-        );
-        assert_eq!(
-            state
-                .toast()
-                .map(|toast| (toast.message.as_str(), toast.kind)),
-            Some((message, expected_kind))
-        );
-    }
+    state.apply_child_session_event_with_agent(
+        "child-session",
+        Some("explorer"),
+        None,
+        SessionEvent::Notice(NoticeEvent::new("child info", NoticeKind::Info)),
+    );
+    assert_eq!(
+        state
+            .toast()
+            .map(|toast| (toast.message.as_str(), toast.kind)),
+        Some(("child info", ToastKind::Info))
+    );
 
-    for kind in [NoticeKind::Info, NoticeKind::Success] {
-        state.show_toast("keep me", ToastKind::Success);
-        state.apply_child_session_event_with_agent(
-            "background-child",
-            Some("fixer"),
-            None,
-            SessionEvent::Notice(NoticeEvent::new("background notice", kind)),
-        );
-        assert_eq!(
-            state
-                .toast()
-                .map(|toast| (toast.message.as_str(), toast.kind)),
-            Some(("keep me", ToastKind::Success))
-        );
-    }
+    state.show_toast("keep me", ToastKind::Success);
+    state.apply_child_session_event_with_agent(
+        "background-child",
+        Some("fixer"),
+        None,
+        SessionEvent::Notice(NoticeEvent::new("background notice", NoticeKind::Info)),
+    );
+    assert_eq!(
+        state
+            .toast()
+            .map(|toast| (toast.message.as_str(), toast.kind)),
+        Some(("keep me", ToastKind::Success))
+    );
 
     state.apply_child_session_event_with_agent(
         "background-child",

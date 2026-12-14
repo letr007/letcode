@@ -4,7 +4,7 @@ use crate::model_runtime::{
 };
 
 use super::super::encoding::{base64_encode, omitted_file_notice, omitted_image_notice};
-use super::super::errors::{require_declared_structured_output, require_generation, unsupported};
+use super::super::errors::{require_generation, unsupported};
 use super::super::wire::{reasoning_effort, reasoning_summary, text_verbosity};
 use super::binding::{ResponsesBinding, ResponsesFlavor};
 
@@ -152,19 +152,6 @@ pub(super) struct ResponsesReasoning {
 pub(super) struct ResponsesTextOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) verbosity: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) format: Option<ResponsesTextFormat>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(super) enum ResponsesTextFormat {
-    JsonObject,
-    JsonSchema {
-        name: String,
-        schema: Value,
-        strict: bool,
-    },
 }
 
 impl ResponsesRequest {
@@ -281,14 +268,11 @@ impl ResponsesRequest {
         } else {
             None
         };
-        let format = responses_text_format(
-            generation.structured_output.as_ref(),
-            binding.generation_support.structured_output,
-        )?;
-        let text =
-            (generation.verbosity.is_some() || format.is_some()).then(|| ResponsesTextOptions {
+        let text = generation
+            .verbosity
+            .is_some()
+            .then(|| ResponsesTextOptions {
                 verbosity: generation.verbosity.map(text_verbosity),
-                format,
             });
         let prompt_cache_key = input.cache.enabled.then(|| cache_key(binding, input));
         let prompt_cache_retention = input.cache.retention.map(|retention| match retention {
@@ -625,26 +609,6 @@ fn function_call_output_content(
         }
         Ok(ResponsesFunctionCallOutputContent::Text(text))
     }
-}
-
-pub(super) fn responses_text_format(
-    requested: Option<&crate::model_runtime::StructuredOutput>,
-    supported: Option<crate::model_runtime::StructuredOutputSupport>,
-) -> Result<Option<ResponsesTextFormat>, ModelFailure> {
-    let Some(requested) = requested else {
-        return Ok(None);
-    };
-    require_declared_structured_output(requested.kind(), supported)?;
-    Ok(Some(match requested {
-        crate::model_runtime::StructuredOutput::JsonObject => ResponsesTextFormat::JsonObject,
-        crate::model_runtime::StructuredOutput::JsonSchema(schema) => {
-            ResponsesTextFormat::JsonSchema {
-                name: schema.name.clone(),
-                schema: schema.schema.clone(),
-                strict: schema.strict,
-            }
-        }
-    }))
 }
 
 pub(super) fn cache_key(binding: &ResponsesBinding, input: &ModelRequestInput) -> String {

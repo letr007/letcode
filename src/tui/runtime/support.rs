@@ -13,7 +13,6 @@ pub(crate) const TERMINAL_TITLE_TICKS_PER_FRAME: usize = 3;
 const TERMINAL_TITLE_APP_NAME: &str = "LetCode";
 const TERMINAL_TITLE_SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const MCP_DISCOVERY_LOADING_DESCRIPTION: &str = "Discovering MCP servers";
-const MCP_DISCOVERY_UNAVAILABLE_DESCRIPTION: &str = "MCP discovery unavailable";
 static NEXT_SUBMISSION_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_ATTACHMENT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -21,7 +20,6 @@ pub(crate) fn mcp_discovery_description(discovery: McpDiscoveryState) -> Option<
     match discovery {
         McpDiscoveryState::Loading => Some(MCP_DISCOVERY_LOADING_DESCRIPTION.into()),
         McpDiscoveryState::Ready => None,
-        McpDiscoveryState::Unavailable => Some(MCP_DISCOVERY_UNAVAILABLE_DESCRIPTION.into()),
     }
 }
 

@@ -41,7 +41,7 @@ mod vt {
             }
         }
 
-        #[allow(dead_code)]
+        #[cfg(test)]
         pub(crate) fn feed(&mut self, bytes: &[u8], maybe_more: bool) -> Vec<Event> {
             self.observe_bytes(bytes);
             self.feed_observed(bytes, maybe_more)
@@ -361,7 +361,7 @@ mod vt {
 
     #[cfg(any(test, windows))]
     impl Utf16Decoder {
-        #[allow(dead_code)]
+        #[cfg(test)]
         pub(crate) fn push(&mut self, unit: u16) -> Vec<u8> {
             let mut bytes = Vec::new();
             self.push_into(unit, &mut bytes);
@@ -388,7 +388,7 @@ mod vt {
             }
         }
 
-        #[allow(dead_code)]
+        #[cfg(test)]
         pub(crate) fn finish(&mut self) -> Vec<u8> {
             let mut bytes = Vec::new();
             self.finish_into(&mut bytes);

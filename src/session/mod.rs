@@ -57,13 +57,12 @@ pub use engine::{
     SessionEngine, SessionEngineConfig, SessionEngineIngress, SessionEngineProjection,
 };
 pub use event::{
-    AssistantDeltaEvent, AutoContinueChangedEvent, ContextDetailOpenedEvent,
-    ContextSummaryUpdatedEvent, ContextTreeUpdatedEvent, ContextViewUpdatedEvent, ErrorEvent,
-    ErrorId, NoticeEvent, NoticeId, NoticeKind, PermissionDecision, PermissionRequestEvent,
-    PermissionResolutionEvent, ProcessIssueEvent, ReasoningDeltaEvent, ReasoningDoneEvent,
-    RetryLifecycleEvent, RuntimeContextDisposition, RuntimeContextUpdatedEvent, SessionEvent,
-    TodoSnapshotEvent, TokenUsageEvent, ToolCancelledEvent, ToolFinishedEvent, ToolOutcome,
-    ToolOutputDeltaEvent, ToolPendingEvent, ToolStartedEvent, TurnOutcome, UserMessageEvent,
+    AssistantDeltaEvent, AutoContinueChangedEvent, ErrorEvent, ErrorId, NoticeEvent, NoticeId,
+    NoticeKind, PermissionDecision, PermissionRequestEvent, PermissionResolutionEvent,
+    ProcessIssueEvent, ReasoningDeltaEvent, ReasoningDoneEvent, RetryLifecycleEvent,
+    RuntimeContextDisposition, RuntimeContextUpdatedEvent, SessionEvent, TodoSnapshotEvent,
+    TokenUsageEvent, ToolCancelledEvent, ToolFinishedEvent, ToolOutcome, ToolOutputDeltaEvent,
+    ToolPendingEvent, ToolStartedEvent, TurnOutcome, UserMessageEvent,
 };
 
 pub use lifecycle::{prepare_new_session_package, resolve_session_prefix};

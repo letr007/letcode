@@ -6,8 +6,6 @@
 use crate::agent::{
     AutoContinueState, CacheUsageReport, ConversationMessage, PromptCompositionEntry, TodoItem,
 };
-use crate::context_tree::ContextTreeState;
-use crate::context_view::{ContextViewProjection, SummaryArtifact};
 use crate::runtime_context::RuntimeActiveContext;
 use crate::user_content::{UserMessageContent, UserMessageSubmission};
 use std::time::Instant;
@@ -49,10 +47,6 @@ pub enum SessionEvent {
     CompactionFailed,
     CompactionCancelled,
     RuntimeContextUpdated(RuntimeContextUpdatedEvent),
-    ContextTreeUpdated(ContextTreeUpdatedEvent),
-    ContextViewUpdated(ContextViewUpdatedEvent),
-    ContextDetailOpened(ContextDetailOpenedEvent),
-    ContextSummaryUpdated(ContextSummaryUpdatedEvent),
     /// Session identity became active (new or switched).
     ///
     /// Full transcript records remain on [`crate::session::SessionTransportEvent`] for the
@@ -72,11 +66,6 @@ pub enum SessionEvent {
     },
     /// Aggregate session token usage (distinct from per-turn [`TokenUsage`]).
     SessionTokenUsage(TokenUsageEvent),
-    /// Active context branch changed.
-    ContextBranchChanged {
-        branch_id: String,
-    },
-    /// Context branch listing for tree/branch UIs.
     /// Tool batch boundary for a turn (pure signal, no payload).
     ToolBatchFinished,
     RetryScheduled(RetryLifecycleEvent),
@@ -117,26 +106,6 @@ pub enum RuntimeContextDisposition {
 pub struct RuntimeContextUpdatedEvent {
     pub context: RuntimeActiveContext,
     pub disposition: RuntimeContextDisposition,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContextTreeUpdatedEvent {
-    pub tree: ContextTreeState,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContextViewUpdatedEvent {
-    pub projection: ContextViewProjection,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContextDetailOpenedEvent {
-    pub open_detail_block_id: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContextSummaryUpdatedEvent {
-    pub summaries: Vec<SummaryArtifact>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -452,9 +421,6 @@ impl NoticeId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeKind {
     Info,
-    #[allow(dead_code)]
-    // Retained for frontend event compatibility; current production notices use Info.
-    Success,
     RecoverableError,
 }
 

@@ -81,7 +81,7 @@ impl ExpertRouteFactory {
         })
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn new(
         routes: impl IntoIterator<Item = (String, ModelRoute)>,
         providers: &indexmap::IndexMap<String, ProviderConfig>,

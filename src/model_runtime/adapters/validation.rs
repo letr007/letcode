@@ -47,10 +47,6 @@ impl ProtocolBinding for ValidationOnlyBinding {
         &self.identity
     }
 
-    fn flavor(&self) -> &BindingFlavor {
-        &self.flavor
-    }
-
     fn replay_scope(&self) -> ReplayScope {
         ReplayScope::Route
     }

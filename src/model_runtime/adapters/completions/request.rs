@@ -4,7 +4,7 @@ use crate::model_runtime::{
 };
 
 use super::super::encoding::{base64_encode, omitted_file_notice, omitted_image_notice};
-use super::super::errors::{require_declared_structured_output, require_generation, unsupported};
+use super::super::errors::{require_generation, unsupported};
 use super::super::wire::text_verbosity;
 use super::binding::{CompletionsBinding, MaxTokensField};
 use super::variant::{CompletionsFlavor, VariantOptions};
@@ -44,22 +44,6 @@ pub(super) struct CompletionsRequest {
     pub(super) prompt_cache_key: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) tools: Vec<CompletionsTool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) response_format: Option<CompletionsResponseFormat>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(super) enum CompletionsResponseFormat {
-    JsonObject,
-    JsonSchema { json_schema: CompletionsJsonSchema },
-}
-
-#[derive(Debug, Serialize)]
-pub(super) struct CompletionsJsonSchema {
-    pub(super) name: String,
-    pub(super) schema: Value,
-    pub(super) strict: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -506,10 +490,6 @@ impl CompletionsRequest {
                 "Completions does not support prompt cache retention",
             ));
         }
-        let response_format = completions_response_format(
-            g.structured_output.as_ref(),
-            binding.generation_support.structured_output,
-        )?;
         let max_output_tokens = g.max_output_tokens;
         let (max_completion_tokens, max_tokens) =
             match binding.settings.max_tokens_field(binding.flavor) {
@@ -535,31 +515,8 @@ impl CompletionsRequest {
             parallel_tool_calls: parallel,
             service_tier: g.service_tier.map(|tier| tier.as_str()),
             prompt_cache_key: None,
-            response_format,
             tools,
         };
         Ok((request, message_origins))
     }
-}
-
-pub(super) fn completions_response_format(
-    requested: Option<&crate::model_runtime::StructuredOutput>,
-    supported: Option<crate::model_runtime::StructuredOutputSupport>,
-) -> Result<Option<CompletionsResponseFormat>, ModelFailure> {
-    let Some(requested) = requested else {
-        return Ok(None);
-    };
-    require_declared_structured_output(requested.kind(), supported)?;
-    Ok(Some(match requested {
-        crate::model_runtime::StructuredOutput::JsonObject => CompletionsResponseFormat::JsonObject,
-        crate::model_runtime::StructuredOutput::JsonSchema(schema) => {
-            CompletionsResponseFormat::JsonSchema {
-                json_schema: CompletionsJsonSchema {
-                    name: schema.name.clone(),
-                    schema: schema.schema.clone(),
-                    strict: schema.strict,
-                },
-            }
-        }
-    }))
 }

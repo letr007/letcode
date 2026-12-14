@@ -13,7 +13,4 @@ pub use crate::session::{
 
 // 仅测试模块引用的历史别名。
 #[cfg(test)]
-pub use crate::session::{
-    ContextTreeUpdatedEvent, ContextViewUpdatedEvent, NoticeEvent, ProcessIssueEvent,
-    RetryLifecycleEvent, ToolCancelledEvent,
-};
+pub use crate::session::{NoticeEvent, ProcessIssueEvent, RetryLifecycleEvent, ToolCancelledEvent};

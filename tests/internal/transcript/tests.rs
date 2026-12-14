@@ -304,9 +304,10 @@ mod resume {
             drop(recorder);
             let prepared = crate::session::prepare_resume_package(&base_dir, "legacy-session")
                 .expect("mixed v1/v2 transcript should prepare resume");
-            assert_eq!(prepared.records.len(), 2);
+            assert_eq!(prepared.snapshot.records.len(), 2);
             assert!(
                 prepared
+                    .snapshot
                     .records
                     .iter()
                     .all(|record| matches!(record.event, TranscriptEvent::AssistantTurn(_)))

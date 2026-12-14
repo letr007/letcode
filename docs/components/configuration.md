@@ -256,7 +256,7 @@ query = { api_version = "2026-01-01" }
 ```
 
 - `base_url`：必填，服务商 API 基础网关地址。协议端点的 `path` 可省略。
-- 子表重写：支持配置 `responses`、`completions`、`anthropic`、`google` 与 `jev`（别名 `reviewer`）子表。Gemini 路径把模型名写在地址里，`google` 子表的 `path` 只需给到模型集合（默认 `/v1beta/models`）；`base_url` 以 `/v1` 结尾时，`v1beta` 路径会落在主机根上。每个子表支持 `path`（覆盖默认协议路径，可为绝对路径）与 `query`（追加查询参数）。
+- 子表重写：支持配置 `responses`、`completions`、`anthropic`、`google` 与 `jev` 子表。Gemini 路径把模型名写在地址里，`google` 子表的 `path` 只需给到模型集合（默认 `/v1beta/models`）；`base_url` 以 `/v1` 结尾时，`v1beta` 路径会落在主机根上。每个子表支持 `path`（覆盖默认协议路径，可为绝对路径）与 `query`（追加查询参数）。
 
 ## 模型配置 `[providers.<name>.models."<model>"]`
 
@@ -278,13 +278,6 @@ query = { api_version = "2026-01-01" }
 采样参数如 `temperature`、`top_p` 没有显式值时不发送。`generation.max_output_tokens` 缺省时取输出容量，实际额度还受剩余窗口限制；`generation.reasoning_effort` 缺省时取适用的原厂默认强度。这两项允许 `"omit"`，要求不填充该字段。接口本身要求必填参数时不能用 `"omit"` 绕过，例如 Anthropic 的 `max_tokens`。
 
 模型省略 `generation.reasoning_efforts` 时，先继承服务商列表；没有配置列表时从原厂记录或协议推导，并保留显式默认强度。模型写 `reasoning_efforts = []` 不继承服务商列表。`generation.service_tier` 可指定该路由支持的服务档位，`/fast` 是会话快捷操作。`protocol_settings.responses.async_tools` 列出支持异步调用的工具名。
-
-### 结构化输出 `[capabilities.structured_output]`
-
-声明模型对结构化输出的支持级别：
-
-- `json_schema`：在解码器层硬性约束 JSON 语法有效性。
-- `json_object`：仅在系统层面表达输出 JSON 意图。
 
 ### 提示词缓存 `[cache]`
 

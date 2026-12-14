@@ -208,7 +208,7 @@ protocol = "responses"
 - 根表必须声明 `config_version = 1`。单模型使用 `base_url`、`api_key` 或 `api_key_env`、`model`。只有一个 `models` 表项时可省略 `model`；有多个表项时必须用 `model` 指定默认项。高级连接参数仍可写在 `auth`、`endpoints`、`transport`、`headers` 和 `query` 中，不要重复设置同一项。
 - 模型与服务商均可设置 `capabilities`、`generation`、`cache` 和 `protocol_settings`。按字段取值：模型显式设置优先，其次是服务商设置、models.dev 原厂记录、内置默认值。同名模型只查原厂，不采用网关提供的不同参数。内置快照可离线使用；`letcode config update-models` 可更新配置目录里的 `model_catalog.json`。
 - 可用 `metadata_model` 指定查询 ID，`model_override` 改写请求的模型 ID。总上下文、输入与输出上限分别是 `context_window`、`input_limit`、`output_limit`。
-- 布尔能力接受 true、false 或 `"auto"`。`auto` 与省略均继承服务商值，再查原厂记录。`input_images` 与 `input_pdf` 分别控制用户消息和工具结果中的图像与 PDF 输入。`structured_output` 的类型是字符串。
+- 布尔能力接受 true、false 或 `"auto"`。`auto` 与省略均继承服务商值，再查原厂记录。`input_images` 与 `input_pdf` 分别控制用户消息和工具结果中的图像与 PDF 输入。
 - 采样参数省略时不发。`generation.max_output_tokens` 默认取模型输出容量；`generation.reasoning_effort` 可取原厂默认强度；若显式 `reasoning_efforts` 列表不含该强度，则不自动指定。自动推导的档位列表包含用户指定的默认强度。模型级 `reasoning_efforts = []` 可以覆盖服务商的档位列表。两者支持 `"auto"` 和 `"omit"`；接口要求的必填参数不能省略。`generation.service_tier` 配置路由档位，`/fast` 用于会话切换。
 - `protocol` 按模型、服务商顺序取值，再默认 `completions`。其他选项为 `responses`、`anthropic`、`google`。`protocol_settings.variant` 默认按实际请求模型 ID 判断。协议和变体的设置写在 `protocol_settings` 的 `completions`、`responses`、`anthropic`、`google`、`qwen` 或 `glm` 子表，如 `protocol_settings.responses.async_tools`。`cache.retention` 仅用于开启缓存的 Responses 路由。
 - `protocol_settings.anthropic.anthropic_thinking.display` 可取 `summarized`、`omitted` 或 `updates`，省略时沿用服务商默认值，不能与 `mode = "disabled"` 同时使用。`summarized` 把推理摘要和进度说明都显示在思考区；`omitted` 两者都不显示；`updates` 隐藏推理，把进度说明显示为正文，并自动发送 `thinking-display-updates-2026-08-18` beta header。
@@ -217,14 +217,11 @@ protocol = "responses"
 - MCP 使用 `local` 或 `remote` 子表，二者只能选一个。本地 `local.command` 必须是字符串数组，不能是单个字符串。旧式顶层 `type`/`command`/`url` 等字段仍可读取，但新配置应使用子表。
 - 内置 expert agent 键固定为：`explorer`、`fixer`、`oracle`、`designer`、
   `librarian`、`general`、`reviewer`、`historian`。其中六个可委派 expert 是 explorer/fixer/oracle/designer/librarian/general，reviewer 仅用于权限自动审查，historian 仅用于历史整理；没有自由形式的 agent map。
-- `[agents.historian]` 发布结构化 JSON 契约：优先给它声明
-  `capabilities.structured_output = "json_schema"` 的路由，由上游在解码层约束 JSON 语法。声明 `json_object` 的路由只表达“输出 JSON”的意图，模型仍可能返回语法损坏的响应，宿主只能整次拒绝。
 - `agents.<expert>.allowed_models` 仅接受 `provider/model`。首项为专家默认路由，其余项供单次委派选择；空列表沿用专家配置的路由，未配置则跟随主路由。Web 专家设置支持调整默认项。单次委派的模型选择不会写回配置。
 - `permissions.mode = "auto"` 的 Ask 矩阵与 `default` 相同，但由粘性的
   `reviewer` expert 来回答审批。`agents.reviewer.backend` 选择审查传输：`chat`
   走普通模型，`jev` 调用该 provider 的 Jev 接口。provider 上的
   `reviewer = "jev"` 是旧版标记，仅用于兼容已有配置。
-- `capabilities.structured_output` 声明该路由的强制能力（非布尔值）：`json_schema` 由上游在解码层约束 JSON 语法，`json_object` 只表达“输出 JSON”的意图。
 - `[fake.codex]`、`[fake.claude]` 与 `[fake.antigravity]` 省略的字段按真实主机或所模拟客户端的典型值推导；`fake.antigravity.style` 仅接受 `gateway`、`ide`、`cli`；`identity.installation_id` 必须是 UUID，否则会被替换；`clock.timezone` 需为 IANA 名。
 - `[fake.codex.extra]` 的键不超过 64 字节且首字符为 ASCII 字母、只含字母数字与 `_` `.` `-`，值不超过 128 字节；不得使用 turn metadata 已占用的键（如 `session_id`、`thread_id`、`turn_id`、`agent_name`、`request_kind`）。
 - `global.redact` 默认开启。一段内容是否脱敏只由它产生时的开关决定：开启期间产生的内容在写入时换成占位符，回复、工具执行与本地显示时还原；关闭期间产生的内容保持原样，不追溯扫描。请求组装不做脱敏，切换开关不触发重新推理。系统提示、指令文件与 skills 不脱敏。检测只在本地。模型下载或加载期间不能发送消息。会话内用 `/redact` 切换。

@@ -74,7 +74,7 @@ pub(crate) use auto_review::{AutoReviewService, REVIEW_INSTRUCTIONS, REVIEW_OUTC
 #[cfg(test)]
 pub(crate) use crate::transcript::{CompactionCheckpoint, CompactionFileOperations};
 pub use crate::workflow_state::{AutoContinueState, TodoItem, TodoStatus};
-pub use catalog::{AgentFactory, AgentTemplate, SubagentCapabilityContract};
+pub use catalog::{AgentFactory, AgentTemplate};
 pub(crate) use catalog::{
     SUBAGENT_CATALOG, agent_name_for_subagent_tool, is_subagent_tool_name,
     subagent_catalog_entry_by_tool_name, subagent_tool_name_for_agent_name,
@@ -127,7 +127,6 @@ struct ActiveEpoch {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(super) enum ColdRequiredReason {
     NoActiveEpoch,
     TurnChanged,
@@ -141,7 +140,7 @@ pub(super) enum ColdRequiredReason {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) enum ActiveEpochPreparation {
     Warm(ActiveEpochPreview),
     ColdRequired(ColdRequiredReason),
@@ -294,7 +293,7 @@ pub struct ConfiguredPrimaryRouteFactory {
 }
 
 impl ConfiguredPrimaryRouteFactory {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn new(providers: IndexMap<String, ProviderConfig>, global_retry: RetryConfig) -> Self {
         Self {
             providers,
@@ -388,7 +387,7 @@ impl PreparedPrimaryRoute {
         self.runtime_route.as_deref()
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn new(
         route: ModelRoute,
         default_protocol: ApiProtocol,
@@ -539,14 +538,6 @@ pub trait SubagentDelegate: Send + Sync {
             ))
         })
     }
-
-    #[allow(dead_code)]
-    fn capability_contracts(&self) -> Vec<SubagentCapabilityContract> {
-        AgentTemplate::catalog()
-            .into_iter()
-            .map(|template| template.capability_contract())
-            .collect()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -565,7 +556,7 @@ const DEFAULT_AGENT_PRELUDE: &str = r#"你是运行在本地仓库中的编程�
 请基于项目真实状态工作。改代码前先检查相关文件。优先做符合现有模式、且最小正确的改动。
 有意识地使用工具：先读/搜再改，只编辑目标文件；改完后在相关时运行与任务匹配的验证。
 letcode 生成的 {|>类型:标识<|} 是脱敏占位符，代表已保存的真实值。引用时保持完整，直接用于工具参数。letcode 会在工具执行前还原映射中的值。
-在适用时优先使用专用工具而非 `shell__exec`：工作区文件读写/列表用 `fs__*`，文本搜索用 `search__rg`（或其他搜索工具），git 状态/diff/log 用 `git__*`，补丁用编辑工具。将 `shell__exec` 留给构建、测试、进程控制，以及确实需要 shell 管道或专用工具无法表达的 OS 能力的命令。不要默认用 shell 里的 `cat`/`sed`/`rg`/`find` 替代上述工具。
+在适用时优先使用专用工具而非 `shell__exec`：工作区文件读写/列表用 `fs__*`，文本搜索用 `search__rg`（或其他搜索工具），git 状态/diff/log 用 `git`，补丁用编辑工具。将 `shell__exec` 留给构建、测试、进程控制，以及确实需要 shell 管道或专用工具无法表达的 OS 能力的命令。不要默认用 shell 里的 `cat`/`sed`/`rg`/`find` 替代上述工具。
 运行 shell 命令时，对高影响或不可逆操作要谨慎（例如 `rm -rf`、强制覆盖、批量删除）：在目标、范围和影响明确之前不要执行。对由 `&&`、`||`、`;` 或管道连接的复合命令，保持顺序、失败行为与副作用范围与意图一致——不要静默串联本应分开由人决策的步骤，也不要让组合命令过早产生副作用、扩大范围或改变含义（例如，不要把「先查看历史，再决定是否 push」变成 `git log --oneline -n 10 && git push`）。带循环、长驻监听或重试逻辑的命令必须有明确退出条件、超时或资源限制，以免无限挂起。
 当当前任务可能与先前调查、失败路径、回传上下文实验，或有重要历史的文件重叠时，有选择地使用 `memory__recall`。调试时优先按相关文件路径以及失败/受阻结果过滤；不要把 recall 当成每个任务的必做第一步。
 工程任务工作流：
@@ -739,23 +730,8 @@ impl AgentFactory {
 
     #[cfg(test)]
     pub fn create_child(parent: &Agent, template: &AgentTemplate) -> Agent {
-        Self::create_child_with_max_tool_calls(parent, template, None)
-    }
-
-    #[allow(dead_code)]
-    pub fn create_child_with_max_tool_calls(
-        parent: &Agent,
-        template: &AgentTemplate,
-        max_tool_calls_override: Option<usize>,
-    ) -> Agent {
-        Self::create_child_with_route_and_max_tool_calls(
-            parent,
-            template,
-            None,
-            false,
-            max_tool_calls_override,
-        )
-        .expect("default child route should be constructible")
+        Self::create_child_with_route_and_max_tool_calls(parent, template, None, false, None)
+            .expect("default child route should be constructible")
     }
 
     pub fn create_child_with_route_and_max_tool_calls(
@@ -867,31 +843,6 @@ impl AgentFactory {
             retry_config,
             runtime_route,
             runtime_catalog,
-            max_tool_calls_override,
-        )
-    }
-
-    #[allow(dead_code)]
-    pub fn create_routed_child_with_max_tool_calls(
-        parent: &Agent,
-        template: &AgentTemplate,
-        route: ModelRoute,
-        default_protocol: ApiProtocol,
-        model_protocols: HashMap<String, ApiProtocol>,
-        model_catalog: HashMap<String, ModelRequestMetadata>,
-        retry_config: RetryConfig,
-        max_tool_calls_override: Option<usize>,
-    ) -> Agent {
-        Self::create_routed_child_with_runtime_route(
-            parent,
-            template,
-            route,
-            default_protocol,
-            model_protocols,
-            model_catalog,
-            retry_config,
-            None,
-            None,
             max_tool_calls_override,
         )
     }
@@ -2023,7 +1974,6 @@ impl Agent {
         self.primary_route.as_ref()
     }
 
-    #[allow(dead_code)]
     pub fn resolved_model_route(&self) -> Option<&Arc<ResolvedModelRoute>> {
         self.resolved_model_route.as_ref()
     }
@@ -2038,7 +1988,7 @@ impl Agent {
         self.invalidate_request_projection();
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn set_resolved_model_route(&mut self, route: Option<Arc<ResolvedModelRoute>>) {
         self.resolved_model_route = route;
     }
@@ -2353,26 +2303,6 @@ impl Agent {
         self.set_model(route.model);
     }
 
-    #[allow(dead_code)]
-    pub fn apply_route(
-        &mut self,
-        route: ModelRoute,
-        default_protocol: ApiProtocol,
-        model_protocols: HashMap<String, ApiProtocol>,
-        model_catalog: HashMap<String, ModelRequestMetadata>,
-        retry_config: RetryConfig,
-    ) {
-        self.apply_route_with_runtime_route(
-            route,
-            default_protocol,
-            model_protocols,
-            model_catalog,
-            retry_config,
-            None,
-            None,
-        );
-    }
-
     fn apply_route_with_runtime_route(
         &mut self,
         route: ModelRoute,
@@ -2429,31 +2359,7 @@ impl Agent {
         Ok(())
     }
 
-    #[allow(dead_code)]
-    pub fn restore_transcript_messages(&mut self, messages: Vec<ConversationMessage>) {
-        let history = messages
-            .into_iter()
-            .map(|message| match message.role {
-                ConversationRole::User => HistoryItem::user(message.content),
-                ConversationRole::Assistant => HistoryItem::assistant(message.content),
-                ConversationRole::Summary => HistoryItem::context_summary(message.content),
-            })
-            .collect::<Vec<_>>();
-        let frames = crate::protocol_frames::history_items_to_frames(&history);
-        self.runtime_snapshot = self
-            .rebuilt_runtime_snapshot_from_protocol_frames(&frames, 0, &[])
-            .expect("restored transcript messages should remain protocol-compatible");
-        self.protocol_append_state = crate::protocol_frames::ProtocolAppendState::from_frames(
-            &self.runtime_snapshot.active_protocol_frames(),
-            None,
-        )
-        .expect("restored transcript protocol state is valid");
-        self.invalidate_request_projection();
-        self.runtime_snapshot.workflow = crate::workflow_state::WorkflowState::default();
-        self.clear_resume_proc_local();
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn restore_session_context(
         &mut self,
         messages: Vec<ConversationMessage>,
@@ -2470,7 +2376,7 @@ impl Agent {
         self.restore_session_history(history, max_turn_id)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn restore_session_history(
         &mut self,
         history: Vec<HistoryItem>,
@@ -2497,7 +2403,7 @@ impl Agent {
     /// Discard all state that belongs to the current session before creating a
     /// new one. Unlike compatibility rebuilds used by restore and checkout,
     /// this deliberately does not preserve runtime snapshot metadata.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn reset_for_new_session(&mut self) {
         self.runtime_snapshot = Self::fresh_runtime_snapshot(&self.model);
         self.protocol_append_state = crate::protocol_frames::ProtocolAppendState::empty();
@@ -2570,7 +2476,7 @@ impl Agent {
 
     /// Commit a snapshot for a wholly new session.  Unlike ordinary restores,
     /// the turn sequence must not retain an id from the abandoned session.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn restore_new_session_runtime_snapshot(
         &mut self,
         runtime_snapshot: RuntimeSnapshot,
@@ -2651,7 +2557,7 @@ impl Agent {
         self.active_protocol_frames()
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn register_tool<T>(&mut self, tool: T)
     where
         T: ToolHandler + 'static,
@@ -2947,6 +2853,7 @@ impl Agent {
         self.protocol_append_state.has_incomplete_tool_call_groups()
     }
 
+    #[cfg(test)]
     pub(super) fn append_history_item(&mut self, mut item: HistoryItem) -> Result<()> {
         self.mask_history_item_at_creation(&mut item)?;
         self.append_prepared_history_item(item)
@@ -3269,9 +3176,11 @@ impl Agent {
     }
 
     /// One non-tool model call for the historian. The episode contract lives in
-    /// the prompt and the host parser, so the route is not asked to enforce a
-    /// schema: a route that declares no structured-output support is still able
-    /// to do the work.
+    /// the prompt and the host parser.
+    ///
+    /// `on_delta` receives provisional text from every attempt; a retried
+    /// attempt starts a fresh observation, so callers that display deltas must
+    /// treat a retry as a new message rather than appended text.
     pub(crate) async fn run_historian<F, Fut>(
         &self,
         user_input: &UserMessageContent,
@@ -3281,38 +3190,9 @@ impl Agent {
         F: FnMut(&str) -> Fut + Send,
         Fut: std::future::Future<Output = Result<(), crate::model_runtime::ModelFailure>> + Send,
     {
-        self.run_structured_oneshot(
-            user_input,
-            |_: Option<crate::model_runtime::StructuredOutputSupport>| None,
-            on_delta,
-        )
-        .await
-    }
-
-    /// One non-tool model call whose structured-output contract is chosen by the
-    /// caller from the route's declared capability. A route that declares no
-    /// structured-output support keeps the caller's prompt-only contract.
-    ///
-    /// `on_delta` receives provisional text from every attempt; a retried
-    /// attempt starts a fresh observation, so callers that display deltas must
-    /// treat a retry as a new message rather than appended text.
-    pub(crate) async fn run_structured_oneshot<C, F, Fut>(
-        &self,
-        user_input: &UserMessageContent,
-        contract: C,
-        on_delta: F,
-    ) -> Result<(String, Vec<crate::historian::UsageUpdate>)>
-    where
-        C: FnOnce(
-            Option<crate::model_runtime::StructuredOutputSupport>,
-        ) -> Option<crate::model_runtime::StructuredOutput>,
-        F: FnMut(&str) -> Fut + Send,
-        Fut: std::future::Future<Output = Result<(), crate::model_runtime::ModelFailure>> + Send,
-    {
         let route = self
             .resolved_model_route()
-            .ok_or_else(|| anyhow!("structured oneshot requires a resolved route"))?;
-        let structured_output = contract(route.generation.structured_output);
+            .ok_or_else(|| anyhow!("historian oneshot requires a resolved route"))?;
         let mut prelude = self.prelude.clone();
         prepend_fake_claude_client_blocks(self, &route.protocol_id, &mut prelude);
         let (_, input, _) = protocol_stream::prepare_resolved_oneshot_request(
@@ -3320,7 +3200,6 @@ impl Agent {
             self.active_model_metadata(),
             &prelude,
             user_input,
-            structured_output.as_ref(),
             false,
         )?;
         let decorator = protocol_stream::fake_request_decorator(self, route, false);
@@ -3378,107 +3257,6 @@ impl Agent {
         .await
         .map_err(|error| anyhow!("session title generation failed: {error:#}"))?;
         normalize_session_title(&raw)
-    }
-
-    #[allow(dead_code)]
-    pub async fn run(&mut self, user_input: &str) -> Result<String> {
-        self.run_stream(
-            user_input,
-            |_| Ok(()),
-            |_| Ok(()),
-            |_| Ok(PermissionApproval::AllowOnce),
-        )
-        .await
-    }
-
-    pub async fn run_stream_async<F, E, A, Dfut, Efut, Afut>(
-        &mut self,
-        user_input: &str,
-        on_delta: F,
-        on_event: E,
-        approve: A,
-    ) -> Result<String>
-    where
-        F: FnMut(&str) -> Dfut + Send,
-        E: FnMut(AgentEvent) -> Efut + Send,
-        A: FnMut(PermissionRequest) -> Afut + Send,
-        Dfut: Future<Output = Result<()>> + Send,
-        Efut: Future<Output = Result<()>> + Send,
-        Afut: Future<Output = Result<PermissionApproval>> + Send,
-    {
-        self.run_stream_content_with_interactions_async(
-            UserMessageContent::new(user_input.to_string(), Vec::new()),
-            on_delta,
-            on_event,
-            approve,
-            |request| async move {
-                Err(anyhow!(
-                    "question tool requires an interactive runtime; received {} question(s)",
-                    request.questions.len()
-                ))
-            },
-        )
-        .await
-    }
-
-    #[cfg(test)]
-    pub async fn run_stream_content_async<F, E, A, Dfut, Efut, Afut>(
-        &mut self,
-        user_content: UserMessageContent,
-        on_delta: F,
-        on_event: E,
-        approve: A,
-    ) -> Result<String>
-    where
-        F: FnMut(&str) -> Dfut + Send,
-        E: FnMut(AgentEvent) -> Efut + Send,
-        A: FnMut(PermissionRequest) -> Afut + Send,
-        Dfut: Future<Output = Result<()>> + Send,
-        Efut: Future<Output = Result<()>> + Send,
-        Afut: Future<Output = Result<PermissionApproval>> + Send,
-    {
-        self.run_stream_content_with_interactions_async(
-            user_content,
-            on_delta,
-            on_event,
-            approve,
-            |request| async move {
-                Err(anyhow!(
-                    "question tool requires an interactive runtime; received {} question(s)",
-                    request.questions.len()
-                ))
-            },
-        )
-        .await
-    }
-
-    pub async fn run_stream_content_with_interactions_async<F, E, A, Q, Dfut, Efut, Afut, Qfut>(
-        &mut self,
-        user_content: UserMessageContent,
-        on_delta: F,
-        on_event: E,
-        approve: A,
-        ask_question: Q,
-    ) -> Result<String>
-    where
-        F: FnMut(&str) -> Dfut + Send,
-        E: FnMut(AgentEvent) -> Efut + Send,
-        A: FnMut(PermissionRequest) -> Afut + Send,
-        Q: FnMut(QuestionRequest) -> Qfut + Send + 'static,
-        Dfut: Future<Output = Result<()>> + Send,
-        Efut: Future<Output = Result<()>> + Send,
-        Afut: Future<Output = Result<PermissionApproval>> + Send,
-        Qfut: Future<Output = Result<QuestionResponse>> + Send + 'static,
-    {
-        let user_content = self.prepare_user_content(user_content).await?;
-        self.run_prepared_stream_content_with_interactions_async(
-            user_content,
-            on_delta,
-            on_event,
-            approve,
-            ask_question,
-        )
-        .await
     }
 
     pub(crate) async fn run_prepared_stream_content_with_interactions_async<
@@ -3714,7 +3492,7 @@ impl Agent {
         specs
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn append_assistant_tool_calls(
         &mut self,
         turn_text: &str,
@@ -3723,6 +3501,7 @@ impl Agent {
         self.append_assistant_tool_calls_with_reasoning_content(turn_text, None, None, tool_calls)
     }
 
+    #[cfg(test)]
     fn append_assistant_tool_calls_with_reasoning_content(
         &mut self,
         turn_text: &str,
@@ -4009,27 +3788,6 @@ impl Agent {
         }
 
         Ok(ToolCallRecordOutcome::Completed)
-    }
-
-    pub async fn run_stream<F, E, A>(
-        &mut self,
-        user_input: &str,
-        mut on_delta: F,
-        mut on_event: E,
-        mut approve: A,
-    ) -> Result<String>
-    where
-        F: FnMut(&str) -> Result<()> + Send,
-        E: FnMut(AgentEvent) -> Result<()> + Send,
-        A: FnMut(PermissionRequest) -> Result<PermissionApproval> + Send,
-    {
-        self.run_stream_async(
-            user_input,
-            |delta| std::future::ready(on_delta(delta)),
-            |event| std::future::ready(on_event(event)),
-            |request| std::future::ready(approve(request)),
-        )
-        .await
     }
 
     #[cfg(test)]

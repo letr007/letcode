@@ -1,8 +1,8 @@
 use crate::model_runtime::{
-    BindingFlavor, BindingIdentity, FailureKind, FailurePhase, GenerationSupport, ModelFailure,
+    BindingIdentity, FailureKind, FailurePhase, GenerationSupport, ModelFailure,
     ModelStreamDecoder, PreparedHttpRequest, PreparedRequestCacheInspection,
     PreparedRequestInspection, ProtocolAdapter, ProtocolBindInput, ProtocolBinding, ProtocolId,
-    ReplayScope, ResponseMode, RetryHint, StructuredOutputSupport,
+    ReplayScope, ResponseMode, RetryHint,
 };
 
 use super::super::inspection::{prepared_body, prepared_inspection, stable_request_fingerprint};
@@ -114,14 +114,9 @@ impl ProtocolAdapter for AnthropicAdapter {
             text_verbosity: false,
             parallel_tool_calls: false,
             service_tier: input.capabilities.service_tier && input.generation_support.service_tier,
-            structured_output: input
-                .generation_support
-                .structured_output
-                .filter(|support| *support == StructuredOutputSupport::JsonSchema),
         };
         Ok(Arc::new(AnthropicBinding {
             identity: input.binding_identity,
-            flavor: input.flavor,
             endpoint: input.endpoint,
             capabilities: input.capabilities,
             generation_support,
@@ -132,7 +127,6 @@ impl ProtocolAdapter for AnthropicAdapter {
 
 pub(super) struct AnthropicBinding {
     pub(super) identity: BindingIdentity,
-    pub(super) flavor: BindingFlavor,
     pub(super) endpoint: String,
     pub(super) capabilities: crate::model_runtime::RouteCapabilities,
     pub(super) generation_support: GenerationSupport,
@@ -142,10 +136,6 @@ pub(super) struct AnthropicBinding {
 impl ProtocolBinding for AnthropicBinding {
     fn binding_identity(&self) -> &BindingIdentity {
         &self.identity
-    }
-
-    fn flavor(&self) -> &BindingFlavor {
-        &self.flavor
     }
 
     fn replay_scope(&self) -> ReplayScope {

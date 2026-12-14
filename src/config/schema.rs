@@ -104,7 +104,7 @@ fn fallback_enum(path: &[&str]) -> Vec<String> {
     let Some((last, prefix)) = path.split_last() else {
         return Vec::new();
     };
-    if prefix.last() == Some(&"capabilities") && *last != "structured_output" {
+    if prefix.last() == Some(&"capabilities") {
         return ["auto", "true", "false"]
             .iter()
             .map(|value| value.to_string())

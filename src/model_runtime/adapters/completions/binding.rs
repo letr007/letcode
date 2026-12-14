@@ -2,7 +2,7 @@ use crate::model_runtime::{
     BindingFlavor, BindingIdentity, FailureKind, FailurePhase, GenerationSupport, ModelFailure,
     ModelRequestInput, ModelStreamDecoder, PreparedHttpRequest, PreparedRequestCacheInspection,
     PreparedRequestInspection, ProtocolAdapter, ProtocolBindInput, ProtocolBinding, ProtocolId,
-    ReplayScope, ResponseMode, RetryHint, RouteCapabilities, StructuredOutputSupport,
+    ReplayScope, ResponseMode, RetryHint, RouteCapabilities,
 };
 
 use super::super::errors::decode_openai_http_error;
@@ -117,12 +117,6 @@ fn completions_generation_support(
         service_tier: flavor == CompletionsFlavor::Standard
             && declared.service_tier
             && capabilities.service_tier,
-        structured_output: match flavor {
-            CompletionsFlavor::DeepSeek => declared
-                .structured_output
-                .map(|_| StructuredOutputSupport::JsonObject),
-            _ => declared.structured_output,
-        },
     }
 }
 
@@ -167,7 +161,6 @@ impl ProtocolAdapter for CompletionsAdapter {
         Ok(Arc::new(CompletionsBinding {
             identity: input.binding_identity,
             flavor,
-            flavor_id: input.flavor,
             endpoint: input.endpoint,
             capabilities: input.capabilities,
             generation_support,
@@ -187,7 +180,6 @@ impl CompletionsAdapter {
 pub(super) struct CompletionsBinding {
     pub(super) identity: BindingIdentity,
     pub(super) flavor: CompletionsFlavor,
-    pub(super) flavor_id: BindingFlavor,
     pub(super) endpoint: String,
     pub(super) capabilities: RouteCapabilities,
     pub(super) generation_support: GenerationSupport,
@@ -197,9 +189,6 @@ pub(super) struct CompletionsBinding {
 impl ProtocolBinding for CompletionsBinding {
     fn binding_identity(&self) -> &BindingIdentity {
         &self.identity
-    }
-    fn flavor(&self) -> &BindingFlavor {
-        &self.flavor_id
     }
     fn replay_scope(&self) -> ReplayScope {
         if self.flavor.replay_namespace().is_some() {
@@ -252,7 +241,6 @@ impl ProtocolBinding for CompletionsBinding {
         );
         protocol_headers.insert("content-type".into(), "application/json".into());
         Ok(PreparedHttpRequest {
-            method: crate::model_runtime::HttpMethod::Post,
             url: self.endpoint.clone(),
             protocol_headers,
             body,

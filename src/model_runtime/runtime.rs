@@ -1,5 +1,5 @@
 use super::{
-    ContentPart, FailureKind, FailurePhase, HttpMethod, ModelEvent, ModelFailure, ModelMessage,
+    ContentPart, FailureKind, FailurePhase, ModelEvent, ModelFailure, ModelMessage,
     ModelRequestInput, PreparedHttpRequest, ResolvedModelRoute, RetryHint, RuntimeRetryConfig,
     TerminalStatus, TransportResponse,
 };
@@ -302,10 +302,7 @@ impl ModelTransport for ResolvedProviderTransport {
         route: &ResolvedModelRoute,
         request: PreparedHttpRequest,
     ) -> Result<super::TransportResponse, ModelFailure> {
-        let method = match request.method {
-            HttpMethod::Get => reqwest::Method::GET,
-            HttpMethod::Post => reqwest::Method::POST,
-        };
+        let method = reqwest::Method::POST;
         let builder = route.transport.request(
             method,
             &request.url,
@@ -365,8 +362,10 @@ where
     }
 }
 
+#[cfg(test)]
 struct NoopObserver;
 
+#[cfg(test)]
 #[async_trait]
 impl ModelEventObserver for NoopObserver {
     async fn observe(&mut self, _event: &ModelEvent) -> Result<(), ModelFailure> {
@@ -444,6 +443,7 @@ impl ModelRuntime {
 
     /// Text deltas are provisional until completion. Before retrying, `on_retry`
     /// must discard any preview from the failed attempt.
+    #[cfg(test)]
     pub async fn execute_text_oneshot<F, Fut, R, Rfut>(
         &self,
         route: &ResolvedModelRoute,
@@ -464,6 +464,7 @@ impl ModelRuntime {
 
     /// Retain provider-reported accounting from each attempt, including retries.
     /// Only usage/cache events are returned, never hidden reasoning or prompt text.
+    #[cfg(test)]
     pub async fn execute_text_oneshot_with_usage<F, Fut, R, Rfut>(
         &self,
         route: &ResolvedModelRoute,
@@ -590,6 +591,7 @@ impl ModelRuntime {
         }
     }
 
+    #[cfg(test)]
     pub async fn execute_attempt(
         &self,
         route: &ResolvedModelRoute,
@@ -599,6 +601,7 @@ impl ModelRuntime {
             .await
     }
 
+    #[cfg(test)]
     pub async fn execute_attempt_with(
         &self,
         route: &ResolvedModelRoute,
@@ -609,6 +612,7 @@ impl ModelRuntime {
             .await
     }
 
+    #[cfg(test)]
     pub async fn execute_attempt_with_restore(
         &self,
         route: &ResolvedModelRoute,

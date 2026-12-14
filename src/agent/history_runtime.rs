@@ -210,7 +210,6 @@ pub(super) fn work(
             helper.active_model_metadata(),
             &prelude,
             &input,
-            None,
             false,
         ) {
             Ok(_) => {

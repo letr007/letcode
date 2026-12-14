@@ -16,7 +16,7 @@ use super::{
     SubagentMode, SubagentsConfig, SubmitWhileRunning, ToolParallelism,
 };
 use crate::model_runtime::service_tier::ServiceTier;
-use crate::model_runtime::{AuthScheme, ProviderReviewerBackend, StructuredOutputSupport};
+use crate::model_runtime::{AuthScheme, ProviderReviewerBackend};
 use crate::request_builder::{ModelReasoningSummary, ModelTextVerbosity, PromptCacheRetention};
 
 /// Repository-relative path of the published configuration schema.
@@ -136,18 +136,6 @@ fn targets() -> Result<Vec<Target>> {
             injection: Injection::Enum(wire_values(&[
                 PromptCacheRetention::InMemory,
                 PromptCacheRetention::TwentyFourHours,
-            ])?),
-        },
-        Target {
-            pointer: &[
-                "definitions",
-                "capabilities",
-                "properties",
-                "structured_output",
-            ],
-            injection: Injection::Enum(wire_values(&[
-                StructuredOutputSupport::JsonObject,
-                StructuredOutputSupport::JsonSchema,
             ])?),
         },
         Target {

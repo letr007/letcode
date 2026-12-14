@@ -71,7 +71,6 @@ max_output_tokens=128
                 metadata.clone(),
                 &prelude,
                 &content,
-                None,
                 false,
             );
             if !input_images {
@@ -95,7 +94,6 @@ max_output_tokens=128
                     metadata,
                     &prelude,
                     &placeholders,
-                    None,
                     false,
                 )
                 .unwrap();
@@ -138,7 +136,6 @@ max_output_tokens=128
                 metadata.clone(),
                 &prelude,
                 &larger,
-                None,
                 false,
             )
             .unwrap();

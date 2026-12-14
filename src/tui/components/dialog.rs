@@ -92,10 +92,6 @@ pub fn render_dialog(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, th
     }
 
     let footer = match &dialog.kind {
-        DialogKind::ContextDetail => Line::from(vec![
-            Span::styled("Esc", accent_style(theme)),
-            Span::styled(format!(" {}", state.t("ui.close")), muted_style(theme)),
-        ]),
         DialogKind::SessionDeleteConfirm => Line::from(vec![
             Span::styled("Enter", accent_style(theme)),
             Span::styled(format!(" {}", state.t("ui.confirm")), muted_style(theme)),

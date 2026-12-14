@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::context_tree::{ContextNodeId, ContextTreeState};
 use crate::context_view::ContextViewProjection;
 use crate::protocol_frames::{ProtocolFrame, ProtocolFrameItem};
@@ -13,6 +11,7 @@ pub struct HistoryCursor {
     pub branch_id: String,
     pub leaf_sequence: Option<u64>,
 }
+#[cfg(test)]
 use crate::protocol_frames::ProtocolItem as HistoryItem;
 use crate::workflow_state::WorkflowState;
 use anyhow::{Result, ensure};
@@ -141,31 +140,6 @@ impl RuntimeFrame {
     pub(crate) fn with_prompt_payload(mut self, prompt_payload: RuntimePromptPayload) -> Self {
         self.prompt_payload = Some(prompt_payload);
         self
-    }
-
-    pub(crate) fn durable_identity_key(&self) -> String {
-        let span = self
-            .provenance
-            .source_span
-            .map(|span| format!("{}-{}", span.start_sequence, span.end_sequence))
-            .unwrap_or_else(|| "none".into());
-        // Bindings survive compaction and pruning, so their key may only use
-        // lineage identity. In particular, protocol bodies and display
-        // summaries are mutable representations, not identity.
-        let protocol_identity = match self.protocol.as_ref() {
-            Some(ProtocolFrameItem::ToolOutput { call_id, .. }) => {
-                format!("tool-call:{call_id}")
-            }
-            _ => "none".into(),
-        };
-        format!(
-            "runtime-frame-binding:v2:{:?}:{:?}:{}:{}:{}",
-            self.kind,
-            self.provenance.source,
-            self.provenance.source_id.as_deref().unwrap_or("none"),
-            span,
-            protocol_identity,
-        )
     }
 }
 
@@ -360,14 +334,6 @@ impl RuntimeSnapshot {
         self.context_view = context_view;
     }
 
-    pub(crate) fn overlaps_retired_source_span(&self, span: SourceSpan) -> bool {
-        self.compaction
-            .retired_source_spans
-            .iter()
-            .copied()
-            .any(|retired| retired.overlaps(span))
-    }
-
     pub(crate) fn push_prompt_contributor(
         &mut self,
         prompt_contributor: PromptContributorPlaceholder,
@@ -377,11 +343,6 @@ impl RuntimeSnapshot {
 
     pub(crate) fn push_child_session(&mut self, child_session: RuntimeChildSession) {
         self.child_sessions.push(child_session);
-    }
-
-    pub(crate) fn set_protected_frame_ids(&mut self, frame_ids: Vec<RuntimeFrameId>) {
-        self.compaction.explicit_protected_frame_ids = frame_ids;
-        self.recompute_protected_frame_ids();
     }
 
     pub(crate) fn set_turn_protected_frame_ids(&mut self, frame_ids: Vec<RuntimeFrameId>) {
@@ -402,6 +363,7 @@ impl RuntimeSnapshot {
     /// Returns all source material retained by prompt contributors. Frame
     /// references are authoritative even when the contributor itself has no
     /// span or the referenced frame is folded or retired.
+    #[cfg(test)]
     pub(crate) fn prompt_contributor_source_spans(&self) -> Result<Vec<SourceSpan>> {
         let frames = self
             .frames
@@ -475,6 +437,7 @@ impl RuntimeSnapshot {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn active_history_items(&self) -> Vec<HistoryItem> {
         self.active_protocol_frames()
             .iter()
@@ -607,31 +570,10 @@ impl RuntimeSnapshot {
     }
 
     /// Replace the frame list and scrub any stale compaction/contributor refs.
+    #[cfg(test)]
     pub(crate) fn replace_frames(&mut self, frames: Vec<RuntimeFrame>) {
         self.frames = frames;
         let _ = self.scrub_dangling_references();
-    }
-
-    /// Replace prompt contributors and drop ids that are not live.
-    pub(crate) fn set_prompt_contributors(
-        &mut self,
-        contributors: Vec<PromptContributorPlaceholder>,
-    ) {
-        self.prompt_contributors = contributors;
-        let _ = self.scrub_dangling_references();
-    }
-
-    /// Record compacted frame ids (only ids present in `frames` are kept).
-    pub(crate) fn extend_compacted_frame_ids(
-        &mut self,
-        ids: impl IntoIterator<Item = RuntimeFrameId>,
-    ) {
-        let live = self.live_frame_ids();
-        for id in ids {
-            if live.contains(&id) && !self.compaction.compacted_frame_ids.contains(&id) {
-                self.compaction.compacted_frame_ids.push(id);
-            }
-        }
     }
 
     /// Integrity check for hot paths.

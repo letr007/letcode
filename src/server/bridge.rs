@@ -2153,10 +2153,6 @@ impl ServerBridge {
                 let _ = self.broadcast_tx.send(envelope);
                 self.notify_global_status();
             }
-            SessionTransportEvent::ContextBranchChanged { branch_id } => {
-                let mut state = self.state.write().expect("bridge state lock poisoned");
-                state.context_branch = (!branch_id.trim().is_empty()).then_some(branch_id);
-            }
             SessionTransportEvent::SessionTitleUpdated { session_id, title } => {
                 let title = crate::redact::restore_session_text(&session_id, &title);
                 let envelope = {

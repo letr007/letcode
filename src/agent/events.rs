@@ -223,19 +223,16 @@ impl CacheUsageReport {
 pub enum AgentEvent {
     TurnStarted(TurnStartedEvent),
     ContextCompactionStarted {
-        #[allow(dead_code)]
-        // Event payload retained for consumers that distinguish compaction triggers.
+        #[cfg_attr(not(test), allow(dead_code))]
         trigger: CompactionTrigger,
     },
     ContextCompactionNoProgress(CompactionNoProgress),
     /// A technical failure occurred after `ContextCompactionStarted`. Details
     /// remain in the returned `Result`, never in this diagnostic event.
     ContextCompactionFailed {
-        #[allow(dead_code)]
-        // Event payload retained for consumers that distinguish compaction triggers.
+        #[cfg_attr(not(test), allow(dead_code))]
         trigger: CompactionTrigger,
     },
-    // Kept for transaction fixtures; production history publishes complete artifacts.
     #[cfg_attr(not(test), allow(dead_code))]
     ContextCompactionDelta {
         delta: String,
@@ -319,7 +316,6 @@ pub enum AgentEvent {
     },
     ValidationAdvisory(ValidationAdvisory),
     ToolExecutionSummary(ToolExecutionSummaryEvent),
-    // Compatibility event exercised by old-journal transaction fixtures only.
     #[cfg_attr(not(test), allow(dead_code))]
     ContextCompacted(ContextCompactionEvent),
     HistoryPublished {
