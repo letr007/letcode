@@ -64,9 +64,7 @@ pub(crate) use history_runtime::{HistorianFailure, HistoryCoordinator, HistoryWo
 mod protocol_stream;
 #[path = "agent/tool_execution.rs"]
 mod tool_execution;
-pub(crate) use crate::permission::{
-    AutoReviewOutcome, AutoReviewResolution, REVIEW_DECISION_VOCABULARY,
-};
+pub(crate) use crate::permission::{AutoReviewOutcome, AutoReviewResolution};
 pub(crate) use auto_review::{AutoReviewService, REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA};
 
 #[cfg(test)]

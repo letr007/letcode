@@ -1,4 +1,4 @@
-use crate::agent::{REVIEW_DECISION_VOCABULARY, REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA};
+use crate::agent::{REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA};
 use crate::permission::{PermissionMode, ToolScope};
 use crate::tool_names;
 
@@ -57,11 +57,8 @@ pub struct AgentTemplate {
     pub tool_scope: ToolScope,
     pub permission_mode: PermissionMode,
     pub can_write: bool,
-    pub can_delegate: bool,
     pub timeout_secs: Option<u64>,
     pub max_tool_calls: Option<usize>,
-    pub input_expectations: String,
-    pub expected_result_shape: String,
 }
 
 impl AgentTemplate {
@@ -73,13 +70,8 @@ impl AgentTemplate {
             tool_scope: ToolScope::ReadOnlyExplorer,
             permission_mode: PermissionMode::Default,
             can_write: false,
-            can_delegate: false,
             timeout_secs: None,
             max_tool_calls: None,
-            input_expectations: "需要明确的 task。".into(),
-            expected_result_shape:
-                "包含 run_id、child_session_id、agent_name、status、summary 字段的 JSON 对象。"
-                    .into(),
         }
     }
 
@@ -99,11 +91,8 @@ impl AgentTemplate {
             tool_scope: ToolScope::FullAccess,
             permission_mode: PermissionMode::Default,
             can_write: true,
-            can_delegate: false,
             timeout_secs: None,
             max_tool_calls: None,
-            input_expectations: "需要明确的 task 和非空 owned_paths。".into(),
-            expected_result_shape: "包含 run_id、child_session_id、agent_name、status、summary 字段的 JSON 对象。".into(),
         }
     }
 
@@ -139,13 +128,8 @@ impl AgentTemplate {
             tool_scope: ToolScope::FullAccess,
             permission_mode: PermissionMode::Default,
             can_write: true,
-            can_delegate: false,
             timeout_secs: None,
             max_tool_calls: None,
-            input_expectations: "需要明确的 task 和非空 owned_paths。".into(),
-            expected_result_shape:
-                "包含 run_id、child_session_id、agent_name、status、summary 字段的 JSON 对象。"
-                    .into(),
         }
     }
 
@@ -157,8 +141,6 @@ impl AgentTemplate {
         );
         template.timeout_secs = Some(600);
         template.max_tool_calls = Some(0);
-        template.expected_result_shape =
-            "Three-tier session history JSON with source coverage".into();
         template
     }
 
@@ -181,14 +163,8 @@ impl AgentTemplate {
             tool_scope: ToolScope::ReadOnlyExplorer,
             permission_mode: PermissionMode::Yolo,
             can_write: false,
-            can_delegate: false,
             timeout_secs: Some(30),
             max_tool_calls: Some(2),
-            input_expectations: "需要工具权限请求：tool、args、class、summary、用户目标摘要。"
-                .into(),
-            expected_result_shape: format!(
-                "JSON 对象：decision 为 {REVIEW_DECISION_VOCABULARY}；risk 为 low|medium|high；rationale 为一句理由。"
-            ),
         }
     }
 
