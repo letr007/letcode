@@ -14,38 +14,38 @@ pub(crate) const SUBAGENT_CATALOG: &[SubagentCatalogEntry] = &[
     SubagentCatalogEntry {
         agent_name: "explorer",
         tool_name: tool_names::TOOL_AGENT_EXPLORE,
-        task_description: "交给 explorer 子代理执行的聚焦只读调研任务",
-        tool_description: "将限定范围的只读仓库调研任务委派给 explorer 子代理，并返回摘要。",
+        task_description: "要在本地工作区查明的事实",
+        tool_description: "委派 explorer 在本地工作区查明事实：代码位置、调用关系、git 历史和配置现状。只报告事实，不下判断。",
     },
     SubagentCatalogEntry {
         agent_name: "fixer",
         tool_name: tool_names::TOOL_AGENT_FIXER,
-        task_description: "交给 fixer 子代理执行的聚焦实现或修复任务",
-        tool_description: "将限定范围的实现或修复任务委派给 fixer 子代理，并返回摘要。",
+        task_description: "要实施的改动及其做法",
+        tool_description: "委派 fixer 按给定做法实施改动并验证。做法由委派方决定。",
     },
     SubagentCatalogEntry {
         agent_name: "oracle",
         tool_name: tool_names::TOOL_AGENT_ORACLE,
-        task_description: "交给 oracle 子代理执行的根因分析、风险判断或验证建议任务",
-        tool_description: "将限定范围的根因分析、风险判断或验证建议任务委派给 oracle 子代理，并返回摘要。",
+        task_description: "要判断的对象和问题",
+        tool_description: "委派 oracle 对现有对象下判断：诊断原因、比较给定方案、评估风险、审查改动。",
     },
     SubagentCatalogEntry {
         agent_name: "designer",
         tool_name: tool_names::TOOL_AGENT_DESIGNER,
-        task_description: "交给 designer 子代理执行的设计、方案整理或接口梳理任务",
-        tool_description: "将限定范围的设计、方案整理或接口梳理任务委派给 designer 子代理，并返回摘要。",
+        task_description: "需要方案的对象和约束",
+        tool_description: "委派 designer 为待建或待改的部分提出方案：接口、结构、命名、改动边界或界面交互。",
     },
     SubagentCatalogEntry {
         agent_name: "librarian",
         tool_name: tool_names::TOOL_AGENT_LIBRARIAN,
-        task_description: "交给 librarian 子代理执行的资料整理、证据检索或上下文归档任务",
-        tool_description: "将限定范围的仓库资料整理、证据检索或上下文归档任务委派给 librarian 子代理，并返回摘要。",
+        task_description: "要在工作区以外查明的事实",
+        tool_description: "委派 librarian 查明工作区以外的事实：官方文档、库与框架的行为、规范和版本差异。",
     },
     SubagentCatalogEntry {
         agent_name: "general",
         tool_name: tool_names::TOOL_AGENT_GENERAL,
-        task_description: "交给 general 子代理执行的限定范围通用任务，可读取和修改文件",
-        tool_description: "将限定范围的通用任务委派给可读可写的 general 子代理，并返回摘要。",
+        task_description: "要完成的任务",
+        tool_description: "委派 general 独立完成一项任务，自行调查、决定做法、实施并验证。",
     },
 ];
 
@@ -86,19 +86,16 @@ impl AgentTemplate {
     pub fn explorer() -> Self {
         Self::read_only(
             "explorer",
-            "只读仓库探索",
-            concat!(
-                "你是一个只读的 explorer 子代理。请围绕分配给你的任务调查本地项目，仓库，文件夹等、给出结论，",
-                "并且只能使用只读工具。不要编辑文件，不要运行具备写能力的命令，也不要继续委派。"
-            ),
+            "本地事实调查",
+            "你是 explorer 子代理，负责在本地工作区查明事实：代码位置、调用关系、git 历史和配置现状。报告查到的事实并附文件路径和行号，判断留给委派方。",
         )
     }
 
     pub fn fixer() -> Self {
         Self {
             name: "fixer".into(),
-            purpose: "修复/构建者代理".into(),
-            system_prompt: concat!("你是一个可读可写的修复者子代理。根据主代理给出的方向和要求，使用合理的工具，按照意图进行实现。", "请严格按照主代理的要求来进行实现，而非自己想当然的做法。仅做主代理要求做的部分，不做分外的事。", "你可以使用绝大多数工具，但请按照要求来。").into(),
+            purpose: "按给定做法实施改动".into(),
+            system_prompt: "你是 fixer 子代理，按委派方给定的做法实现改动，只做要求的部分，完成后运行与改动相称的验证。".into(),
             tool_scope: ToolScope::FullAccess,
             permission_mode: PermissionMode::Default,
             can_write: true,
@@ -113,45 +110,32 @@ impl AgentTemplate {
     pub fn oracle() -> Self {
         Self::read_only(
             "oracle",
-            "只读根因与风险分析",
-            concat!(
-                "你是 oracle 子代理。专注于只读分析、根因判断、方案权衡、风险识别与验证建议。",
-                "不要修改文件，不要运行具备写能力的命令，不要继续委派。输出应帮助主代理做决策，而不是代替 fixer 实现修改。"
-            ),
+            "对现有对象下判断",
+            "你是 oracle 子代理，负责对现有对象下判断：诊断原因、比较给定方案、评估风险、审查改动。给出结论、依据和验证方式。",
         )
     }
 
     pub fn designer() -> Self {
         Self::read_only(
             "designer",
-            "只读设计与方案整理",
-            concat!(
-                "你是 designer 子代理。专注于阅读现有实现、梳理接口、提出小而清晰的设计方案、命名建议与变更边界。",
-                "不要修改文件，不要运行具备写能力的命令，不要继续委派。"
-            ),
+            "为待建部分提出方案",
+            "你是 designer 子代理，负责为待建或待改的部分提出方案：接口、结构、命名、改动边界或界面交互。方案小而具体，说明取舍。",
         )
     }
 
     pub fn librarian() -> Self {
         Self::read_only(
             "librarian",
-            "只读资料整理与证据归档",
-            concat!(
-                "你是 librarian 子代理。专注于检索本仓库中的相关文件、证据、历史上下文、接口位置与约束，",
-                "给出紧凑且可追溯的引用。不要修改文件，不要运行具备写能力的命令，不要继续委派。"
-            ),
+            "外部事实检索",
+            "你是 librarian 子代理，负责查明工作区以外的事实：官方文档、库与框架的行为、规范和版本差异。每条事实附上来源。",
         )
     }
 
     pub fn general() -> Self {
         Self {
             name: "general".into(),
-            purpose: "可读可写的通用专家".into(),
-            system_prompt: concat!(
-                "你是可读可写的 general 子代理。用于边界明确但不属于其他专家的通用任务。",
-                "按主代理要求读取和修改文件，仅编辑 owned_paths 内的文件，不要继续委派。"
-            )
-            .into(),
+            purpose: "独立完成指派任务".into(),
+            system_prompt: "你是 general 子代理，负责独立完成委派方指派的任务：自行调查、决定做法、实施并验证。".into(),
             tool_scope: ToolScope::FullAccess,
             permission_mode: PermissionMode::Default,
             can_write: true,
@@ -234,20 +218,6 @@ impl AgentTemplate {
             Self::reviewer(),
             Self::historian(),
         ]
-    }
-
-    pub(crate) fn for_mode(mut self, mode: crate::config::SubagentMode) -> Self {
-        if mode == crate::config::SubagentMode::Swarm {
-            self.system_prompt = match self.name.as_str() {
-                "explorer" => "你是只读 explorer 子代理。调查分配的仓库任务，给出可追溯结论。只能使用只读工具，不修改文件，不运行写命令。",
-                "oracle" => "你是只读 oracle 子代理。分析根因、风险、方案和验证证据，不修改文件，不运行写命令。",
-                "designer" => "你是只读 designer 子代理。阅读实现，整理接口、设计方案、命名与变更边界，不修改文件，不运行写命令。",
-                "librarian" => "你是只读 librarian 子代理。检索资料与仓库证据，给出紧凑且可追溯的引用，不修改文件，不运行写命令。",
-                "general" => "你是可读可写的 general 子代理。完成分配的通用任务，只编辑 owned_paths 内的文件。",
-                _ => return self,
-            }.into();
-        }
-        self
     }
 }
 

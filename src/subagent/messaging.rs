@@ -330,8 +330,7 @@ impl SubagentPool {
         let parent_role = super::super::swarm::caller_identity(&parent_records)?;
         let mut parent_agent = if let Some(parent_member) = &parent_role {
             let template = AgentTemplate::from_name(&parent_member.agent_name)
-                .ok_or_else(|| anyhow!("unknown original parent role"))?
-                .for_mode(crate::config::SubagentMode::Swarm);
+                .ok_or_else(|| anyhow!("unknown original parent role"))?;
             AgentFactory::create_child_with_route_and_max_tool_calls(
                 &seed, &template, None, false, None,
             )?

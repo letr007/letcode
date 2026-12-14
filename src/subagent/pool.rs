@@ -1467,18 +1467,17 @@ impl SubagentPool {
                 !template.can_write || parent.permits_delegation_write(),
                 "read-only caller cannot delegate writable work"
             );
-            template = template.for_mode(crate::config::SubagentMode::Swarm);
         }
-        if swarm_parent.is_none()
-            && crate::delegation::DELEGATION_EXPERTS
-                .iter()
-                .any(|expert| expert.agent_name == template.name)
+        if crate::delegation::DELEGATION_EXPERTS
+            .iter()
+            .any(|expert| expert.agent_name == template.name)
         {
-            template.system_prompt = format!(
-                "{}\n\n{}",
-                template.system_prompt,
+            let reply_contract = if swarm_parent.is_some() {
+                "你的最终回复会原样交给委派方。"
+            } else {
                 crate::subagent::REPORT_PROMPT
-            );
+            };
+            template.system_prompt = format!("{}\n\n{reply_contract}", template.system_prompt);
         }
         if swarm_parent.is_some()
             && let Some(target) = &takeover_child_session_id
