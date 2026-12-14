@@ -224,6 +224,7 @@ async fn main() -> Result<()> {
     // Declared `[fake]` values are installed whether or not the fake is enabled
     // at startup, so `/fake` uses them whenever it is switched on.
     agent.set_fake_config(config.fake.clone());
+    agent.set_fake_client(options.fake_client);
     let primary_route_factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
         config.providers.clone(),
         config.global.retry.clone(),
@@ -265,6 +266,9 @@ async fn main() -> Result<()> {
         recorder.record_session_started(active_route.display_name())?;
         recorder.record_subagents_policy(agent.subagents_policy())?;
         recorder.record_session_workspace(transcript::workspace_root(&workspace_dir))?;
+        if let Some(fake_client) = options.fake_client {
+            recorder.record_fake_client_changed(None, Some(fake_client))?;
+        }
         sync_agent_context_scope_from_recorder(&mut agent, &recorder)?;
     }
 
@@ -721,9 +725,36 @@ enum EntryMode {
     Update { check_only: bool },
 }
 
+impl EntryMode {
+    fn supports_startup_fake(&self) -> bool {
+        matches!(self, Self::Tui | Self::Cli { .. } | Self::Acp)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CliOptions {
     entry_mode: EntryMode,
+    fake_client: Option<fake::FakeClient>,
+}
+
+fn parse_fake_flag_value<I, S>(args: &mut I) -> Result<Option<fake::FakeClient>>
+where
+    I: Iterator<Item = S>,
+    S: AsRef<str>,
+{
+    let Some(value) = args.next() else {
+        bail!("--fake requires a mode ({})", fake::FakeClient::MODE_VALUES);
+    };
+    let value = value.as_ref();
+    if value.is_empty() || value.starts_with('-') {
+        bail!("--fake requires a mode ({})", fake::FakeClient::MODE_VALUES);
+    }
+    fake::FakeClient::parse_setting(value).ok_or_else(|| {
+        anyhow!(
+            "unknown --fake mode: {value} (expected {})",
+            fake::FakeClient::MODE_VALUES
+        )
+    })
 }
 
 impl CliOptions {
@@ -739,6 +770,7 @@ impl CliOptions {
         let mut entry_mode = EntryMode::Tui;
         let mut json = false;
         let mut prompt: Option<String> = None;
+        let mut fake_client: Option<Option<fake::FakeClient>> = None;
         let mut args = args.into_iter();
 
         while let Some(arg) = args.next() {
@@ -762,23 +794,20 @@ impl CliOptions {
                     if args.next().is_some() {
                         bail!("resume accepts exactly one session id");
                     }
-                    return Ok(Self {
-                        entry_mode: EntryMode::Resume { session_id },
-                    });
+                    entry_mode = EntryMode::Resume { session_id };
+                    break;
                 }
                 "config" => {
                     let Some(subcommand) = args.next() else {
                         bail!("config requires a subcommand (validate)");
                     };
-                    match subcommand.as_ref() {
+                    entry_mode = match subcommand.as_ref() {
                         "validate" => {
                             let path = args.next().map(|value| value.as_ref().to_string());
                             if args.next().is_some() {
                                 bail!("config validate accepts at most one path argument");
                             }
-                            return Ok(Self {
-                                entry_mode: EntryMode::ValidateConfig { path },
-                            });
+                            EntryMode::ValidateConfig { path }
                         }
                         "schema" => {
                             let check = match args.next() {
@@ -791,28 +820,29 @@ impl CliOptions {
                             if args.next().is_some() {
                                 bail!("config schema accepts at most one argument (check)");
                             }
-                            return Ok(Self {
-                                entry_mode: EntryMode::GenerateSchema { check },
-                            });
+                            EntryMode::GenerateSchema { check }
                         }
                         "update-models" => {
                             if args.next().is_some() {
                                 bail!("config update-models accepts no arguments");
                             }
-                            return Ok(Self {
-                                entry_mode: EntryMode::UpdateModels,
-                            });
+                            EntryMode::UpdateModels
                         }
                         other => bail!("unknown config subcommand: {other}"),
-                    }
+                    };
+                    break;
                 }
                 "acp" => {
-                    if args.next().is_some() {
-                        bail!("acp accepts no arguments");
+                    while let Some(flag) = args.next() {
+                        match flag.as_ref() {
+                            "--fake" => {
+                                fake_client = Some(parse_fake_flag_value(&mut args)?);
+                            }
+                            other => bail!("unknown acp argument: {other}"),
+                        }
                     }
-                    return Ok(Self {
-                        entry_mode: EntryMode::Acp,
-                    });
+                    entry_mode = EntryMode::Acp;
+                    break;
                 }
                 subcommand @ ("serve" | "web") => {
                     let web_enabled = subcommand == "web";
@@ -846,31 +876,28 @@ impl CliOptions {
                             other => bail!("unknown {subcommand} argument: {other}"),
                         }
                     }
-                    return Ok(Self {
-                        entry_mode: EntryMode::Server(server::ServerCliOptions {
-                            bind,
-                            token,
-                            public_url,
-                            open_browser,
-                            web_enabled,
-                        }),
+                    entry_mode = EntryMode::Server(server::ServerCliOptions {
+                        bind,
+                        token,
+                        public_url,
+                        open_browser,
+                        web_enabled,
                     });
+                    break;
                 }
                 "--version" | "-V" | "version" => {
                     if args.next().is_some() {
                         bail!("version accepts no arguments");
                     }
-                    return Ok(Self {
-                        entry_mode: EntryMode::Version,
-                    });
+                    entry_mode = EntryMode::Version;
+                    break;
                 }
                 "--help" | "-h" | "help" => {
                     if args.next().is_some() {
                         bail!("help accepts no arguments");
                     }
-                    return Ok(Self {
-                        entry_mode: EntryMode::Help,
-                    });
+                    entry_mode = EntryMode::Help;
+                    break;
                 }
                 "update" => {
                     let check_only = match args.next() {
@@ -881,9 +908,8 @@ impl CliOptions {
                     if args.next().is_some() {
                         bail!("update accepts at most one subcommand (check)");
                     }
-                    return Ok(Self {
-                        entry_mode: EntryMode::Update { check_only },
-                    });
+                    entry_mode = EntryMode::Update { check_only };
+                    break;
                 }
                 "--json" => {
                     json = true;
@@ -898,16 +924,24 @@ impl CliOptions {
                     }
                     prompt = Some(value.to_string());
                 }
+                "--fake" => {
+                    fake_client = Some(parse_fake_flag_value(&mut args)?);
+                }
                 value if value.starts_with('-') => bail!("unknown flag: {value}"),
                 value => bail!("unknown argument: {value}"),
             }
         }
 
         if prompt.is_some() {
-            entry_mode = EntryMode::Cli {
-                prompt: prompt.clone(),
-                json,
-            };
+            match entry_mode {
+                EntryMode::Tui | EntryMode::Cli { .. } => {
+                    entry_mode = EntryMode::Cli {
+                        prompt: prompt.clone(),
+                        json,
+                    };
+                }
+                _ => bail!("--prompt/-p cannot be combined with this subcommand"),
+            }
         } else if matches!(entry_mode, EntryMode::Cli { .. }) {
             entry_mode = EntryMode::Cli { prompt: None, json };
         }
@@ -924,7 +958,14 @@ impl CliOptions {
             bail!("--json requires --prompt/-p in one-shot mode");
         }
 
-        Ok(Self { entry_mode })
+        if fake_client.is_some() && !entry_mode.supports_startup_fake() {
+            bail!("--fake is only supported for new TUI, CLI, prompt, and ACP sessions");
+        }
+
+        Ok(Self {
+            entry_mode,
+            fake_client: fake_client.flatten(),
+        })
     }
 }
 
@@ -1092,6 +1133,7 @@ Usage:
 Flags:
   -p, --prompt <PROMPT>   Prompt for one-shot mode
       --json              Print the JSON result object (requires -p)
+      --fake <MODE>       Initial request disguise (auto|codex|anthropic|antigravity|off)
   -V, --version           Print the version
   -h, --help              Print this help
 ";

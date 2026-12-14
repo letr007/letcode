@@ -24,6 +24,8 @@ pub enum FakeClient {
 }
 
 impl FakeClient {
+    pub const MODE_VALUES: &str = "auto|codex|anthropic|antigravity|off";
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -40,6 +42,13 @@ impl FakeClient {
             "anthropic" => Some(Self::Anthropic),
             "antigravity" => Some(Self::Antigravity),
             _ => None,
+        }
+    }
+
+    pub fn parse_setting(value: &str) -> Option<Option<Self>> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" | "native" | "none" => Some(None),
+            _ => Self::parse(value).map(Some),
         }
     }
 

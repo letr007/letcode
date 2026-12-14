@@ -407,6 +407,7 @@ enum ModelScript {
 struct ModelServer {
     address: std::net::SocketAddr,
     requests: Requests,
+    request_headers: Arc<Mutex<Vec<String>>>,
     errors: Arc<Mutex<Vec<String>>>,
     task: JoinHandle<()>,
 }
@@ -420,8 +421,10 @@ impl ModelServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let request_headers = Arc::new(Mutex::new(Vec::new()));
         let errors = Arc::new(Mutex::new(Vec::new()));
         let seen = requests.clone();
+        let seen_headers = request_headers.clone();
         let failures = errors.clone();
         let task = tokio::spawn(async move {
             let mut connections = JoinSet::new();
@@ -431,10 +434,11 @@ impl ModelServer {
                         accepted = listener.accept() => {
                             let (stream, _) = accepted.unwrap();
                             let seen = seen.clone();
+                            let seen_headers = seen_headers.clone();
                             let failures = failures.clone();
                             let script = script.clone();
                             connections.spawn(async move {
-                                match timeout(IO_TIMEOUT, serve_request(stream, &seen, &script)).await {
+                                match timeout(IO_TIMEOUT, serve_request(stream, &seen, &seen_headers, &script)).await {
                                     Ok(Ok(())) => {}
                                     other => failures.lock().unwrap().push(format!("model connection failed: {other:?}")),
                                 }
@@ -458,9 +462,20 @@ impl ModelServer {
         Self {
             address,
             requests,
+            request_headers,
             errors,
             task,
         }
+    }
+
+    fn main_request_headers(&self) -> Vec<String> {
+        assert!(
+            self.errors.lock().unwrap().is_empty(),
+            "server errors: {:?}; requests: {:?}",
+            self.errors.lock().unwrap(),
+            self.requests.lock().unwrap()
+        );
+        self.request_headers.lock().unwrap().clone()
     }
 
     fn main_requests(&self) -> Vec<Value> {
@@ -495,17 +510,21 @@ fn has_tools(request: &Value) -> bool {
 async fn serve_request(
     mut stream: TcpStream,
     requests: &Requests,
+    request_headers: &Arc<Mutex<Vec<String>>>,
     script: &ModelScript,
 ) -> Result<(), String> {
     let expected = format!("authorization: Bearer {}", CREDENTIAL);
     let mut bytes = Vec::new();
     let mut chunk = [0; 4096];
-    let (header_end, content_length) = loop {
+    let (header_end, content_length, raw_headers) = loop {
         let read = stream
             .read(&mut chunk)
             .await
             .map_err(|error| error.to_string())?;
         if read == 0 {
+            if bytes.is_empty() {
+                return Ok(());
+            }
             return Err("request ended before headers".into());
         }
         bytes.extend_from_slice(&chunk[..read]);
@@ -541,7 +560,7 @@ async fn serve_request(
             if length > MAX_BYTES {
                 return Err("request body limit exceeded".into());
             }
-            break (end + 4, length);
+            break (end + 4, length, headers.to_ascii_lowercase());
         }
     };
     while bytes.len() < header_end + content_length {
@@ -557,6 +576,9 @@ async fn serve_request(
     let request: Value = serde_json::from_slice(&bytes[header_end..header_end + content_length])
         .map_err(|error| error.to_string())?;
     requests.lock().unwrap().push(request.clone());
+    if has_tools(&request) {
+        request_headers.lock().unwrap().push(raw_headers);
+    }
     let (status, content_type, body) = if matches!(script, ModelScript::File { fail: true })
         && has_tools(&request)
     {
@@ -1306,4 +1328,106 @@ async fn cli_resolves_user_global_skills_from_home_or_userprofile() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("neither HOME nor USERPROFILE"), "{stderr}");
+}
+
+#[tokio::test]
+async fn cli_fake_flag_shapes_one_shot_request_and_persists_in_transcript() {
+    let sandbox = Sandbox::new();
+    let server = ModelServer::start(false).await;
+    sandbox.configure(&server);
+    std::fs::write(sandbox.workspace.join("fixture.txt"), FILE_CONTENT).unwrap();
+
+    let output = sandbox
+        .run(
+            &["--fake", "auto", "-p", PROMPT, "--json"],
+            "",
+            Some(&server.requests),
+        )
+        .await;
+    assert_success(&output);
+    let result = json_stdout(&output, &server.requests);
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["response"], ANSWER);
+    let session_id = result["session_id"].as_str().unwrap();
+
+    let headers = server.main_request_headers();
+    assert!(!headers.is_empty());
+    assert!(
+        headers[0].contains("originator: codex_exec"),
+        "expected codex fake originator header:\n{}",
+        headers[0]
+    );
+    assert!(
+        headers[0].contains("user-agent: codex_exec/"),
+        "expected codex fake user-agent header:\n{}",
+        headers[0]
+    );
+    assert!(
+        headers[0].contains("x-codex-turn-metadata:"),
+        "expected codex turn metadata header:\n{}",
+        headers[0]
+    );
+    let requests = server.main_requests();
+    assert!(
+        requests[0]["input"]
+            .to_string()
+            .contains("<environment_context>"),
+        "expected codex environment_context block in request body"
+    );
+
+    let (_, _, records) = sandbox.journal(session_id);
+    assert!(
+        records.iter().any(|record| {
+            record["kind"] == "fake_client_changed"
+                && record["previous_client"].is_null()
+                && record["new_client"] == "auto"
+        }),
+        "expected initial fake_client_changed record: {records:#?}"
+    );
+
+    let resumed = sandbox
+        .run(
+            &["--cli"],
+            &format!("/resume {session_id}\n/fake\n/exit\n"),
+            None,
+        )
+        .await;
+    assert_success(&resumed);
+    let resumed_stdout = String::from_utf8(resumed.stdout).unwrap();
+    assert!(resumed_stdout.contains("auto"), "{resumed_stdout}");
+
+    let repl = sandbox
+        .run(&["--cli", "--fake", "codex"], "/fake\n/exit\n", None)
+        .await;
+    assert_success(&repl);
+    let repl_stdout = String::from_utf8(repl.stdout).unwrap();
+    assert!(repl_stdout.contains("codex"), "{repl_stdout}");
+
+    let off_server = ModelServer::start(false).await;
+    sandbox.configure(&off_server);
+    let off_output = sandbox
+        .run(
+            &["--fake", "off", "-p", PROMPT, "--json"],
+            "",
+            Some(&off_server.requests),
+        )
+        .await;
+    assert_success(&off_output);
+    let off_result = json_stdout(&off_output, &off_server.requests);
+    let off_session_id = off_result["session_id"].as_str().unwrap();
+    let off_headers = off_server.main_request_headers();
+    assert!(!off_headers.is_empty());
+    assert!(
+        !off_headers[0].contains("originator: codex_exec")
+            && !off_headers[0].contains("x-codex-turn-metadata:"),
+        "unexpected fake header with --fake off:\n{}",
+        off_headers[0]
+    );
+    let (_, _, off_records) = sandbox.journal(off_session_id);
+    assert!(
+        !off_records
+            .iter()
+            .any(|record| record["kind"] == "fake_client_changed"),
+        "unexpected fake_client_changed record with --fake off: {off_records:#?}"
+    );
 }

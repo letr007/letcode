@@ -4789,7 +4789,7 @@ pub async fn run_tui(
     state.set_thoughts_display(preferences.thoughts_display);
     state.set_tools_display(preferences.tools_display);
     apply_preferences_theme(&mut state, &preferences_dir, &preferences.theme);
-    state.set_fake_client(None);
+    state.set_fake_client(projection.fake_client);
     state.fake_installation_id = preferences.fake_installation_id;
     state.set_provider_label(provider_label);
     state.set_fast_mode_tier(
