@@ -418,7 +418,7 @@ const COMMANDS: &[CommandMetadata] = &[
         name: "/fake",
         insert_text: "/fake ",
         description_key: "command.fake",
-        usage: "/fake [auto|codex|anthropic|off]",
+        usage: "/fake [auto|codex|anthropic|antigravity|off]",
         visible_in_slash: true,
         visible_in_help: true,
         visible_in_summary: true,
@@ -791,19 +791,17 @@ fn normalize_theme_command_id(value: &str) -> Option<String> {
 fn parse_fake(parts: &[&str]) -> Result<CommandIntent, CommandParseError> {
     match parts {
         ["/fake"] => Ok(CommandIntent::Fake(FakeCommand::Show)),
-        ["/fake", value] => match value.to_ascii_lowercase().as_str() {
-            "off" | "native" | "none" => Ok(CommandIntent::Fake(FakeCommand::Set(None))),
-            value => match crate::fake::FakeClient::parse(value) {
-                Some(client) => Ok(CommandIntent::Fake(FakeCommand::Set(Some(client)))),
-                None => Err(CommandParseError::with_args(
-                    "parse.unknown_fake",
-                    [("value", value)],
-                )),
-            },
+        ["/fake", value] => match crate::fake::FakeClient::parse_setting(value) {
+            Some(client) => Ok(CommandIntent::Fake(FakeCommand::Set(client))),
+            None => Err(CommandParseError::with_args(
+                "parse.unknown_fake",
+                [("value", *value)],
+            )),
         },
-        ["/fake", ..] => Err(CommandParseError::new(
-            "Usage: /fake [auto|codex|anthropic|off]",
-        )),
+        ["/fake", ..] => Err(CommandParseError::new(format!(
+            "Usage: /fake [{}]",
+            crate::fake::FakeClient::MODE_VALUES
+        ))),
         _ => unreachable!(),
     }
 }

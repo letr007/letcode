@@ -12,7 +12,24 @@ fn fake_client_parse_supports_all_modes() {
     assert_eq!(FakeClient::parse("auto"), Some(FakeClient::Auto));
     assert_eq!(FakeClient::parse("codex"), Some(FakeClient::Codex));
     assert_eq!(FakeClient::parse("anthropic"), Some(FakeClient::Anthropic));
+    assert_eq!(
+        FakeClient::parse("antigravity"),
+        Some(FakeClient::Antigravity)
+    );
     assert_eq!(FakeClient::parse("other"), None);
+
+    assert_eq!(
+        FakeClient::parse_setting("auto"),
+        Some(Some(FakeClient::Auto))
+    );
+    assert_eq!(
+        FakeClient::parse_setting("antigravity"),
+        Some(Some(FakeClient::Antigravity))
+    );
+    assert_eq!(FakeClient::parse_setting("off"), Some(None));
+    assert_eq!(FakeClient::parse_setting("native"), Some(None));
+    assert_eq!(FakeClient::parse_setting("none"), Some(None));
+    assert_eq!(FakeClient::parse_setting("other"), None);
 }
 
 #[test]

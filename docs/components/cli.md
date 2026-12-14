@@ -51,7 +51,7 @@ REPL 支持与 TUI 相同的会话命令：`/model`、`/permission`、`/reasonin
 - `/lang [en|zh-CN]`、`/language [en|zh-CN]`：切换界面语言，无参数时显示编号选择。
 - `/rename [title]`：无参数时提示输入标题。
 - `/undo`、`/redo`：按回合回退或恢复历史。
-- `/fake [auto|codex|anthropic|off]`：查看或切换请求伪装。
+- `/fake [auto|codex|anthropic|antigravity|off]`：查看或切换请求伪装。
 - `/tools [compact|detailed]`：控制后续工具输出是否展开。
 - `/agents`：先选专家，再输入模型编号列表；不输入编号表示恢复默认路由。
 - `/mcp`：选择服务器并切换启用状态。
@@ -85,6 +85,18 @@ letcode -p "分析当前代码复杂度" --json
 ```
 
 在 JSON 输出模式下，标准输出逐行打印序列化的事件对象，包含思考片段、工具执行过程与最终生成的响应文本。
+
+### 启动时开启请求伪装（`--fake`）
+
+新会话入口（默认 TUI、`--cli` / `repl`、`-p` 单次模式与 `acp`）均支持通过 `--fake <mode>` 指定初始请求伪装：
+
+```sh
+letcode --fake auto -p "审查当前 git diff"
+letcode --fake codex --cli
+letcode acp --fake auto
+```
+
+可选值为 `auto`、`codex`、`anthropic`、`antigravity`、`off`（未传时默认关闭；`auto` 按当前请求协议自动匹配兼容 profile）。所选模式会写入该新会话的 transcript，供后续 `/new` 继承和 `resume` 恢复。`resume`、`serve`、`web` 以及 `config` / `update` 等工具子命令不接受 `--fake`。
 
 ### 3. 会话恢复（Resume）
 
