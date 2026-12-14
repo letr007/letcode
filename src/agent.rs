@@ -59,8 +59,6 @@ mod fake_context;
 #[path = "agent/history_compact.rs"]
 mod history_compact;
 pub(crate) mod history_runtime;
-#[path = "agent/model_instructions.rs"]
-mod model_instructions;
 pub(crate) use history_runtime::{HistorianFailure, HistoryCoordinator, HistoryWork};
 #[path = "agent/protocol_stream.rs"]
 mod protocol_stream;
@@ -3851,7 +3849,6 @@ impl Agent {
         if let Some(protocol) = fake_protocol.as_ref() {
             prepend_fake_claude_client_blocks(self, protocol, &mut turn_prelude);
         }
-        self.append_model_instructions_prelude(&mut turn_prelude);
         turn_prelude.push(runtime_context_message(
             fake_protocol
                 .as_ref()
@@ -3863,15 +3860,6 @@ impl Agent {
         }
         turn_prelude.extend(manual_skill_material);
         Ok(turn_prelude)
-    }
-
-    fn append_model_instructions_prelude(&self, prelude: &mut Vec<PromptMessage>) {
-        if let Some(route) = self.resolved_model_route()
-            && let Some(message) =
-                model_instructions::interactive_prelude(&route.model, &route.model_override)
-        {
-            prelude.push(message);
-        }
     }
 
     fn manual_skill_material_messages(

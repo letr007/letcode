@@ -10,6 +10,7 @@
 ### Removed
 
 - 移除模型能力 `capabilities.structured_output`。配置中仍写有该字段时无法加载，需要删除。
+- 移除按模型名注入的 Astra 和 DeepSeek 工作指引。
 
 ## [0.35.0] - 2026-12-13
 
