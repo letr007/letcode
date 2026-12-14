@@ -149,6 +149,97 @@ fn cancellation_finalizes_a_run_when_its_receiver_has_closed() {
 }
 
 #[tokio::test]
+async fn swarm_cancellation_during_execution_agrees_with_the_persisted_result() {
+    let (dir, runtime, parent, recorder) = fixture(crate::config::SubagentsConfig {
+        mode: crate::config::SubagentMode::Swarm,
+        ..Default::default()
+    });
+    let started = start(
+        &runtime,
+        &parent,
+        dir.path(),
+        &recorder,
+        serde_json::json!({"objective":"inspect"}),
+    )
+    .unwrap();
+    let run_id = started.run_id().to_string();
+    let cancel_id = run_id.clone();
+    let result = runtime
+        .complete_started_run_with_executor(started, move |_, _, _, _, _, _| {
+            async move {
+                let reply = parent
+                    .execute_subagent_control_tool_for_test(
+                        "agent__cancel",
+                        &serde_json::json!({"run_id":cancel_id}),
+                    )
+                    .await;
+                assert_eq!(reply.data.unwrap()["cancellation_requested"], true);
+                Ok("done".into())
+            }
+            .boxed()
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.status, SubagentStatus::Cancelled);
+    let records = read_records_allow_partial_tail(recorder.lock().unwrap().path()).unwrap();
+    let snapshot = SubagentPool::new()
+        .swarm_snapshot(dir.path(), &records)
+        .unwrap();
+    assert_eq!(snapshot.runs[0].status, "cancelled");
+    assert_eq!(
+        runtime.cancel_run_outcome(&run_id),
+        SubagentCancelOutcome::Finished
+    );
+}
+
+#[tokio::test]
+async fn interrupt_stops_active_swarm_branches_and_preserves_idle_siblings() {
+    let (dir, runtime, parent, recorder) = fixture(crate::config::SubagentsConfig {
+        mode: crate::config::SubagentMode::Swarm,
+        max_depth: 2,
+        max_concurrent: 3,
+        ..Default::default()
+    });
+    let launch = |agent: &Agent, transcript: &Arc<Mutex<TranscriptRecorder>>| {
+        start(
+            &runtime,
+            agent,
+            dir.path(),
+            transcript,
+            serde_json::json!({"objective":"inspect"}),
+        )
+        .unwrap()
+    };
+    let finish = |run| {
+        runtime.complete_started_run_with_executor(run, |_, _, _, _, _, _| {
+            async { Ok("done".into()) }.boxed()
+        })
+    };
+    let idle = finish(launch(&parent, &recorder)).await.unwrap();
+    let branch = launch(&parent, &recorder);
+    let child = finish(launch(
+        &branch.run.child_agent,
+        &branch.run.child_transcript,
+    ))
+    .await
+    .unwrap();
+    let cancelled = runtime.cancel_active_forced();
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(cancelled[0].run_id, branch.run_id());
+    assert_eq!(cancelled[0].status, SubagentStatus::Cancelled);
+    assert!(runtime.member_scope_stopped(&child.child_session_id));
+    assert!(!runtime.member_scope_stopped(&idle.child_session_id));
+    assert!(runtime.cancel_active_forced().is_empty());
+    let records = read_records_allow_partial_tail(recorder.lock().unwrap().path()).unwrap();
+    runtime
+        .enqueue_member_message(dir.path(), &records, &idle.child_session_id, "follow up")
+        .unwrap();
+    runtime.cancel_active_forced();
+    assert!(runtime.wait_until_idle().await);
+    assert!(runtime.member_scope_stopped(&idle.child_session_id));
+}
+
+#[tokio::test]
 async fn swarm_runs_honor_optional_time_limits() {
     tokio::time::pause();
     for (configured, requested, expected) in [

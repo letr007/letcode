@@ -30,6 +30,74 @@ pub(super) struct Mailbox {
     pub transcript: std::sync::Weak<Mutex<TranscriptRecorder>>,
 }
 
+pub(super) enum SwarmStop<'a> {
+    Run(&'a str),
+    Interrupt,
+    Shutdown,
+}
+
+impl SubagentPoolState {
+    pub(super) fn stop_swarm_mailboxes(&mut self, scope: SwarmStop<'_>) -> Vec<(String, String)> {
+        let mut targets = Vec::new();
+        for (root, authority) in &mut self.swarms {
+            let mut pending = Vec::new();
+            match scope {
+                SwarmStop::Run(run_id) => {
+                    if let Some(slot) = self.active_by_run.get(run_id)
+                        && slot.swarm_root.as_ref() == Some(root)
+                        && let Some(session) = slot.member_session_id()
+                    {
+                        pending.push(session.to_owned());
+                    }
+                }
+                SwarmStop::Interrupt => {
+                    for slot in self.active_by_run.values() {
+                        if slot.swarm_root.as_ref() == Some(root)
+                            && !slot.finalized.load(std::sync::atomic::Ordering::SeqCst)
+                            && let Some(session) = slot.member_session_id()
+                        {
+                            pending.push(session.to_owned());
+                        }
+                    }
+                    for (session, mailbox) in &authority.mailboxes {
+                        if mailbox.waking && !mailbox.pending.is_empty() {
+                            pending.push(session.clone());
+                        }
+                    }
+                }
+                SwarmStop::Shutdown => pending.push(root.clone()),
+            }
+            let mut visited = std::collections::HashSet::new();
+            while let Some(target) = pending.pop() {
+                if !visited.insert(target.clone()) {
+                    continue;
+                }
+                let mailbox = authority.mailboxes.entry(target.clone()).or_default();
+                if &target == root {
+                    mailbox.waking = false;
+                } else {
+                    mailbox.stopped = true;
+                }
+                mailbox.execution_sender = None;
+                if &target != root || matches!(scope, SwarmStop::Shutdown) {
+                    pending.extend(
+                        authority
+                            .members
+                            .values()
+                            .filter(|member| member.parent_session_id == target)
+                            .map(|member| member.child_session_id.clone()),
+                    );
+                }
+                targets.push((root.clone(), target));
+            }
+        }
+        if let SwarmStop::Run(run_id) = scope {
+            cancel_descendants(self, run_id);
+        }
+        targets
+    }
+}
+
 impl SubagentPool {
     pub(crate) fn swarm_generation(&self, session_id: &str) -> Option<u64> {
         self.state.lock().ok().and_then(|state| {
@@ -452,69 +520,9 @@ impl SubagentPool {
         }
     }
 
-    pub(super) fn stop_swarm_members(&self, run_id: Option<&str>) {
-        let targets = {
-            let Ok(mut state) = self.state.lock() else {
-                return;
-            };
-            let scope = run_id
-                .and_then(|run| state.active_by_run.get(run))
-                .and_then(|slot| {
-                    slot.swarm_root
-                        .clone()
-                        .map(|root| (root, slot.child.child_session_id.clone()))
-                });
-            let mut targets = Vec::new();
-            for (root, authority) in &mut state.swarms {
-                if run_id.is_some()
-                    && scope
-                        .as_ref()
-                        .is_none_or(|(scope_root, _)| scope_root != root)
-                {
-                    continue;
-                }
-                let mut pending = scope
-                    .as_ref()
-                    .map_or_else(|| vec![root.clone()], |(_, session)| vec![session.clone()]);
-                while let Some(target) = pending.pop() {
-                    let mailbox = authority.mailboxes.entry(target.clone()).or_default();
-                    if &target == root {
-                        mailbox.waking = false;
-                    } else {
-                        mailbox.stopped = true;
-                    }
-                    mailbox.execution_sender = None;
-                    targets.push((root.clone(), target.clone()));
-                    pending.extend(
-                        authority
-                            .members
-                            .values()
-                            .filter(|member| member.parent_session_id == target)
-                            .map(|member| member.child_session_id.clone()),
-                    );
-                }
-            }
-            for slot in state.active_by_run.values_mut() {
-                if slot.swarm_root.as_ref().is_some_and(|root| {
-                    targets.iter().any(|(target_root, target)| {
-                        target_root == root
-                            && (target == &slot.child.child_session_id
-                                || slot.takeover_child_session_id.as_ref() == Some(target))
-                    })
-                }) {
-                    slot.cancellation_requested = true;
-                    if let Some(cancel) = slot.cancel.take() {
-                        let _ = cancel.send(());
-                    }
-                }
-            }
-            if let Some(run_id) = run_id {
-                cancel_descendants(&mut state, run_id);
-            }
-            targets
-        };
-        for (root, target) in &targets {
-            self.fail_member_messages(root, target, "scope stopped", target != root);
+    pub(super) fn fail_stopped_messages(&self, targets: Vec<(String, String)>) {
+        for (root, target) in targets {
+            self.fail_member_messages(&root, &target, "scope stopped", target != root);
         }
     }
 

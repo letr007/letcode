@@ -27,6 +27,7 @@ use super::result::{
 
 #[path = "messaging.rs"]
 mod messaging;
+use messaging::SwarmStop;
 pub(crate) use messaging::{MessageDelegateFactory, MessageHost};
 
 type BoxExecFuture = Pin<Box<dyn Future<Output = Result<String>> + Send>>;
@@ -130,12 +131,7 @@ impl SubagentPoolState {
             .values()
             .filter(|slot| slot.swarm_root.as_deref() == Some(root))
         {
-            let target = if slot.child.child_session_id.is_empty() {
-                slot.takeover_child_session_id.as_deref()
-            } else {
-                Some(slot.child.child_session_id.as_str())
-            };
-            if let Some(target) = target {
+            if let Some(target) = slot.member_session_id() {
                 sessions.insert(target);
             } else {
                 starting += 1;
@@ -222,6 +218,16 @@ struct ActiveSlot {
     takeover_child_session_id: Option<String>,
     swarm_root: Option<String>,
     parent_run_id: Option<String>,
+}
+
+impl ActiveSlot {
+    fn member_session_id(&self) -> Option<&str> {
+        if self.child.child_session_id.is_empty() {
+            self.takeover_child_session_id.as_deref()
+        } else {
+            Some(&self.child.child_session_id)
+        }
+    }
 }
 
 struct SwarmAdmission<'a> {
@@ -402,12 +408,32 @@ impl ActiveRunGuard {
         self.changed.notify_waiters();
     }
 
-    fn clear_cancel(&self) {
-        if let Ok(mut state) = self.state.lock()
-            && let Some(slot) = state.active_by_run.get_mut(&self.run_id)
+    fn claim_completion(&self, summary: &mut SubagentRunSummary) -> Result<bool> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow!("subagent pool lock poisoned"))?;
+        if self
+            .finalized
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
         {
-            slot.cancel.take();
+            return Ok(false);
         }
+        let slot = state
+            .active_by_run
+            .get_mut(&self.run_id)
+            .expect("active run");
+        slot.cancel.take();
+        if slot.cancellation_requested && slot.swarm_root.is_some() {
+            *summary = build_runtime_summary(
+                &self.run_id,
+                &summary.child_session_id,
+                &summary.agent_name,
+                SubagentStatus::Cancelled,
+                format!("{} cancelled", summary.agent_name),
+            );
+        }
+        Ok(true)
     }
 }
 
@@ -455,7 +481,11 @@ fn finalize_cancelled_run(
     run_id: &str,
     context: &DropTerminalContext,
 ) -> SubagentRunSummary {
-    runtime.stop_swarm_members(Some(run_id));
+    if let Ok(mut pool) = state.lock() {
+        let targets = pool.stop_swarm_mailboxes(SwarmStop::Run(run_id));
+        drop(pool);
+        runtime.fail_stopped_messages(targets);
+    }
     let mut summary = build_runtime_summary(
         run_id,
         &context.child_session_id,
@@ -680,10 +710,10 @@ impl SubagentPool {
     }
 
     pub fn cancel_active_run_ids(&self) -> Vec<String> {
-        self.stop_swarm_members(None);
         let Ok(mut state) = self.state.lock() else {
             return Vec::new();
         };
+        let targets = state.stop_swarm_mailboxes(SwarmStop::Shutdown);
         let mut run_ids = Vec::with_capacity(state.active_by_run.len());
         for (run_id, slot) in &mut state.active_by_run {
             run_ids.push(run_id.clone());
@@ -692,6 +722,8 @@ impl SubagentPool {
                 let _ = tx.send(());
             }
         }
+        drop(state);
+        self.fail_stopped_messages(targets);
         if !run_ids.is_empty() {
             self.changed.notify_waiters();
         }
@@ -710,13 +742,16 @@ impl SubagentPool {
     /// executors are aborted so a run that never observes the cancellation
     /// signal still releases its slot and records its cancelled terminal.
     pub fn cancel_active_forced(&self) -> Vec<SubagentRunSummary> {
-        self.stop_swarm_members(None);
-        let abandoned = {
+        let (targets, abandoned) = {
             let Ok(mut state) = self.state.lock() else {
                 return Vec::new();
             };
+            let targets = state.stop_swarm_mailboxes(SwarmStop::Interrupt);
             let mut abandoned = Vec::new();
             for (run_id, slot) in &mut state.active_by_run {
+                if slot.finalized.load(std::sync::atomic::Ordering::SeqCst) {
+                    continue;
+                }
                 slot.cancellation_requested = true;
                 if let Some(cancel) = slot.cancel.take() {
                     let _ = cancel.send(());
@@ -730,8 +765,9 @@ impl SubagentPool {
                     ));
                 }
             }
-            abandoned
+            (targets, abandoned)
         };
+        self.fail_stopped_messages(targets);
         let mut summaries = Vec::with_capacity(abandoned.len());
         for (run_id, abort, finalized, context) in abandoned {
             if let Some(summary) = finalize_cancelled_run_once(
@@ -795,28 +831,35 @@ impl SubagentPool {
     }
 
     pub(crate) fn cancel_run_outcome(&self, run_id: &str) -> SubagentCancelOutcome {
-        let Ok(state) = self.state.lock() else {
+        let Ok(mut state) = self.state.lock() else {
             return SubagentCancelOutcome::Unknown;
         };
-        let Some(slot) = state.active_by_run.get(run_id) else {
+        let Some(slot) = state.active_by_run.get_mut(run_id) else {
             return if state.completed_by_run.contains_key(run_id) {
                 SubagentCancelOutcome::Finished
             } else {
                 SubagentCancelOutcome::Unknown
             };
         };
-        let swarm = slot.swarm_root.is_some();
-        let already_requested = slot.cancellation_requested;
-        drop(state);
-        if swarm {
-            self.stop_swarm_members(Some(run_id));
-            return if already_requested {
-                SubagentCancelOutcome::AlreadyRequested
-            } else {
-                SubagentCancelOutcome::Requested
-            };
+        if slot.swarm_root.is_none() {
+            drop(state);
+            return self.request_run_cancellation(run_id);
         }
-        self.request_run_cancellation(run_id)
+        if slot.finalized.load(std::sync::atomic::Ordering::SeqCst) {
+            return SubagentCancelOutcome::Finished;
+        }
+        if slot.cancellation_requested {
+            return SubagentCancelOutcome::AlreadyRequested;
+        }
+        slot.cancellation_requested = true;
+        let cancel = slot.cancel.take();
+        let targets = state.stop_swarm_mailboxes(SwarmStop::Run(run_id));
+        if let Some(cancel) = cancel {
+            let _ = cancel.send(());
+        }
+        drop(state);
+        self.fail_stopped_messages(targets);
+        SubagentCancelOutcome::Requested
     }
 
     pub(crate) fn request_run_cancellation(&self, run_id: &str) -> SubagentCancelOutcome {
@@ -931,32 +974,17 @@ impl SubagentPool {
 
     pub async fn wait_for_result(&self, run_id: &str) -> Result<Option<SubagentRunSummary>> {
         loop {
-            if let Some(result) = self.completed_result(run_id) {
-                return Ok(Some(result));
-            }
-            let running = self
-                .state
-                .lock()
-                .map_err(|_| anyhow!("subagent pool lock poisoned"))?
-                .active_by_run
-                .contains_key(run_id);
-            if !running {
-                return Ok(None);
-            }
             let notified = self.changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if let Some(result) = self.completed_result(run_id) {
-                return Ok(Some(result));
-            }
-            let running = self
-                .state
-                .lock()
-                .map_err(|_| anyhow!("subagent pool lock poisoned"))?
-                .active_by_run
-                .contains_key(run_id);
-            if !running {
-                return Ok(None);
+            {
+                let state = self
+                    .state
+                    .lock()
+                    .map_err(|_| anyhow!("subagent pool lock poisoned"))?;
+                if !state.active_by_run.contains_key(run_id) {
+                    return Ok(state.completed_by_run.get(run_id).cloned());
+                }
             }
             notified.await;
         }
@@ -2284,11 +2312,12 @@ where
     };
 
     let mut summary = summary;
-    if guard
-        .finalized
-        .swap(true, std::sync::atomic::Ordering::SeqCst)
-    {
-        return Ok(summary);
+    if !guard.claim_completion(&mut summary)? {
+        return guard
+            .runtime
+            .wait_for_result(&run_id)
+            .await?
+            .ok_or_else(|| anyhow!("subagent run ended without a terminal result: {run_id}"));
     }
     let observed_changed_paths = observed_changed_paths_from_child_transcript(&child_transcript);
     enforce_write_scope(
@@ -2311,7 +2340,6 @@ where
         summary.structured_result.blockers.push(message);
     }
 
-    guard.clear_cancel();
     settle_pending_messages(&guard, &mut summary);
 
     if let Err(error) = record_child_completion(
