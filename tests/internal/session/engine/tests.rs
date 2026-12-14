@@ -106,6 +106,7 @@ fn run_summary(
     status: SubagentStatus,
 ) -> crate::subagent::SubagentRunSummary {
     crate::subagent::SubagentRunSummary {
+        plain_result: false,
         run_id: run_id.into(),
         child_session_id: child_session_id.into(),
         agent_name: agent_name.into(),
@@ -2861,7 +2862,7 @@ max_output_tokens = 4096
                 parent_session_id: session_id.clone(),
                 parent_tool_call_id: Some("call-1".into()),
                 result: Ok(crate::subagent::SubagentRunSummary {
-                    run_id: "run-1".into(),
+    plain_result: false,                    run_id: "run-1".into(),
                     child_session_id: "child-1".into(),
                     agent_name: "explorer".into(),
                     status: crate::subagent::SubagentStatus::Completed,
@@ -3142,7 +3143,7 @@ max_output_tokens = 4096
                     parent_session_id: session_id.clone(),
                     parent_tool_call_id: Some("call-1".into()),
                     result: Ok(crate::subagent::SubagentRunSummary {
-                        run_id: "run-1".into(),
+    plain_result: false,                        run_id: "run-1".into(),
                         child_session_id: "child-1".into(),
                         agent_name: "explorer".into(),
                         status: crate::subagent::SubagentStatus::Completed,

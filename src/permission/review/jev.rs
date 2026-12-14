@@ -181,11 +181,6 @@ impl AutoReviewService for JevReviewer {
             let event_sender = self.subagent_events.clone();
             let input = NormalizedSubagentInput {
                 objective: prompt.clone(),
-                success_criteria: vec![
-                    "Return only JSON with decision, risk, and rationale.".into(),
-                ],
-                allowed_paths: Vec::new(),
-                forbidden_paths: Vec::new(),
                 owned_paths: Vec::new(),
                 // This child makes one HTTP call and records it; it runs no tools,
                 // so it takes no workspace lock and the pool's bound is the HTTP

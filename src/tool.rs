@@ -132,6 +132,7 @@ impl ToolResult {
             data: Some(data),
             attachments: Vec::new(),
             error: None,
+            model_text: None,
         }
     }
 
@@ -145,6 +146,7 @@ impl ToolResult {
                 message: message.into(),
                 recoverable: true,
             }),
+            model_text: None,
         }
     }
 
@@ -158,6 +160,7 @@ impl ToolResult {
                 message: message.into(),
                 recoverable: true,
             }),
+            model_text: None,
         }
     }
 
@@ -169,9 +172,18 @@ impl ToolResult {
         self
     }
 
+    /// Replaces `data` with this text in the model-facing history; UIs keep reading `data`.
+    pub fn with_model_text(mut self, text: Option<String>) -> Self {
+        self.model_text = text;
+        self
+    }
+
     pub fn for_text_history(&self) -> Self {
         let mut output = self.clone();
         output.attachments.clear();
+        if let Some(text) = output.model_text.take() {
+            output.data = Some(Value::String(text));
+        }
         output
     }
 }
@@ -190,6 +202,11 @@ pub trait ToolHandler: Send + Sync {
 
     fn permission_class(&self) -> ToolPermissionClass {
         classify_tool(self.name())
+    }
+
+    /// The provider's own claim that the tool does not modify its environment; unverified.
+    fn declares_read_only(&self) -> bool {
+        false
     }
 
     /// Execution is exclusive unless this concrete handler has been reviewed
@@ -572,15 +589,12 @@ pub fn external_workspace_access_for_tool(
         | tool_names::TOOL_AGENT_LIBRARIAN
         | tool_names::TOOL_AGENT_FIXER
         | tool_names::TOOL_AGENT_GENERAL => {
-            for field in ["allowed_paths", "owned_paths"] {
-                if let Some(entries) = args.get(field).and_then(Value::as_array) {
-                    for entry in entries {
-                        if let Some(path) = entry.as_str()
-                            && let Some(outside) =
-                                delegation::outside_delegation_workspace_path(path)
-                        {
-                            paths.insert(outside);
-                        }
+            if let Some(entries) = args.get("owned_paths").and_then(Value::as_array) {
+                for entry in entries {
+                    if let Some(path) = entry.as_str()
+                        && let Some(outside) = delegation::outside_delegation_workspace_path(path)
+                    {
+                        paths.insert(outside);
                     }
                 }
             }

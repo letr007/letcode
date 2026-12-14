@@ -8460,6 +8460,7 @@ mod integration_tests {
 
     fn completed_run_summary() -> crate::subagent::SubagentRunSummary {
         crate::subagent::SubagentRunSummary {
+            plain_result: false,
             run_id: "run-1".into(),
             child_session_id: "child-1".into(),
             agent_name: "explorer".into(),

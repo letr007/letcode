@@ -59,6 +59,7 @@ fn permission_request() -> PermissionRequest {
 
 fn completed_summary(summary: &str) -> SubagentRunSummary {
     SubagentRunSummary {
+        plain_result: false,
         run_id: "r".into(),
         child_session_id: "c".into(),
         agent_name: "reviewer".into(),

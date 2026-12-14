@@ -330,10 +330,7 @@ pub struct ToolView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DelegationView {
     pub objective: String,
-    pub success_criteria: Vec<String>,
     pub owned_paths: Vec<String>,
-    pub allowed_paths: Vec<String>,
-    pub forbidden_paths: Vec<String>,
     pub model: Option<String>,
     pub target_child_session_id: Option<String>,
 }
@@ -2342,6 +2339,7 @@ pub(crate) fn subagent_summary_from_wait_data(
         failure_kind,
         summary,
         structured_result,
+        plain_result: false,
     })
 }
 

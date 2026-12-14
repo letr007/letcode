@@ -2833,6 +2833,7 @@ mod compaction_legacy_schema_tests {
                         data: Some(serde_json::json!("ok")),
                         attachments: Vec::new(),
                         error: None,
+                        model_text: None,
                     },
                 })
                 .expect("tool result");

@@ -11,6 +11,14 @@
 
 - 移除模型能力 `capabilities.structured_output`。配置中仍写有该字段时无法加载，需要删除。
 - 移除按模型名注入的 Astra 和 DeepSeek 工作指引。
+- 委派工具移除 `objective`、`success_criteria`、`allowed_paths`、`forbidden_paths` 参数，只保留 `task` 和 `owned_paths` 等。
+
+### Changed
+
+- 精简系统提示词。子代理说明只在能委派时注入，专家模式与蜂群模式各用一套。
+- 蜂群模式下子代理结果以一行标识加回复原文交给模型，不再要求结构化报告。
+- 子代理读取不再受委派范围限制，只读任务不再加路径锁，可与写入任务并发。
+- 只读子代理可使用声明 `readOnlyHint` 的 MCP 工具。
 
 ## [0.35.0] - 2026-12-13
 

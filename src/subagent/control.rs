@@ -136,6 +136,7 @@ impl SubagentControl {
                     match result {
                         Some(result) => {
                             foreground.retain();
+                            let model_text = result.model_text();
                             Ok(ToolResult::ok(
                                 tool_name,
                                 json!({
@@ -148,7 +149,8 @@ impl SubagentControl {
                                     "structured_result": result.structured_result,
                                     "active": false,
                                 }),
-                            ))
+                            )
+                            .with_model_text(model_text))
                         }
                         None => {
                             self.runtime.release_foreground(run_id);

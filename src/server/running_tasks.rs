@@ -168,11 +168,7 @@ impl RunningTasks {
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
         let detail_raw = arguments
             .as_ref()
-            .and_then(|args| {
-                args.get("objective")
-                    .and_then(Value::as_str)
-                    .or_else(|| args.get("task").and_then(Value::as_str))
-            })
+            .and_then(|args| args.get("task").and_then(Value::as_str))
             .unwrap_or(&event.summary);
         let detail = crate::redact::restore_session_text(session_id, detail_raw);
         let title_raw = arguments

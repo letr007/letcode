@@ -41,29 +41,8 @@ pub fn render_delegation_card_document(
     );
     push_delegation_field(
         &mut document,
-        &translator.t("subagent.field_success_criteria"),
-        &delegation.success_criteria,
-        theme,
-        width,
-    );
-    push_delegation_field(
-        &mut document,
         &translator.t("subagent.field_owned_paths"),
         &delegation.owned_paths,
-        theme,
-        width,
-    );
-    push_delegation_field(
-        &mut document,
-        &translator.t("subagent.field_allowed_paths"),
-        &delegation.allowed_paths,
-        theme,
-        width,
-    );
-    push_delegation_field(
-        &mut document,
-        &translator.t("subagent.field_forbidden_paths"),
-        &delegation.forbidden_paths,
         theme,
         width,
     );

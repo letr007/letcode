@@ -53,6 +53,7 @@ fn user_shell_events_persist_and_project_as_one_history_frame() {
                 data: Some(json!({"output": "a\nb"})),
                 attachments: Vec::new(),
                 error: None,
+                model_text: None,
             },
         )
         .expect("record tool output");

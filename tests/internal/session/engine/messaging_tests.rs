@@ -25,7 +25,7 @@ async fn idle_root_messages_use_the_engine_user_entry_and_stop_with_the_root() {
                 assert_eq!(input.contains("idle member message"), index != 0 && index != 3);
                 assert!(!input.contains("late failure"));
                 let mut events = if index == 2 {
-                    let arguments = serde_json::json!({"objective":"resumed child"}).to_string();
+                    let arguments = serde_json::json!({"task":"resumed child"}).to_string();
                     vec![
                         serde_json::json!({"type":"response.output_item.added","item":{"type":"function_call","id":"item-child","call_id":"call-child","name":"agent__explore"}}),
                         serde_json::json!({"type":"response.function_call_arguments.done","item_id":"item-child","arguments":arguments}),

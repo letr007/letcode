@@ -76,8 +76,10 @@ impl AgentTemplate {
             can_delegate: false,
             timeout_secs: None,
             max_tool_calls: None,
-            input_expectations: "需要明确的 task 或 objective；可选 success_criteria、allowed_paths、forbidden_paths、owned_paths。runtime 超时和工具预算由配置继承，不应在普通委派里填写。".into(),
-            expected_result_shape: "包含 run_id、child_session_id、agent_name、status、summary 字段的 JSON 对象。".into(),
+            input_expectations: "需要明确的 task。".into(),
+            expected_result_shape:
+                "包含 run_id、child_session_id、agent_name、status、summary 字段的 JSON 对象。"
+                    .into(),
         }
     }
 
@@ -103,7 +105,7 @@ impl AgentTemplate {
             can_delegate: false,
             timeout_secs: None,
             max_tool_calls: None,
-            input_expectations: "需要明确的 task 或 objective，以及非空 owned_paths；可选 success_criteria、allowed_paths、forbidden_paths。runtime 超时和工具预算由配置继承，不应在普通委派里填写。".into(),
+            input_expectations: "需要明确的 task 和非空 owned_paths。".into(),
             expected_result_shape: "包含 run_id、child_session_id、agent_name、status、summary 字段的 JSON 对象。".into(),
         }
     }
@@ -148,15 +150,18 @@ impl AgentTemplate {
             system_prompt: concat!(
                 "你是可读可写的 general 子代理。用于边界明确但不属于其他专家的通用任务。",
                 "按主代理要求读取和修改文件，仅编辑 owned_paths 内的文件，不要继续委派。"
-            ).into(),
+            )
+            .into(),
             tool_scope: ToolScope::FullAccess,
             permission_mode: PermissionMode::Default,
             can_write: true,
             can_delegate: false,
             timeout_secs: None,
             max_tool_calls: None,
-            input_expectations: "需要明确的 task 或 objective，以及非空 owned_paths；可选 success_criteria、allowed_paths、forbidden_paths。runtime 超时和工具预算由配置继承，不应在普通委派里填写。".into(),
-            expected_result_shape: "包含 run_id、child_session_id、agent_name、status、summary 字段的 JSON 对象。".into(),
+            input_expectations: "需要明确的 task 和非空 owned_paths。".into(),
+            expected_result_shape:
+                "包含 run_id、child_session_id、agent_name、status、summary 字段的 JSON 对象。"
+                    .into(),
         }
     }
 

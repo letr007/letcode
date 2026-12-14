@@ -386,9 +386,6 @@ fn restored_subagent_records_are_ignored_in_timeline_projection() {
 fn restored_delegation_renders_one_block_instead_of_the_prompt_message() {
     let input = crate::tool::NormalizedSubagentInput {
         objective: "implement bounded fix".into(),
-        success_criteria: vec!["tests pass".into()],
-        allowed_paths: vec!["src".into()],
-        forbidden_paths: vec!["docs".into()],
         owned_paths: vec!["src/tui".into()],
         timeout_secs: None,
         max_tool_calls: None,
@@ -417,10 +414,7 @@ fn restored_delegation_renders_one_block_instead_of_the_prompt_message() {
         timeline.items(),
         [TimelineItem::Delegation(delegation)]
             if delegation.objective == "implement bounded fix"
-                && delegation.success_criteria == ["tests pass"]
                 && delegation.owned_paths == ["src/tui"]
-                && delegation.allowed_paths == ["src"]
-                && delegation.forbidden_paths == ["docs"]
                 && delegation.model.as_deref() == Some("NewAPI/deepseek-flash")
                 && delegation.target_child_session_id.as_deref() == Some("child-42")
     ));

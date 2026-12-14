@@ -3,6 +3,7 @@ use crate::subagent::SubagentStatus;
 
 fn historian_summary(status: SubagentStatus) -> crate::subagent::SubagentRunSummary {
     crate::subagent::SubagentRunSummary {
+        plain_result: false,
         run_id: "run-historian".into(),
         child_session_id: "child-historian".into(),
         agent_name: "historian".into(),

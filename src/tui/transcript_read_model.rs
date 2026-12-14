@@ -329,10 +329,7 @@ impl TranscriptTimelineProjection {
                 self.pending_delegation_prompt = true;
                 self.timeline.push_restored_delegation(DelegationView {
                     objective: input.objective.clone(),
-                    success_criteria: input.success_criteria.clone(),
                     owned_paths: input.owned_paths.clone(),
-                    allowed_paths: input.allowed_paths.clone(),
-                    forbidden_paths: input.forbidden_paths.clone(),
                     model: input.model.clone(),
                     target_child_session_id: input.target_child_session_id.clone(),
                 });

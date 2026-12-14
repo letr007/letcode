@@ -60,6 +60,15 @@ impl ToolRegistry {
         self.scope
     }
 
+    pub fn allows(&self, name: &str) -> bool {
+        self.scope.allows_tool(name)
+            || (self.scope == ToolScope::ReadOnlyExplorer
+                && self
+                    .tools
+                    .get(name)
+                    .is_some_and(|tool| tool.declares_read_only()))
+    }
+
     pub fn try_register<T>(&mut self, tool: T) -> Result<()>
     where
         T: ToolHandler + 'static,
@@ -80,7 +89,7 @@ impl ToolRegistry {
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.tools
             .values()
-            .filter(|tool| self.scope.allows_tool(tool.name()))
+            .filter(|tool| self.allows(tool.name()))
             .map(|tool| tool.spec())
             .collect()
     }
@@ -157,7 +166,7 @@ impl ToolRegistry {
     ) -> ToolResult {
         debug!(tool_name = %name, args = %args, "calling tool");
 
-        if !self.scope.allows_tool(name) {
+        if !self.allows(name) {
             warn!(tool_name = %name, scope = %self.scope, "tool rejected by scope");
             return ToolResult::err(name, self.scope.rejection_message(name));
         }

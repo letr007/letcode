@@ -592,6 +592,7 @@ fn cancelled_background_subagent_leaves_the_task_section() {
     assert_eq!(timeline.active_subagents().len(), 1);
 
     let result = crate::subagent::SubagentRunSummary {
+        plain_result: false,
         run_id: "run-cancelled".into(),
         child_session_id: "child-cancelled".into(),
         agent_name: "explorer".into(),
@@ -848,6 +849,7 @@ fn waiting_run_completes_the_cloned_wait_card() {
     });
     assert!(timeline.begin_subagent_wait("wait-call", "run-bg"));
     let result = crate::subagent::SubagentRunSummary {
+        plain_result: false,
         run_id: "run-bg".into(),
         child_session_id: "child-bg".into(),
         agent_name: "explorer".into(),
@@ -1066,6 +1068,7 @@ fn late_background_completion_does_not_overwrite_a_completed_wait_clone() {
     });
     assert!(timeline.begin_subagent_wait("wait-call", "run-bg"));
     let result = crate::subagent::SubagentRunSummary {
+        plain_result: false,
         run_id: "run-bg".into(),
         child_session_id: "child-bg".into(),
         agent_name: "explorer".into(),
@@ -1132,6 +1135,7 @@ fn finished_subagent_tool_output_keeps_the_host_failure_kind() {
     });
     assert!(timeline.begin_subagent_wait("wait-call", "run-fk"));
     let result = crate::subagent::SubagentRunSummary {
+        plain_result: false,
         run_id: "run-fk".into(),
         child_session_id: "child-fk".into(),
         agent_name: "fixer".into(),
@@ -1242,6 +1246,7 @@ fn waiting_run_uses_its_terminal_result_when_completion_events_race() {
     });
     assert!(timeline.begin_subagent_wait("wait-call", "run-bg"));
     let result = crate::subagent::SubagentRunSummary {
+        plain_result: false,
         run_id: "run-bg".into(),
         child_session_id: "child-bg".into(),
         agent_name: "explorer".into(),
@@ -1293,6 +1298,7 @@ fn background_completion_replaces_running_receipt_on_parent_tool() {
         ToolOutcome::Success,
     ));
     let result = crate::subagent::SubagentRunSummary {
+        plain_result: false,
         run_id: "run-bg".into(),
         child_session_id: "child-bg".into(),
         agent_name: "explorer".into(),
@@ -1481,6 +1487,7 @@ fn restored_text_never_fades() {
 
 fn completed_run(run_id: &str, child_session_id: &str) -> crate::subagent::SubagentRunSummary {
     crate::subagent::SubagentRunSummary {
+        plain_result: false,
         run_id: run_id.into(),
         child_session_id: child_session_id.into(),
         agent_name: "explorer".into(),

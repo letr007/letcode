@@ -26,7 +26,7 @@ Tools 模块将模型工具调用分发到本地处理器、子代理任务池�
 
 ## 作用域、权限与并发控制
 
-调用作用域分为完全访问（`FullAccess`）与只读探索（`ReadOnlyExplorer`）。执行时先验证调用方作用域，再查找匹配的处理函数。未授权调用返回权限错误，未注册名称返回未知工具错误。
+调用作用域分为完全访问（`FullAccess`）与只读探索（`ReadOnlyExplorer`）。只读探索包含内置只读工具，以及服务器在 `tools/list` 中声明 `annotations.readOnlyHint: true` 的 MCP 工具；该声明由服务器自报，letcode 不做校验。执行时先验证调用方作用域，再查找匹配的处理函数。未授权调用返回权限错误，未注册名称返回未知工具错误。
 
 工具权限划分为读取（`Read`）、预览（`Preview`）、写入（`Write`）、系统命令（`Command`）和未知（`Unknown`）五类。处理器默认排他执行（exclusive），声明支持重叠调用的处理器允许并行执行（parallel）。Agent 负责并行批次的权限预检、并发调度和结果汇总。
 

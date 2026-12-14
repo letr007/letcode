@@ -202,7 +202,7 @@ impl SwarmAuthority {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RunPathAccess {
-    Read(Vec<PathBuf>),
+    Read,
     Write(Vec<PathBuf>),
 }
 
@@ -808,7 +808,7 @@ impl SubagentPool {
     #[cfg(test)]
     pub(crate) fn starting_reservation_for_test(&self) -> StartingReservationForTest {
         let reservation = self
-            .reserve_run(RunPathAccess::Read(Vec::new()), None)
+            .reserve_run(RunPathAccess::Read, None)
             .expect("test reservation");
         StartingReservationForTest {
             reservation: Some(reservation),
@@ -1469,19 +1469,14 @@ impl SubagentPool {
             );
             template = template.for_mode(crate::config::SubagentMode::Swarm);
         }
-        if crate::delegation::DELEGATION_EXPERTS
-            .iter()
-            .any(|expert| expert.agent_name == template.name)
+        if swarm_parent.is_none()
+            && crate::delegation::DELEGATION_EXPERTS
+                .iter()
+                .any(|expert| expert.agent_name == template.name)
         {
-            let contract = if swarm_parent.is_some() {
-                "可在递归深度和并发上限内委派；只读角色只能委派只读任务；保持父作用域并简洁报告结果。"
-            } else {
-                "不要递归委派；保持在给定范围内，并简洁报告发现或实现结果。"
-            };
             template.system_prompt = format!(
-                "{}\n\n委派约定：{}\n\n{}",
+                "{}\n\n{}",
                 template.system_prompt,
-                contract,
                 crate::subagent::REPORT_PROMPT
             );
         }
@@ -1508,19 +1503,14 @@ impl SubagentPool {
                 })
                 .ok_or_else(|| anyhow!("takeover failed: missing original delegation scope"))?;
             let supplied = &governance.input;
-            if !supplied.allowed_paths.is_empty()
-                || !supplied.owned_paths.is_empty()
-                || !supplied.forbidden_paths.is_empty()
-            {
+            if !supplied.owned_paths.is_empty() {
                 anyhow::ensure!(
                     SubagentPathScope::from_input(supplied)?
                         == SubagentPathScope::from_input(original)?,
                     "takeover cannot change the original delegation scope"
                 );
             }
-            governance.input.allowed_paths = original.allowed_paths.clone();
             governance.input.owned_paths = original.owned_paths.clone();
-            governance.input.forbidden_paths = original.forbidden_paths.clone();
         }
         let mut scope = SubagentPathScope::from_input(&governance.input)?;
         if swarm_parent.is_some()
@@ -2045,17 +2035,7 @@ fn run_path_access(
             .unwrap_or_default();
         return Ok(RunPathAccess::Write(roots));
     }
-
-    // Tool-free internal workers consume a supplied snapshot, not repository
-    // files. They must not acquire a workspace read lock against active fixers.
-    if template.max_tool_calls == Some(0) && input.max_tool_calls.unwrap_or(0) == 0 {
-        return Ok(RunPathAccess::Read(Vec::new()));
-    }
-    let roots = match scope.map(SubagentPathScope::read_roots) {
-        Some(roots) if !roots.is_empty() => roots,
-        _ => vec![crate::tool::workspace_root_for_subagent_lock()?],
-    };
-    Ok(RunPathAccess::Read(roots))
+    Ok(RunPathAccess::Read)
 }
 
 fn validate_write_lock_coverage(
@@ -2099,12 +2079,8 @@ fn ensure_path_access_available_in_map(
 
 fn path_access_conflicts(left: &RunPathAccess, right: &RunPathAccess) -> bool {
     match (left, right) {
-        (RunPathAccess::Read(_), RunPathAccess::Read(_)) => false,
-        (RunPathAccess::Read(reads), RunPathAccess::Write(writes))
-        | (RunPathAccess::Write(writes), RunPathAccess::Read(reads)) => {
-            path_sets_overlap(reads, writes)
-        }
         (RunPathAccess::Write(left), RunPathAccess::Write(right)) => path_sets_overlap(left, right),
+        _ => false,
     }
 }
 
@@ -2222,8 +2198,12 @@ where
         mut cancel_rx,
     } = started;
 
-    let effective_scope = (child_agent.subagents_policy().mode
-        == crate::config::SubagentMode::Swarm)
+    let swarm = child_agent.subagents_policy().mode == crate::config::SubagentMode::Swarm;
+    let plain_result = swarm
+        && crate::delegation::DELEGATION_EXPERTS
+            .iter()
+            .any(|expert| expert.agent_name == agent_name);
+    let effective_scope = swarm
         .then(|| child_agent.delegation_scope().cloned())
         .flatten();
     let cancellation_requested = cancel_rx.try_recv().is_ok();
@@ -2275,6 +2255,7 @@ where
                         &child_session_id,
                         &agent_name,
                         message,
+                        plain_result,
                     ),
                     Ok(Err(error)) => build_runtime_summary(
                         &run_id,
@@ -2297,6 +2278,7 @@ where
                         &child_session_id,
                         &agent_name,
                         message,
+                        plain_result,
                     ),
                     Err(error) => build_runtime_summary(
                         &run_id,
@@ -2312,6 +2294,7 @@ where
     };
 
     let mut summary = summary;
+    summary.plain_result = plain_result;
     if !guard.claim_completion(&mut summary)? {
         return guard
             .runtime

@@ -188,9 +188,6 @@ impl HistorianRuntime {
         let summary = format!("Organize {} history items", work.source_ids.len());
         let input = NormalizedSubagentInput {
             objective: summary.clone(),
-            success_criteria: vec!["Three-tier history with complete source coverage".into()],
-            allowed_paths: vec![],
-            forbidden_paths: vec![],
             owned_paths: vec![],
             timeout_secs: Some(600),
             max_tool_calls: Some(0),

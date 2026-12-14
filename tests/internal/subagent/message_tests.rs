@@ -600,8 +600,6 @@ tools = true
         root_agent.prepare_subagent_runtime().unwrap();
         let mut input = test_governance().input;
         input.owned_paths = vec!["src".into()];
-        input.allowed_paths = vec!["Cargo.toml".into()];
-        input.forbidden_paths = vec!["src/subagent".into()];
         let started = runtime
             .start_named_governed(
                 &root_agent,
@@ -630,8 +628,7 @@ tools = true
                 started,
                 move |agent, prompt, transcript, _, _, _| {
                     async move {
-                        let mut input = test_governance().input;
-                        input.allowed_paths = vec!["Cargo.toml".into()];
+                        let input = test_governance().input;
                         let started = child_pool.start_named_governed(
                             &agent,
                             "explorer",
@@ -678,8 +675,7 @@ tools = true
             )
             .await
             .unwrap();
-        let mut input = test_governance().input;
-        input.allowed_paths = vec!["Cargo.toml".into()];
+        let input = test_governance().input;
         let wake_permission_mode = root_agent.permission_mode();
         root_agent.set_permission_mode(crate::permission::PermissionMode::Yolo);
         root_agent.prepare_subagent_runtime().unwrap();

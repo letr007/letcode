@@ -9,7 +9,7 @@ fn live_task() -> RunningTasks {
             call_id: "call-1".into(),
             name: "agent__explore".into(),
             summary: "inspect".into(),
-            arguments: Some(r#"{"objective":"inspect"}"#.into()),
+            arguments: Some(r#"{"task":"inspect"}"#.into()),
         }),
         "session-1",
     );

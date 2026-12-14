@@ -3482,6 +3482,11 @@ pub(crate) fn format_background_shell_completion(
 pub(crate) fn format_background_subagent_completion(
     result: &crate::subagent::SubagentRunSummary,
 ) -> String {
+    if let Some(text) = result.model_text() {
+        return format!(
+            "A background subagent has completed.\n\n{text}\n\nContinue the user's task using this result. Do not repeat work already completed."
+        );
+    }
     let structured = serde_json::to_string_pretty(&result.structured_result)
         .unwrap_or_else(|_| result.summary.clone());
     format!(

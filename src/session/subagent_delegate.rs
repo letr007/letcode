@@ -578,6 +578,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                 let failure_kind = summary.failure_kind;
                 let summary_text = summary.summary.clone();
                 let compact_summary = compact_subagent_summary(&summary.summary);
+                let model_text = summary.model_text();
 
                 let data = json!({
                     "run_id": summary.run_id,
@@ -591,11 +592,12 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                     "active": false,
                 });
 
-                if status == SubagentStatus::Completed {
-                    Ok(ToolResult::ok(tool_name, data))
+                let result = if status == SubagentStatus::Completed {
+                    ToolResult::ok(tool_name, data)
                 } else {
-                    Ok(ToolResult::err_with_data(tool_name, summary_text, data))
-                }
+                    ToolResult::err_with_data(tool_name, summary_text, data)
+                };
+                Ok(result.with_model_text(model_text))
             }))
         })();
         Box::pin(async move { prepared?.await })

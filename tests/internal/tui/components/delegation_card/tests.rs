@@ -10,10 +10,7 @@ use crate::tui::{
 fn view() -> DelegationView {
     DelegationView {
         objective: "完成结构化委派块渲染".into(),
-        success_criteria: vec!["门禁全绿".into(), "零回归".into()],
         owned_paths: vec!["src/tui".into()],
-        allowed_paths: Vec::new(),
-        forbidden_paths: vec!["docs".into()],
         model: Some("NewAPI/deepseek-flash".into()),
         target_child_session_id: Some("child-1".into()),
     }

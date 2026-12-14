@@ -2896,6 +2896,7 @@ mod integration_tests {
                 data: Some(json!({"reconciled": true})),
                 attachments: Vec::new(),
                 error: None,
+                model_text: None,
             },
         );
         agent
@@ -3648,6 +3649,7 @@ mod integration_tests {
         assert_eq!(agent.child_effect_counts_for_test(), (1, 1, 0));
 
         let summary = crate::subagent::SubagentRunSummary {
+            plain_result: false,
             run_id: "run-dedupe-1".into(),
             child_session_id: "child-dedupe-1".into(),
             agent_name: "fixer".into(),
@@ -4566,9 +4568,6 @@ mod integration_tests {
 
             let scope = crate::tool::SubagentPathScope::from_input(&NormalizedSubagentInput {
                 objective: "scoped write".into(),
-                success_criteria: Vec::new(),
-                allowed_paths: Vec::new(),
-                forbidden_paths: Vec::new(),
                 owned_paths: vec![owned.to_string_lossy().into()],
                 timeout_secs: None,
                 max_tool_calls: None,
@@ -4638,94 +4637,6 @@ mod integration_tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn delegation_scope_allows_reads_in_allowed_paths_and_forbids_forbidden() {
-        let fixture = UnixWritableFixture::new("delegation-scope-read");
-        let allowed = fixture.external.join("allowed");
-        let forbidden = fixture.external.join("forbidden");
-        fs::create_dir_all(&allowed).expect("allowed");
-        fs::create_dir_all(&forbidden).expect("forbidden");
-        let allowed_file = allowed.join("a.txt");
-        let forbidden_file = forbidden.join("b.txt");
-        fs::write(&allowed_file, "hello").expect("seed allowed");
-        fs::write(&forbidden_file, "secret").expect("seed forbidden");
-
-        let scope = crate::tool::SubagentPathScope::from_input(&NormalizedSubagentInput {
-            objective: "scoped read".into(),
-            success_criteria: Vec::new(),
-            allowed_paths: vec![allowed.to_string_lossy().into()],
-            forbidden_paths: vec![forbidden.to_string_lossy().into()],
-            owned_paths: Vec::new(),
-            timeout_secs: None,
-            max_tool_calls: None,
-            model: None,
-            target_child_session_id: None,
-            background: false,
-        })
-        .expect("scope")
-        .expect("non-empty scope");
-
-        let mut reader = AgentFactory::create_child(&test_agent(), &AgentTemplate::explorer());
-        reader.set_subagent_path_scope(Some(Arc::new(scope.clone())));
-
-        let ok = reader
-            .execute_tool_call(
-                &HistoryToolCall {
-                    call_id: "scoped-read-ok".into(),
-                    name: "fs__read".into(),
-                    arguments_json: json!({"path": allowed_file}).to_string(),
-                },
-                &mut |_| std::future::ready(Ok(())),
-                &mut |_| std::future::ready(Ok(PermissionApproval::Deny)),
-            )
-            .await
-            .expect("allowed read");
-        assert_eq!(ok.status, ToolExecutionStatus::Executed);
-
-        let blocked = reader
-            .execute_tool_call(
-                &HistoryToolCall {
-                    call_id: "scoped-read-forbidden".into(),
-                    name: "fs__read".into(),
-                    arguments_json: json!({"path": forbidden_file}).to_string(),
-                },
-                &mut |_| std::future::ready(Ok(())),
-                &mut |_| std::future::ready(Ok(PermissionApproval::AllowOnce)),
-            )
-            .await
-            .expect("forbidden read");
-        assert_eq!(blocked.status, ToolExecutionStatus::Rejected);
-        assert_eq!(
-            blocked.rejection,
-            Some(ToolExecutionRejection::DelegationScopeDenied)
-        );
-
-        let mut writer = AgentFactory::create_child(&test_agent(), &AgentTemplate::fixer());
-        writer.set_subagent_path_scope(Some(Arc::new(scope)));
-        let write_in_allowed = writer
-            .execute_tool_call(
-                &HistoryToolCall {
-                    call_id: "scoped-write-allowed-only".into(),
-                    name: "fs__write".into(),
-                    arguments_json: json!({
-                        "path": allowed.join("new.txt"),
-                        "content": "nope",
-                    })
-                    .to_string(),
-                },
-                &mut |_| std::future::ready(Ok(())),
-                &mut |_| std::future::ready(Ok(PermissionApproval::AllowOnce)),
-            )
-            .await
-            .expect("allowed-only write");
-        assert_eq!(write_in_allowed.status, ToolExecutionStatus::Rejected);
-        assert_eq!(
-            write_in_allowed.rejection,
-            Some(ToolExecutionRejection::DelegationScopeDenied)
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
     async fn delegation_scope_apply_patch_requires_all_targets_owned() {
         let fixture = UnixWritableFixture::new("delegation-scope-patch");
         let owned = fixture.external.join("owned");
@@ -4739,9 +4650,6 @@ mod integration_tests {
 
         let scope = crate::tool::SubagentPathScope::from_input(&NormalizedSubagentInput {
             objective: "scoped patch".into(),
-            success_criteria: Vec::new(),
-            allowed_paths: Vec::new(),
-            forbidden_paths: Vec::new(),
             owned_paths: vec![owned.to_string_lossy().into()],
             timeout_secs: None,
             max_tool_calls: None,
@@ -4985,9 +4893,6 @@ mod integration_tests {
         let outside_file = outside.join("no.txt");
         let scope = crate::tool::SubagentPathScope::from_input(&NormalizedSubagentInput {
             objective: "scoped auto write".into(),
-            success_criteria: Vec::new(),
-            allowed_paths: Vec::new(),
-            forbidden_paths: Vec::new(),
             owned_paths: vec![owned.to_string_lossy().into()],
             timeout_secs: None,
             max_tool_calls: None,

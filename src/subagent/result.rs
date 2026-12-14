@@ -138,7 +138,20 @@ pub(crate) fn build_completed_summary(
     child_session_id: &str,
     agent_name: &str,
     message: String,
+    plain_result: bool,
 ) -> SubagentRunSummary {
+    if plain_result {
+        let mut summary = build_runtime_summary(
+            run_id,
+            child_session_id,
+            agent_name,
+            SubagentStatus::Completed,
+            message,
+        );
+        summary.structured_result.summary = excerpt(&summary.summary);
+        summary.plain_result = true;
+        return summary;
+    }
     let structured_result =
         StructuredSubagentResult::from_model_output(&message, run_id, child_session_id);
     SubagentRunSummary {
@@ -151,6 +164,21 @@ pub(crate) fn build_completed_summary(
         failure_kind: None,
         summary: structured_result.summary.clone(),
         structured_result,
+        plain_result: false,
+    }
+}
+
+impl SubagentRunSummary {
+    pub(crate) fn model_text(&self) -> Option<String> {
+        self.plain_result.then(|| {
+            format!(
+                "{} · {} · {}\n\n{}",
+                self.agent_name,
+                self.child_session_id,
+                self.status.as_str(),
+                self.summary
+            )
+        })
     }
 }
 
@@ -176,6 +204,7 @@ pub(crate) fn build_runtime_summary(
         failure_kind,
         summary,
         structured_result,
+        plain_result: false,
     }
 }
 

@@ -9,8 +9,7 @@ use crate::permission::path_preview;
 use crate::tool_names;
 
 use super::paths::{
-    canonical_existing_path, join_workspace_path, outside_new_workspace_path,
-    outside_workspace_label, workspace_root,
+    join_workspace_path, outside_new_workspace_path, outside_workspace_label, workspace_root,
 };
 use super::{
     MAX_SUBAGENT_LIST_ITEMS, MAX_SUBAGENT_TEXT_FIELD_CHARS, PreparedApplyPatch,
@@ -23,17 +22,6 @@ impl NormalizedSubagentInput {
     pub fn render_for_delegate(&self, tool_name: &str) -> String {
         let mut lines = vec![format!("目标：{}", self.objective)];
 
-        if !self.success_criteria.is_empty() {
-            lines.push("成功标准：".into());
-            lines.extend(self.success_criteria.iter().map(|item| format!("- {item}")));
-        }
-
-        if !self.allowed_paths.is_empty() {
-            lines.push(format!("允许路径：{}", self.allowed_paths.join(", ")));
-        }
-        if !self.forbidden_paths.is_empty() {
-            lines.push(format!("禁止路径：{}", self.forbidden_paths.join(", ")));
-        }
         if !self.owned_paths.is_empty() {
             lines.push(format!("负责路径：{}", self.owned_paths.join(", ")));
         }
@@ -72,37 +60,16 @@ impl NormalizedSubagentInput {
     }
 
     pub fn has_write_scope(&self) -> bool {
-        !(self.allowed_paths.is_empty()
-            && self.owned_paths.is_empty()
-            && self.forbidden_paths.is_empty())
+        !self.owned_paths.is_empty()
     }
 
     pub fn permits_write_path(&self, path: &str) -> bool {
         let normalized = normalize_delegation_path(path);
-        if normalized.is_empty() {
-            return false;
-        }
-        if self
-            .forbidden_paths
-            .iter()
-            .any(|prefix| path_matches_scope(&normalized, prefix))
-        {
-            return false;
-        }
-        let allowed = self
-            .allowed_paths
-            .iter()
-            .any(|prefix| path_matches_scope(&normalized, prefix));
-        let owned = self
-            .owned_paths
-            .iter()
-            .any(|prefix| path_matches_scope(&normalized, prefix));
-
-        if self.allowed_paths.is_empty() && self.owned_paths.is_empty() {
-            return true;
-        }
-
-        allowed || owned
+        !normalized.is_empty()
+            && self
+                .owned_paths
+                .iter()
+                .any(|prefix| path_matches_scope(&normalized, prefix))
     }
 }
 
@@ -122,66 +89,25 @@ fn path_matches_scope(path: &str, scope: &str) -> bool {
 /// Roots are canonicalized at install time; comparisons use canonical targets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SubagentPathScope {
-    allowed_roots: Vec<PathBuf>,
     owned_roots: Vec<PathBuf>,
-    forbidden_roots: Vec<PathBuf>,
 }
 
 impl SubagentPathScope {
     pub(crate) fn from_input(input: &NormalizedSubagentInput) -> Result<Option<Self>> {
-        if input.allowed_paths.is_empty()
-            && input.owned_paths.is_empty()
-            && input.forbidden_paths.is_empty()
-        {
+        if input.owned_paths.is_empty() {
             return Ok(None);
         }
         Ok(Some(Self {
-            allowed_roots: canonicalize_scope_roots(&input.allowed_paths)?,
             owned_roots: canonicalize_scope_roots(&input.owned_paths)?,
-            forbidden_roots: canonicalize_scope_roots(&input.forbidden_paths)?,
         }))
     }
 
-    pub(crate) fn narrowed_from(mut self, parent: &Self) -> Result<Self> {
-        let reads = self.allowed_roots.iter().chain(&self.owned_roots);
-        if self.allowed_roots.is_empty() && self.owned_roots.is_empty() {
-            self.allowed_roots = parent.allowed_roots.clone();
-            self.allowed_roots.extend(parent.owned_roots.clone());
-        } else {
-            anyhow::ensure!(
-                parent.permits_read(reads.map(PathBuf::as_path)),
-                "delegated read scope exceeds parent scope"
-            );
-        }
+    pub(crate) fn narrowed_from(self, parent: &Self) -> Result<Self> {
         anyhow::ensure!(
             parent.permits_write(self.owned_roots.iter().map(PathBuf::as_path)),
             "delegated write scope exceeds parent scope"
         );
-        self.forbidden_roots.extend(parent.forbidden_roots.clone());
-        self.forbidden_roots.sort();
-        self.forbidden_roots.dedup();
         Ok(self)
-    }
-
-    pub(crate) fn read_roots(&self) -> Vec<PathBuf> {
-        let mut roots = self.allowed_roots.clone();
-        roots.extend(self.owned_roots.clone());
-        roots
-    }
-
-    pub(crate) fn permits_read<'a>(&self, paths: impl IntoIterator<Item = &'a Path>) -> bool {
-        for path in paths {
-            if self.is_forbidden(path) {
-                return false;
-            }
-            if self.allowed_roots.is_empty() && self.owned_roots.is_empty() {
-                continue;
-            }
-            if !self.in_allowed_or_owned(path) {
-                return false;
-            }
-        }
-        true
     }
 
     pub(crate) fn owned_roots(&self) -> &[PathBuf] {
@@ -189,34 +115,11 @@ impl SubagentPathScope {
     }
 
     pub(crate) fn permits_write<'a>(&self, paths: impl IntoIterator<Item = &'a Path>) -> bool {
-        for path in paths {
-            if self.is_forbidden(path) {
-                return false;
-            }
-            if !self.in_owned(path) {
-                return false;
-            }
-        }
-        true
-    }
-
-    fn is_forbidden(&self, path: &Path) -> bool {
-        self.forbidden_roots
-            .iter()
-            .any(|root| path_under_root(path, root))
-    }
-
-    fn in_owned(&self, path: &Path) -> bool {
-        self.owned_roots
-            .iter()
-            .any(|root| path_under_root(path, root))
-    }
-
-    fn in_allowed_or_owned(&self, path: &Path) -> bool {
-        self.allowed_roots
-            .iter()
-            .any(|root| path_under_root(path, root))
-            || self.in_owned(path)
+        paths.into_iter().all(|path| {
+            self.owned_roots
+                .iter()
+                .any(|root| path_under_root(path, root))
+        })
     }
 }
 
@@ -237,12 +140,7 @@ fn path_under_root(path: &Path, root: &Path) -> bool {
 pub(crate) fn is_delegation_path_scoped_tool(name: &str) -> bool {
     matches!(
         name,
-        tool_names::TOOL_FS_READ
-            | tool_names::TOOL_FS_LIST
-            | tool_names::TOOL_SEARCH_RG
-            | tool_names::TOOL_CODE_AST_SEARCH
-            | tool_names::TOOL_CODE_AST_REPLACE_PREVIEW
-            | tool_names::TOOL_FS_WRITE
+        tool_names::TOOL_FS_WRITE
             | tool_names::TOOL_FS_APPEND
             | tool_names::TOOL_FS_MKDIR
             | tool_names::TOOL_EDIT_APPLY_PATCH
@@ -274,14 +172,6 @@ pub(crate) fn delegation_scope_denial(
                 "delegated path scope denied: edit__apply_patch has no bound targets".into(),
             );
         }
-        for target in &targets {
-            if scope.is_forbidden(target) {
-                return Some(format!(
-                    "delegated path scope denied: path {} is forbidden",
-                    path_preview(target)
-                ));
-            }
-        }
         if !scope.permits_write(targets.iter().copied()) {
             return Some(format!(
                 "delegated path scope denied: edit__apply_patch targets {}, which is outside owned_paths",
@@ -302,12 +192,6 @@ pub(crate) fn delegation_scope_denial(
             ));
         };
         let destination = prepared.destination();
-        if scope.is_forbidden(destination) {
-            return Some(format!(
-                "delegated path scope denied: path {} is forbidden",
-                path_preview(destination)
-            ));
-        }
         if !scope.permits_write(std::iter::once(destination)) {
             return Some(format!(
                 "delegated path scope denied: {tool} target {}, which is outside owned_paths",
@@ -317,53 +201,21 @@ pub(crate) fn delegation_scope_denial(
         return None;
     }
 
-    if tool == tool_names::TOOL_FS_MKDIR {
-        let Some(path) = args.get("path").and_then(Value::as_str) else {
-            return Some("delegated path scope denied: fs__mkdir missing path".into());
-        };
-        let destination = match resolve_scope_destination(path) {
-            Ok(path) => path,
-            Err(error) => {
-                return Some(format!(
-                    "delegated path scope denied: cannot resolve mkdir path: {error}"
-                ));
-            }
-        };
-        if scope.is_forbidden(&destination) {
+    let Some(path) = args.get("path").and_then(Value::as_str) else {
+        return Some("delegated path scope denied: fs__mkdir missing path".into());
+    };
+    let destination = match resolve_scope_destination(path) {
+        Ok(path) => path,
+        Err(error) => {
             return Some(format!(
-                "delegated path scope denied: path {} is forbidden",
-                path_preview(&destination)
-            ));
-        }
-        if !mkdir_creates_only_within_owned(&destination, scope) {
-            return Some(format!(
-                "delegated path scope denied: fs__mkdir target {}, which is outside owned_paths or would create parents outside owned_paths",
-                path_preview(&destination)
-            ));
-        }
-        return None;
-    }
-
-    // Read / preview tools.
-    let path = args.get("path").and_then(Value::as_str).unwrap_or(".");
-    let canonical = match canonical_existing_path(path) {
-        Some(path) => path,
-        None => {
-            return Some(format!(
-                "delegated path scope denied: cannot resolve path `{path}` for scope check"
+                "delegated path scope denied: cannot resolve mkdir path: {error}"
             ));
         }
     };
-    if scope.is_forbidden(&canonical) {
+    if !mkdir_creates_only_within_owned(&destination, scope) {
         return Some(format!(
-            "delegated path scope denied: path {} is forbidden",
-            path_preview(&canonical)
-        ));
-    }
-    if !scope.permits_read(std::iter::once(canonical.as_path())) {
-        return Some(format!(
-            "delegated path scope denied: {tool} path {}, which is outside allowed_paths/owned_paths",
-            path_preview(&canonical)
+            "delegated path scope denied: fs__mkdir target {}, which is outside owned_paths or would create parents outside owned_paths",
+            path_preview(&destination)
         ));
     }
     None
@@ -472,12 +324,8 @@ fn mkdir_creates_only_within_owned(destination: &Path, scope: &SubagentPathScope
 }
 
 pub fn normalize_subagent_input(tool_name: &str, args: &Value) -> Result<NormalizedSubagentInput> {
-    let task = optional_trimmed_string(args, "task")?;
-    let objective = optional_trimmed_string(args, "objective")?;
-    let objective = objective.or(task).ok_or_else(|| {
-        anyhow!(
-            "{tool_name} requires a non-empty 'task' or 'objective' field to describe the delegated work"
-        )
+    let objective = optional_trimmed_string(args, "task")?.ok_or_else(|| {
+        anyhow!("{tool_name} requires a non-empty 'task' field to describe the delegated work")
     })?;
 
     let model = optional_trimmed_string(args, "model")?;
@@ -497,9 +345,6 @@ pub fn normalize_subagent_input(tool_name: &str, args: &Value) -> Result<Normali
 
     Ok(NormalizedSubagentInput {
         objective,
-        success_criteria: optional_trimmed_string_list(args, "success_criteria")?,
-        allowed_paths: optional_trimmed_string_list(args, "allowed_paths")?,
-        forbidden_paths: optional_trimmed_string_list(args, "forbidden_paths")?,
         owned_paths,
         timeout_secs: optional_u64(args, "timeout_secs")?,
         max_tool_calls: optional_u64(args, "max_tool_calls")?.map(|value| value as usize),
@@ -597,32 +442,13 @@ pub(crate) fn subagent_parameters_schema(task_description: &str) -> Value {
         "type": "object",
         "properties": {
             "task": {
-                "type": ["string", "null"],
-                "description": format!("{task_description}。objective 的兼容别名；两者同时提供时仅采用 objective，完整任务应写在同一字段")
-            },
-            "objective": {
-                "type": ["string", "null"],
-                "description": "完整委派目标与必要步骤；优先于 task，两者不会合并。未提供时使用 task"
+                "type": "string",
+                "description": task_description
             },
             "title": {
                 "type": ["string", "null"],
                 "maxLength": 80,
                 "description": "用用户语言给出 4–12 个字的委派标题，描述目的而不是复述任务；用于任务面板。为空时面板显示任务原文"
-            },
-            "success_criteria": {
-                "type": ["array", "null"],
-                "items": {"type": "string"},
-                "description": "完成委派任务所需满足的验收条件"
-            },
-            "allowed_paths": {
-                "type": ["array", "null"],
-                "items": {"type": "string"},
-                "description": "允许子代理读取或修改的路径边界"
-            },
-            "forbidden_paths": {
-                "type": ["array", "null"],
-                "items": {"type": "string"},
-                "description": "明确禁止触碰的路径边界"
             },
             "owned_paths": {
                 "type": ["array", "null"],
@@ -646,11 +472,7 @@ pub(crate) fn subagent_parameters_schema(task_description: &str) -> Value {
         // required (optional fields use type unions that include null).
         "required": [
             "task",
-            "objective",
             "title",
-            "success_criteria",
-            "allowed_paths",
-            "forbidden_paths",
             "owned_paths",
             "model",
             "target_child_session_id",

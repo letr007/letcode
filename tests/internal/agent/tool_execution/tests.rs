@@ -115,8 +115,8 @@ async fn preview_subagent_with_external_paths_requests_approval_with_preview() {
         call_id: "call-explore".into(),
         name: tool_names::TOOL_AGENT_EXPLORE.into(),
         arguments_json: serde_json::json!({
-            "objective": "inspect external file",
-            "allowed_paths": [outside_file],
+            "task": "inspect external file",
+            "owned_paths": [outside_file],
         })
         .to_string(),
     };

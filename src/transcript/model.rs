@@ -289,6 +289,8 @@ pub struct ToolResult {
     pub attachments: Vec<crate::user_content::UserAttachment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ToolError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -300,9 +302,6 @@ pub struct ToolError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NormalizedSubagentInput {
     pub objective: String,
-    pub success_criteria: Vec<String>,
-    pub allowed_paths: Vec<String>,
-    pub forbidden_paths: Vec<String>,
     pub owned_paths: Vec<String>,
     pub timeout_secs: Option<u64>,
     pub max_tool_calls: Option<usize>,
@@ -338,6 +337,7 @@ pub struct SubagentRunSummary {
     pub failure_kind: Option<SubagentFailureKind>,
     pub summary: String,
     pub structured_result: StructuredSubagentResult,
+    pub plain_result: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

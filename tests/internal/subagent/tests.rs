@@ -103,6 +103,7 @@ fn runtime_failures_are_hard_and_model_verdicts_do_not_change_run_status() {
         "child-2",
         "fixer",
         "<subagent_report><status>failed</status><summary>task requirements not met</summary></subagent_report>".into(),
+        false,
     );
 
     assert_eq!(hard.failure_kind, Some(SubagentFailureKind::Hard));
@@ -110,6 +111,24 @@ fn runtime_failures_are_hard_and_model_verdicts_do_not_change_run_status() {
     assert_eq!(reported.failure_kind, None);
     assert_eq!(reported.structured_result.status, "failed");
     assert_eq!(reported.summary, "task requirements not met");
+}
+
+#[test]
+fn swarm_results_reach_the_model_as_one_identity_line_and_the_raw_reply() {
+    let reply = "Found the bug in src/lib.rs.\nThe fix is a one-line guard.";
+    let summary = build_completed_summary("run-1", "child-1", "explorer", reply.into(), true);
+    assert!(!summary.structured_result.malformed);
+    let tool =
+        crate::tool::ToolResult::ok("agent__explore", serde_json::json!({"run_id": "run-1"}))
+            .with_model_text(summary.model_text());
+
+    assert_eq!(tool.data, Some(serde_json::json!({"run_id": "run-1"})));
+    assert_eq!(
+        tool.for_text_history().data,
+        Some(serde_json::Value::String(format!(
+            "explorer · child-1 · completed\n\n{reply}"
+        )))
+    );
 }
 
 #[test]
@@ -176,9 +195,6 @@ fn test_governance() -> SubagentRunGovernance {
         model: None,
         input: NormalizedSubagentInput {
             objective: "test".into(),
-            success_criteria: Vec::new(),
-            allowed_paths: Vec::new(),
-            forbidden_paths: Vec::new(),
             owned_paths: Vec::new(),
             timeout_secs: None,
             max_tool_calls: None,
@@ -1045,7 +1061,7 @@ mod integration_tests {
                             output["data"]["run_id"].as_str().map(str::to_owned)
                         }).next().filter(|_| background && !body["input"].as_array().unwrap().iter().any(|item| item["name"] == "agent__wait"));
                         let events = if request_index == 0 {
-                            let args = json!({"objective":"nested readonly task", "background":background}).to_string();
+                            let args = json!({"task":"nested readonly task", "background":background}).to_string();
                             vec![
                                 json!({"type":"response.output_item.added","item":{"type":"function_call","id":"item-1","call_id":"call-1","name":"agent__explore"}}),
                                 json!({"type":"response.function_call_arguments.done","item_id":"item-1","arguments":args}),
@@ -1435,7 +1451,6 @@ parallel_tool_calls = true
             let owned = temp_scope_root("owned");
             let owned_label = owned.to_string_lossy().into_owned();
             let mut governance = test_governance();
-            governance.input.allowed_paths = vec![owned_label.clone()];
             governance.input.owned_paths = vec![owned_label];
 
             let summary = runtime
@@ -1483,8 +1498,7 @@ parallel_tool_calls = true
             let runtime = SubagentPool::new();
             let owned = temp_scope_root("allowed");
             let mut governance = test_governance();
-            governance.input.allowed_paths = vec![owned.to_string_lossy().into_owned()];
-            governance.input.owned_paths = governance.input.allowed_paths.clone();
+            governance.input.owned_paths = vec![owned.to_string_lossy().into_owned()];
 
             let summary = runtime
                 .run_with_executor(
@@ -1659,9 +1673,7 @@ parallel_tool_calls = true
             &sessions_dir,
             parent_recorder.clone(),
         );
-        let mut initial_governance = test_governance();
-        initial_governance.input.allowed_paths = vec!["src".into()];
-        initial_governance.input.forbidden_paths = vec!["src/subagent".into()];
+        let initial_governance = test_governance();
         let first = runtime
             .run_with_executor(
                 &parent,
@@ -1775,16 +1787,6 @@ parallel_tool_calls = true
                             crate::config::SubagentMode::Swarm
                         );
                         assert_eq!(agent.subagents_policy().max_depth, 7);
-                        let scope = agent.delegation_scope().unwrap();
-                        assert!(scope.permits_read([
-                            std::fs::canonicalize("src/subagent.rs").unwrap().as_path()
-                        ]));
-                        for path in ["Cargo.toml", "src/subagent/pool.rs"] {
-                            assert!(
-                                !scope
-                                    .permits_read([std::fs::canonicalize(path).unwrap().as_path()])
-                            );
-                        }
                         assert!(agent.history_for_test().iter().any(|item| matches!(
                             item,
                             crate::request_builder::HistoryItem::ToolOutput { call_id, .. }
@@ -2056,16 +2058,12 @@ parallel_tool_calls = true
     }
 
     #[tokio::test]
-    async fn overlapping_subagent_read_write_locks_are_rejected() {
+    async fn overlapping_subagent_write_locks_are_rejected() {
         for (first_template, second_template) in [
             (AgentTemplate::fixer(), AgentTemplate::fixer()),
             (AgentTemplate::fixer(), AgentTemplate::general()),
             (AgentTemplate::general(), AgentTemplate::fixer()),
             (AgentTemplate::general(), AgentTemplate::general()),
-            (AgentTemplate::fixer(), AgentTemplate::explorer()),
-            (AgentTemplate::general(), AgentTemplate::explorer()),
-            (AgentTemplate::explorer(), AgentTemplate::fixer()),
-            (AgentTemplate::explorer(), AgentTemplate::general()),
         ] {
             let runtime = SubagentPool::new();
             let agent = test_agent();

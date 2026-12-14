@@ -36,6 +36,36 @@ async fn discovery_reports_the_server_startup_error() {
 }
 
 #[tokio::test]
+async fn read_only_scope_exposes_only_mcp_tools_declared_read_only() {
+    let server = McpLocalServerConfig {
+        command: vec!["server".into()],
+        environment: IndexMap::new(),
+    };
+    let mut registry = ToolRegistry::new();
+    for tool in [
+        json!({"name": "lookup", "annotations": {"readOnlyHint": true}}),
+        json!({"name": "click"}),
+    ] {
+        let discovered = discovered_tool_from_value("web", &tool).expect("tool parses");
+        let tool = McpTool::from_discovered(
+            "web",
+            McpSession::new(McpTransportConfig::Local(server.clone()), 5_000),
+            discovered,
+        )
+        .expect("tool maps");
+        registry.try_register(tool).expect("tool registers");
+    }
+
+    let read_only = registry.scoped(crate::permission::ToolScope::ReadOnlyExplorer);
+    let names = read_only
+        .specs()
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["web__lookup".to_string()]);
+}
+
+#[tokio::test]
 async fn mcp_tool_names_use_the_context_prefix() {
     let server = McpLocalServerConfig {
         command: vec!["server".into()],
@@ -51,6 +81,7 @@ async fn mcp_tool_names_use_the_context_prefix() {
                 name: tool_name.into(),
                 description: "name probe".into(),
                 input_schema: json!({"type": "object"}),
+                read_only: false,
             },
         )
         .expect("MCP tool should map before registration");

@@ -307,9 +307,6 @@ parallel_tool_calls = true
         let invocation = SubagentInvocation {
             input: crate::tool::NormalizedSubagentInput {
                 objective: "inspect route credentials".into(),
-                success_criteria: Vec::new(),
-                allowed_paths: Vec::new(),
-                forbidden_paths: Vec::new(),
                 owned_paths: Vec::new(),
                 timeout_secs: None,
                 max_tool_calls: None,
@@ -346,9 +343,6 @@ parallel_tool_calls = true
         let invocation = SubagentInvocation {
             input: crate::tool::NormalizedSubagentInput {
                 objective: "inspect route credentials".into(),
-                success_criteria: Vec::new(),
-                allowed_paths: Vec::new(),
-                forbidden_paths: Vec::new(),
                 owned_paths: Vec::new(),
                 timeout_secs: None,
                 max_tool_calls: None,

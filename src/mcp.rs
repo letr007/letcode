@@ -59,6 +59,7 @@ pub struct McpTool {
     parameters: Value,
     server_name: String,
     tool_name: String,
+    read_only: bool,
     session: McpSession,
 }
 
@@ -163,6 +164,10 @@ impl ToolHandler for McpTool {
         ToolPermissionClass::Read
     }
 
+    fn declares_read_only(&self) -> bool {
+        self.read_only
+    }
+
     fn parallelism(&self) -> crate::tool::ToolParallelism {
         crate::tool::ToolParallelism::Exclusive
     }
@@ -248,6 +253,7 @@ impl McpTool {
             parameters: tool.input_schema,
             server_name: server_name.to_string(),
             tool_name: tool.name,
+            read_only: tool.read_only,
             session,
         })
     }
@@ -258,6 +264,7 @@ struct DiscoveredTool {
     name: String,
     description: String,
     input_schema: Value,
+    read_only: bool,
 }
 
 async fn list_tools(server_name: &str, session: &McpSession) -> Result<Vec<DiscoveredTool>> {
@@ -310,10 +317,15 @@ fn discovered_tool_from_value(server_name: &str, tool: &Value) -> Result<Discove
         .get("inputSchema")
         .cloned()
         .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+    let read_only = tool
+        .pointer("/annotations/readOnlyHint")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Ok(DiscoveredTool {
         name,
         description,
         input_schema,
+        read_only,
     })
 }
 

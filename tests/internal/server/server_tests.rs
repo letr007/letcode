@@ -2390,6 +2390,7 @@ async fn background_results_match_live_events_and_persist_without_duplicates() {
             "child-1",
         );
         let result = SubagentRunSummary {
+            plain_result: false,
             run_id: run_id.clone(),
             child_session_id: "child-1".into(),
             agent_name: "explorer".into(),

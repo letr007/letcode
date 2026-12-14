@@ -369,9 +369,6 @@ mod integration_tests {
             parent_tool_call_id: None,
             input: crate::tool::NormalizedSubagentInput {
                 objective: "inspect".into(),
-                success_criteria: Vec::new(),
-                allowed_paths: Vec::new(),
-                forbidden_paths: Vec::new(),
                 owned_paths: Vec::new(),
                 timeout_secs: None,
                 max_tool_calls: None,

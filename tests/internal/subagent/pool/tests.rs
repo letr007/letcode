@@ -74,7 +74,7 @@ fn resume(
     let template = AgentTemplate::explorer();
     let governance = SubagentRunGovernance::from_template_and_input(
         &template,
-        invocation(serde_json::json!({"objective":"resume"})).input,
+        invocation(serde_json::json!({"task":"resume"})).input,
         None,
     );
     let run = runtime
@@ -159,7 +159,7 @@ async fn swarm_cancellation_during_execution_agrees_with_the_persisted_result() 
         &parent,
         dir.path(),
         &recorder,
-        serde_json::json!({"objective":"inspect"}),
+        serde_json::json!({"task":"inspect"}),
     )
     .unwrap();
     let run_id = started.run_id().to_string();
@@ -206,7 +206,7 @@ async fn interrupt_stops_active_swarm_branches_and_preserves_idle_siblings() {
             agent,
             dir.path(),
             transcript,
-            serde_json::json!({"objective":"inspect"}),
+            serde_json::json!({"task":"inspect"}),
         )
         .unwrap()
     };
@@ -257,7 +257,7 @@ async fn swarm_runs_honor_optional_time_limits() {
             &parent,
             dir.path(),
             &recorder,
-            serde_json::json!({"objective":"inspect", "timeout_secs":requested}),
+            serde_json::json!({"task":"inspect", "timeout_secs":requested}),
         )
         .unwrap();
         let result = runtime
@@ -292,7 +292,7 @@ fn shared_admission_reserves_the_last_slot_atomically() {
                 scope.spawn(move || {
                     barrier.wait();
                     pool.reserve_governed_run(
-                        RunPathAccess::Read(Vec::new()),
+                        RunPathAccess::Read,
                         None,
                         Some(SwarmAdmission {
                             root_session_id: "root",
@@ -324,7 +324,7 @@ fn shared_admission_reserves_the_last_slot_atomically() {
     );
     let other_root = pool
         .reserve_governed_run(
-            RunPathAccess::Read(Vec::new()),
+            RunPathAccess::Read,
             None,
             Some(SwarmAdmission {
                 root_session_id: "other-root",
@@ -339,7 +339,7 @@ fn shared_admission_reserves_the_last_slot_atomically() {
     drop(reservations);
     let reservation = pool
         .reserve_governed_run(
-            RunPathAccess::Read(Vec::new()),
+            RunPathAccess::Read,
             None,
             Some(SwarmAdmission {
                 root_session_id: "root",
@@ -369,7 +369,7 @@ mod integration_tests {
             runtime.start_named_governed(
                 &parent,
                 "fixer",
-                invocation(serde_json::json!({"objective":"edit", "owned_paths":[path]})),
+                invocation(serde_json::json!({"task":"edit", "owned_paths":[path]})),
                 dir.path(),
                 root.clone(),
                 "turn-1".into(),
@@ -406,7 +406,7 @@ mod integration_tests {
             max_concurrent: 1,
             ..Default::default()
         });
-        let mut invalid = invocation(serde_json::json!({"objective":"inspect"}));
+        let mut invalid = invocation(serde_json::json!({"task":"inspect"}));
         invalid.model = Some(ModelRoute::new("missing", "model"));
         let root = recorder.lock().unwrap().session_id().to_string();
         assert!(
@@ -434,7 +434,7 @@ mod integration_tests {
             &parent,
             dir.path(),
             &recorder,
-            serde_json::json!({"objective":"inspect"}),
+            serde_json::json!({"task":"inspect"}),
         )
         .unwrap();
         drop(started);
@@ -445,7 +445,7 @@ mod integration_tests {
                 &parent,
                 dir.path(),
                 &recorder,
-                serde_json::json!({"objective":"inspect"}),
+                serde_json::json!({"task":"inspect"}),
             )
             .unwrap();
             let target = started.receipt.child_session_id.clone();
@@ -455,7 +455,7 @@ mod integration_tests {
                 &parent,
                 dir.path(),
                 &recorder,
-                serde_json::json!({"objective":"inspect"}),
+                serde_json::json!({"task":"inspect"}),
             )
             .err()
             .unwrap();
@@ -468,7 +468,7 @@ mod integration_tests {
                 &parent,
                 dir.path(),
                 &recorder,
-                serde_json::json!({"objective":"inspect"}),
+                serde_json::json!({"task":"inspect"}),
             )
             .unwrap();
             let error = start(
@@ -476,7 +476,7 @@ mod integration_tests {
                 &parent,
                 dir.path(),
                 &recorder,
-                serde_json::json!({"objective":"resume", "target_child_session_id":target}),
+                serde_json::json!({"task":"resume", "target_child_session_id":target}),
             )
             .err()
             .unwrap();
@@ -498,7 +498,7 @@ mod integration_tests {
             &parent,
             dir.path(),
             &recorder,
-            serde_json::json!({"objective":"inspect"}),
+            serde_json::json!({"task":"inspect"}),
         )
         .unwrap();
         let target = dormant.receipt.child_session_id.clone();
@@ -513,7 +513,7 @@ mod integration_tests {
             &parent,
             dir.path(),
             &recorder,
-            serde_json::json!({"objective":"inspect"}),
+            serde_json::json!({"task":"inspect"}),
         )
         .unwrap();
         let records = read_records_allow_partial_tail(recorder.lock().unwrap().path()).unwrap();
@@ -551,7 +551,7 @@ mod integration_tests {
         assert_eq!(runtime.state.lock().unwrap().swarm_occupancy(&root), 1);
         let waking = runtime
             .reserve_governed_run(
-                RunPathAccess::Read(Vec::new()),
+                RunPathAccess::Read,
                 Some(&target),
                 Some(SwarmAdmission {
                     root_session_id: &root,
@@ -568,7 +568,7 @@ mod integration_tests {
             &parent,
             dir.path(),
             &recorder,
-            serde_json::json!({"objective":"inspect"}),
+            serde_json::json!({"task":"inspect"}),
         )
         .err()
         .unwrap();
@@ -596,7 +596,7 @@ mod integration_tests {
             &parent,
             dir.path(),
             &recorder,
-            serde_json::json!({"objective": "initial task"}),
+            serde_json::json!({"task": "initial task"}),
         )
         .unwrap();
         let target = initial.run.child_session_id.clone();
@@ -630,7 +630,7 @@ mod integration_tests {
         });
         let root_tools = parent.tool_definitions_for_test();
         for seconds in [0, u64::MAX] {
-            let mut invalid = invocation(serde_json::json!({"objective":"inspect"}));
+            let mut invalid = invocation(serde_json::json!({"task":"inspect"}));
             invalid.input.timeout_secs = Some(seconds);
             let root = recorder.lock().unwrap().session_id().to_string();
             assert!(
@@ -650,7 +650,14 @@ mod integration_tests {
         }
         let root_id = recorder.lock().unwrap().session_id().to_string();
         let before = Instant::now();
-        let first = start(&runtime, &parent, dir.path(), &recorder, serde_json::json!({"objective":"inspect", "allowed_paths":["src"], "forbidden_paths":["src/subagent"]})).unwrap();
+        let first = start(
+            &runtime,
+            &parent,
+            dir.path(),
+            &recorder,
+            serde_json::json!({"task":"inspect"}),
+        )
+        .unwrap();
         assert!(first.run.deadline.unwrap() >= before + Duration::from_secs(10));
         assert_eq!(first.run.timeout_secs, Some(10));
         let child_agent = &first.run.child_agent;
@@ -660,47 +667,15 @@ mod integration_tests {
             child_agent,
             dir.path(),
             child_recorder,
-            serde_json::json!({"objective":"inspect"}),
+            serde_json::json!({"task":"inspect"}),
         )
         .unwrap();
-        let scope = grandchild.run.child_agent.delegation_scope().unwrap();
-        let src = std::fs::canonicalize("src").unwrap();
-        let forbidden = src.join("subagent/pool.rs");
-        assert_eq!(scope.read_roots(), vec![src.clone()]);
-        assert!(!scope.permits_read([forbidden.as_path()]));
-        let narrowed = start(
-            &runtime,
-            child_agent,
-            dir.path(),
-            child_recorder,
-            serde_json::json!({"objective":"inspect", "allowed_paths":["src/../src"]}),
-        )
-        .unwrap();
-        let scope = narrowed.run.child_agent.delegation_scope().unwrap();
-        assert_eq!(scope.read_roots(), vec![src]);
-        assert!(!scope.permits_read([forbidden.as_path()]));
-        drop(narrowed);
-        for allowed in ["src/../Cargo.toml", "src/subagent"] {
-            let error = start(
-                &runtime,
-                child_agent,
-                dir.path(),
-                child_recorder,
-                serde_json::json!({"objective":"inspect", "allowed_paths":[allowed]}),
-            )
-            .err()
-            .unwrap();
-            assert!(
-                error.to_string().contains("exceeds parent scope"),
-                "{error}"
-            );
-        }
         let error = start(
             &runtime,
             &grandchild.run.child_agent,
             dir.path(),
             &grandchild.run.child_transcript,
-            serde_json::json!({"objective":"inspect"}),
+            serde_json::json!({"task":"inspect"}),
         )
         .err()
         .unwrap();
@@ -709,7 +684,7 @@ mod integration_tests {
             .start_named_governed(
                 child_agent,
                 "fixer",
-                invocation(serde_json::json!({"objective":"edit", "owned_paths":["src"]})),
+                invocation(serde_json::json!({"task":"edit", "owned_paths":["src"]})),
                 dir.path(),
                 first.run.child_session_id.clone(),
                 "turn-1".into(),
@@ -719,26 +694,12 @@ mod integration_tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("read-only caller"), "{error}");
-        let error = runtime
-            .start_named_governed(
-                &parent,
-                "fixer",
-                invocation(serde_json::json!({"objective":"edit", "owned_paths":["src"]})),
-                dir.path(),
-                root_id.clone(),
-                "turn-1".into(),
-                Some(recorder.clone()),
-                None,
-            )
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("path lock conflict"), "{error}");
         let dormant = start(
             &runtime,
             child_agent,
             dir.path(),
             child_recorder,
-            serde_json::json!({"objective":"dormant"}),
+            serde_json::json!({"task":"dormant"}),
         )
         .unwrap();
         let dormant_id = dormant.run.child_session_id.clone();
@@ -747,7 +708,7 @@ mod integration_tests {
             child_agent,
             dir.path(),
             child_recorder,
-            serde_json::json!({"objective":"waking"}),
+            serde_json::json!({"task":"waking"}),
         )
         .unwrap();
         let waking_id = waking.run.child_session_id.clone();
@@ -789,7 +750,7 @@ mod integration_tests {
         );
         let pending = runtime
             .reserve_governed_run(
-                RunPathAccess::Read(Vec::new()),
+                RunPathAccess::Read,
                 None,
                 Some(SwarmAdmission {
                     root_session_id: &root_id,
@@ -845,7 +806,7 @@ mod integration_tests {
             runtime.state.lock().unwrap().swarms[&root_id].mailboxes[&waking_id].wake_cancelled
         );
         let waking_admission = runtime.reserve_governed_run(
-            RunPathAccess::Read(Vec::new()),
+            RunPathAccess::Read,
             Some(&waking_id),
             Some(SwarmAdmission {
                 root_session_id: &root_id,
@@ -926,7 +887,7 @@ mod integration_tests {
             &parent,
             dir.path(),
             &recorder,
-            serde_json::json!({"objective":"inspect"}),
+            serde_json::json!({"task":"inspect"}),
         )
         .unwrap();
         tokio::time::pause();
@@ -974,7 +935,7 @@ mod integration_tests {
             &parent,
             dir.path(),
             &recorder,
-            serde_json::json!({"objective":"inspect"}),
+            serde_json::json!({"task":"inspect"}),
         )
         .unwrap();
         let stopped_target = stopped.receipt().child_session_id.clone();
@@ -989,7 +950,7 @@ mod integration_tests {
             .unwrap();
         let starting = runtime
             .reserve_governed_run(
-                RunPathAccess::Read(Vec::new()),
+                RunPathAccess::Read,
                 None,
                 Some(SwarmAdmission {
                     root_session_id: &root_id,
@@ -1040,7 +1001,7 @@ mod integration_tests {
                 &stopped.run.child_agent,
                 dir.path(),
                 &stopped.run.child_transcript,
-                serde_json::json!({"objective":"late child"})
+                serde_json::json!({"task":"late child"})
             )
             .is_err()
         );
@@ -1059,7 +1020,7 @@ mod integration_tests {
             &parent,
             dir.path(),
             &recorder,
-            serde_json::json!({"objective":"inspect"}),
+            serde_json::json!({"task":"inspect"}),
         )
         .unwrap();
         drop(fresh);
@@ -1070,7 +1031,7 @@ mod integration_tests {
             &parent,
             dir.path(),
             &recorder,
-            serde_json::json!({"objective":"inspect"}),
+            serde_json::json!({"task":"inspect"}),
         )
         .unwrap();
         assert!(expert.run.timeout_secs.is_none());
