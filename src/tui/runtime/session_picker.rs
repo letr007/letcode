@@ -153,6 +153,11 @@ impl TuiRuntime {
             Some(self.state.t("runtime.thinking_display_description")),
             vec![
                 DialogItem::new(
+                    ThoughtsDisplayMode::Result.as_str(),
+                    self.state.t("runtime.thinking_level_result"),
+                    Some(self.state.t("runtime.thinking_level_result_desc")),
+                ),
+                DialogItem::new(
                     ThoughtsDisplayMode::Compact.as_str(),
                     self.state.t("runtime.thinking_level_compact"),
                     Some(self.state.t("runtime.thinking_level_compact_desc")),
@@ -175,10 +180,11 @@ impl TuiRuntime {
             ],
         );
         dialog.selected = match self.state.thoughts_display {
-            ThoughtsDisplayMode::Compact => 0,
-            ThoughtsDisplayMode::Titles => 1,
-            ThoughtsDisplayMode::Scroll => 2,
-            ThoughtsDisplayMode::Full => 3,
+            ThoughtsDisplayMode::Result => 0,
+            ThoughtsDisplayMode::Compact => 1,
+            ThoughtsDisplayMode::Titles => 2,
+            ThoughtsDisplayMode::Scroll => 3,
+            ThoughtsDisplayMode::Full => 4,
         };
         self.state.open_dialog(dialog);
         Ok(Some(SubmittedCommand::LocalOnly))
@@ -190,6 +196,11 @@ impl TuiRuntime {
             self.state.t("runtime.tools_display_title"),
             Some(self.state.t("runtime.tools_display_description")),
             vec![
+                DialogItem::new(
+                    ToolsDisplayMode::Result.as_str(),
+                    self.state.t("runtime.tools_level_result"),
+                    Some(self.state.t("runtime.tools_level_result_desc")),
+                ),
                 DialogItem::new(
                     ToolsDisplayMode::Compact.as_str(),
                     self.state.t("runtime.tools_level_compact"),
@@ -203,8 +214,9 @@ impl TuiRuntime {
             ],
         );
         dialog.selected = match self.state.tools_display {
-            ToolsDisplayMode::Compact => 0,
-            ToolsDisplayMode::Detailed => 1,
+            ToolsDisplayMode::Result => 0,
+            ToolsDisplayMode::Compact => 1,
+            ToolsDisplayMode::Detailed => 2,
         };
         self.state.open_dialog(dialog);
         Ok(Some(SubmittedCommand::LocalOnly))

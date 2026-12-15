@@ -32,6 +32,7 @@ import type {
   SettingsSnapshotView,
   TodoItemView,
   TokenUsageView,
+  ConnectRemoteWorkspaceRequest,
   UpdateSettingsRequest,
   WorkspaceView,
   WorkspacesResponse,
@@ -2212,6 +2213,22 @@ export async function openWorkspace(path: string): Promise<boolean> {
   setStore("workspaceError", null);
   try {
     const view = await api.registerWorkspace(target);
+    updateWorkspace(view);
+    if (view.id === store.activeWorkspaceId) await startActiveWorkspace();
+    else await switchWorkspace(view.id);
+    return true;
+  } catch (err) {
+    setStore("workspaceError", errorMessage(err));
+    return false;
+  }
+}
+
+export async function openRemoteWorkspace(
+  payload: ConnectRemoteWorkspaceRequest,
+): Promise<boolean> {
+  setStore("workspaceError", null);
+  try {
+    const view = await api.registerRemoteWorkspace(payload);
     updateWorkspace(view);
     if (view.id === store.activeWorkspaceId) await startActiveWorkspace();
     else await switchWorkspace(view.id);

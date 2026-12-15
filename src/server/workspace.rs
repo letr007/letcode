@@ -22,6 +22,8 @@ pub(crate) const WORKER_ARG: &str = "__workspace-worker";
 const MANIFEST_FILE: &str = "web_workspaces.json";
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const REMOTE_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const REMOTE_START_TIMEOUT: Duration = Duration::from_secs(40);
 const MAX_READY_LINE: usize = 64 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -38,19 +40,62 @@ pub(crate) struct WorkerReady {
     pub address: SocketAddr,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct WorkspaceView {
     pub id: String,
     pub name: String,
     pub path: String,
     pub status: String,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_workspace_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct RemoteWorkspaceSummary {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub status: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct RemoteServerProbe {
+    pub url: String,
+    pub version: String,
+    pub protocol_version: u32,
+    pub default_workspace_id: Option<String>,
+    pub workspaces: Vec<RemoteWorkspaceSummary>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct OpenRemoteWorkspaceInput {
+    pub url: String,
+    pub token: String,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Clone)]
 pub(crate) struct WorkerEndpoint {
-    pub(crate) address: SocketAddr,
+    pub(crate) base_url: String,
     pub(crate) token: String,
+    pub(crate) remote: bool,
+}
+
+#[derive(Clone)]
+struct RemoteConfig {
+    url: String,
+    token: String,
+    workspace_id: Option<String>,
 }
 
 pub(crate) struct WorkspaceManager {
@@ -60,38 +105,74 @@ pub(crate) struct WorkspaceManager {
     installation_id: String,
     callback_url: String,
     default_id: String,
+    client: reqwest::Client,
     entries: StdMutex<HashMap<String, Arc<WorkspaceEntry>>>,
     manifest: StdMutex<()>,
 }
 
 struct WorkspaceEntry {
     id: String,
-    name: String,
-    path: PathBuf,
+    name: StdMutex<String>,
+    path: StdMutex<PathBuf>,
+    remote: Option<StdMutex<RemoteConfig>>,
     state: Mutex<WorkspaceState>,
     spawn: Mutex<()>,
     cancelled: AtomicBool,
 }
 
 impl WorkspaceEntry {
-    fn new(id: String, name: String, path: PathBuf) -> Self {
+    fn new_local(id: String, name: String, path: PathBuf) -> Self {
         Self {
             id,
-            name,
-            path,
+            name: StdMutex::new(name),
+            path: StdMutex::new(path),
+            remote: None,
             state: Mutex::new(WorkspaceState::default()),
             spawn: Mutex::new(()),
             cancelled: AtomicBool::new(false),
         }
     }
 
+    fn new_remote(id: String, name: String, path: PathBuf, remote: RemoteConfig) -> Self {
+        Self {
+            id,
+            name: StdMutex::new(name),
+            path: StdMutex::new(path),
+            remote: Some(StdMutex::new(remote)),
+            state: Mutex::new(WorkspaceState::default()),
+            spawn: Mutex::new(()),
+            cancelled: AtomicBool::new(false),
+        }
+    }
+
+    fn is_remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    fn remote_config(&self) -> Option<RemoteConfig> {
+        self.remote
+            .as_ref()
+            .map(|config| config.lock().expect("remote config poisoned").clone())
+    }
+
+    fn current_name(&self) -> String {
+        self.name.lock().expect("workspace name poisoned").clone()
+    }
+
+    fn current_path(&self) -> PathBuf {
+        self.path.lock().expect("workspace path poisoned").clone()
+    }
+
     fn view(&self, state: &WorkspaceState) -> WorkspaceView {
+        let remote = self.remote_config();
         WorkspaceView {
             id: self.id.clone(),
-            name: self.name.clone(),
-            path: self.path.display().to_string(),
+            name: self.current_name(),
+            path: self.current_path().display().to_string(),
             status: state.status.as_str().to_string(),
             error: state.last_error.clone(),
+            remote_url: remote.as_ref().map(|cfg| cfg.url.clone()),
+            remote_workspace_id: remote.and_then(|cfg| cfg.workspace_id),
         }
     }
 }
@@ -166,6 +247,16 @@ struct PersistedWorkspace {
     id: String,
     name: String,
     path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote: Option<PersistedRemoteWorkspace>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct PersistedRemoteWorkspace {
+    url: String,
+    token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace_id: Option<String>,
 }
 
 impl WorkspaceManager {
@@ -206,20 +297,37 @@ impl WorkspaceManager {
                 continue;
             }
             let name = name_or(&workspace.name, &workspace.path);
-            entries.insert(
-                workspace.id.clone(),
-                Arc::new(WorkspaceEntry::new(workspace.id, name, workspace.path)),
-            );
+            let entry = match workspace.remote {
+                Some(remote) => WorkspaceEntry::new_remote(
+                    workspace.id.clone(),
+                    name,
+                    workspace.path,
+                    RemoteConfig {
+                        url: remote.url,
+                        token: remote.token,
+                        workspace_id: remote.workspace_id,
+                    },
+                ),
+                None => WorkspaceEntry::new_local(workspace.id.clone(), name, workspace.path),
+            };
+            entries.insert(workspace.id, Arc::new(entry));
         }
 
         let default_id = workspace_id(&initial);
         entries.entry(default_id.clone()).or_insert_with(|| {
-            Arc::new(WorkspaceEntry::new(
+            Arc::new(WorkspaceEntry::new_local(
                 default_id.clone(),
                 workspace_name(&initial),
                 initial,
             ))
         });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .context("failed to initialize workspace HTTP client")?;
 
         let manager = Self {
             executable,
@@ -228,6 +336,7 @@ impl WorkspaceManager {
             installation_id,
             callback_url,
             default_id,
+            client,
             entries: StdMutex::new(entries),
             manifest: StdMutex::new(()),
         };
@@ -246,12 +355,22 @@ impl WorkspaceManager {
             refresh(&entry, &mut state);
             views.push(entry.view(&state));
         }
-        views.sort_by(|left, right| left.path.cmp(&right.path));
+        views.sort_by(|left, right| {
+            left.remote_url
+                .is_some()
+                .cmp(&right.remote_url.is_some())
+                .then_with(|| left.path.cmp(&right.path))
+                .then_with(|| left.id.cmp(&right.id))
+        });
         views
     }
 
     pub(crate) fn default_id(&self) -> &str {
         &self.default_id
+    }
+
+    pub(crate) fn is_remote(&self, id: &str) -> bool {
+        self.entry(id).is_ok_and(|entry| entry.is_remote())
     }
 
     pub async fn open(&self, path: &str) -> Result<WorkspaceView> {
@@ -260,11 +379,135 @@ impl WorkspaceManager {
         self.start(&entry.id).await
     }
 
+    pub async fn probe_remote(&self, raw_url: &str, raw_token: &str) -> Result<RemoteServerProbe> {
+        let url = normalize_remote_url(raw_url)?;
+        let token = normalize_remote_token(raw_token)?;
+        let health = fetch_remote_health(&self.client, &url).await?;
+        let (default_workspace_id, workspaces) =
+            fetch_remote_workspaces(&self.client, &url, &token).await?;
+        Ok(RemoteServerProbe {
+            url,
+            version: health.version,
+            protocol_version: health.protocol_version,
+            default_workspace_id,
+            workspaces,
+        })
+    }
+
+    pub async fn open_remote(&self, input: OpenRemoteWorkspaceInput) -> Result<WorkspaceView> {
+        let url = normalize_remote_url(&input.url)?;
+        let token = normalize_remote_token(&input.token)?;
+        let requested_path = input
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let requested_ws_id = input
+            .workspace_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if let Some(ws_id) = requested_ws_id {
+            validate_remote_workspace_id(ws_id)?;
+        }
+
+        let (remote_ws_id, remote_name, remote_path) = if let Some(path) = requested_path {
+            let opened = open_remote_server_workspace(&self.client, &url, &token, path).await?;
+            validate_remote_workspace_id(&opened.id)?;
+            (Some(opened.id), opened.name, opened.path)
+        } else if let Some(ws_id) = requested_ws_id {
+            let started = start_remote_server_workspace(&self.client, &url, &token, ws_id).await?;
+            validate_remote_workspace_id(&started.id)?;
+            (Some(started.id), started.name, started.path)
+        } else {
+            let _ = fetch_remote_health(&self.client, &url).await?;
+            let (default_id, workspaces) =
+                fetch_remote_workspaces(&self.client, &url, &token).await?;
+            if let Some(default_id) = default_id {
+                let target = workspaces
+                    .iter()
+                    .find(|ws| ws.id == default_id)
+                    .or_else(|| workspaces.first())
+                    .cloned()
+                    .ok_or_else(|| anyhow!("remote server reported no workspaces"))?;
+                if target.status == "running" {
+                    validate_remote_workspace_id(&target.id)?;
+                    (Some(target.id), target.name, target.path)
+                } else {
+                    let started =
+                        start_remote_server_workspace(&self.client, &url, &token, &target.id)
+                            .await?;
+                    validate_remote_workspace_id(&started.id)?;
+                    (Some(started.id), started.name, started.path)
+                }
+            } else if let Some(single) = workspaces.into_iter().next() {
+                (None, single.name, single.path)
+            } else {
+                bail!("remote server reported no workspaces");
+            }
+        };
+
+        let display_name = input
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if remote_name.is_empty() {
+                    remote_host_label(&url)
+                } else {
+                    remote_name
+                }
+            });
+        let display_path = if remote_path.trim().is_empty() {
+            PathBuf::from(&url)
+        } else {
+            PathBuf::from(remote_path)
+        };
+        let remote_cfg = RemoteConfig {
+            url: url.clone(),
+            token,
+            workspace_id: remote_ws_id.clone(),
+        };
+        let id = remote_workspace_entry_id(&url, remote_ws_id.as_deref());
+        let entry = self.register_remote(id, display_name, display_path, remote_cfg)?;
+        let _spawn = entry.spawn.lock().await;
+        let mut state = entry.state.lock().await;
+        state.status = WorkspaceStatus::Running;
+        state.last_error = None;
+        Ok(entry.view(&state))
+    }
+
     pub async fn start(&self, id: &str) -> Result<WorkspaceView> {
         let entry = self.entry(id)?;
         let _spawn = entry.spawn.lock().await;
         if !Arc::ptr_eq(&entry, &self.entry(id)?) {
             bail!("workspace registration changed; open it again");
+        }
+        if let Some(remote) = entry.remote_config() {
+            {
+                let mut state = entry.state.lock().await;
+                if state.status == WorkspaceStatus::Running {
+                    return Ok(entry.view(&state));
+                }
+                state.status = WorkspaceStatus::Starting;
+                state.last_error = None;
+            }
+            let result = verify_or_start_remote(&self.client, &remote).await;
+            let mut state = entry.state.lock().await;
+            match result {
+                Ok(()) => {
+                    state.status = WorkspaceStatus::Running;
+                    state.last_error = None;
+                    return Ok(entry.view(&state));
+                }
+                Err(error) => {
+                    state.status = WorkspaceStatus::Failed;
+                    state.last_error = Some(format!("{error:#}"));
+                    return Err(error);
+                }
+            }
         }
         {
             let mut state = entry.state.lock().await;
@@ -301,11 +544,27 @@ impl WorkspaceManager {
     pub async fn endpoint(&self, id: &str) -> Result<WorkerEndpoint> {
         let entry = self.entry(id)?;
         let mut state = entry.state.lock().await;
+        if let Some(remote) = entry.remote_config() {
+            if state.status != WorkspaceStatus::Running {
+                let detail = state
+                    .last_error
+                    .as_deref()
+                    .map(|error| format!(": {error}"))
+                    .unwrap_or_default();
+                return Err(anyhow!("workspace {id} is not connected{detail}"));
+            }
+            return Ok(WorkerEndpoint {
+                base_url: remote_endpoint_base(&remote),
+                token: remote.token,
+                remote: true,
+            });
+        }
         refresh(&entry, &mut state);
         match state.runtime.as_ref() {
             Some(runtime) => Ok(WorkerEndpoint {
-                address: runtime.address,
+                base_url: format!("http://{}", runtime.address),
                 token: runtime.token.clone(),
+                remote: false,
             }),
             None => {
                 let detail = state
@@ -321,6 +580,12 @@ impl WorkspaceManager {
     pub async fn stop(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
         let _spawn = entry.spawn.lock().await;
+        if entry.is_remote() {
+            let mut state = entry.state.lock().await;
+            state.status = WorkspaceStatus::Stopped;
+            state.last_error = None;
+            return Ok(());
+        }
         let mut runtime = {
             let mut state = entry.state.lock().await;
             refresh(&entry, &mut state);
@@ -352,7 +617,7 @@ impl WorkspaceManager {
         let _spawn = entry.spawn.lock().await;
         let mut state = entry.state.lock().await;
         refresh(&entry, &mut state);
-        if state.runtime.is_some() {
+        if state.runtime.is_some() || state.status == WorkspaceStatus::Running {
             bail!("stop the workspace before removing it");
         }
         let _writing = self.manifest.lock().expect("workspace manifest poisoned");
@@ -399,13 +664,39 @@ impl WorkspaceManager {
             if let Some(entry) = entries.get(&id) {
                 return Ok(entry.clone());
             }
-            let entry = Arc::new(WorkspaceEntry::new(
+            let entry = Arc::new(WorkspaceEntry::new_local(
                 id.clone(),
                 workspace_name(&canonical),
                 canonical,
             ));
             entries.insert(id, entry.clone());
             entry
+        };
+        self.persist()?;
+        Ok(entry)
+    }
+
+    fn register_remote(
+        &self,
+        id: String,
+        name: String,
+        path: PathBuf,
+        remote: RemoteConfig,
+    ) -> Result<Arc<WorkspaceEntry>> {
+        let entry = {
+            let mut entries = self.entries.lock().expect("workspace registry poisoned");
+            if let Some(existing) = entries.get(&id) {
+                *existing.name.lock().expect("workspace name poisoned") = name;
+                *existing.path.lock().expect("workspace path poisoned") = path;
+                if let Some(cfg) = existing.remote.as_ref() {
+                    *cfg.lock().expect("remote config poisoned") = remote;
+                }
+                existing.clone()
+            } else {
+                let entry = Arc::new(WorkspaceEntry::new_remote(id.clone(), name, path, remote));
+                entries.insert(id, entry.clone());
+                entry
+            }
         };
         self.persist()?;
         Ok(entry)
@@ -430,11 +721,20 @@ impl WorkspaceManager {
             .values()
             .map(|entry| PersistedWorkspace {
                 id: entry.id.clone(),
-                name: entry.name.clone(),
-                path: entry.path.clone(),
+                name: entry.current_name(),
+                path: entry.current_path(),
+                remote: entry.remote_config().map(|cfg| PersistedRemoteWorkspace {
+                    url: cfg.url,
+                    token: cfg.token,
+                    workspace_id: cfg.workspace_id,
+                }),
             })
             .collect();
-        workspaces.sort_by(|left, right| left.path.cmp(&right.path));
+        workspaces.sort_by(|left, right| {
+            left.path
+                .cmp(&right.path)
+                .then_with(|| left.id.cmp(&right.id))
+        });
         let manifest = PersistedManifest {
             default_id: self.default_id.clone(),
             workspaces,
@@ -443,11 +743,12 @@ impl WorkspaceManager {
     }
 
     async fn spawn_worker(&self, entry: &WorkspaceEntry) -> Result<WorkerRuntime> {
-        let canonical = canonical_dir(&entry.path)?;
-        if canonical != entry.path {
+        let entry_path = entry.current_path();
+        let canonical = canonical_dir(&entry_path)?;
+        if canonical != entry_path {
             bail!(
                 "workspace path changed since registration: {} resolved to {}",
-                entry.path.display(),
+                entry_path.display(),
                 canonical.display()
             );
         }
@@ -464,7 +765,7 @@ impl WorkspaceManager {
         let mut command = Command::new(&self.executable);
         command
             .arg(WORKER_ARG)
-            .current_dir(&entry.path)
+            .current_dir(&entry_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -472,7 +773,7 @@ impl WorkspaceManager {
         let mut child = command.spawn().with_context(|| {
             format!(
                 "failed to spawn workspace worker for {}",
-                entry.path.display()
+                entry_path.display()
             )
         })?;
 
@@ -643,6 +944,294 @@ fn workspace_id(canonical: &Path) -> String {
         .collect()
 }
 
+fn remote_workspace_entry_id(url: &str, remote_workspace_id: Option<&str>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"remote\0");
+    hasher.update(url.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(remote_workspace_id.unwrap_or("").as_bytes());
+    let digest = hasher.finalize();
+    digest
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn normalize_remote_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("remote server URL must not be empty");
+    }
+    let url = reqwest::Url::parse(trimmed)
+        .with_context(|| format!("invalid remote server URL '{trimmed}'"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("remote server URL must use http:// or https://");
+    }
+    if url.host_str().is_none_or(|host| host.is_empty()) {
+        bail!("remote server URL must include a host");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        bail!("remote server URL must not embed credentials");
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        bail!("remote server URL must not include a query string or fragment");
+    }
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+fn normalize_remote_token(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("remote server token must not be empty");
+    }
+    if trimmed.chars().any(char::is_control) {
+        bail!("remote server token contains invalid characters");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_remote_workspace_id(id: &str) -> Result<()> {
+    if id.is_empty()
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains("..")
+        || id.contains('?')
+        || id.contains('#')
+        || id.chars().any(char::is_whitespace)
+    {
+        bail!("invalid remote workspace id '{id}'");
+    }
+    Ok(())
+}
+
+fn remote_host_label(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|parsed| {
+            let host = parsed.host_str()?;
+            Some(match parsed.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_string(),
+            })
+        })
+        .unwrap_or_else(|| url.to_string())
+}
+
+fn remote_endpoint_base(remote: &RemoteConfig) -> String {
+    match remote.workspace_id.as_deref() {
+        Some(ws_id) if !ws_id.is_empty() => format!("{}/w/{ws_id}", remote.url),
+        _ => remote.url.clone(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RemoteHealthPayload {
+    ok: bool,
+    version: String,
+    protocol_version: u32,
+}
+
+#[derive(Deserialize)]
+struct RemoteWorkspacesPayload {
+    default_workspace_id: String,
+    workspaces: Vec<RemoteWorkspaceSummary>,
+}
+
+#[derive(Deserialize)]
+struct RemoteStatePayload {
+    workspace_name: String,
+    workspace_dir: String,
+}
+
+async fn read_remote_error(response: reqwest::Response) -> String {
+    let status = response.status();
+    let text = response.text().await.unwrap_or_default();
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
+        && let Some(message) = value.get("message").and_then(serde_json::Value::as_str)
+    {
+        return format!("HTTP {status}: {message}");
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        format!("HTTP {status}")
+    } else {
+        format!(
+            "HTTP {status}: {}",
+            trimmed.chars().take(200).collect::<String>()
+        )
+    }
+}
+
+async fn fetch_remote_health(client: &reqwest::Client, url: &str) -> Result<RemoteHealthPayload> {
+    let response = client
+        .get(format!("{url}/v1/health"))
+        .timeout(REMOTE_PROBE_TIMEOUT)
+        .send()
+        .await
+        .with_context(|| format!("failed to reach remote server {url}"))?;
+    if !response.status().is_success() {
+        bail!(
+            "remote health check failed ({})",
+            read_remote_error(response).await
+        );
+    }
+    let payload: RemoteHealthPayload = response
+        .json()
+        .await
+        .context("remote server returned an invalid /v1/health response")?;
+    if !payload.ok {
+        bail!("remote server reported unhealthy status");
+    }
+    Ok(payload)
+}
+
+async fn fetch_remote_workspaces(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+) -> Result<(Option<String>, Vec<RemoteWorkspaceSummary>)> {
+    let response = client
+        .get(format!("{url}/v1/workspaces"))
+        .bearer_auth(token)
+        .timeout(REMOTE_PROBE_TIMEOUT)
+        .send()
+        .await
+        .with_context(|| format!("failed to query workspaces on {url}"))?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED
+        || response.status() == reqwest::StatusCode::FORBIDDEN
+    {
+        bail!("remote server rejected authentication token");
+    }
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        let state = fetch_remote_state(client, url, token).await?;
+        return Ok((
+            None,
+            vec![RemoteWorkspaceSummary {
+                id: String::new(),
+                name: state.workspace_name,
+                path: state.workspace_dir,
+                status: "running".to_string(),
+                error: None,
+            }],
+        ));
+    }
+    if !response.status().is_success() {
+        bail!(
+            "failed to list remote workspaces ({})",
+            read_remote_error(response).await
+        );
+    }
+    let payload: RemoteWorkspacesPayload = response
+        .json()
+        .await
+        .context("remote server returned an invalid /v1/workspaces response")?;
+    Ok((Some(payload.default_workspace_id), payload.workspaces))
+}
+
+async fn fetch_remote_state(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+) -> Result<RemoteStatePayload> {
+    let response = client
+        .get(format!("{url}/v1/state"))
+        .bearer_auth(token)
+        .timeout(REMOTE_PROBE_TIMEOUT)
+        .send()
+        .await
+        .with_context(|| format!("failed to query state on {url}"))?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED
+        || response.status() == reqwest::StatusCode::FORBIDDEN
+    {
+        bail!("remote server rejected authentication token");
+    }
+    if !response.status().is_success() {
+        bail!(
+            "remote state check failed ({})",
+            read_remote_error(response).await
+        );
+    }
+    response
+        .json()
+        .await
+        .context("remote server returned an invalid /v1/state response")
+}
+
+async fn open_remote_server_workspace(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    path: &str,
+) -> Result<RemoteWorkspaceSummary> {
+    let response = client
+        .post(format!("{url}/v1/workspaces"))
+        .bearer_auth(token)
+        .timeout(REMOTE_START_TIMEOUT)
+        .json(&serde_json::json!({ "path": path }))
+        .send()
+        .await
+        .with_context(|| format!("failed to open workspace '{path}' on {url}"))?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED
+        || response.status() == reqwest::StatusCode::FORBIDDEN
+    {
+        bail!("remote server rejected authentication token");
+    }
+    if !response.status().is_success() {
+        bail!(
+            "failed to open remote workspace ({})",
+            read_remote_error(response).await
+        );
+    }
+    response
+        .json()
+        .await
+        .context("remote server returned an invalid workspace payload")
+}
+
+async fn start_remote_server_workspace(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    workspace_id: &str,
+) -> Result<RemoteWorkspaceSummary> {
+    let response = client
+        .post(format!("{url}/v1/workspaces/{workspace_id}/start"))
+        .bearer_auth(token)
+        .timeout(REMOTE_START_TIMEOUT)
+        .send()
+        .await
+        .with_context(|| format!("failed to start remote workspace {workspace_id} on {url}"))?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED
+        || response.status() == reqwest::StatusCode::FORBIDDEN
+    {
+        bail!("remote server rejected authentication token");
+    }
+    if !response.status().is_success() {
+        bail!(
+            "failed to start remote workspace ({})",
+            read_remote_error(response).await
+        );
+    }
+    response
+        .json()
+        .await
+        .context("remote server returned an invalid workspace payload")
+}
+
+async fn verify_or_start_remote(client: &reqwest::Client, remote: &RemoteConfig) -> Result<()> {
+    match remote.workspace_id.as_deref() {
+        Some(ws_id) if !ws_id.is_empty() => {
+            let _ =
+                start_remote_server_workspace(client, &remote.url, &remote.token, ws_id).await?;
+        }
+        _ => {
+            let _ = fetch_remote_state(client, &remote.url, &remote.token).await?;
+        }
+    }
+    Ok(())
+}
+
 fn workspace_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -698,6 +1287,13 @@ fn write_manifest(path: &Path, manifest: &PersistedManifest) -> Result<()> {
     })?;
     tmp.write_all(&encoded)
         .context("failed to write workspace manifest")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .context("failed to set workspace manifest permissions")?;
+    }
     tmp.as_file()
         .sync_all()
         .context("failed to sync workspace manifest")?;

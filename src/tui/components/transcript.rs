@@ -579,38 +579,58 @@ fn is_compact_tool_group_item(item: &TimelineItem) -> bool {
     matches!(item, TimelineItem::Tool(tool) if !tool_keeps_card_in_compact_mode(tool))
 }
 
+fn timeline_item_is_visible(
+    index: usize,
+    items: &[TimelineItem],
+    thoughts_display: crate::command::ThoughtsDisplayMode,
+    tools_display: crate::command::ToolsDisplayMode,
+) -> bool {
+    match &items[index] {
+        TimelineItem::Reasoning(reasoning) => match thoughts_display {
+            crate::command::ThoughtsDisplayMode::Result => reasoning.streaming,
+            crate::command::ThoughtsDisplayMode::Compact => {
+                !(index + 1 < items.len() && matches!(items[index + 1], TimelineItem::Reasoning(_)))
+            }
+            _ => true,
+        },
+        TimelineItem::Tool(tool) => match tools_display {
+            crate::command::ToolsDisplayMode::Result => {
+                if tool_keeps_card_in_compact_mode(tool) {
+                    true
+                } else {
+                    let next_tool =
+                        index + 1 < items.len() && is_compact_tool_group_item(&items[index + 1]);
+                    !next_tool && compact_tool_group_stats(items, index).active
+                }
+            }
+            crate::command::ToolsDisplayMode::Compact => {
+                tool_keeps_card_in_compact_mode(tool)
+                    || !(index + 1 < items.len() && is_compact_tool_group_item(&items[index + 1]))
+            }
+            crate::command::ToolsDisplayMode::Detailed => true,
+        },
+        _ => true,
+    }
+}
+
 fn timeline_item_needs_separator_before(
     index: usize,
     items: &[TimelineItem],
     thoughts_display: crate::command::ThoughtsDisplayMode,
     tools_display: crate::command::ToolsDisplayMode,
 ) -> bool {
-    if index == 0 {
+    if index == 0 || !timeline_item_is_visible(index, items, thoughts_display, tools_display) {
         return false;
     }
-    if tools_display == crate::command::ToolsDisplayMode::Compact
-        && let TimelineItem::Tool(tool) = &items[index]
-    {
-        if tool_keeps_card_in_compact_mode(tool) {
-            return true;
-        }
-        if index + 1 < items.len() && is_compact_tool_group_item(&items[index + 1]) {
-            return false;
-        }
-        let group_start = (0..index)
-            .rev()
-            .take_while(|previous| is_compact_tool_group_item(&items[*previous]))
-            .last()
-            .unwrap_or(index);
-        return group_start > 0;
-    }
-    match (&items[index - 1], &items[index]) {
-        (TimelineItem::Todo(_), TimelineItem::Todo(_)) => false,
-        (TimelineItem::Reasoning(_), TimelineItem::Reasoning(_)) => {
-            thoughts_display != crate::command::ThoughtsDisplayMode::Compact
-        }
-        _ => true,
-    }
+    let Some(prev_index) = (0..index).rev().find(|&previous| {
+        timeline_item_is_visible(previous, items, thoughts_display, tools_display)
+    }) else {
+        return false;
+    };
+    !matches!(
+        (&items[prev_index], &items[index]),
+        (TimelineItem::Todo(_), TimelineItem::Todo(_))
+    )
 }
 
 fn compact_tool_group_stats(items: &[TimelineItem], index: usize) -> tool_card::ToolGroupStats {
@@ -776,16 +796,16 @@ fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme
         let next_reasoning =
             index + 1 < items.len() && matches!(items[index + 1], TimelineItem::Reasoning(_));
         let next_tool = index + 1 < items.len() && is_compact_tool_group_item(&items[index + 1]);
-        let tool_group_stats =
-            if state.tools_display == crate::command::ToolsDisplayMode::Compact && !next_tool {
-                compact_tool_group_stats(items, index)
-            } else {
-                tool_card::ToolGroupStats::default()
-            };
-        let revision = if state.tools_display == crate::command::ToolsDisplayMode::Compact
-            && is_compact_tool_group_item(item)
-            && !next_tool
-        {
+        let grouped_tools = matches!(
+            state.tools_display,
+            crate::command::ToolsDisplayMode::Compact | crate::command::ToolsDisplayMode::Result
+        );
+        let tool_group_stats = if grouped_tools && !next_tool {
+            compact_tool_group_stats(items, index)
+        } else {
+            tool_card::ToolGroupStats::default()
+        };
+        let revision = if grouped_tools && is_compact_tool_group_item(item) && !next_tool {
             compact_tool_group_revision(items, revisions, index)
         } else if state.thoughts_display == crate::command::ThoughtsDisplayMode::Compact
             && matches!(item, TimelineItem::Reasoning(_))
@@ -795,10 +815,7 @@ fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme
         } else {
             revisions.get(index).copied()
         };
-        let live = if state.tools_display == crate::command::ToolsDisplayMode::Compact
-            && is_compact_tool_group_item(item)
-            && !next_tool
-        {
+        let live = if grouped_tools && is_compact_tool_group_item(item) && !next_tool {
             tool_group_stats.active
         } else {
             matches!(
@@ -1013,8 +1030,29 @@ impl Component<Style> for TimelineItemComponent<'_> {
                     fade,
                 )
             }
-            TimelineItem::Tool(tool) => {
-                if self.tools_display == crate::command::ToolsDisplayMode::Compact {
+            TimelineItem::Tool(tool) => match self.tools_display {
+                crate::command::ToolsDisplayMode::Result => {
+                    if tool_keeps_card_in_compact_mode(tool) {
+                        build_tool_lines(
+                            &mut out,
+                            tool,
+                            self.theme,
+                            self.width,
+                            self.frame,
+                            self.expanded_output,
+                            self.translator,
+                        );
+                    } else if !self.next_tool && self.tool_group_stats.active {
+                        out.document = tool_card::render_tool_single_line_document(
+                            tool,
+                            self.tool_group_stats,
+                            self.theme,
+                            self.width,
+                            self.frame,
+                        );
+                    }
+                }
+                crate::command::ToolsDisplayMode::Compact => {
                     if tool_keeps_card_in_compact_mode(tool) {
                         build_tool_lines(
                             &mut out,
@@ -1035,7 +1073,8 @@ impl Component<Style> for TimelineItemComponent<'_> {
                             self.translator,
                         );
                     }
-                } else {
+                }
+                crate::command::ToolsDisplayMode::Detailed => {
                     build_tool_lines(
                         &mut out,
                         tool,
@@ -1046,7 +1085,7 @@ impl Component<Style> for TimelineItemComponent<'_> {
                         self.translator,
                     );
                 }
-            }
+            },
             TimelineItem::Delegation(delegation) => {
                 append_card_document(
                     &mut out,
@@ -1357,6 +1396,20 @@ fn build_reasoning_lines(
     } else {
         title
     };
+
+    if display == crate::command::ThoughtsDisplayMode::Result {
+        if !reasoning.streaming {
+            return;
+        }
+        let label = "Thinking: ";
+        let suffix = format!(" · {elapsed}");
+        let available = width
+            .saturating_sub(2 + display_width(label) + display_width(&suffix))
+            .max(1);
+        let summary = animated_compact_reasoning_title(reasoning, &title, available);
+        push_reasoning_title_line(out, label, &summary, &suffix, theme, Break::End);
+        return;
+    }
 
     if display == crate::command::ThoughtsDisplayMode::Compact {
         if next_reasoning {

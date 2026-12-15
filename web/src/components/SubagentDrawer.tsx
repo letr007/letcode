@@ -5,15 +5,16 @@ import { useCommandGrow } from "./useCommandGrow";
 import { animatePanelSwitch, prefersReducedMotion, useNavIndicator } from "./useNavIndicator";
 import * as api from "../api";
 import { t } from "../i18n";
-import { thoughtsMode } from "../preferences";
+import { processMode } from "../preferences";
 import { refreshChildSessions, store } from "../store";
 import type { ChildSessionView, HistoryMessageView } from "../types";
 import { AgentActivityCard } from "./AgentActivityCard";
 import { agentActivityKind } from "./agentActivity";
 import { childTimeline, type ChildTimeline } from "./childTimeline";
+import { LiveActivityRoll } from "./LiveActivityRoll";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { MessageReasoning } from "./MessageReasoning";
-import { compactReasoningRows } from "./reasoning";
+import { filterActiveSteps, filterHistoryRows } from "./reasoning";
 import {
   HistorianReportCard,
   ReviewDecisionCard,
@@ -186,12 +187,8 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
   useCommandGrow(() => props.open, () => modalRef);
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
   const [content, setContent] = createStore<ChildTimeline>({ messages: [], steps: [] });
-  const compactHistory = createMemo(() =>
-    thoughtsMode() === "compact" ? compactReasoningRows(content.messages) : undefined,
-  );
-  const compactActive = createMemo(() =>
-    thoughtsMode() === "compact" ? compactReasoningRows(content.steps) : undefined,
-  );
+  const filteredHistory = createMemo(() => filterHistoryRows(content.messages, processMode()));
+  const filteredActive = createMemo(() => filterActiveSteps(content.steps, processMode()));
   const hasContent = () => content.messages.length > 0 || content.steps.length > 0;
   let selectionVersion = 0;
   let requestVersion = 0;
@@ -443,12 +440,12 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                   }
                 >
                   <div class="space-y-4" data-tool-flip-scope>
-                    <For each={compactHistory()?.rows ?? content.messages}>
+                    <For each={filteredHistory().rows}>
                       {(message) => (
                         <div data-tool-flip class="anim-fade-up space-y-3">
                           <ChildMessageItem
                             message={message}
-                            compactTitle={compactHistory()?.titles.get(message)}
+                            compactTitle={filteredHistory().titles?.get(message)}
                             agentName={selectedChild()?.agent_name}
                             currentSessionId={selectedChild()?.child_session_id}
                             onInspectSubagent={inspectChild}
@@ -459,12 +456,12 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                         </div>
                       )}
                     </For>
-                    <For each={compactActive()?.rows ?? content.steps}>
+                    <For each={filteredActive().rows}>
                       {(step) => (
                         <div data-tool-flip class="anim-fade-up space-y-3">
                           <MessageReasoning
                             text={step.reasoning}
-                            compactTitle={compactActive()?.titles.get(step)}
+                            compactTitle={filteredActive().titles?.get(step)}
                             streaming={!step.reasoning_done}
                           />
                           <Show when={step.assistant_text.trim().length > 0}>
@@ -478,6 +475,9 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                         </div>
                       )}
                     </For>
+                    <Show when={content.steps.length > 0}>
+                      <LiveActivityRoll steps={content.steps} />
+                    </Show>
 
                     <Show when={!loading() && !hasContent()}>
                       <div class="py-10 text-center text-xs text-[var(--text-muted)]">

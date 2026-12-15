@@ -110,7 +110,8 @@ async fn worker_lifecycle_and_token_isolation() {
     assert_eq!(view.status, "running");
 
     let endpoint = manager.endpoint(&id).await.expect("endpoint");
-    assert_eq!(endpoint.address.port(), 34567);
+    assert_eq!(endpoint.base_url, "http://127.0.0.1:34567");
+    assert!(!endpoint.remote);
     assert!(!endpoint.token.is_empty());
 
     let manifest =
@@ -276,4 +277,160 @@ async fn starting_one_workspace_does_not_block_another() {
     let slow = slow_task.await.expect("slow task").expect("slow start");
     assert_eq!(slow.status, "running");
     manager.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_workspace_probe_open_persist_and_lifecycle() {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use tokio::net::TcpListener;
+
+    const REMOTE_TOKEN: &str = "remote-secret-token";
+    fn check_auth(headers: &HeaderMap) -> Result<(), StatusCode> {
+        let auth = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok());
+        if auth == Some("Bearer remote-secret-token") {
+            Ok(())
+        } else {
+            Err(StatusCode::UNAUTHORIZED)
+        }
+    }
+
+    let app = Router::new()
+        .route(
+            "/v1/health",
+            get(|| async {
+                Json(serde_json::json!({
+                    "ok": true,
+                    "version": "0.35.0",
+                    "protocol_version": 1,
+                    "web_enabled": false,
+                }))
+            }),
+        )
+        .route(
+            "/v1/workspaces",
+            get(|headers: HeaderMap| async move {
+                check_auth(&headers)?;
+                Ok::<_, StatusCode>(Json(serde_json::json!({
+                    "default_workspace_id": "remote-ws-1",
+                    "workspaces": [{
+                        "id": "remote-ws-1",
+                        "name": "srv-repo",
+                        "path": "/srv/repo",
+                        "status": "running",
+                        "error": null,
+                    }],
+                })))
+            })
+            .post(
+                |headers: HeaderMap, Json(body): Json<serde_json::Value>| async move {
+                    check_auth(&headers)?;
+                    let path = body["path"].as_str().unwrap_or("/srv/other").to_string();
+                    Ok::<_, StatusCode>(Json(serde_json::json!({
+                        "id": "remote-ws-2",
+                        "name": "other",
+                        "path": path,
+                        "status": "running",
+                        "error": null,
+                    })))
+                },
+            ),
+        )
+        .route(
+            "/v1/workspaces/{id}/start",
+            post(
+                |headers: HeaderMap, axum::extract::Path(id): axum::extract::Path<String>| async move {
+                    check_auth(&headers)?;
+                    Ok::<_, StatusCode>(Json(serde_json::json!({
+                        "id": id,
+                        "name": "srv-repo",
+                        "path": "/srv/repo",
+                        "status": "running",
+                        "error": null,
+                    })))
+                },
+            ),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base_url = format!("http://{addr}");
+
+    let tmp = TempDir::new().expect("temp dir");
+    let executable = write_script(tmp.path(), "ready.sh", READY_SCRIPT);
+    let local_ws = tmp.path().join("local");
+    std::fs::create_dir_all(&local_ws).expect("local ws");
+    let manager = make_manager(tmp.path(), &executable, &local_ws);
+
+    assert!(
+        manager
+            .probe_remote(&base_url, "wrong-token")
+            .await
+            .is_err()
+    );
+    assert!(
+        manager
+            .probe_remote("http://user:pass@127.0.0.1:8787", REMOTE_TOKEN)
+            .await
+            .is_err()
+    );
+
+    let probe = manager
+        .probe_remote(&base_url, REMOTE_TOKEN)
+        .await
+        .expect("probe remote");
+    assert_eq!(probe.default_workspace_id.as_deref(), Some("remote-ws-1"));
+    assert_eq!(probe.workspaces.len(), 1);
+
+    let view = manager
+        .open_remote(OpenRemoteWorkspaceInput {
+            url: base_url.clone(),
+            token: REMOTE_TOKEN.to_string(),
+            workspace_id: Some("remote-ws-1".to_string()),
+            path: None,
+            name: Some("Prod Box".to_string()),
+        })
+        .await
+        .expect("open remote");
+    assert_eq!(view.name, "Prod Box");
+    assert_eq!(view.path, "/srv/repo");
+    assert_eq!(view.status, "running");
+    assert_eq!(view.remote_url.as_deref(), Some(base_url.as_str()));
+    assert_eq!(view.remote_workspace_id.as_deref(), Some("remote-ws-1"));
+    assert!(!serde_json::to_string(&view).unwrap().contains(REMOTE_TOKEN));
+
+    let endpoint = manager.endpoint(&view.id).await.expect("remote endpoint");
+    assert!(endpoint.remote);
+    assert_eq!(endpoint.base_url, format!("{base_url}/w/remote-ws-1"));
+    assert_eq!(endpoint.token, REMOTE_TOKEN);
+
+    manager.stop(&view.id).await.expect("disconnect remote");
+    assert!(manager.endpoint(&view.id).await.is_err());
+
+    let reloaded = make_manager(tmp.path(), &executable, &local_ws);
+    let persisted = reloaded
+        .list()
+        .await
+        .into_iter()
+        .find(|item| item.id == view.id)
+        .expect("persisted remote workspace");
+    assert_eq!(persisted.status, "stopped");
+    assert_eq!(persisted.remote_url.as_deref(), Some(base_url.as_str()));
+
+    let reconnected = reloaded.start(&view.id).await.expect("reconnect remote");
+    assert_eq!(reconnected.status, "running");
+
+    assert!(reloaded.remove(&view.id).await.is_err());
+    reloaded.stop(&view.id).await.expect("stop remote");
+    reloaded.remove(&view.id).await.expect("remove remote");
+    assert!(reloaded.list().await.iter().all(|item| item.id != view.id));
+
+    server.abort();
 }

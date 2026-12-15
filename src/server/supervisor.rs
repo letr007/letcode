@@ -28,7 +28,7 @@ use super::push::{PushManager, PushNotificationPayload};
 use super::routes::{
     GlobalState, build_global_router, global_origin_and_cors, require_global_auth,
 };
-use super::workspace::WorkspaceManager;
+use super::workspace::{OpenRemoteWorkspaceInput, WorkspaceManager};
 
 #[derive(Clone)]
 struct Supervisor {
@@ -120,6 +120,8 @@ pub(crate) async fn run(
 fn build_router(state: Supervisor, global: GlobalState, web_enabled: bool) -> Router {
     let protected = Router::new()
         .route("/v1/workspaces", get(list).post(open))
+        .route("/v1/workspaces/remote/probe", post(probe_remote))
+        .route("/v1/workspaces/remote", post(open_remote))
         .route("/v1/workspaces/directories", get(directories))
         .route("/v1/workspaces/{id}", delete(remove))
         .route("/v1/workspaces/{id}/start", post(start))
@@ -187,6 +189,36 @@ async fn open(
     let workspace = state
         .workspaces
         .open(&input.path)
+        .await
+        .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
+    Ok(Json(workspace))
+}
+
+#[derive(Deserialize)]
+struct ProbeRemoteWorkspace {
+    url: String,
+    token: String,
+}
+
+async fn probe_remote(
+    State(state): State<Supervisor>,
+    Json(input): Json<ProbeRemoteWorkspace>,
+) -> Result<impl IntoResponse, ApiError> {
+    let probe = state
+        .workspaces
+        .probe_remote(&input.url, &input.token)
+        .await
+        .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
+    Ok(Json(probe))
+}
+
+async fn open_remote(
+    State(state): State<Supervisor>,
+    Json(input): Json<OpenRemoteWorkspaceInput>,
+) -> Result<impl IntoResponse, ApiError> {
+    let workspace = state
+        .workspaces
+        .open_remote(input)
         .await
         .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
     Ok(Json(workspace))
@@ -273,6 +305,19 @@ async fn workspace_settings(
     uri: Uri,
     Json(payload): Json<serde_json::Value>,
 ) -> Result<Response, ApiError> {
+    if state.workspaces.is_remote(&id) {
+        let path = match uri.query() {
+            Some(query) => format!("/v1/settings?{query}"),
+            None => "/v1/settings".to_string(),
+        };
+        let request = Request::builder()
+            .method("PATCH")
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(payload.to_string()))
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        return forward(&state, &id, &path, request).await;
+    }
     apply_settings(&state, &id, &uri, payload).await
 }
 
@@ -346,7 +391,7 @@ async fn forward(
         .endpoint(id)
         .await
         .map_err(|error| ApiError::conflict(format!("{error:#}")))?;
-    let url = format!("http://{}{path}", endpoint.address);
+    let url = format!("{}{path}", endpoint.base_url);
     let (parts, body) = request.into_parts();
     let mut headers = parts.headers;
     strip_hop_headers(&mut headers);
@@ -420,6 +465,11 @@ async fn relay_push(
         .endpoint(&id)
         .await
         .map_err(|_| ApiError::unauthorized("worker is not running"))?;
+    if endpoint.remote {
+        return Err(ApiError::unauthorized(
+            "remote workspaces cannot relay local push",
+        ));
+    }
     let supplied = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())

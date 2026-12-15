@@ -27,6 +27,7 @@ pub enum ChildNavigation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ToolsDisplayMode {
+    Result,
     Compact,
     #[default]
     Detailed,
@@ -35,6 +36,7 @@ pub enum ToolsDisplayMode {
 impl ToolsDisplayMode {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Result => "result",
             Self::Compact => "compact",
             Self::Detailed => "detailed",
         }
@@ -42,6 +44,7 @@ impl ToolsDisplayMode {
 
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
+            "0" | "result" | "live" | "minimal" => Some(Self::Result),
             "1" | "compact" | "collapsed" | "off" | "truncated" => Some(Self::Compact),
             "2" | "detailed" | "full" | "expanded" | "on" => Some(Self::Detailed),
             _ => None,
@@ -66,6 +69,7 @@ pub enum PanelMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ThoughtsDisplayMode {
+    Result,
     Compact,
     Titles,
     Scroll,
@@ -76,6 +80,7 @@ pub enum ThoughtsDisplayMode {
 impl ThoughtsDisplayMode {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Result => "result",
             Self::Compact => "compact",
             Self::Titles => "titles",
             Self::Scroll => "scroll",
@@ -85,6 +90,7 @@ impl ThoughtsDisplayMode {
 
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
+            "0" | "result" | "live" | "minimal" => Some(Self::Result),
             "1" | "compact" => Some(Self::Compact),
             "2" | "titles" => Some(Self::Titles),
             "3" | "scroll" => Some(Self::Scroll),
@@ -364,7 +370,7 @@ const COMMANDS: &[CommandMetadata] = &[
         name: "/thoughts",
         insert_text: "/thoughts",
         description_key: "command.thoughts",
-        usage: "/thoughts <compact|titles|scroll|full>",
+        usage: "/thoughts <result|compact|titles|scroll|full>",
         visible_in_slash: true,
         visible_in_help: true,
         visible_in_summary: true,
@@ -373,7 +379,7 @@ const COMMANDS: &[CommandMetadata] = &[
         name: "/tools",
         insert_text: "/tools",
         description_key: "command.tools",
-        usage: "/tools <compact|detailed>",
+        usage: "/tools <result|compact|detailed>",
         visible_in_slash: true,
         visible_in_help: true,
         visible_in_summary: true,
@@ -703,7 +709,7 @@ fn parse_thoughts(parts: &[&str]) -> Result<CommandIntent, CommandParseError> {
             None => Err(CommandParseError::with_args("parse.unknown_thoughts", [])),
         },
         ["/thoughts", ..] => Err(CommandParseError::new(
-            "Usage: /thoughts <compact|titles|scroll|full>",
+            "Usage: /thoughts <result|compact|titles|scroll|full>",
         )),
         _ => unreachable!(),
     }
@@ -716,7 +722,9 @@ fn parse_tools(parts: &[&str]) -> Result<CommandIntent, CommandParseError> {
             Some(mode) => Ok(CommandIntent::ToolsSet(mode)),
             None => Err(CommandParseError::with_args("parse.unknown_tools", [])),
         },
-        ["/tools", ..] => Err(CommandParseError::new("Usage: /tools <compact|detailed>")),
+        ["/tools", ..] => Err(CommandParseError::new(
+            "Usage: /tools <result|compact|detailed>",
+        )),
         ["/tool-output", ..] => Err(CommandParseError::new(
             "Usage: /tool-output <compact|detailed>",
         )),

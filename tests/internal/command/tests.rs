@@ -252,6 +252,14 @@ fn rejects_unknown_and_invalid_commands_locally() {
     );
     assert_eq!(parse_command("/thoughts"), Ok(CommandIntent::ThoughtsShow));
     assert_eq!(
+        parse_command("/thoughts 0"),
+        Ok(CommandIntent::ThoughtsSet(ThoughtsDisplayMode::Result))
+    );
+    assert_eq!(
+        parse_command("/thoughts result"),
+        Ok(CommandIntent::ThoughtsSet(ThoughtsDisplayMode::Result))
+    );
+    assert_eq!(
         parse_command("/thoughts 2"),
         Ok(CommandIntent::ThoughtsSet(ThoughtsDisplayMode::Titles))
     );
@@ -268,6 +276,14 @@ fn rejects_unknown_and_invalid_commands_locally() {
         Err(CommandParseError::with_args("parse.unknown_thoughts", []))
     );
     assert_eq!(parse_command("/tools"), Ok(CommandIntent::ToolsShow));
+    assert_eq!(
+        parse_command("/tools 0"),
+        Ok(CommandIntent::ToolsSet(ToolsDisplayMode::Result))
+    );
+    assert_eq!(
+        parse_command("/tools result"),
+        Ok(CommandIntent::ToolsSet(ToolsDisplayMode::Result))
+    );
     assert_eq!(
         parse_command("/tools 1"),
         Ok(CommandIntent::ToolsSet(ToolsDisplayMode::Compact))

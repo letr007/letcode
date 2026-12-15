@@ -15,9 +15,9 @@ import { useLeavingList } from "./useLeavingList";
 import { setCommandOrigin } from "./commandOrigin";
 import { animateParentHeight } from "./heightMotion";
 import {
+  type ProcessDisplayMode,
   setDiffMode,
-  setThoughtsMode,
-  setToolsMode,
+  setProcessMode,
 } from "../preferences";
 import {
   attachSkill,
@@ -538,14 +538,8 @@ export function Composer(props: ComposerProps) {
       run: () => props.onOpenSubagents?.(),
     },
     {
-      name: "/thoughts",
-      descKey: "composer.slash.thoughts",
-      requiresIdle: false,
-      run: () => props.onOpenSettings?.("general"),
-    },
-    {
-      name: "/tools",
-      descKey: "composer.slash.tools",
+      name: "/display",
+      descKey: "composer.slash.display",
       requiresIdle: false,
       run: () => props.onOpenSettings?.("general"),
     },
@@ -569,7 +563,7 @@ export function Composer(props: ComposerProps) {
     },
   ];
 
-  const panelCommands = new Set(["/skills", "/agents", "/subagents", "/thoughts", "/tools", "/diff", "/help", "/settings"]);
+  const panelCommands = new Set(["/skills", "/agents", "/subagents", "/display", "/diff", "/help", "/settings"]);
 
   const matchingSlashCommands = createMemo(() => {
     const raw = text();
@@ -934,40 +928,35 @@ export function Composer(props: ComposerProps) {
         }
         return;
       }
-      if (lower.startsWith("/thoughts ")) {
-        const arg = lower.slice(10).trim();
+      if (
+        lower.startsWith("/display ") ||
+        lower.startsWith("/thoughts ") ||
+        lower.startsWith("/tools ")
+      ) {
+        const arg = lower.slice(lower.indexOf(" ") + 1).trim();
         clearUndoState();
         setText("");
         if (textareaRef) textareaRef.style.height = "auto";
-        if (arg === "compact" || arg === "1" || arg === "collapse" || arg === "collapsed") {
-          setThoughtsMode("compact");
-          showNotice(t("composer.thoughtsSet", { mode: t("settings.thoughts.compact") }));
-        } else if (arg === "titles" || arg === "2") {
-          setThoughtsMode("titles");
-          showNotice(t("composer.thoughtsSet", { mode: t("settings.thoughts.titles") }));
-        } else if (arg === "scroll" || arg === "3") {
-          setThoughtsMode("scroll");
-          showNotice(t("composer.thoughtsSet", { mode: t("settings.thoughts.scroll") }));
-        } else if (arg === "full" || arg === "4" || arg === "expand" || arg === "on") {
-          setThoughtsMode("full");
-          showNotice(t("composer.thoughtsSet", { mode: t("settings.thoughts.full") }));
+        let mode: ProcessDisplayMode | null = null;
+        if (arg === "result" || arg === "0" || arg === "minimal" || arg === "live") {
+          mode = "result";
+        } else if (arg === "compact" || arg === "1" || arg === "collapse" || arg === "collapsed") {
+          mode = "compact";
+        } else if (
+          arg === "standard" ||
+          arg === "normal" ||
+          arg === "inline" ||
+          arg === "titles" ||
+          arg === "scroll" ||
+          arg === "2"
+        ) {
+          mode = "standard";
+        } else if (arg === "full" || arg === "detailed" || arg === "expanded" || arg === "expand" || arg === "3" || arg === "4") {
+          mode = "full";
         }
-        return;
-      }
-      if (lower.startsWith("/tools ")) {
-        const arg = lower.slice(7).trim();
-        clearUndoState();
-        setText("");
-        if (textareaRef) textareaRef.style.height = "auto";
-        if (arg === "compact" || arg === "1" || arg === "collapse" || arg === "collapsed") {
-          setToolsMode("compact");
-          showNotice(t("composer.toolsSet", { mode: t("settings.tools.compact") }));
-        } else if (arg === "inline" || arg === "row" || arg === "2") {
-          setToolsMode("inline");
-          showNotice(t("composer.toolsSet", { mode: t("settings.tools.inline") }));
-        } else if (arg === "detailed" || arg === "3" || arg === "expanded" || arg === "expand" || arg === "full") {
-          setToolsMode("detailed");
-          showNotice(t("composer.toolsSet", { mode: t("settings.tools.detailed") }));
+        if (mode) {
+          setProcessMode(mode);
+          showNotice(t("composer.processSet", { mode: t(`settings.process.${mode}`) }));
         }
         return;
       }

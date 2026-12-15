@@ -52,3 +52,31 @@ test("directory browsing stays on the global workspaces path and encodes the abs
   assert.equal(urls[0], `/v1/workspaces/directories?path=${encodeURIComponent("/tmp/项目")}`);
   assert.equal(urls[1], "/v1/workspaces/directories");
 });
+
+test("remote workspace probe and connect stay on global routes", async () => {
+  const calls = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), method: init?.method, body: JSON.parse(String(init?.body)) });
+    return Response.json({ id: "r1", name: "remote", path: "/srv/app", status: "running" });
+  };
+  setWorkspaceScope("ws1");
+  try {
+    await api.probeRemoteServer("http://10.0.0.2:8787", "tok");
+    await api.registerRemoteWorkspace({
+      url: "http://10.0.0.2:8787",
+      token: "tok",
+      workspace_id: "remote-1",
+    });
+  } finally {
+    setWorkspaceScope(null);
+  }
+
+  assert.equal(calls[0].url, "/v1/workspaces/remote/probe");
+  assert.deepEqual(calls[0].body, { url: "http://10.0.0.2:8787", token: "tok" });
+  assert.equal(calls[1].url, "/v1/workspaces/remote");
+  assert.deepEqual(calls[1].body, {
+    url: "http://10.0.0.2:8787",
+    token: "tok",
+    workspace_id: "remote-1",
+  });
+});

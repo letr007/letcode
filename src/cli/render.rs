@@ -195,7 +195,10 @@ impl CliRenderer {
     ) -> io::Result<()> {
         self.stop_activity()?;
         self.assistant_streaming = false;
-        if matches!(self.tools_display, ToolsDisplayMode::Compact) {
+        if matches!(
+            self.tools_display,
+            ToolsDisplayMode::Result | ToolsDisplayMode::Compact
+        ) {
             return Ok(());
         }
 

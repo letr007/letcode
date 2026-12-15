@@ -1,48 +1,50 @@
 import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { t } from "../i18n";
-import { thoughtsMode } from "../preferences";
+import { processMode } from "../preferences";
 import { splitReasoning } from "./reasoning";
 
 export function MessageReasoning(props: { text?: string | null; compactTitle?: string; streaming?: boolean }) {
   return (
-    <Show
-      when={thoughtsMode() === "compact"}
-      fallback={
-        <Show when={props.text}>
-          {(text) => <ReasoningBlock text={text()} streaming={props.streaming} />}
-        </Show>
-      }
-    >
-      <Show when={props.compactTitle !== undefined}>
-        <div class="flex min-w-0 items-center gap-1.5 border-l-2 border-[var(--border-strong)] py-1 pl-3 text-xs">
-          <span
-            class={`shrink-0 font-medium ${
-              props.streaming ? "shimmer-text" : "text-[var(--text-secondary)]"
-            }`}
-          >
-            {props.streaming
-              ? t("messages.reasoningStreaming")
-              : t("messages.reasoning")}
-          </span>
-          <Show when={props.compactTitle}>
-            <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-muted)]">
-              · {props.compactTitle}
-            </span>
+    <Show when={processMode() !== "result"}>
+      <Show
+        when={processMode() === "compact"}
+        fallback={
+          <Show when={props.text}>
+            {(text) => <ReasoningBlock text={text()} streaming={props.streaming} />}
           </Show>
-        </div>
+        }
+      >
+        <Show when={props.compactTitle !== undefined}>
+          <div class="flex min-w-0 items-center gap-1.5 border-l-2 border-[var(--border-strong)] py-1 pl-3 text-xs">
+            <span
+              class={`shrink-0 font-medium ${
+                props.streaming ? "shimmer-text" : "text-[var(--text-secondary)]"
+              }`}
+            >
+              {props.streaming
+                ? t("messages.reasoningStreaming")
+                : t("messages.reasoning")}
+            </span>
+            <Show when={props.compactTitle}>
+              <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-muted)]">
+                · {props.compactTitle}
+              </span>
+            </Show>
+          </div>
+        </Show>
       </Show>
     </Show>
   );
 }
 
 function ReasoningBlock(props: { text: string; streaming?: boolean }) {
-  const [open, setOpen] = createSignal(thoughtsMode() === "full");
+  const [open, setOpen] = createSignal(processMode() === "full");
   const [elapsedSec, setElapsedSec] = createSignal(0);
   let peekRef: HTMLPreElement | undefined;
   const parsed = createMemo(() => splitReasoning(props.text));
 
   createEffect(() => {
-    setOpen(thoughtsMode() === "full");
+    setOpen(processMode() === "full");
   });
 
   createEffect(() => {
@@ -68,16 +70,9 @@ function ReasoningBlock(props: { text: string; streaming?: boolean }) {
     elapsedSec() >= 0.2 ? ` · ${elapsedSec().toFixed(1)}s` : "";
 
   const peekText = () => {
-    if (open()) return "";
+    if (open() || processMode() !== "standard") return "";
     const lines = parsed().body.split("\n").filter((line) => line.trim().length > 0);
-    switch (thoughtsMode()) {
-      case "titles":
-        return lines.slice(0, 1).join("\n");
-      case "scroll":
-        return lines.slice(-3).join("\n");
-      default:
-        return "";
-    }
+    return lines.slice(-3).join("\n");
   };
 
   return (

@@ -12,6 +12,8 @@ import type {
   SessionListResponse,
   SessionHistoryResponse,
   SessionMessagesResponse,
+  ConnectRemoteWorkspaceRequest,
+  RemoteServerProbe,
   UpdateConfigRequest,
   UpdateSettingsRequest,
   VapidPublicKeyResponse,
@@ -457,6 +459,26 @@ export async function registerWorkspace(path: string): Promise<WorkspaceView> {
     "/v1/workspaces",
     { method: "POST", body: JSON.stringify({ path }) },
     WORKSPACE_START_TIMEOUT_MS,
+  );
+}
+
+export async function probeRemoteServer(url: string, token: string): Promise<RemoteServerProbe> {
+  return request<RemoteServerProbe>(
+    "/v1/workspaces/remote/probe",
+    { method: "POST", body: JSON.stringify({ url, token }) },
+    20_000,
+    true,
+  );
+}
+
+export async function registerRemoteWorkspace(
+  payload: ConnectRemoteWorkspaceRequest,
+): Promise<WorkspaceView> {
+  return request<WorkspaceView>(
+    "/v1/workspaces/remote",
+    { method: "POST", body: JSON.stringify(payload) },
+    WORKSPACE_START_TIMEOUT_MS,
+    true,
   );
 }
 

@@ -2,6 +2,7 @@ import { For, Show, createMemo, createSignal } from "solid-js";
 import { t } from "../i18n";
 import {
   clearWorkspaceError,
+  openRemoteWorkspace,
   openWorkspace,
   startActiveWorkspace,
   store,
@@ -9,10 +10,12 @@ import {
 } from "../store";
 import { compactWorkspacePath } from "../workspace/path";
 import { DirectoryPicker } from "./DirectoryPicker";
+import { RemoteWorkspaceModal } from "./RemoteWorkspaceModal";
 import { workspaceDotClass } from "./WorkspaceSwitcher";
 
 export function WorkspaceStage() {
   const [pickerOpen, setPickerOpen] = createSignal(false);
+  const [remoteModalOpen, setRemoteModalOpen] = createSignal(false);
   const [pickerKeyboard, setPickerKeyboard] = createSignal(false);
   let openButton: HTMLButtonElement | undefined;
 
@@ -86,6 +89,16 @@ export function WorkspaceStage() {
                     class="press-scale rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-2 text-[12px] font-medium text-[var(--btn-primary-fg)]"
                   >
                     {t("workspace.openDirectory")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearWorkspaceError();
+                      setRemoteModalOpen(true);
+                    }}
+                    class="press-scale rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                  >
+                    {t("workspace.addRemote")}
                   </button>
                 </div>
               </>
@@ -202,6 +215,16 @@ export function WorkspaceStage() {
         keyboard={pickerKeyboard()}
         onClose={closePicker}
         onOpen={openWorkspace}
+      />
+
+      <RemoteWorkspaceModal
+        open={remoteModalOpen()}
+        error={store.workspaceError}
+        onClose={() => {
+          setRemoteModalOpen(false);
+          clearWorkspaceError();
+        }}
+        onConnect={openRemoteWorkspace}
       />
     </div>
   );

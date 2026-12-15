@@ -1,7 +1,13 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import { type I18nKey, t } from "../i18n";
-import { type DiffDisplayMode, diffMode, toolsMode } from "../preferences";
-import { ToolOutput } from "./ToolOutput";
+import { type DiffDisplayMode, diffMode, processMode } from "../preferences";
+import { FieldsList, TodosList, ToolOutput } from "./ToolOutput";
+import {
+  type ParsedToolArgs,
+  formatGitCommand,
+  looksLikeDiff,
+  parseToolArgs,
+} from "./toolFormat";
 
 const FILE_EDIT_PREVIEW_LIMIT = 20 * 1024;
 
@@ -31,20 +37,33 @@ const TOOL_NAME_KEYS: Record<string, I18nKey> = {
   "fs__mkdir": "tool.name.fs_mkdir",
   "search__rg": "tool.name.search_rg",
   "shell__exec": "tool.name.shell_exec",
+  "shell__output": "tool.name.shell_output",
+  "shell__wait": "tool.name.shell_wait",
+  "shell__cancel": "tool.name.shell_cancel",
   git: "tool.name.git",
   "edit__apply_patch": "tool.name.edit_apply_patch",
   "code__ast_search": "tool.name.code_ast_search",
   "code__ast_replace_preview": "tool.name.code_ast_replace_preview",
   "web__fetch": "tool.name.web_fetch",
+  skill: "tool.name.skill",
   "skill__resource_list": "tool.name.skill_resource_list",
   "skill__resource_read": "tool.name.skill_resource_read",
   "util__echo": "tool.name.util_echo",
   question: "tool.name.question",
   "workflow__todos": "tool.name.workflow_todos",
   "workflow__auto_continue": "tool.name.workflow_auto_continue",
+  "memory__recall": "tool.name.memory_recall",
+  "context__search": "tool.name.context_search",
+  "context__expand": "tool.name.context_expand",
+  "config__validate": "tool.name.config_validate",
+  "peer__discover": "tool.name.peer_discover",
+  "agent__jobs": "tool.name.agent_jobs",
+  "agent__status": "tool.name.agent_status",
+  "agent__wait": "tool.name.agent_wait",
+  "agent__cancel": "tool.name.agent_cancel",
 };
 
-function toolDisplayName(name: string): string {
+export function toolDisplayName(name: string): string {
   const key = TOOL_NAME_KEYS[name];
   if (key) return t(key);
   if (name.startsWith("agent__")) return t("tool.name.agent");
@@ -55,7 +74,7 @@ function toolDisplayName(name: string): string {
 
 type ToolCategory = "shell" | "edit" | "read" | "search" | "generic";
 
-function parseArgsObject(raw?: string | null): Record<string, unknown> | null {
+export function parseArgsObject(raw?: string | null): Record<string, unknown> | null {
   if (!raw) return null;
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -67,7 +86,7 @@ function parseArgsObject(raw?: string | null): Record<string, unknown> | null {
   }
 }
 
-function classifyTool(name: string): ToolCategory {
+export function classifyTool(name: string): ToolCategory {
   const lower = name.toLowerCase();
   if (lower.includes("shell") || lower.includes("bash") || lower.includes("exec")) {
     return "shell";
@@ -89,7 +108,7 @@ function classifyTool(name: string): ToolCategory {
   return "generic";
 }
 
-function extractTitle(args: Record<string, unknown> | null): string | null {
+export function extractTitle(args: Record<string, unknown> | null): string | null {
   const raw = args?.title;
   if (typeof raw === "string" && raw.trim()) {
     return raw.trim();
@@ -97,7 +116,7 @@ function extractTitle(args: Record<string, unknown> | null): string | null {
   return null;
 }
 
-function extractHeadline(
+export function extractHeadline(
   tool: ToolCardItem,
   category: ToolCategory,
   args: Record<string, unknown> | null,
@@ -112,12 +131,42 @@ function extractHeadline(
     if (typeof cmd === "string" && cmd.trim()) {
       return `$ ${cmd.trim()}`;
     }
+    const taskId = args?.task_id;
+    if (typeof taskId === "string" && taskId.trim()) {
+      return taskId.trim();
+    }
+  }
+  if (tool.name === "git" && args) {
+    const gitCmd = formatGitCommand(args);
+    if (gitCmd) return gitCmd;
+  }
+  if (tool.name === "skill" || tool.name === "skill__resource_list" || tool.name === "skill__resource_read") {
+    const name = typeof args?.name === "string" ? args.name.trim() : "";
+    const path = typeof args?.path === "string" ? args.path.trim() : "";
+    if (name && path) return `${name}/${path}`;
+    if (name) return name;
+  }
+  if (tool.name === "workflow__todos" && Array.isArray(args?.items)) {
+    return t("tool.todos.summary", { count: args.items.length });
+  }
+  if (tool.name === "workflow__auto_continue" && typeof args?.enabled === "boolean") {
+    return args.enabled ? "on" : "off";
+  }
+  if (tool.name === "question" && Array.isArray(args?.questions) && args.questions.length > 0) {
+    const first = args.questions[0] as Record<string, unknown> | null;
+    const label =
+      (typeof first?.header === "string" && first.header.trim()) ||
+      (typeof first?.question === "string" && first.question.trim()) ||
+      "";
+    if (label) {
+      return args.questions.length > 1 ? `${label} (+${args.questions.length - 1})` : label;
+    }
   }
   const pathVal = args?.path ?? args?.file_path ?? args?.file ?? args?.directory;
   if (typeof pathVal === "string" && pathVal.trim()) {
     return pathVal.trim();
   }
-  const queryVal = args?.pattern ?? args?.query;
+  const queryVal = args?.pattern ?? args?.query ?? args?.text ?? args?.id ?? args?.run_id;
   if (typeof queryVal === "string" && queryVal.trim()) {
     return queryVal.trim();
   }
@@ -194,26 +243,139 @@ function formatArgs(raw?: string | null): string {
   }
 }
 
-function looksLikeDiff(text: string): boolean {
-  const lines = text.split("\n", 40);
-  let markers = 0;
-  for (const line of lines) {
-    if (
-      line.startsWith("@@ ") ||
-      line.startsWith("*** Update File:") ||
-      line.startsWith("+++ ") ||
-      line.startsWith("--- ")
-    ) {
-      return true;
-    }
-    if (
-      (line.startsWith("+") && !line.startsWith("+++")) ||
-      (line.startsWith("-") && !line.startsWith("---"))
-    ) {
-      markers += 1;
-    }
-  }
-  return markers >= 2;
+function ToolArgsBlock(props: { parsed: ParsedToolArgs | null; raw: string }) {
+  const [mode, setMode] = createSignal<"formatted" | "raw">("formatted");
+
+  createEffect(() => {
+    props.raw;
+    setMode("formatted");
+  });
+
+  return (
+    <div>
+      <div class="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-muted)]">
+        <span>{t("tool.arguments")}</span>
+        <Show when={props.parsed}>
+          <div class="flex overflow-hidden rounded border border-[var(--border-subtle)]">
+            <button
+              type="button"
+              aria-pressed={mode() === "formatted"}
+              onClick={() => setMode("formatted")}
+              class={`px-1.5 py-0.5 text-[10.5px] transition ${
+                mode() === "formatted"
+                  ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
+              }`}
+            >
+              {t("tool.output.formatted")}
+            </button>
+            <button
+              type="button"
+              aria-pressed={mode() === "raw"}
+              onClick={() => setMode("raw")}
+              class={`px-1.5 py-0.5 text-[10.5px] transition ${
+                mode() === "raw"
+                  ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
+              }`}
+            >
+              {t("tool.output.raw")}
+            </button>
+          </div>
+        </Show>
+      </div>
+
+      <Show
+        when={mode() === "formatted" && props.parsed}
+        fallback={
+          <pre class="max-h-56 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+            {props.raw}
+          </pre>
+        }
+      >
+        {(args) => (
+          <Switch>
+            <Match when={args().kind === "command"}>
+              {(() => {
+                const cmd = () => args() as Extract<ParsedToolArgs, { kind: "command" }>;
+                return (
+                  <div class="space-y-1.5">
+                    <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)]">
+                      $ {cmd().command}
+                    </pre>
+                    <Show when={cmd().background || cmd().timeoutSecs !== null}>
+                      <div class="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                        <Show when={cmd().background}>
+                          <span class="rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[var(--accent)]">
+                            {t("tool.command.background")}
+                          </span>
+                        </Show>
+                        <Show when={cmd().timeoutSecs !== null}>
+                          <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5">
+                            timeout {cmd().timeoutSecs}s
+                          </span>
+                        </Show>
+                      </div>
+                    </Show>
+                  </div>
+                );
+              })()}
+            </Match>
+            <Match when={args().kind === "git"}>
+              {(() => {
+                const git = () => args() as Extract<ParsedToolArgs, { kind: "git" }>;
+                return (
+                  <div class="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-2 font-mono text-[11.5px] text-[var(--text-primary)]">
+                    <span>$ {git().command}</span>
+                    <Show when={git().maxCount !== null}>
+                      <span class="text-[10.5px] text-[var(--text-muted)]">
+                        --max-count={git().maxCount}
+                      </span>
+                    </Show>
+                  </div>
+                );
+              })()}
+            </Match>
+            <Match when={args().kind === "todos"}>
+              <TodosList items={(args() as Extract<ParsedToolArgs, { kind: "todos" }>).items} />
+            </Match>
+            <Match when={args().kind === "questions"}>
+              <div class="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)]">
+                <For each={(args() as Extract<ParsedToolArgs, { kind: "questions" }>).questions}>
+                  {(q) => (
+                    <div class="space-y-1 px-2.5 py-2 text-[11.5px]">
+                      <div class="flex flex-wrap items-baseline gap-2">
+                        <Show when={q.header}>
+                          <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+                            {q.header}
+                          </span>
+                        </Show>
+                        <span class="text-[var(--text-primary)]">{q.question}</span>
+                      </div>
+                      <Show when={q.options.length > 0}>
+                        <div class="flex flex-wrap gap-1">
+                          <For each={q.options}>
+                            {(opt) => (
+                              <span class="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)]">
+                                {opt}
+                              </span>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Match>
+            <Match when={args().kind === "fields"}>
+              <FieldsList fields={(args() as Extract<ParsedToolArgs, { kind: "fields" }>).fields} />
+            </Match>
+          </Switch>
+        )}
+      </Show>
+    </div>
+  );
 }
 
 interface DiffRow {
@@ -422,7 +584,7 @@ function CategoryBadgeIcon(props: { category: ToolCategory }) {
   }
 }
 
-function StatusIcon(props: { status: string }) {
+export function StatusIcon(props: { status: string }) {
   return (
     <Switch
       fallback={
@@ -668,8 +830,8 @@ function toggleDetail(
 }
 
 export function ToolCard(props: { tool: ToolCardItem }) {
-  const [expanded, setExpanded] = createSignal(toolsMode() === "detailed");
-  const [detailHidden, setDetailHidden] = createSignal(toolsMode() !== "detailed");
+  const [expanded, setExpanded] = createSignal(processMode() === "full");
+  const [detailHidden, setDetailHidden] = createSignal(processMode() !== "full");
   const entering = toolEntrance(props.tool);
   const motion: DetailMotion = {};
   let rootRef: HTMLDivElement | undefined;
@@ -677,7 +839,7 @@ export function ToolCard(props: { tool: ToolCardItem }) {
   let headerRef: HTMLButtonElement | undefined;
 
   createEffect(() => {
-    const open = toolsMode() === "detailed";
+    const open = processMode() === "full";
     motion.animation?.cancel();
     motion.animation = undefined;
     setExpanded(open);
@@ -704,13 +866,19 @@ export function ToolCard(props: { tool: ToolCardItem }) {
   });
 
   const formattedArgs = createMemo(() => formatArgs(props.tool.arguments));
+  const parsedArgs = createMemo(() => parseToolArgs(props.tool.name, argsObj()));
   const rawOutput = createMemo(() => props.tool.output ?? "");
+  const skipDuplicateArgs = createMemo(
+    () =>
+      rawOutput().length > 0 &&
+      (props.tool.name === "workflow__todos" ||
+        props.tool.name === "workflow__auto_continue" ||
+        props.tool.name === "question"),
+  );
   const outputIsDiff = createMemo(() =>
     looksLikeDiff(rawOutput().slice(0, FILE_EDIT_PREVIEW_LIMIT)),
   );
-  const isFileEdit = createMemo(
-    () => category() === "edit" || props.tool.name.startsWith("code__ast_replace"),
-  );
+  const isFileEdit = createMemo(() => category() === "edit");
   const fileDiff = createMemo(() => {
     const patch = patchText();
     if (patch) return patch;
@@ -873,15 +1041,8 @@ export function ToolCard(props: { tool: ToolCardItem }) {
                     )}
                   </Show>
 
-                  <Show when={!sendTool() && !patchText() && formattedArgs()}>
-                    <div>
-                      <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
-                        {t("tool.arguments")}
-                      </div>
-                      <pre class="max-h-56 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                        {formattedArgs()}
-                      </pre>
-                    </div>
+                  <Show when={!sendTool() && !patchText() && !skipDuplicateArgs() && formattedArgs()}>
+                    <ToolArgsBlock parsed={parsedArgs()} raw={formattedArgs()} />
                   </Show>
 
                   <Show when={sendTool() && rawOutput()}>
@@ -894,7 +1055,8 @@ export function ToolCard(props: { tool: ToolCardItem }) {
                     <ToolOutput
                       toolName={props.tool.name}
                       output={rawOutput()}
-                      diff={outputIsDiff() ? (text) => <DiffPreview text={text} /> : undefined}
+                      argsObj={argsObj()}
+                      diff={(text) => <DiffPreview text={text} />}
                     />
                   </Show>
 
@@ -908,14 +1070,7 @@ export function ToolCard(props: { tool: ToolCardItem }) {
                 {(diff) => <DiffPreview text={diff()} />}
               </Show>
               <Show when={fileEditError()}>
-                <div>
-                  <div class="mb-1.5 text-[11px] font-medium text-[var(--danger)]">
-                    {t("tool.output")}
-                  </div>
-                  <pre class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                    {rawOutput().slice(0, FILE_EDIT_PREVIEW_LIMIT)}
-                  </pre>
-                </div>
+                <ToolOutput toolName={props.tool.name} output={rawOutput()} />
               </Show>
               <Show when={!fileDiff() && !fileEditError()}>
                 <div class="text-[var(--text-muted)]">{t("tool.empty")}</div>
@@ -1029,15 +1184,17 @@ export function ToolGroup(props: { tools: ToolCardItem[] }) {
 
 export function ToolList(props: { tools: ToolCardItem[] }) {
   return (
-    <Show
-      when={toolsMode() === "compact" && props.tools.length > 1}
-      fallback={
-        <div class="space-y-1.5">
-          <For each={props.tools}>{(tool) => <ToolCard tool={tool} />}</For>
-        </div>
-      }
-    >
-      <ToolGroup tools={props.tools} />
+    <Show when={processMode() !== "result"}>
+      <Show
+        when={processMode() === "compact" && props.tools.length > 1}
+        fallback={
+          <div class="space-y-1.5">
+            <For each={props.tools}>{(tool) => <ToolCard tool={tool} />}</For>
+          </div>
+        }
+      >
+        <ToolGroup tools={props.tools} />
+      </Show>
     </Show>
   );
 }

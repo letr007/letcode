@@ -290,6 +290,36 @@ pub fn render_tool_group_document(
     document
 }
 
+pub fn render_tool_single_line_document(
+    latest: &ToolView,
+    stats: ToolGroupStats,
+    theme: Theme,
+    width: usize,
+    frame: usize,
+) -> Document<Style> {
+    let mut document = Document::default();
+    if width == 0 || stats.call_count == 0 {
+        return document;
+    }
+    let glyph = PROCESS_FRAMES[frame % PROCESS_FRAMES.len()];
+    let style = tool_trace_text_style(ToolExecutionStatus::Running, theme);
+    let mut spans = vec![
+        SemanticSpan::decoration("  ", theme.app_style()),
+        SemanticSpan::decoration(
+            format!("{glyph} "),
+            tool_trace_arrow_style(ToolExecutionStatus::Running, theme),
+        ),
+    ];
+    spans.extend(tool_trace_segments(latest, style));
+    document.push_semantic_line(SemanticLine {
+        spans: clip_semantic_spans(spans, width),
+        boundary: Break::End,
+    });
+    document.finish();
+    debug_assert!(document.validate());
+    document
+}
+
 pub fn render_tool_card_document(
     tool: &ToolView,
     theme: Theme,

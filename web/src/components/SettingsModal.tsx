@@ -7,14 +7,11 @@ import { type I18nKey, type Locale, locale, setLocale, t } from "../i18n";
 import { formatConfigError } from "./configError";
 import {
   type DiffDisplayMode,
-  type ThoughtsDisplayMode,
-  type ToolsDisplayMode,
+  type ProcessDisplayMode,
   diffMode,
+  processMode,
   setDiffMode,
-  setThoughtsMode,
-  setToolsMode,
-  thoughtsMode,
-  toolsMode,
+  setProcessMode,
 } from "../preferences";
 import {
   logout,
@@ -205,8 +202,7 @@ const TABS: {
   { id: "general", labelKey: "settings.tab.general", descKey: "settings.section.generalDesc" },
 ];
 
-const THOUGHTS_MODES: ThoughtsDisplayMode[] = ["compact", "titles", "scroll", "full"];
-const TOOLS_MODES: ToolsDisplayMode[] = ["compact", "inline", "detailed"];
+const PROCESS_MODES: ProcessDisplayMode[] = ["result", "compact", "standard", "full"];
 const DIFF_MODES: DiffDisplayMode[] = ["compact", "standard", "full"];
 
 function formatCtx(tokens?: number | null): string {
@@ -336,12 +332,10 @@ export function SettingsModal(props: SettingsModalProps) {
     container: () => mobileNav,
   });
 
-  let thoughtsGroup: HTMLDivElement | undefined;
-  let toolsGroup: HTMLDivElement | undefined;
+  let processGroup: HTMLDivElement | undefined;
   let diffGroup: HTMLDivElement | undefined;
   let localeGroup: HTMLDivElement | undefined;
-  const thoughtsButtons: HTMLElement[] = [];
-  const toolsButtons: HTMLElement[] = [];
+  const processButtons: HTMLElement[] = [];
   const diffButtons: HTMLElement[] = [];
   const localeButtons: HTMLElement[] = [];
 
@@ -351,15 +345,10 @@ export function SettingsModal(props: SettingsModalProps) {
     container: () => HTMLElement | undefined,
   ) => createTabIndicator({ variant: "segment", activeIndex, button, container });
 
-  const thoughtsIndicator = segment(
-    () => THOUGHTS_MODES.indexOf(thoughtsMode()),
-    (index) => thoughtsButtons[index],
-    () => thoughtsGroup,
-  );
-  const toolsIndicator = segment(
-    () => TOOLS_MODES.indexOf(toolsMode()),
-    (index) => toolsButtons[index],
-    () => toolsGroup,
+  const processIndicator = segment(
+    () => PROCESS_MODES.indexOf(processMode()),
+    (index) => processButtons[index],
+    () => processGroup,
   );
   const diffIndicator = segment(
     () => DIFF_MODES.indexOf(diffMode()),
@@ -373,14 +362,12 @@ export function SettingsModal(props: SettingsModalProps) {
   );
 
   createEffect(() => {
-    thoughtsMode();
-    toolsMode();
+    processMode();
     diffMode();
     locale();
     queueMicrotask(() => {
       if (!props.open) return;
-      thoughtsIndicator.sync();
-      toolsIndicator.sync();
+      processIndicator.sync();
       diffIndicator.sync();
       localeIndicator.sync();
     });
@@ -1498,64 +1485,32 @@ export function SettingsModal(props: SettingsModalProps) {
                     <div class="divide-y divide-[var(--border-subtle)]">
                       <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
                         <span class="font-medium text-[var(--text-primary)]">
-                          {t("settings.thoughtsMode")}
+                          {t("settings.processMode")}
                         </span>
                         <div
                           ref={(el) => {
-                            thoughtsGroup = el;
+                            processGroup = el;
                             queueMicrotask(() => {
-                              if (el.isConnected) thoughtsIndicator.sync({ instant: true });
+                              if (el.isConnected) processIndicator.sync({ instant: true });
                             });
                           }}
                           class="relative grid grid-cols-2 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5 sm:grid-cols-4"
                         >
-                          <div class="settings-tab-indicator" data-variant="segment" style={thoughtsIndicator.style()} />
-                          {THOUGHTS_MODES.map((mode, index) => (
+                          <div class="settings-tab-indicator" data-variant="segment" style={processIndicator.style()} />
+                          {PROCESS_MODES.map((mode, index) => (
                             <button
                               type="button"
                               ref={(el) => {
-                                thoughtsButtons[index] = el;
+                                processButtons[index] = el;
                               }}
-                              onClick={() => setThoughtsMode(mode)}
+                              onClick={() => setProcessMode(mode)}
                               class={`press-scale relative z-10 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
-                                thoughtsMode() === mode
+                                processMode() === mode
                                   ? "text-[var(--text-primary)]"
                                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                               }`}
                             >
-                              {t(`settings.thoughts.${mode}`)}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-                        <span class="font-medium text-[var(--text-primary)]">
-                          {t("settings.toolsMode")}
-                        </span>
-                        <div
-                          ref={(el) => {
-                            toolsGroup = el;
-                            queueMicrotask(() => {
-                              if (el.isConnected) toolsIndicator.sync({ instant: true });
-                            });
-                          }}
-                          class="relative grid grid-cols-3 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5"
-                        >
-                          <div class="settings-tab-indicator" data-variant="segment" style={toolsIndicator.style()} />
-                          {TOOLS_MODES.map((mode, index) => (
-                            <button
-                              type="button"
-                              ref={(el) => {
-                                toolsButtons[index] = el;
-                              }}
-                              onClick={() => setToolsMode(mode)}
-                              class={`press-scale relative z-10 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
-                                toolsMode() === mode
-                                  ? "text-[var(--text-primary)]"
-                                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                              }`}
-                            >
-                              {t(`settings.tools.${mode}`)}
+                              {t(`settings.process.${mode}`)}
                             </button>
                           ))}
                         </div>

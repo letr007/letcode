@@ -3,7 +3,7 @@ import { Portal } from "solid-js/web";
 import { t } from "../i18n";
 import { copyText } from "../clipboard";
 import { useModalExit } from "./useModalExit";
-import { thoughtsMode } from "../preferences";
+import { processMode } from "../preferences";
 import { loadEarlierMessages, store } from "../store";
 import { scopedPath } from "../workspace/scope";
 import type { ActiveTurnStepView, HistoryAttachmentView, HistoryMessageView } from "../types";
@@ -11,9 +11,10 @@ import { AgentActivityCard } from "./AgentActivityCard";
 import { agentActivityKind } from "./agentActivity";
 import { QuestionPanels } from "./InteractionCards";
 import { LIST_EXIT_MS } from "./useLeavingList";
+import { LiveActivityRoll } from "./LiveActivityRoll";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { MessageReasoning } from "./MessageReasoning";
-import { compactReasoningRows } from "./reasoning";
+import { filterActiveSteps, filterHistoryRows } from "./reasoning";
 import { ShellBlock } from "./ShellBlock";
 import { ToolList } from "./ToolCard";
 import { streamRevision } from "./streamText";
@@ -352,18 +353,12 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
 
   const activeTurn = () => store.snapshot?.active_turn ?? null;
   const activeSteps = () => activeTurn()?.steps ?? [];
-  const compactHistory = createMemo(() =>
-    thoughtsMode() === "compact" ? compactReasoningRows(store.messages) : undefined,
-  );
-  const compactActive = createMemo(() =>
-    thoughtsMode() === "compact" ? compactReasoningRows(activeSteps()) : undefined,
-  );
+  const filteredHistory = createMemo(() => filterHistoryRows(store.messages, processMode()));
+  const filteredActive = createMemo(() => filterActiveSteps(activeSteps(), processMode()));
   const shells = () => store.snapshot?.shells ?? [];
-  const rows = createMemo(() => timelineRows(
-    compactHistory()?.rows ?? store.messages,
-    compactActive()?.rows ?? activeSteps(),
-    shells(),
-  ));
+  const rows = createMemo(() =>
+    timelineRows(filteredHistory().rows, filteredActive().rows, shells()),
+  );
   const scrollButton = useModalExit(
     () => !pinnedToBottom() && (rows().length > 0 || activeTurn() !== null),
     LIST_EXIT_MS,
@@ -371,6 +366,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
   const showWaitingIndicator = () => {
     const turn = activeTurn();
     if (!turn || (store.snapshot?.pending_questions.length ?? 0) > 0) return false;
+    if (processMode() === "result") return false;
     const steps = turn.steps ?? [];
     if (steps.length === 0) return true;
     const last = steps[steps.length - 1];
@@ -423,7 +419,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
                 return (
                   <MessageRow
                     message={row}
-                    compactTitle={compactHistory()?.titles.get(row)}
+                    compactTitle={filteredHistory().titles?.get(row)}
                     onInspectSubagent={props.onInspectSubagent}
                   />
                 );
@@ -432,11 +428,15 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
                 <ActiveStepRow
                   step={row}
                   last={row === activeSteps().at(-1)}
-                  compactTitle={compactActive()?.titles.get(row)}
+                  compactTitle={filteredActive().titles?.get(row)}
                 />
               );
             }}
           </For>
+
+          <Show when={activeTurn() !== null && (store.snapshot?.pending_questions.length ?? 0) === 0}>
+            <LiveActivityRoll steps={activeSteps()} />
+          </Show>
 
           <Show when={showWaitingIndicator()}>
             <div class="inline-flex items-center gap-2.5 py-1 text-xs">

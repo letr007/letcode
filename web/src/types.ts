@@ -503,6 +503,32 @@ export interface WorkspaceView {
   path: string;
   status: WorkspaceStatus;
   error?: string | null;
+  remote_url?: string | null;
+  remote_workspace_id?: string | null;
+}
+
+export interface RemoteWorkspaceSummary {
+  id: string;
+  name: string;
+  path: string;
+  status: string;
+  error?: string | null;
+}
+
+export interface RemoteServerProbe {
+  url: string;
+  version: string;
+  protocol_version: number;
+  default_workspace_id: string | null;
+  workspaces: RemoteWorkspaceSummary[];
+}
+
+export interface ConnectRemoteWorkspaceRequest {
+  url: string;
+  token: string;
+  workspace_id?: string;
+  path?: string;
+  name?: string;
 }
 
 export interface WorkspacesResponse {

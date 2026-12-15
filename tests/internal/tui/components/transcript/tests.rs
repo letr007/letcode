@@ -1228,6 +1228,70 @@ fn scroll_reasoning_shows_only_the_latest_three_lines() {
 }
 
 #[test]
+fn result_mode_scrolls_live_thoughts_and_tools_then_leaves_only_final_answer() {
+    let start = std::time::Instant::now();
+    let mut state = TuiState::default();
+    state.set_thoughts_display(crate::command::ThoughtsDisplayMode::Result);
+    state.set_tools_display(crate::command::ToolsDisplayMode::Result);
+    state.apply_event(SessionEvent::UserMessage(UserMessageEvent::new(
+        "Check status",
+    )));
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "r-1",
+        "Inspecting\nl1\nl2\nl3\nl4",
+        start,
+    )));
+    let mut tool = ToolStartedEvent::new("call-1", "fs__read", "fs__read Cargo.toml");
+    tool.arguments = Some(json!({"path": "Cargo.toml"}).to_string());
+    state.apply_event(SessionEvent::ToolStarted(tool));
+
+    let live_lines: Vec<String> = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect();
+    let live = live_lines.join("\n");
+    assert!(live.contains("Inspecting"));
+    assert!(!live.contains("l1"));
+    assert!(!live.contains("l4"));
+    assert!(live.contains("fs__read") || live.contains("Cargo.toml"));
+    assert!(!live.contains("Tools ·"));
+    assert_eq!(
+        live_lines
+            .iter()
+            .filter(|line| line.contains("Inspecting"))
+            .count(),
+        1
+    );
+
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "r-1",
+        "Inspecting\nl1\nl2\nl3\nl4",
+        start,
+    )));
+    state.apply_event(SessionEvent::ToolFinished(ToolFinishedEvent {
+        call_id: "call-1".into(),
+        name: "fs__read".into(),
+        summary: "fs__read Cargo.toml".into(),
+        outcome: ToolOutcome::Success,
+        output: Some("{}".into()),
+    }));
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "All good.",
+    )));
+    state.apply_event(SessionEvent::AssistantDone { message_id: None });
+
+    let done = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(done.contains("Check status"));
+    assert!(done.contains("All good."));
+    assert!(!done.contains("Inspecting"));
+    assert!(!done.contains("Cargo.toml"));
+}
+
+#[test]
 fn consecutive_reasoning_titles_are_separated_outside_compact_mode() {
     let start = std::time::Instant::now() - std::time::Duration::from_secs(1);
     let mut state = TuiState::default();

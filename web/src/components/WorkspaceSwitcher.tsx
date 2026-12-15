@@ -3,6 +3,7 @@ import { Portal } from "solid-js/web";
 import { t } from "../i18n";
 import {
   clearWorkspaceError,
+  openRemoteWorkspace,
   openWorkspace,
   refreshWorkspaces,
   removeWorkspace,
@@ -12,9 +13,19 @@ import {
   store,
   switchWorkspace,
 } from "../store";
-import type { WorkspaceStatus, WorkspaceView } from "../types";
+import type { ConnectRemoteWorkspaceRequest, WorkspaceStatus, WorkspaceView } from "../types";
 import { compactWorkspacePath } from "../workspace/path";
 import { DirectoryPicker } from "./DirectoryPicker";
+import { RemoteWorkspaceModal } from "./RemoteWorkspaceModal";
+
+function remoteHostLabel(url?: string | null): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
 
 export interface WorkspaceSwitcherProps {
   variant?: "sidebar" | "header";
@@ -64,6 +75,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     maxListHeight: 280,
   });
   const [pickerOpen, setPickerOpen] = createSignal(false);
+  const [remoteModalOpen, setRemoteModalOpen] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [confirmAction, setConfirmAction] = createSignal<ConfirmAction | null>(null);
   const [pendingActionId, setPendingActionId] = createSignal<string | null>(null);
@@ -84,7 +96,12 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     store.workspaces.find((item) => item.id === store.activeWorkspaceId);
   const name = () => active()?.name ?? store.snapshot?.workspace_name ?? "letcode";
   const fullPath = () => active()?.path ?? store.snapshot?.workspace_dir ?? "";
-  const shortPath = () => compactWorkspacePath(fullPath(), 2);
+  const activeRemoteHost = () => remoteHostLabel(active()?.remote_url);
+  const shortPath = () => {
+    const compact = compactWorkspacePath(fullPath(), 2);
+    const host = activeRemoteHost();
+    return host ? `${host} · ${compact}` : compact;
+  };
   const activeStatus = (): WorkspaceStatus | undefined =>
     active()?.status ?? (store.snapshot ? "running" : undefined);
   const busy = () => store.workspaceTransition || pendingActionId() !== null;
@@ -96,7 +113,9 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     if (!q) return list;
     return list.filter(
       (item) =>
-        item.name.toLowerCase().includes(q) || item.path.toLowerCase().includes(q),
+        item.name.toLowerCase().includes(q) ||
+        item.path.toLowerCase().includes(q) ||
+        (item.remote_url?.toLowerCase().includes(q) ?? false),
     );
   });
 
@@ -295,9 +314,30 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     return ok;
   }
 
+  function openRemoteModal() {
+    clearWorkspaceError();
+    setConfirmAction(null);
+    setRemoteModalOpen(true);
+  }
+
+  function closeRemoteModal() {
+    setRemoteModalOpen(false);
+    clearWorkspaceError();
+  }
+
+  async function handleRemoteConnect(req: ConnectRemoteWorkspaceRequest): Promise<boolean> {
+    const ok = await openRemoteWorkspace(req);
+    if (ok) {
+      setRemoteModalOpen(false);
+      setMenuOpen(false);
+      props.onSwitch?.();
+    }
+    return ok;
+  }
+
   onMount(() => {
     const onPointerDown = (event: PointerEvent) => {
-      if (!open() || pickerOpen()) return;
+      if (!open() || pickerOpen() || remoteModalOpen()) return;
       const target = event.target;
       if (
         target instanceof Node &&
@@ -316,7 +356,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!open() || pickerOpen()) return;
+      if (!open() || pickerOpen() || remoteModalOpen()) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -518,7 +558,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
               role="dialog"
               aria-label={t("workspace.title")}
               data-sessions-overlay
-              inert={!open() || pickerOpen()}
+              inert={!open() || pickerOpen() || remoteModalOpen()}
               data-picker="workspace"
               data-expanded="false"
               data-instant=""
@@ -623,6 +663,11 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                                     <span class="truncate text-[12.5px] font-medium text-[var(--text-primary)]">
                                       {item.name}
                                     </span>
+                                    <Show when={item.remote_url}>
+                                      <span class="shrink-0 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1 py-px font-mono text-[9.5px] leading-tight text-[var(--accent)]">
+                                        {t("workspace.remoteBadge")}
+                                      </span>
+                                    </Show>
                                     <Show when={isActive()}>
                                       <svg
                                         viewBox="0 0 16 16"
@@ -638,9 +683,11 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                                   </span>
                                   <span
                                     class="block truncate font-mono text-[10.5px] text-[var(--text-muted)]"
-                                    title={item.path}
+                                    title={item.remote_url ? `${item.remote_url} · ${item.path}` : item.path}
                                   >
-                                    {compactWorkspacePath(item.path, 3)}
+                                    {item.remote_url
+                                      ? `${remoteHostLabel(item.remote_url)} · ${compactWorkspacePath(item.path, 2)}`
+                                      : compactWorkspacePath(item.path, 3)}
                                   </span>
                                   <Show when={item.status === "failed" && item.error}>
                                     <span
@@ -690,8 +737,16 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                                       setConfirmAction({ id: item.id, kind: "stop" })
                                     }
                                     disabled={busy()}
-                                    title={t("workspace.stopWorker")}
-                                    aria-label={t("workspace.stopWorker")}
+                                    title={
+                                      item.remote_url
+                                        ? t("workspace.disconnect")
+                                        : t("workspace.stopWorker")
+                                    }
+                                    aria-label={
+                                      item.remote_url
+                                        ? t("workspace.disconnect")
+                                        : t("workspace.stopWorker")
+                                    }
                                     class="press-scale flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] opacity-55 transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
                                   >
                                     <svg
@@ -752,7 +807,9 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                             </div>
                             <div class="mt-1 text-[11px] leading-snug text-[var(--danger)]">
                               {confirmKind() === "stop"
-                                ? t("workspace.stopConfirm")
+                                ? item.remote_url
+                                  ? t("workspace.disconnectConfirm")
+                                  : t("workspace.stopConfirm")
                                 : t("workspace.removeConfirm")}
                             </div>
                             <div class="mt-2 flex justify-end gap-1.5">
@@ -775,7 +832,9 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                                 </Show>
                                 <span>
                                   {confirmKind() === "stop"
-                                    ? t("workspace.stop")
+                                    ? item.remote_url
+                                      ? t("workspace.disconnect")
+                                      : t("workspace.stop")
                                     : t("workspace.remove")}
                                 </span>
                               </button>
@@ -803,7 +862,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
 
             <div
               data-picker-row
-              class="model-picker-detail border-t border-[var(--border-subtle)] p-1.5"
+              class="model-picker-detail space-y-1.5 border-t border-[var(--border-subtle)] p-1.5"
             >
               <button
                 ref={openDirectoryButton}
@@ -822,6 +881,24 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                   <path stroke-linecap="round" d="M8 3.5v9M3.5 8h9" />
                 </svg>
                 <span>{t("workspace.openDirectory")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={openRemoteModal}
+                disabled={busy()}
+                class="press-scale flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-transparent px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.45"
+                  class="h-3.5 w-3.5"
+                >
+                  <circle cx="8" cy="8" r="5.5" />
+                  <path stroke-linecap="round" d="M2.8 8h10.4M8 2.5c1.7 1.6 1.7 9.4 0 11M8 2.5c-1.7 1.6-1.7 9.4 0 11" />
+                </svg>
+                <span>{t("workspace.addRemote")}</span>
               </button>
             </div>
             </div>
@@ -845,6 +922,13 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
         keyboard={menuKeyboard()}
         onClose={closePicker}
         onOpen={handlePickerOpen}
+      />
+
+      <RemoteWorkspaceModal
+        open={remoteModalOpen()}
+        error={store.workspaceError}
+        onClose={closeRemoteModal}
+        onConnect={handleRemoteConnect}
       />
     </div>
   );
