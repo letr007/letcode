@@ -15,6 +15,7 @@ import { t } from "../i18n";
 import { store } from "../store";
 import type { WorkspaceDirectoriesResponse } from "../types";
 import { splitPathSegments } from "../workspace/path";
+import { SelectMenu } from "./SelectMenu";
 import { workspaceDotClass } from "./WorkspaceSwitcher";
 
 function errorText(err: unknown): string {
@@ -26,15 +27,17 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "bas
 export function DirectoryPicker(props: {
   open: boolean;
   initialPath: string;
-  client?: { id: string; label: string };
+  clients: { id: string; url: string; label: string }[];
+  initialClientId?: string;
   error?: string | null;
   onClose: () => void;
-  onOpen: (path: string) => Promise<boolean>;
+  onOpen: (path: string, clientId?: string) => Promise<boolean>;
   trigger?: () => HTMLElement | undefined;
   keyboard?: boolean;
   onExitComplete?: () => void;
 }) {
   const [mounted, setMounted] = createSignal(false);
+  const [clientId, setClientId] = createSignal<string>();
   const [pathInput, setPathInput] = createSignal("");
   const [filterQuery, setFilterQuery] = createSignal("");
   const [showHidden, setShowHidden] = createSignal(false);
@@ -61,10 +64,16 @@ export function DirectoryPicker(props: {
   const duration = () =>
     props.keyboard ? 220 : matchMedia("(pointer: coarse)").matches ? 420 : 280;
 
+  const clientOptions = createMemo(() => [
+    { value: "", label: t("workspace.local") },
+    ...props.clients.map((client) => ({ value: client.id, label: client.label })),
+  ]);
+
   const workspaceByPath = createMemo(() => {
+    const url = props.clients.find((client) => client.id === clientId())?.url ?? null;
     const map = new Map<string, (typeof store.workspaces)[number]>();
     for (const item of store.workspaces) {
-      map.set(item.path, item);
+      if ((item.remote_url || null) === url) map.set(item.path, item);
     }
     return map;
   });
@@ -191,7 +200,7 @@ export function DirectoryPicker(props: {
       setOpenError(null);
     });
     try {
-      const result = await fetchWorkspaceDirectories(target, next.signal, props.client?.id);
+      const result = await fetchWorkspaceDirectories(target, next.signal, clientId());
       if (gen !== generation) return;
       await replaceListing(
         () => {
@@ -271,6 +280,7 @@ export function DirectoryPicker(props: {
         if (fresh) {
           const start = props.initialPath;
           batch(() => {
+            setClientId(props.initialClientId);
             setListing(null);
             setFilterQuery("");
             setShowHidden(false);
@@ -338,6 +348,21 @@ export function DirectoryPicker(props: {
     props.onClose();
   }
 
+  function switchClient(value: string) {
+    const next = value || undefined;
+    if (next === clientId() || submitting()) return;
+    resize(() =>
+      batch(() => {
+        setClientId(next);
+        setListing(null);
+        setPathInput("");
+        setShowHidden(false);
+        setLoadError(null);
+      }),
+    );
+    void load();
+  }
+
   function jump(event: SubmitEvent) {
     event.preventDefault();
     if (submitting()) return;
@@ -359,7 +384,7 @@ export function DirectoryPicker(props: {
         setOpenError(null);
       }),
     );
-    const ok = await props.onOpen(target);
+    const ok = await props.onOpen(target, clientId());
     setSubmitting(false);
     if (ok) {
       props.onClose();
@@ -407,7 +432,7 @@ export function DirectoryPicker(props: {
             ref={dialogRef}
             role="dialog"
             aria-modal="true"
-            aria-label={t("workspace.serverDirectories")}
+            aria-label={t("workspace.open")}
             aria-busy={loading() || submitting()}
             inert={!props.open}
             onKeyDown={onTab}
@@ -417,7 +442,7 @@ export function DirectoryPicker(props: {
               class="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-3.5"
             >
               <h2 class="text-[15px] font-semibold tracking-[-0.015em]">
-                {t("workspace.serverDirectories")} {props.client && `· ${props.client.label}`}
+                {t("workspace.open")}
               </h2>
               <button
                 type="button"
@@ -433,6 +458,21 @@ export function DirectoryPicker(props: {
             </header>
 
             <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden px-5 py-4">
+              <Show when={props.clients.length > 0}>
+                <div>
+                  <div class="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
+                    {t("workspace.client")}
+                  </div>
+                  <SelectMenu
+                    value={clientId() ?? ""}
+                    options={clientOptions()}
+                    onChange={switchClient}
+                    disabled={submitting()}
+                    ariaLabel={t("workspace.client")}
+                  />
+                </div>
+              </Show>
+
               <form onSubmit={jump}>
                 <label
                   for="workspace-directory-path"

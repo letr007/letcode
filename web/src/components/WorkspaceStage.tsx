@@ -11,7 +11,7 @@ import {
 import { compactWorkspacePath } from "../workspace/path";
 import { DirectoryPicker } from "./DirectoryPicker";
 import { RemoteWorkspaceModal } from "./RemoteWorkspaceModal";
-import { workspaceDotClass } from "./WorkspaceSwitcher";
+import { directoryClient, remoteClientIdFor, workspaceDotClass } from "./WorkspaceSwitcher";
 
 export function WorkspaceStage() {
   const [pickerOpen, setPickerOpen] = createSignal(false);
@@ -206,13 +206,14 @@ export function WorkspaceStage() {
 
       <DirectoryPicker
         open={pickerOpen()}
-        client={active()?.remote_url ? { id: active()!.id, label: active()!.remote_client_name || active()!.remote_url! } : undefined}
+        clients={store.remoteClients.map(directoryClient)}
+        initialClientId={remoteClientIdFor(active()?.remote_url)}
         initialPath={active()?.path ?? ""}
         error={store.workspaceError}
         trigger={() => openButton}
         keyboard={pickerKeyboard()}
         onClose={closePicker}
-        onOpen={(path) => openWorkspace(path, active()?.remote_url ? active()?.id : undefined)}
+        onOpen={openWorkspace}
       />
 
       <RemoteWorkspaceModal

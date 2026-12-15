@@ -29,6 +29,14 @@ function remoteHostLabel(url?: string | null): string | null {
   }
 }
 
+export function directoryClient(client: RemoteClientView) {
+  return { id: client.id, url: client.url, label: client.name || remoteHostLabel(client.url) || client.url };
+}
+
+export function remoteClientIdFor(url?: string | null): string | undefined {
+  return url ? store.remoteClients.find((client) => client.url === url)?.id : undefined;
+}
+
 export interface WorkspaceSwitcherProps {
   variant?: "sidebar" | "header";
   onSwitch?: () => void;
@@ -77,7 +85,6 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     maxListHeight: 280,
   });
   const [pickerOpen, setPickerOpen] = createSignal(false);
-  const [pickerClient, setPickerClient] = createSignal<{ id: string; label: string }>();
   const [remoteModalOpen, setRemoteModalOpen] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [confirmAction, setConfirmAction] = createSignal<ConfirmAction | null>(null);
@@ -100,6 +107,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
   const name = () => active()?.name ?? store.snapshot?.workspace_name ?? "letcode";
   const fullPath = () => active()?.path ?? store.snapshot?.workspace_dir ?? "";
   const activeRemoteHost = () => active()?.remote_client_name || remoteHostLabel(active()?.remote_url);
+  const activeClientId = () => remoteClientIdFor(active()?.remote_url);
   const shortPath = () => {
     const compact = compactWorkspacePath(fullPath(), 2);
     const host = activeRemoteHost();
@@ -294,9 +302,8 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     setMenuOpen(false, event, restoreFocus);
   }
 
-  function openPicker(event: MouseEvent, client?: RemoteClientView) {
+  function openPicker(event: MouseEvent) {
     if (busy()) return;
-    setPickerClient(client && { id: client.id, label: client.name || remoteHostLabel(client.url) || client.url });
     pendingCloseAfterPicker = false;
     setConfirmAction(null);
     setMenuKeyboard(event.detail === 0);
@@ -313,8 +320,8 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     }
   }
 
-  async function handlePickerOpen(path: string): Promise<boolean> {
-    const ok = await openWorkspace(path, pickerClient()?.id);
+  async function handlePickerOpen(path: string, clientId?: string): Promise<boolean> {
+    const ok = await openWorkspace(path, clientId);
     if (ok) {
       pendingCloseAfterPicker = true;
     }
@@ -477,10 +484,6 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
       <div class="px-2 py-1.5 text-[11px] text-[var(--text-muted)]">
         <div class="flex items-center gap-2">
           <span class="min-w-0 flex-1 truncate font-medium" title={props.client.url}>{label()}</span>
-          <button type="button" disabled={busy()} onClick={(event) => openPicker(event, props.client)}
-            class="py-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40">
-            + {t("workspace.remote.open")}
-          </button>
           <button type="button" disabled={busy()} onClick={() => void refreshClient(props.client.id)}
             class="py-1 hover:text-[var(--text-primary)] disabled:opacity-40">{t("workspace.remote.sync")}</button>
           <button type="button" disabled={busy()} onClick={() => setConfirmAction({ id: props.client.id, kind: "disconnect" })}
@@ -947,7 +950,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                 >
                   <path stroke-linecap="round" d="M8 3.5v9M3.5 8h9" />
                 </svg>
-                <span>{store.remoteClients.length ? t("workspace.openLocal") : t("workspace.openDirectory")}</span>
+                <span>{t("workspace.openDirectory")}</span>
               </button>
               <button
                 type="button"
@@ -983,8 +986,9 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
 
       <DirectoryPicker
         open={pickerOpen()}
-        client={pickerClient()}
-        initialPath={pickerClient() || active()?.remote_url ? "" : fullPath()}
+        clients={store.remoteClients.map(directoryClient)}
+        initialClientId={activeClientId()}
+        initialPath={fullPath()}
         error={store.workspaceError}
         trigger={() => openDirectoryButton}
         keyboard={menuKeyboard()}
