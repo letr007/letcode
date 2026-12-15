@@ -3,9 +3,9 @@ use anyhow::Result;
 use crate::protocol_frames::{ProtocolTranscript, canonical_compaction_boundary_with_transcript};
 
 use super::{
-    BudgetReport, ModelRequestMetadata, PromptMessage, ProtocolFrame, ToolSpec,
+    BudgetReport, ModelRequestMetadata, PromptMessage, ProtocolFrame, ToolSpec, ToolTokenBreakdown,
     effective_input_budget_tokens_for_tool_tokens, estimate_history_item_tokens,
-    estimate_prelude_tokens, estimate_tools_tokens, history_items_from_frames,
+    estimate_prelude_tokens, estimate_tool_token_breakdown, history_items_from_frames,
     validate_history_items_complete,
 };
 
@@ -75,11 +75,12 @@ pub(super) fn retain_history(
 
     let prelude_tokens = estimate_prelude_tokens(prelude);
     let context_window = model.context_window_tokens();
-    let tools_tokens = if model.supports_tools {
-        estimate_tools_tokens(tools)
+    let tool_breakdown = if model.supports_tools {
+        estimate_tool_token_breakdown(tools)
     } else {
-        0
+        ToolTokenBreakdown::default()
     };
+    let tools_tokens = tool_breakdown.total();
     let input_budget = effective_input_budget_tokens_for_tool_tokens(model, tools_tokens);
 
     let mut retained_older = Vec::new();
@@ -128,6 +129,7 @@ pub(super) fn retain_history(
             estimated_unaddressable_protected_tokens: 0,
             estimated_retained_history_tokens: retained_tokens,
             estimated_tools_tokens: tools_tokens,
+            estimated_tool_breakdown: tool_breakdown,
             estimated_required_fallback_tokens: required_fallback_tokens,
             original_history_items: history_len,
             retained_history_items,

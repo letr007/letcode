@@ -160,6 +160,10 @@ impl ToolHandler for McpTool {
         false
     }
 
+    fn origin(&self) -> crate::request_builder::ToolOrigin {
+        crate::request_builder::ToolOrigin::Mcp
+    }
+
     fn permission_class(&self) -> ToolPermissionClass {
         ToolPermissionClass::Read
     }

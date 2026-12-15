@@ -466,7 +466,10 @@ impl PromptPlan {
         report
     }
 
-    pub(crate) fn composition(&self, tool_definition_tokens: u64) -> Vec<PromptCompositionEntry> {
+    pub(crate) fn composition(
+        &self,
+        tool_breakdown: super::ToolTokenBreakdown,
+    ) -> Vec<PromptCompositionEntry> {
         let mut entries = Vec::<PromptCompositionEntry>::new();
         for segment in &self.segments {
             let category = composition_category(segment.source.contributor_kind).to_string();
@@ -482,12 +485,17 @@ impl PromptPlan {
                 });
             }
         }
-        if tool_definition_tokens > 0 {
-            entries.push(PromptCompositionEntry {
-                category: "tools".into(),
-                estimated_tokens: tool_definition_tokens,
-                segments: 1,
-            });
+        for (category, tokens) in [
+            ("tools_builtin", tool_breakdown.builtin),
+            ("tools_mcp", tool_breakdown.mcp),
+        ] {
+            if tokens > 0 {
+                entries.push(PromptCompositionEntry {
+                    category: category.into(),
+                    estimated_tokens: tokens,
+                    segments: 1,
+                });
+            }
         }
         entries
     }

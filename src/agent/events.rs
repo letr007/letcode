@@ -113,7 +113,9 @@ impl LlmRequestTelemetry {
             truncated: budget.truncated,
             prompt_segment_count: build.prompt_plan.segments.len(),
             prompt_contributor_count: build.prompt_plan.contributors.len(),
-            prompt_composition: build.prompt_plan.composition(budget.estimated_tools_tokens),
+            prompt_composition: build
+                .prompt_plan
+                .composition(budget.estimated_tool_breakdown),
             prompt_stable_prefix_hash: build.prompt_plan.stable_prefix_hash().map(str::to_owned),
             cache_first_volatile_index: plan.first_volatile_index,
             cache_configured: false,
