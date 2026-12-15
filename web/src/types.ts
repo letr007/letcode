@@ -539,7 +539,14 @@ export interface RemoteClientView {
   name: string | null;
 }
 
+export interface SetupRequest {
+  base_url: string;
+  api_key: string;
+  model: string;
+}
+
 export interface WorkspacesResponse {
+  setup_required?: boolean;
   remote_clients?: RemoteClientView[];
   default_workspace_id: string;
   workspaces: WorkspaceView[];

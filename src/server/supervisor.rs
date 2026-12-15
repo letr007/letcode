@@ -39,7 +39,7 @@ struct Supervisor {
 }
 
 pub(crate) async fn run(
-    config: crate::config::AppConfig,
+    config_path: std::path::PathBuf,
     settings: ResolvedServerSettings,
     installation_id: String,
 ) -> Result<()> {
@@ -48,18 +48,19 @@ pub(crate) async fn run(
         .with_context(|| format!("failed to bind server on {}", settings.bind))?;
     let local_addr = listener.local_addr()?;
     let local_url = super::local_access_url(local_addr);
+    let config_dir = crate::config::config_dir_of(&config_path);
     let auth = Arc::new(AuthManager::new(
         settings.token.clone(),
         settings.cors_origins.clone(),
     )?);
     let push = Arc::new(PushManager::load_or_create(
-        &config.config_dir,
+        &config_dir,
         settings.push_enabled,
         settings.push_idle_delay_secs,
     )?);
     let workspaces = Arc::new(WorkspaceManager::new(
-        &config.config_dir,
-        config.config_path.clone(),
+        &config_dir,
+        config_path.clone(),
         installation_id,
         local_url.clone(),
         std::env::current_dir()?,
@@ -67,7 +68,7 @@ pub(crate) async fn run(
     let global = GlobalState {
         auth: auth.clone(),
         push: push.clone(),
-        config_path: config.config_path,
+        config_path: config_path.clone(),
         web_enabled: settings.web_enabled,
         config_write: Arc::new(tokio::sync::Mutex::new(())),
     };
@@ -81,10 +82,12 @@ pub(crate) async fn run(
         push,
         global: global.clone(),
     };
-    workspaces.start(workspaces.default_id()).await?;
+    if config_path.exists() {
+        workspaces.start(workspaces.default_id()).await?;
+    }
     let router = build_router(state, global, settings.web_enabled);
     let translator = Translator::new(
-        TuiPreferences::load_from_dir(&config.config_dir)
+        TuiPreferences::load_from_dir(&config_dir)
             .explicit_language()
             .unwrap_or_else(system_language),
     );
@@ -141,6 +144,7 @@ fn build_router(state: Supervisor, global: GlobalState, web_enabled: bool) -> Ro
         .route("/w/{id}/{*path}", any(proxy))
         .route("/w/{id}/v1/settings", patch(workspace_settings))
         .route("/v1/settings", patch(settings))
+        .route("/v1/setup", post(setup))
         .route("/v1/{*path}", any(default_proxy))
         .layer(middleware::from_fn_with_state(
             global.clone(),
@@ -165,10 +169,38 @@ fn build_router(state: Supervisor, global: GlobalState, web_enabled: bool) -> Ro
 
 async fn list(State(state): State<Supervisor>) -> Json<serde_json::Value> {
     Json(json!({
+        "setup_required": !state.global.config_path.exists(),
         "default_workspace_id": state.workspaces.default_id(),
         "workspaces": state.workspaces.list().await,
         "remote_clients": state.workspaces.remote_clients(),
     }))
+}
+
+#[derive(Deserialize)]
+struct SetupInput {
+    base_url: String,
+    api_key: String,
+    model: String,
+}
+
+async fn setup(
+    State(state): State<Supervisor>,
+    Json(input): Json<SetupInput>,
+) -> Result<StatusCode, ApiError> {
+    let _write = state.global.config_write.lock().await;
+    let config_path = state.global.config_path.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::config::initialize_config(
+            &config_path,
+            &input.base_url,
+            &input.api_key,
+            &input.model,
+        )
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?
+    .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

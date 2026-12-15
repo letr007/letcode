@@ -265,10 +265,7 @@ impl AppConfig {
         if raw.config_version != 1 {
             bail!("config_version must be 1, found {}", raw.config_version);
         }
-        let config_dir = config_path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let config_dir = config_dir_of(&config_path);
         let catalog = crate::model_runtime::catalog::Catalog::load(&config_dir)?;
         let runtime_config = build_runtime_config(raw.clone(), &catalog)?;
         let resolved_catalog = runtime_config
@@ -2044,6 +2041,17 @@ fn provider_env_var(provider_name: &str, suffix: &str) -> String {
 
 pub fn provider_api_key_env_var(provider_name: &str) -> String {
     provider_env_var(provider_name, "API_KEY")
+}
+
+pub(crate) fn config_dir_of(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub(crate) fn default_log_file(config_dir: &Path) -> PathBuf {
+    resolve_relative_path(config_dir, DEFAULT_LOG_FILE)
 }
 
 fn resolve_relative_path(base_dir: &Path, path: &str) -> PathBuf {

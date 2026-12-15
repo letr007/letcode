@@ -18,6 +18,7 @@ import type {
   UpdateSettingsRequest,
   VapidPublicKeyResponse,
   WorkspaceDirectoriesResponse,
+  SetupRequest,
   WorkspaceView,
   WorkspacesResponse,
 } from "./types";
@@ -440,6 +441,15 @@ const WORKSPACE_START_TIMEOUT_MS = 40_000;
 
 function remoteClientPath(id: string): string {
   return `/v1/workspaces/${encodeURIComponent(id)}/client`;
+}
+
+export async function completeSetup(input: SetupRequest): Promise<void> {
+  await request<void>(
+    "/v1/setup",
+    { method: "POST", body: JSON.stringify(input) },
+    15_000,
+    true,
+  );
 }
 
 export async function registerWorkspace(path: string, clientId?: string): Promise<WorkspaceView> {

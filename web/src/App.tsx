@@ -1,4 +1,4 @@
-import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { Match, Show, Switch, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { setCommandOrigin } from "./components/commandOrigin";
 import { AgentsModal } from "./components/AgentsModal";
 import { Composer } from "./components/Composer";
@@ -12,6 +12,7 @@ import { MobileSessions } from "./components/MobileSessions";
 import { SessionHeading } from "./components/SessionHeading";
 import { SessionSidebar } from "./components/SessionSidebar";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
+import { SetupScreen } from "./components/SetupScreen";
 import { SkillsModal } from "./components/SkillsModal";
 import { StatusLine } from "./components/StatusLine";
 import { SubagentDrawer } from "./components/SubagentDrawer";
@@ -274,10 +275,9 @@ export function App() {
 
   return (
     <Show
-      when={store.authStatus === "authenticated"}
+      when={store.authStatus === "authenticated" && !store.setupRequired}
       fallback={
-        <Show
-          when={store.authStatus === "unauthenticated"}
+        <Switch
           fallback={
             <div class="flex h-dvh flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] text-sm text-[var(--text-muted)]">
               <div class="h-5 w-5 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)]" />
@@ -285,8 +285,13 @@ export function App() {
             </div>
           }
         >
-          <LoginScreen />
-        </Show>
+          <Match when={store.authStatus === "unauthenticated"}>
+            <LoginScreen />
+          </Match>
+          <Match when={store.authStatus === "authenticated"}>
+            <SetupScreen />
+          </Match>
+        </Switch>
       }
     >
       <div

@@ -66,7 +66,7 @@ use std::collections::HashMap;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use subagent::ExpertRouteFactory;
@@ -105,6 +105,9 @@ async fn main() -> Result<()> {
         _ => {}
     }
     let config_path = config::default_config_path()?;
+    if let EntryMode::Server(ref cli) = options.entry_mode {
+        return run_server(cli, config_path).await;
+    }
     if !config_path.exists() {
         match options.entry_mode {
             EntryMode::Tui | EntryMode::Resume { .. } if !tui::setup::run(&config_path)? => {
@@ -126,11 +129,6 @@ async fn main() -> Result<()> {
         Err(error) => return Err(error),
     };
     let _tracing_guards = init_tracing(&config.global.log_file);
-    if let EntryMode::Server(ref cli) = options.entry_mode {
-        let settings = server::ResolvedServerSettings::resolve(cli, &config.server)?;
-        let installation_id = server_installation_id(&config)?;
-        return server::run_supervisor(config, settings, installation_id).await;
-    }
     redact::install(
         config.global.redact,
         &config.config_dir,
@@ -373,13 +371,35 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn server_installation_id(config: &AppConfig) -> Result<String> {
-    if let Some(id) = config.fake.identity.installation_id.clone() {
-        return Ok(id);
-    }
-    let mut preferences = tui::preferences::TuiPreferences::load_from_dir(&config.config_dir);
+async fn run_server(cli: &server::ServerCliOptions, config_path: PathBuf) -> Result<()> {
+    let config_dir = config::config_dir_of(&config_path);
+    let (server_config, log_file, installation_id) = if config_path.exists() {
+        let config = AppConfig::load_from_path(&config_path)?;
+        (
+            config.server,
+            config.global.log_file,
+            config.fake.identity.installation_id,
+        )
+    } else {
+        (
+            config::ServerConfig::default(),
+            config::default_log_file(&config_dir),
+            None,
+        )
+    };
+    let _tracing_guards = init_tracing(&log_file);
+    let settings = server::ResolvedServerSettings::resolve(cli, &server_config)?;
+    let installation_id = match installation_id {
+        Some(id) => id,
+        None => server_installation_id(&config_dir)?,
+    };
+    server::run_supervisor(config_path, settings, installation_id).await
+}
+
+fn server_installation_id(config_dir: &Path) -> Result<String> {
+    let mut preferences = tui::preferences::TuiPreferences::load_from_dir(config_dir);
     let id = preferences.ensure_fake_installation_id();
-    tui::preferences::TuiPreferences::update_in_dir(&config.config_dir, |prefs| {
+    tui::preferences::TuiPreferences::update_in_dir(config_dir, |prefs| {
         prefs.fake_installation_id = Some(id.clone());
     })?;
     Ok(id)

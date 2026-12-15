@@ -37,6 +37,7 @@ import type {
   RemoteClientView,
   UpdateSettingsRequest,
   WorkspaceView,
+  SetupRequest,
   WorkspacesResponse,
 } from "./types";
 
@@ -45,6 +46,7 @@ export type AuthStatus = "checking" | "unauthenticated" | "authenticated";
 interface AppStoreState {
   authStatus: AuthStatus;
   authError: string | null;
+  setupRequired: boolean;
   snapshot: ServerSnapshot | null;
   sessionTransition: SessionTransition | null;
   messageActionPending: string | null;
@@ -75,6 +77,7 @@ interface AppStoreState {
 const [store, setStore] = createStore<AppStoreState>({
   authStatus: "checking",
   authError: null,
+  setupRequired: false,
   snapshot: null,
   sessionTransition: null,
   messageActionPending: null,
@@ -1824,10 +1827,12 @@ async function loadAuthenticatedWorkspace(
     produce((s) => {
       s.authStatus = "authenticated";
       s.authError = null;
+      s.setupRequired = !!list.setup_required;
       s.workspaces = list.workspaces;
       s.remoteClients = list.remote_clients ?? [];
     }),
   );
+  if (list.setup_required) return;
 
   const deepLink = options.workspaceId || options.sessionId ? options : pendingDeepLink;
   pendingDeepLink = null;
@@ -2001,6 +2006,17 @@ export async function login(token: string): Promise<boolean> {
       err instanceof ApiClientError ? err.message : t("store.authFailed"),
     );
     return false;
+  }
+}
+
+export async function completeSetup(input: SetupRequest): Promise<string | null> {
+  try {
+    await api.completeSetup(input);
+    await loadAuthenticatedWorkspace();
+    return null;
+  } catch (err) {
+    if (err instanceof ApiClientError && err.status === 401) handleUnauthorized();
+    return errorMessage(err);
   }
 }
 
