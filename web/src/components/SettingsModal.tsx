@@ -29,6 +29,7 @@ import {
 import { type ThemeMode, setTheme, theme } from "../theme";
 import type { ConfigSnapshotResponse, ModelOptionView } from "../types";
 import { ProvidersConfigSection } from "./ProvidersConfigSection";
+import { type ConfigField, ConfigFieldsSection } from "./ConfigFieldsSection";
 import { type FastModeTier, resolveFastModes } from "./fastMode";
 import { createTabIndicator, prefersReducedMotion, TAB_MOTION } from "./createTabIndicator";
 import "./SettingsTabs.css";
@@ -99,6 +100,79 @@ const THEMES: ThemeMode[] = ["dark", "light", "system"];
 const LOCALES: { value: Locale; label: string }[] = [
   { value: "zh-CN", label: "中文" },
   { value: "en", label: "English" },
+];
+
+const SWARM_FIELDS: ConfigField[] = [
+  {
+    path: ["subagents", "max_concurrent"],
+    alias: ["subagents", "max_descendants"],
+    kind: "integer",
+    min: 1,
+    label: "settings.swarm.maxConcurrent",
+    hint: "settings.swarm.maxConcurrentHint",
+  },
+  {
+    path: ["subagents", "max_depth"],
+    kind: "integer",
+    min: 1,
+    label: "settings.swarm.maxDepth",
+    hint: "settings.swarm.maxDepthHint",
+  },
+  {
+    path: ["subagents", "run_timeout_secs"],
+    kind: "integer",
+    min: 1,
+    label: "settings.swarm.runTimeout",
+    hint: "settings.swarm.runTimeoutHint",
+  },
+];
+
+const RETRY_FIELDS: ConfigField[] = [
+  { path: ["global", "retry", "enabled"], kind: "bool", label: "settings.retryPolicy.enabled" },
+  {
+    path: ["global", "retry", "max_attempts"],
+    kind: "integer",
+    min: 1,
+    max: 9000,
+    label: "settings.retryPolicy.maxAttempts",
+    hint: "settings.retryPolicy.maxAttemptsHint",
+  },
+  {
+    path: ["global", "retry", "max_recovery_attempts"],
+    kind: "integer",
+    min: 0,
+    max: 10,
+    label: "settings.retryPolicy.maxRecovery",
+    hint: "settings.retryPolicy.maxRecoveryHint",
+    advanced: true,
+  },
+  {
+    path: ["global", "retry", "initial_delay_secs"],
+    kind: "integer",
+    min: 0,
+    label: "settings.retryPolicy.initialDelay",
+    advanced: true,
+  },
+  {
+    path: ["global", "retry", "exponential_backoff"],
+    kind: "bool",
+    label: "settings.retryPolicy.exponential",
+    advanced: true,
+  },
+  {
+    path: ["global", "retry", "backoff_multiplier"],
+    kind: "float",
+    min: 1,
+    label: "settings.retryPolicy.multiplier",
+    advanced: true,
+  },
+  {
+    path: ["global", "retry", "jitter_secs"],
+    kind: "integer",
+    min: 0,
+    label: "settings.retryPolicy.jitter",
+    advanced: true,
+  },
 ];
 
 const SUBAGENT_MODE_OPTIONS: {
@@ -229,6 +303,7 @@ export function SettingsModal(props: SettingsModalProps) {
   const [modelQuery, setModelQuery] = createSignal("");
   const [expandedMcp, setExpandedMcp] = createSignal<Record<string, boolean>>({});
   const [configData, setConfigData] = createSignal<ConfigSnapshotResponse | null>(null);
+  const [permissionDefaultBusy, setPermissionDefaultBusy] = createSignal(false);
   const [configLoading, setConfigLoading] = createSignal(false);
   const [configError, setConfigError] = createSignal<string | null>(null);
   const [editModelTarget, setEditModelTarget] = createSignal<{
@@ -335,6 +410,34 @@ export function SettingsModal(props: SettingsModalProps) {
       showNotice(formatConfigError(err));
     } finally {
       setSubagentModeBusy(false);
+    }
+  }
+
+  const defaultPermissionMode = () =>
+    configData()?.entries.find((entry) => entry.path.join(".") === "permissions.mode")?.display ??
+    "default";
+
+  const permissionLabel = (mode: string) => {
+    const value = mode === "solo" ? "yolo" : mode;
+    return t(
+      PERMISSION_OPTIONS.find((opt) => opt.value === value)?.labelKey ??
+        "settings.permission.default",
+    );
+  };
+
+  async function setDefaultPermissionMode(mode: string) {
+    if (permissionDefaultBusy()) return;
+    setPermissionDefaultBusy(true);
+    try {
+      const next = await api.updateConfig({
+        set_entry: { path: ["permissions", "mode"], kind: "text", value: mode },
+      });
+      setConfigData(next);
+      showNotice(t("settings.providers.saved"));
+    } catch (err) {
+      showNotice(formatConfigError(err));
+    } finally {
+      setPermissionDefaultBusy(false);
     }
   }
 
@@ -993,6 +1096,30 @@ export function SettingsModal(props: SettingsModalProps) {
                       </section>
                     )}
                   </Show>
+
+                  <Show when={configData()?.subagents_mode === "swarm" && configData()}>
+                    {(cfg) => (
+                      <ConfigFieldsSection
+                        title="settings.swarm.title"
+                        description="settings.swarm.description"
+                        fields={SWARM_FIELDS}
+                        config={cfg()}
+                        onUpdated={setConfigData}
+                      />
+                    )}
+                  </Show>
+
+                  <Show when={configData()}>
+                    {(cfg) => (
+                      <ConfigFieldsSection
+                        title="settings.retryPolicy.title"
+                        description="settings.retryPolicy.description"
+                        fields={RETRY_FIELDS}
+                        config={cfg()}
+                        onUpdated={setConfigData}
+                      />
+                    )}
+                  </Show>
                 </div>
               </Show>
 
@@ -1053,6 +1180,25 @@ export function SettingsModal(props: SettingsModalProps) {
                           }}
                         </For>
                       </div>
+                      <Show when={configData()}>
+                        <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                          <span>
+                            {t("settings.permissionDefault", {
+                              mode: permissionLabel(defaultPermissionMode()),
+                            })}
+                          </span>
+                          <Show when={defaultPermissionMode() !== s().permission_mode}>
+                            <button
+                              type="button"
+                              disabled={permissionDefaultBusy()}
+                              onClick={() => void setDefaultPermissionMode(s().permission_mode)}
+                              class="press-scale rounded-md px-2 py-1 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                            >
+                              {t("settings.permissionMakeDefault")}
+                            </button>
+                          </Show>
+                        </div>
+                      </Show>
                     </section>
 
                     <section class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">

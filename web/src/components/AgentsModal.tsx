@@ -6,6 +6,7 @@ import * as api from "../api";
 import { t } from "../i18n";
 import { showNotice, store } from "../store";
 import type { ExpertAgentView } from "../types";
+import { SegmentedControl, SelectMenu } from "./SelectMenu";
 
 interface AgentsModalProps {
   open: boolean;
@@ -137,6 +138,41 @@ export function AgentsModal(props: AgentsModalProps) {
       expert.allowed_models.some((id, index) => id !== draft[index])
     );
   });
+
+  const effortOptions = createMemo(() => {
+    const expert = selectedExpert();
+    const levels = [...(expert?.reasoning_efforts ?? [])];
+    const current = expert?.reasoning_effort;
+    if (current && !levels.includes(current)) levels.push(current);
+    return [
+      { value: "", label: t("agents.reasoningInherit") },
+      ...levels.map((level) => ({ value: level, label: level })),
+    ];
+  });
+
+  async function saveRouteSetting(key: "reasoning_effort" | "backend", value: string) {
+    const expert = selectedExpert();
+    if (!expert || saving()) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await api.updateConfig({
+        set_entry: {
+          path: ["agents", expert.agent_name, key],
+          kind: "text",
+          value,
+          delete: value === "",
+        },
+      });
+      const resp = await api.fetchAgents();
+      setExperts(resp.experts ?? []);
+      showNotice(t("agents.saved", { name: expert.agent_name }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("store.unexpectedError"));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function saveAllowedModels(nextModels: string[]) {
     const expert = selectedExpert();
@@ -301,6 +337,46 @@ export function AgentsModal(props: AgentsModalProps) {
                           <span>{t("settings.providers.save")}</span>
                         </button>
                       </div>
+                    </div>
+
+                    <div class="flex flex-wrap items-start gap-x-6 gap-y-3 border-b border-[var(--border-subtle)] px-4 py-3 text-xs">
+                      <Show when={expert().reasoning_efforts.length > 0 || expert().reasoning_effort}>
+                        <div class="min-w-[12rem] flex-1">
+                          <div class="mb-1 text-[11px] text-[var(--text-muted)]">
+                            {t("agents.reasoningEffort")}
+                          </div>
+                          <SelectMenu
+                            value={expert().reasoning_effort ?? ""}
+                            options={effortOptions()}
+                            disabled={saving()}
+                            mono={Boolean(expert().reasoning_effort)}
+                            ariaLabel={t("agents.reasoningEffort")}
+                            onChange={(value) => void saveRouteSetting("reasoning_effort", value)}
+                          />
+                        </div>
+                      </Show>
+                      <Show when={expert().backend}>
+                        {(backend) => (
+                          <div class="min-w-[12rem] flex-1">
+                            <div class="mb-1 text-[11px] text-[var(--text-muted)]">
+                              {t("agents.reviewerBackend")}
+                            </div>
+                            <SegmentedControl
+                              value={backend()}
+                              options={[
+                                { value: "chat", label: t("agents.backendChat") },
+                                { value: "jev", label: t("agents.backendJev") },
+                              ]}
+                              disabled={saving()}
+                              ariaLabel={t("agents.reviewerBackend")}
+                              onChange={(value) => void saveRouteSetting("backend", value)}
+                            />
+                            <p class="mt-1 text-[10.5px] leading-snug text-[var(--text-muted)]">
+                              {t("agents.backendHint")}
+                            </p>
+                          </div>
+                        )}
+                      </Show>
                     </div>
 
                     <div class="border-b border-[var(--border-subtle)] px-4 py-2">

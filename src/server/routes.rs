@@ -1504,19 +1504,43 @@ async fn agents_catalog_response(
     let experts = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<ExpertAgentView>> {
         let config = crate::config::AppConfig::load_from_path(&config_path)?;
         Ok(crate::delegation::supported_agent_names()
-            .map(|agent_name| ExpertAgentView {
-                agent_name: agent_name.to_string(),
-                route_id: config
-                    .expert_route_for(agent_name)
-                    .map(|route| route.display_name())
-                    .unwrap_or_default(),
-                allowed_models: config
-                    .agents
-                    .allowed_models_for(agent_name)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(crate::config::ModelRoute::display_name)
-                    .collect(),
+            .map(|agent_name| {
+                let route = config.expert_route_for(agent_name);
+                ExpertAgentView {
+                    agent_name: agent_name.to_string(),
+                    route_id: route
+                        .as_ref()
+                        .map(|route| route.display_name())
+                        .unwrap_or_default(),
+                    allowed_models: config
+                        .agents
+                        .allowed_models_for(agent_name)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(crate::config::ModelRoute::display_name)
+                        .collect(),
+                    reasoning_effort: config
+                        .agents
+                        .reasoning_effort_for(agent_name)
+                        .map(|effort| effort.as_str().to_string()),
+                    reasoning_efforts: route
+                        .as_ref()
+                        .and_then(|route| {
+                            config.runtime_catalog.route(&route.provider, &route.model)
+                        })
+                        .map(|route| route.generation_defaults.reasoning_efforts.clone())
+                        .unwrap_or_default(),
+                    backend: (agent_name == "reviewer").then(|| {
+                        let jev = route
+                            .as_ref()
+                            .and_then(|route| config.providers.get(&route.provider))
+                            .is_some_and(|provider| {
+                                provider.reviewer
+                                    == Some(crate::model_runtime::ProviderReviewerBackend::Jev)
+                            });
+                        if jev { "jev" } else { "chat" }.to_string()
+                    }),
+                }
             })
             .collect())
     })
@@ -2834,7 +2858,7 @@ fn edit_config_document(
         changed = true;
     }
 
-    if let Some(entry) = payload.set_entry {
+    for entry in payload.set_entry.into_iter().chain(payload.set_entries) {
         if entry.path.is_empty() {
             anyhow::bail!("config entry path must not be empty");
         }

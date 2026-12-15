@@ -361,6 +361,9 @@ export interface ExpertAgentView {
   agent_name: string;
   route_id: string;
   allowed_models: string[];
+  reasoning_effort?: string;
+  reasoning_efforts: string[];
+  backend?: "chat" | "jev";
 }
 
 export interface AgentsCatalogResponse {
@@ -423,6 +426,13 @@ export interface ProviderConfigView {
   models: ProviderModelConfigView[];
 }
 
+export interface ConfigEntryUpdate {
+  path: string[];
+  kind: string;
+  value?: string;
+  delete?: boolean;
+}
+
 export interface ConfigEntryView {
   path: string[];
   section: string;
@@ -447,12 +457,8 @@ export interface UpdateConfigRequest {
   active_provider?: string;
   subagents_mode?: string;
   submit_while_running?: string;
-  set_entry?: {
-    path: string[];
-    kind: string;
-    value?: string;
-    delete?: boolean;
-  };
+  set_entry?: ConfigEntryUpdate;
+  set_entries?: ConfigEntryUpdate[];
   upsert_provider?: {
     name: string;
     protocol?: string | null;

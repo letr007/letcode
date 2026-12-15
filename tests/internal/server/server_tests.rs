@@ -4875,3 +4875,97 @@ async fn provider_models_resolve_unsaved_drafts_and_import_selection() {
     server_task.abort();
     upstream_task.abort();
 }
+
+#[tokio::test]
+async fn config_batch_entries_update_together_and_validate_once() {
+    let tmp = TempDir::new().unwrap();
+    let token = "global-token".to_string();
+    let path = tmp.path().join("letcode.toml");
+    std::fs::write(
+        &path,
+        "config_version = 1\n[providers.local]\nbase_url = \"https://example.invalid/v1\"\napi_key = \"k\"\nmodel = \"m\"\n",
+    )
+    .unwrap();
+    let router = build_global_router(GlobalState {
+        auth: Arc::new(AuthManager::new(Some(token.clone()), Vec::new()).unwrap()),
+        push: Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap()),
+        config_path: path.clone(),
+        web_enabled: false,
+        config_write: Arc::new(tokio::sync::Mutex::new(())),
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let patch = |payload: Value| {
+        client
+            .patch(format!("{base}/v1/config"))
+            .bearer_auth(&token)
+            .json(&payload)
+            .send()
+    };
+
+    let snapshot: Value = patch(json!({"set_entries": [
+        {"path": ["permissions", "mode"], "kind": "text", "value": "safe"},
+        {"path": ["global", "retry", "max_attempts"], "kind": "integer", "value": "7"},
+        {"path": ["subagents", "max_descendants"], "kind": "integer", "delete": true},
+        {"path": ["subagents", "max_concurrent"], "kind": "integer", "value": "8"}
+    ]}))
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    let document: toml::Value = toml::from_str(&saved).unwrap();
+    assert_eq!(document["permissions"]["mode"].as_str(), Some("safe"));
+    assert_eq!(
+        document["global"]["retry"]["max_attempts"].as_integer(),
+        Some(7)
+    );
+    assert_eq!(
+        document["subagents"]["max_concurrent"].as_integer(),
+        Some(8)
+    );
+    assert_eq!(
+        snapshot["subagents_mode"], "expert",
+        "reader keeps the derived mode"
+    );
+
+    let entries = snapshot["entries"].as_array().unwrap();
+    let find = |path: &str| {
+        entries
+            .iter()
+            .find(|entry| {
+                entry["path"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|s| s.as_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .join(".")
+                    == path
+            })
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(find("permissions.mode")["display"], "safe");
+    assert_eq!(find("permissions.mode")["is_default"], false);
+    assert_eq!(find("global.retry.enabled")["is_default"], true);
+
+    let failed = patch(json!({"set_entries": [
+        {"path": ["global", "retry", "initial_delay_secs"], "kind": "integer", "value": "3"},
+        {"path": ["global", "retry", "max_attempts"], "kind": "integer", "value": "0"}
+    ]}))
+    .await
+    .unwrap();
+    assert_eq!(failed.status(), StatusCode::BAD_REQUEST);
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(after, saved, "a rejected batch leaves the file untouched");
+
+    server_task.abort();
+}

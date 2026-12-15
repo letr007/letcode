@@ -629,6 +629,11 @@ pub(crate) struct ExpertAgentView {
     pub agent_name: String,
     pub route_id: String,
     pub allowed_models: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    pub reasoning_efforts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -802,6 +807,8 @@ pub(crate) struct UpdateConfigRequest {
     pub submit_while_running: Option<String>,
     #[serde(default)]
     pub set_entry: Option<ConfigEntryUpdate>,
+    #[serde(default)]
+    pub set_entries: Vec<ConfigEntryUpdate>,
     #[serde(default)]
     pub upsert_provider: Option<UpsertProviderRequest>,
     #[serde(default)]
