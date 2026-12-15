@@ -434,3 +434,84 @@ async fn remote_workspace_probe_open_persist_and_lifecycle() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn remote_client_syncs_its_own_workspaces_and_shares_configuration() {
+    use axum::{Json, Router, routing::get};
+    use serde_json::json;
+    let directory = Arc::new(StdMutex::new(vec![
+        json!({"id":"alpha", "name":"alpha", "path":"/alpha", "status":"running"}),
+        json!({"id":"nested", "name":"nested", "path":"/nested", "status":"running", "remote_url":"https://nested.invalid"}),
+    ]));
+    let source = directory.clone();
+    let app = Router::new().route(
+        "/v1/workspaces",
+        get(move || async move {
+            Json(json!({"default_workspace_id":"alpha", "workspaces":*source.lock().unwrap()}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let tmp = TempDir::new().unwrap();
+    let exe = write_script(tmp.path(), "ready.sh", READY_SCRIPT);
+    let manager = make_manager(tmp.path(), &exe, tmp.path());
+    let views = manager
+        .connect_remote(OpenRemoteWorkspaceInput {
+            url: url.clone(),
+            token: "example-client".into(),
+            name: Some("Office".into()),
+            path: None,
+            workspace_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(views.len(), 1);
+    let id = &views[0].id;
+    directory
+        .lock()
+        .unwrap()
+        .push(json!({"id":"beta", "name":"beta", "path":"/beta", "status":"stopped"}));
+    let mounts = manager.sync_remote(id).await.unwrap();
+    assert_eq!(mounts.len(), 2);
+    assert_eq!(
+        mounts.iter().find(|item| item.id == *id).unwrap().status,
+        "running"
+    );
+    assert_eq!(
+        mounts.iter().find(|item| item.id != *id).unwrap().status,
+        "stopped"
+    );
+    assert!(
+        !serde_json::to_string(&mounts)
+            .unwrap()
+            .contains("example-client")
+    );
+    let restored = make_manager(tmp.path(), &exe, tmp.path());
+    for item in &mounts {
+        assert_eq!(item.remote_client_name.as_deref(), Some("Office"));
+        let endpoint = restored.remote_client_endpoint(&item.id).unwrap();
+        assert_eq!(endpoint.base_url, url);
+        assert_eq!(endpoint.token, "example-client");
+    }
+    directory.lock().unwrap().clear();
+    assert!(restored.sync_remote(id).await.unwrap().is_empty());
+    let restored = make_manager(tmp.path(), &exe, tmp.path());
+    let client_id = &restored.remote_clients()[0].id;
+    assert_eq!(
+        restored.remote_client_endpoint(client_id).unwrap().base_url,
+        url
+    );
+    restored.disconnect_remote(client_id).await.unwrap();
+    assert!(restored.remote_clients().is_empty());
+    assert!(
+        restored
+            .list()
+            .await
+            .iter()
+            .all(|item| item.remote_url.is_none())
+    );
+    server.abort();
+}

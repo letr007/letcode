@@ -51,6 +51,8 @@ pub(crate) struct WorkspaceView {
     pub remote_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_workspace_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_client_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +63,8 @@ pub(crate) struct RemoteWorkspaceSummary {
     pub status: String,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default, skip_serializing)]
+    remote_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -91,10 +95,23 @@ pub(crate) struct WorkerEndpoint {
     pub(crate) remote: bool,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct RemoteClient {
+    token: String,
+    name: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RemoteClientView {
+    id: String,
+    url: String,
+    name: Option<String>,
+}
+
 #[derive(Clone)]
 struct RemoteConfig {
     url: String,
-    token: String,
+    client: Arc<RemoteClient>,
     workspace_id: Option<String>,
 }
 
@@ -107,7 +124,8 @@ pub(crate) struct WorkspaceManager {
     default_id: String,
     client: reqwest::Client,
     entries: StdMutex<HashMap<String, Arc<WorkspaceEntry>>>,
-    manifest: StdMutex<()>,
+    clients: StdMutex<HashMap<String, Arc<RemoteClient>>>,
+    remote_updates: Mutex<()>,
 }
 
 struct WorkspaceEntry {
@@ -172,6 +190,7 @@ impl WorkspaceEntry {
             status: state.status.as_str().to_string(),
             error: state.last_error.clone(),
             remote_url: remote.as_ref().map(|cfg| cfg.url.clone()),
+            remote_client_name: remote.as_ref().and_then(|cfg| cfg.client.name.clone()),
             remote_workspace_id: remote.and_then(|cfg| cfg.workspace_id),
         }
     }
@@ -240,6 +259,8 @@ struct PersistedManifest {
     default_id: String,
     #[serde(default)]
     workspaces: Vec<PersistedWorkspace>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    clients: HashMap<String, RemoteClient>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -254,7 +275,8 @@ struct PersistedWorkspace {
 #[derive(Clone, Serialize, Deserialize)]
 struct PersistedRemoteWorkspace {
     url: String,
-    token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace_id: Option<String>,
 }
@@ -291,6 +313,11 @@ impl WorkspaceManager {
         let manifest_path = config_dir.join(MANIFEST_FILE);
         let persisted = load_manifest(&manifest_path)?;
 
+        let mut clients: HashMap<_, _> = persisted
+            .clients
+            .into_iter()
+            .map(|(url, client)| (url, Arc::new(client)))
+            .collect();
         let mut entries: HashMap<String, Arc<WorkspaceEntry>> = HashMap::new();
         for workspace in persisted.workspaces {
             if entries.contains_key(&workspace.id) {
@@ -303,8 +330,20 @@ impl WorkspaceManager {
                     name,
                     workspace.path,
                     RemoteConfig {
+                        client: match clients.get(&remote.url) {
+                            Some(client) => client.clone(),
+                            None => {
+                                let client = Arc::new(RemoteClient {
+                                    token: remote
+                                        .token
+                                        .context("missing remote client in workspace manifest")?,
+                                    name: None,
+                                });
+                                clients.insert(remote.url.clone(), client.clone());
+                                client
+                            }
+                        },
                         url: remote.url,
-                        token: remote.token,
                         workspace_id: remote.workspace_id,
                     },
                 ),
@@ -338,7 +377,8 @@ impl WorkspaceManager {
             default_id,
             client,
             entries: StdMutex::new(entries),
-            manifest: StdMutex::new(()),
+            clients: StdMutex::new(clients),
+            remote_updates: Mutex::new(()),
         };
         manager.persist()?;
         Ok(manager)
@@ -395,6 +435,7 @@ impl WorkspaceManager {
     }
 
     pub async fn open_remote(&self, input: OpenRemoteWorkspaceInput) -> Result<WorkspaceView> {
+        let _update = self.remote_updates.lock().await;
         let url = normalize_remote_url(&input.url)?;
         let token = normalize_remote_token(&input.token)?;
         let requested_path = input
@@ -467,16 +508,187 @@ impl WorkspaceManager {
         };
         let remote_cfg = RemoteConfig {
             url: url.clone(),
-            token,
-            workspace_id: remote_ws_id.clone(),
+            client: Arc::new(RemoteClient { token, name: None }),
+            workspace_id: remote_ws_id,
         };
-        let id = remote_workspace_entry_id(&url, remote_ws_id.as_deref());
-        let entry = self.register_remote(id, display_name, display_path, remote_cfg)?;
+        self.mount_opened(remote_cfg, display_name, display_path)
+            .await
+    }
+
+    pub async fn open_on_client(&self, id: &str, path: &str) -> Result<WorkspaceView> {
+        let _update = self.remote_updates.lock().await;
+        let mut remote = self.remote_mount(id)?;
+        let opened =
+            open_remote_server_workspace(&self.client, &remote.url, &remote.client.token, path)
+                .await?;
+        validate_remote_workspace_id(&opened.id)?;
+        remote.workspace_id = Some(opened.id);
+        self.mount_opened(remote, opened.name, PathBuf::from(opened.path))
+            .await
+    }
+
+    async fn mount_opened(
+        &self,
+        remote_cfg: RemoteConfig,
+        display_name: String,
+        display_path: PathBuf,
+    ) -> Result<WorkspaceView> {
+        let url = remote_cfg.url.clone();
+        let id = remote_workspace_entry_id(&url, remote_cfg.workspace_id.as_deref());
+        let mut mounts = vec![WorkspaceEntry::new_remote(
+            id.clone(),
+            display_name,
+            display_path,
+            remote_cfg.clone(),
+        )];
+        {
+            let entries = self.entries.lock().expect("workspace registry poisoned");
+            for old in entries.values().filter(|entry| entry.id != id) {
+                if let Some(mut cfg) = old.remote_config().filter(|cfg| cfg.url == url) {
+                    cfg.client = remote_cfg.client.clone();
+                    mounts.push(WorkspaceEntry::new_remote(
+                        old.id.clone(),
+                        old.current_name(),
+                        old.current_path(),
+                        cfg,
+                    ));
+                }
+            }
+        }
+        self.replace_remote(&url, Some(remote_cfg.client), mounts)?;
+        let entry = self.entry(&id)?;
         let _spawn = entry.spawn.lock().await;
         let mut state = entry.state.lock().await;
         state.status = WorkspaceStatus::Running;
         state.last_error = None;
         Ok(entry.view(&state))
+    }
+
+    pub async fn connect_remote(
+        &self,
+        input: OpenRemoteWorkspaceInput,
+    ) -> Result<Vec<WorkspaceView>> {
+        let _update = self.remote_updates.lock().await;
+        let url = normalize_remote_url(&input.url)?;
+        let client = Arc::new(RemoteClient {
+            token: normalize_remote_token(&input.token)?,
+            name: input
+                .name
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty()),
+        });
+        if let Some(path) = input
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+        {
+            open_remote_server_workspace(&self.client, &url, &client.token, path).await?;
+        }
+        self.load_remote_directory(&url, client).await
+    }
+
+    pub fn remote_clients(&self) -> Vec<RemoteClientView> {
+        let clients = self.clients.lock().expect("workspace clients poisoned");
+        clients
+            .iter()
+            .map(|(url, client)| RemoteClientView {
+                id: remote_workspace_entry_id(url, None),
+                url: url.clone(),
+                name: client.name.clone(),
+            })
+            .collect()
+    }
+
+    fn remote_mount(&self, id: &str) -> Result<RemoteConfig> {
+        if let Ok(entry) = self.entry(id) {
+            return entry.remote_config().context("not a remote workspace");
+        }
+        let clients = self.clients.lock().expect("workspace clients poisoned");
+        let (url, client) = clients
+            .iter()
+            .find(|(url, _)| remote_workspace_entry_id(url, None) == id)
+            .context("unknown remote client")?;
+        Ok(RemoteConfig {
+            url: url.clone(),
+            client: client.clone(),
+            workspace_id: None,
+        })
+    }
+
+    pub(crate) fn remote_client_endpoint(&self, id: &str) -> Result<WorkerEndpoint> {
+        let cfg = self.remote_mount(id)?;
+        Ok(WorkerEndpoint {
+            base_url: cfg.url,
+            token: cfg.client.token.clone(),
+            remote: true,
+        })
+    }
+
+    pub async fn sync_remote(&self, id: &str) -> Result<Vec<WorkspaceView>> {
+        let _update = self.remote_updates.lock().await;
+        let remote = self.remote_mount(id)?;
+        self.load_remote_directory(&remote.url, remote.client).await
+    }
+
+    pub async fn disconnect_remote(&self, id: &str) -> Result<()> {
+        let _update = self.remote_updates.lock().await;
+        self.replace_remote(&self.remote_mount(id)?.url, None, Vec::new())
+    }
+
+    async fn load_remote_directory(
+        &self,
+        url: &str,
+        client: Arc<RemoteClient>,
+    ) -> Result<Vec<WorkspaceView>> {
+        let (default_id, workspaces) =
+            fetch_remote_workspaces(&self.client, url, &client.token).await?;
+        let mut mounts = Vec::with_capacity(workspaces.len());
+        let mut states = Vec::with_capacity(workspaces.len());
+        for workspace in workspaces {
+            let workspace_id = if default_id.is_some() {
+                validate_remote_workspace_id(&workspace.id)?;
+                Some(workspace.id)
+            } else {
+                None
+            };
+            let id = remote_workspace_entry_id(url, workspace_id.as_deref());
+            let remote = RemoteConfig {
+                url: url.to_owned(),
+                client: client.clone(),
+                workspace_id,
+            };
+            let path = PathBuf::from(workspace.path);
+            states.push((id.clone(), workspace.status, workspace.error));
+            mounts.push(WorkspaceEntry::new_remote(
+                id,
+                name_or(&workspace.name, &path),
+                path,
+                remote,
+            ));
+        }
+        self.replace_remote(url, Some(client), mounts)?;
+        for (id, status, error) in states {
+            let entry = self.entry(&id)?;
+            let Ok(_guard) = entry.spawn.try_lock() else {
+                continue;
+            };
+            let mut state = entry.state.lock().await;
+            state.status = match status.as_str() {
+                "running" => WorkspaceStatus::Running,
+                "failed" => WorkspaceStatus::Failed,
+                "starting" => WorkspaceStatus::Starting,
+                "stopping" => WorkspaceStatus::Stopping,
+                _ => WorkspaceStatus::Stopped,
+            };
+            state.last_error = error;
+        }
+        Ok(self
+            .list()
+            .await
+            .into_iter()
+            .filter(|ws| ws.remote_url.as_deref() == Some(url))
+            .collect())
     }
 
     pub async fn start(&self, id: &str) -> Result<WorkspaceView> {
@@ -555,7 +767,7 @@ impl WorkspaceManager {
             }
             return Ok(WorkerEndpoint {
                 base_url: remote_endpoint_base(&remote),
-                token: remote.token,
+                token: remote.client.token.clone(),
                 remote: true,
             });
         }
@@ -575,6 +787,33 @@ impl WorkspaceManager {
                 Err(anyhow!("workspace {id} is not running{detail}"))
             }
         }
+    }
+
+    pub async fn stop_remote(&self, id: &str) -> Result<()> {
+        let _update = self.remote_updates.lock().await;
+        let entry = self.entry(id)?;
+        let _spawn = entry.spawn.lock().await;
+        let cfg = entry.remote_config().context("not a remote workspace")?;
+        let ws = cfg
+            .workspace_id
+            .context("remote server does not support workspace management")?;
+        let response = self
+            .client
+            .post(format!("{}/v1/workspaces/{ws}/stop", cfg.url))
+            .bearer_auth(&cfg.client.token)
+            .timeout(REMOTE_PROBE_TIMEOUT)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            bail!(
+                "failed to stop remote workspace ({})",
+                read_remote_error(response).await
+            );
+        }
+        let mut state = entry.state.lock().await;
+        state.status = WorkspaceStatus::Stopped;
+        state.last_error = None;
+        Ok(())
     }
 
     pub async fn stop(&self, id: &str) -> Result<()> {
@@ -612,7 +851,16 @@ impl WorkspaceManager {
         }
     }
 
+    pub async fn remove_remote(&self, id: &str) -> Result<()> {
+        let _update = self.remote_updates.lock().await;
+        self.remove_entry(id, true).await
+    }
+
     pub async fn remove(&self, id: &str) -> Result<()> {
+        self.remove_entry(id, false).await
+    }
+
+    async fn remove_entry(&self, id: &str, on_server: bool) -> Result<()> {
         let entry = self.entry(id)?;
         let _spawn = entry.spawn.lock().await;
         let mut state = entry.state.lock().await;
@@ -620,7 +868,26 @@ impl WorkspaceManager {
         if state.runtime.is_some() || state.status == WorkspaceStatus::Running {
             bail!("stop the workspace before removing it");
         }
-        let _writing = self.manifest.lock().expect("workspace manifest poisoned");
+        if on_server {
+            let cfg = entry.remote_config().context("not a remote workspace")?;
+            let ws = cfg
+                .workspace_id
+                .context("remote server does not support workspace management")?;
+            let response = self
+                .client
+                .delete(format!("{}/v1/workspaces/{ws}", cfg.url))
+                .bearer_auth(&cfg.client.token)
+                .timeout(REMOTE_PROBE_TIMEOUT)
+                .send()
+                .await?;
+            if !response.status().is_success() {
+                bail!(
+                    "failed to remove remote workspace ({})",
+                    read_remote_error(response).await
+                );
+            }
+        }
+        let clients = self.clients.lock().expect("workspace clients poisoned");
         let mut entries = self.entries.lock().expect("workspace registry poisoned");
         if !entries
             .get(id)
@@ -633,7 +900,7 @@ impl WorkspaceManager {
             .filter(|(key, _)| key.as_str() != id)
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
-        self.write_entries(&retained)?;
+        self.write_entries(&retained, &clients)?;
         entries.remove(id);
         Ok(())
     }
@@ -676,30 +943,42 @@ impl WorkspaceManager {
         Ok(entry)
     }
 
-    fn register_remote(
+    fn replace_remote(
         &self,
-        id: String,
-        name: String,
-        path: PathBuf,
-        remote: RemoteConfig,
-    ) -> Result<Arc<WorkspaceEntry>> {
-        let entry = {
-            let mut entries = self.entries.lock().expect("workspace registry poisoned");
-            if let Some(existing) = entries.get(&id) {
-                *existing.name.lock().expect("workspace name poisoned") = name;
-                *existing.path.lock().expect("workspace path poisoned") = path;
-                if let Some(cfg) = existing.remote.as_ref() {
+        url: &str,
+        client: Option<Arc<RemoteClient>>,
+        mounts: Vec<WorkspaceEntry>,
+    ) -> Result<()> {
+        let mut clients = self.clients.lock().expect("workspace clients poisoned");
+        let mut updated = clients.clone();
+        match client {
+            Some(client) => {
+                updated.insert(url.to_string(), client);
+            }
+            None => {
+                updated.remove(url);
+            }
+        }
+        let mut entries = self.entries.lock().expect("workspace registry poisoned");
+        let mut next = entries.clone();
+        next.retain(|_, entry| !entry.remote_config().is_some_and(|cfg| cfg.url == url));
+        for mount in mounts {
+            next.insert(mount.id.clone(), Arc::new(mount));
+        }
+        self.write_entries(&next, &updated)?;
+        *clients = updated;
+        for (id, mount) in &mut next {
+            if let Some(existing) = entries.get(id).filter(|old| !Arc::ptr_eq(old, mount)) {
+                *existing.name.lock().expect("workspace name poisoned") = mount.current_name();
+                *existing.path.lock().expect("workspace path poisoned") = mount.current_path();
+                if let (Some(cfg), Some(remote)) = (&existing.remote, mount.remote_config()) {
                     *cfg.lock().expect("remote config poisoned") = remote;
                 }
-                existing.clone()
-            } else {
-                let entry = Arc::new(WorkspaceEntry::new_remote(id.clone(), name, path, remote));
-                entries.insert(id, entry.clone());
-                entry
+                *mount = existing.clone();
             }
-        };
-        self.persist()?;
-        Ok(entry)
+        }
+        *entries = next;
+        Ok(())
     }
 
     fn entry(&self, id: &str) -> Result<Arc<WorkspaceEntry>> {
@@ -711,12 +990,20 @@ impl WorkspaceManager {
     }
 
     fn persist(&self) -> Result<()> {
-        let _writing = self.manifest.lock().expect("workspace manifest poisoned");
+        let clients = self.clients.lock().expect("workspace clients poisoned");
         let entries = self.entries.lock().expect("workspace registry poisoned");
-        self.write_entries(&entries)
+        self.write_entries(&entries, &clients)
     }
 
-    fn write_entries(&self, entries: &HashMap<String, Arc<WorkspaceEntry>>) -> Result<()> {
+    fn write_entries(
+        &self,
+        entries: &HashMap<String, Arc<WorkspaceEntry>>,
+        clients: &HashMap<String, Arc<RemoteClient>>,
+    ) -> Result<()> {
+        let clients = clients
+            .iter()
+            .map(|(url, cfg)| (url.clone(), (**cfg).clone()))
+            .collect();
         let mut workspaces: Vec<PersistedWorkspace> = entries
             .values()
             .map(|entry| PersistedWorkspace {
@@ -725,7 +1012,7 @@ impl WorkspaceManager {
                 path: entry.current_path(),
                 remote: entry.remote_config().map(|cfg| PersistedRemoteWorkspace {
                     url: cfg.url,
-                    token: cfg.token,
+                    token: None,
                     workspace_id: cfg.workspace_id,
                 }),
             })
@@ -738,6 +1025,7 @@ impl WorkspaceManager {
         let manifest = PersistedManifest {
             default_id: self.default_id.clone(),
             workspaces,
+            clients,
         };
         write_manifest(&self.config_dir.join(MANIFEST_FILE), &manifest)
     }
@@ -1109,6 +1397,7 @@ async fn fetch_remote_workspaces(
             None,
             vec![RemoteWorkspaceSummary {
                 id: String::new(),
+                remote_url: None,
                 name: state.workspace_name,
                 path: state.workspace_dir,
                 status: "running".to_string(),
@@ -1126,7 +1415,12 @@ async fn fetch_remote_workspaces(
         .json()
         .await
         .context("remote server returned an invalid /v1/workspaces response")?;
-    Ok((Some(payload.default_workspace_id), payload.workspaces))
+    let workspaces = payload
+        .workspaces
+        .into_iter()
+        .filter(|ws| ws.remote_url.is_none())
+        .collect();
+    Ok((Some(payload.default_workspace_id), workspaces))
 }
 
 async fn fetch_remote_state(
@@ -1222,11 +1516,11 @@ async fn start_remote_server_workspace(
 async fn verify_or_start_remote(client: &reqwest::Client, remote: &RemoteConfig) -> Result<()> {
     match remote.workspace_id.as_deref() {
         Some(ws_id) if !ws_id.is_empty() => {
-            let _ =
-                start_remote_server_workspace(client, &remote.url, &remote.token, ws_id).await?;
+            let _ = start_remote_server_workspace(client, &remote.url, &remote.client.token, ws_id)
+                .await?;
         }
         _ => {
-            let _ = fetch_remote_state(client, &remote.url, &remote.token).await?;
+            let _ = fetch_remote_state(client, &remote.url, &remote.client.token).await?;
         }
     }
     Ok(())

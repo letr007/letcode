@@ -506,6 +506,7 @@ export interface WorkspaceView {
   error?: string | null;
   remote_url?: string | null;
   remote_workspace_id?: string | null;
+  remote_client_name?: string | null;
 }
 
 export interface RemoteWorkspaceSummary {
@@ -532,7 +533,14 @@ export interface ConnectRemoteWorkspaceRequest {
   name?: string;
 }
 
+export interface RemoteClientView {
+  id: string;
+  url: string;
+  name: string | null;
+}
+
 export interface WorkspacesResponse {
+  remote_clients?: RemoteClientView[];
   default_workspace_id: string;
   workspaces: WorkspaceView[];
 }

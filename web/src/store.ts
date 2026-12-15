@@ -34,6 +34,7 @@ import type {
   TodoItemView,
   TokenUsageView,
   ConnectRemoteWorkspaceRequest,
+  RemoteClientView,
   UpdateSettingsRequest,
   WorkspaceView,
   WorkspacesResponse,
@@ -65,6 +66,7 @@ interface AppStoreState {
   compactionPreview: string | null;
   attachedSkills: string[];
   workspaces: WorkspaceView[];
+  remoteClients: RemoteClientView[];
   activeWorkspaceId: string | null;
   workspaceTransition: boolean;
   workspaceError: string | null;
@@ -94,6 +96,7 @@ const [store, setStore] = createStore<AppStoreState>({
   compactionPreview: null,
   attachedSkills: [],
   workspaces: [],
+  remoteClients: [],
   activeWorkspaceId: null,
   workspaceTransition: false,
   workspaceError: null,
@@ -1610,6 +1613,7 @@ function handleUnauthorized(): void {
       s.loadingEarlier = false;
       s.retryBanner = null;
       s.workspaces = [];
+      s.remoteClients = [];
       s.activeWorkspaceId = null;
       s.workspaceTransition = false;
       s.workspaceError = null;
@@ -1651,7 +1655,8 @@ function errorMessage(err: unknown): string {
 }
 
 function applyWorkspaceScope(workspaceId: string): void {
-  setWorkspaceScope(workspaceId);
+  const workspace = store.workspaces.find((item) => item.id === workspaceId);
+  setWorkspaceScope(workspaceId, !!workspace?.remote_url);
   selection.useWorkspace(workspaceId);
   workspaceSelection.set(workspaceId);
 }
@@ -1679,6 +1684,7 @@ export async function refreshWorkspaces(): Promise<void> {
   try {
     const list = await api.fetchWorkspaces();
     if (revision !== workspaceRevision) return;
+    setStore("remoteClients", reconcile(list.remote_clients ?? [], { key: "id" }));
     const previous = new Map(unwrap(store.workspaces).map((item) => [item.id, item]));
     setStore(
       "workspaces",
@@ -1728,9 +1734,9 @@ async function activateWorkspace(
   revision: number,
   options: WorkspaceActivationOptions = {},
 ): Promise<boolean> {
+  if (options.workspace) updateWorkspace(options.workspace);
   applyWorkspaceScope(workspaceId);
   if (options.sessionId) selection.prefer(options.sessionId);
-  if (options.workspace) updateWorkspace(options.workspace);
   setStore(
     produce((s) => {
       s.activeWorkspaceId = workspaceId;
@@ -1819,6 +1825,7 @@ async function loadAuthenticatedWorkspace(
       s.authStatus = "authenticated";
       s.authError = null;
       s.workspaces = list.workspaces;
+      s.remoteClients = list.remote_clients ?? [];
     }),
   );
 
@@ -2016,9 +2023,7 @@ export async function switchWorkspace(workspaceId: string): Promise<void> {
   stream.stop();
   clearPendingSettings();
   sessionCache.clear();
-  setWorkspaceScope(workspaceId);
-  selection.useWorkspace(workspaceId);
-  workspaceSelection.set(workspaceId);
+  applyWorkspaceScope(workspaceId);
   setStore(
     produce((s) => {
       s.activeWorkspaceId = workspaceId;
@@ -2097,7 +2102,7 @@ export async function stopWorkspace(workspaceId: string): Promise<boolean> {
   inFlightWorkspaceIds.add(workspaceId);
   updateWorkspace({ ...view, status: "stopping", error: null });
   try {
-    await api.stopWorkspace(workspaceId);
+    await api.stopWorkspace(workspaceId, !!view.remote_workspace_id);
   } catch (err) {
     inFlightWorkspaceIds.delete(workspaceId);
     updateWorkspace({ ...view, status: previousStatus, error: previousError });
@@ -2168,21 +2173,29 @@ export async function restartWorkspace(workspaceId: string): Promise<boolean> {
 }
 
 export async function removeWorkspace(workspaceId: string): Promise<boolean> {
-  if (!store.workspaces.some((item) => item.id === workspaceId)) return false;
+  const view = store.workspaces.find((item) => item.id === workspaceId);
+  if (!view) return false;
   try {
-    await api.removeWorkspace(workspaceId);
+    await api.removeWorkspace(workspaceId, !!view.remote_workspace_id);
   } catch (err) {
     setStore("workspaceError", errorMessage(err));
     handleActionError(err);
     return false;
   }
 
-  clearWorkspaceSessionSelection(workspaceId);
-  composerDrafts.clearWorkspace(workspaceId);
-  const wasActive = store.activeWorkspaceId === workspaceId;
-  const remaining = store.workspaces.filter((item) => item.id !== workspaceId);
-  if (!wasActive) {
-    setStore("workspaces", remaining);
+  return replaceWorkspaces(store.workspaces.filter((item) => item.id !== workspaceId));
+}
+
+async function replaceWorkspaces(remaining: WorkspaceView[]): Promise<boolean> {
+  const ids = new Set(remaining.map((item) => item.id));
+  for (const item of store.workspaces) {
+    if (!ids.has(item.id)) {
+      clearWorkspaceSessionSelection(item.id);
+      composerDrafts.clearWorkspace(item.id);
+    }
+  }
+  if (!store.activeWorkspaceId || ids.has(store.activeWorkspaceId)) {
+    setStore("workspaces", reconcile(remaining, { key: "id" }));
     return true;
   }
 
@@ -2223,12 +2236,12 @@ export async function removeWorkspace(workspaceId: string): Promise<boolean> {
   return true;
 }
 
-export async function openWorkspace(path: string): Promise<boolean> {
+export async function openWorkspace(path: string, clientId?: string): Promise<boolean> {
   const target = path.trim();
   if (!target) return false;
   setStore("workspaceError", null);
   try {
-    const view = await api.registerWorkspace(target);
+    const view = await api.registerWorkspace(target, clientId);
     updateWorkspace(view);
     if (view.id === store.activeWorkspaceId) await startActiveWorkspace();
     else await switchWorkspace(view.id);
@@ -2242,13 +2255,26 @@ export async function openWorkspace(path: string): Promise<boolean> {
 export async function openRemoteWorkspace(
   payload: ConnectRemoteWorkspaceRequest,
 ): Promise<boolean> {
+  return updateRemoteClient(() => api.connectRemoteClient(payload));
+}
+
+export function syncRemoteClient(id: string): Promise<boolean> {
+  return updateRemoteClient(() => api.syncRemoteClient(id));
+}
+
+export function disconnectRemoteClient(id: string): Promise<boolean> {
+  return updateRemoteClient(() => api.disconnectRemoteClient(id));
+}
+
+async function updateRemoteClient(
+  action: () => Promise<unknown>,
+): Promise<boolean> {
   setStore("workspaceError", null);
   try {
-    const view = await api.registerRemoteWorkspace(payload);
-    updateWorkspace(view);
-    if (view.id === store.activeWorkspaceId) await startActiveWorkspace();
-    else await switchWorkspace(view.id);
-    return true;
+    await action();
+    const list = await api.fetchWorkspaces();
+    setStore("remoteClients", reconcile(list.remote_clients ?? [], { key: "id" }));
+    return await replaceWorkspaces(list.workspaces);
   } catch (err) {
     setStore("workspaceError", errorMessage(err));
     return false;

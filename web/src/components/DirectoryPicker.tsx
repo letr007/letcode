@@ -26,6 +26,7 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "bas
 export function DirectoryPicker(props: {
   open: boolean;
   initialPath: string;
+  client?: { id: string; label: string };
   error?: string | null;
   onClose: () => void;
   onOpen: (path: string) => Promise<boolean>;
@@ -190,7 +191,7 @@ export function DirectoryPicker(props: {
       setOpenError(null);
     });
     try {
-      const result = await fetchWorkspaceDirectories(target, next.signal);
+      const result = await fetchWorkspaceDirectories(target, next.signal, props.client?.id);
       if (gen !== generation) return;
       await replaceListing(
         () => {
@@ -416,7 +417,7 @@ export function DirectoryPicker(props: {
               class="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-3.5"
             >
               <h2 class="text-[15px] font-semibold tracking-[-0.015em]">
-                {t("workspace.serverDirectories")}
+                {t("workspace.serverDirectories")} {props.client && `· ${props.client.label}`}
               </h2>
               <button
                 type="button"

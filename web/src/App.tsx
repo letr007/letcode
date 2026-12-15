@@ -557,15 +557,19 @@ export function App() {
         <Show when={historySessionId()} keyed>
           {(sessionId) => <HistoryTree sessionId={sessionId} onClose={() => setHistorySessionId(null)} />}
         </Show>
-        <SettingsModal
-          open={settingsOpen()}
-          initialTab={settingsTab()}
-          onTabChange={setSettingsTab}
-          onOpenAgents={() => setAgentsOpen(true)}
-          onClose={() => setSettingsOpen(false)}
-        />
+        <Show when={store.workspaces.find((ws) => ws.id === store.activeWorkspaceId)?.remote_url ?? "local"} keyed>
+          {(_client) => <>
+            <SettingsModal
+              open={settingsOpen()}
+              initialTab={settingsTab()}
+              onTabChange={setSettingsTab}
+              onOpenAgents={() => setAgentsOpen(true)}
+              onClose={() => setSettingsOpen(false)}
+            />
+            <AgentsModal open={agentsOpen()} onClose={() => setAgentsOpen(false)} />
+          </>}
+        </Show>
         <SkillsModal open={skillsOpen()} onClose={() => setSkillsOpen(false)} />
-        <AgentsModal open={agentsOpen()} onClose={() => setAgentsOpen(false)} />
         <SubagentDrawer
           open={subagentsOpen()}
           initialChildId={subagentInitialId()}

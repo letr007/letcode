@@ -122,6 +122,18 @@ fn build_router(state: Supervisor, global: GlobalState, web_enabled: bool) -> Ro
         .route("/v1/workspaces", get(list).post(open))
         .route("/v1/workspaces/remote/probe", post(probe_remote))
         .route("/v1/workspaces/remote", post(open_remote))
+        .route("/v1/workspaces/remote/connect", post(connect_remote))
+        .route(
+            "/v1/workspaces/{id}/client",
+            post(sync_remote).delete(disconnect_remote),
+        )
+        .route(
+            "/v1/workspaces/{id}/client/directories",
+            get(remote_directories),
+        )
+        .route("/v1/workspaces/{id}/client/open", post(open_on_client))
+        .route("/v1/workspaces/{id}/remote/stop", post(stop_remote))
+        .route("/v1/workspaces/{id}/remote", delete(remove_remote))
         .route("/v1/workspaces/directories", get(directories))
         .route("/v1/workspaces/{id}", delete(remove))
         .route("/v1/workspaces/{id}/start", post(start))
@@ -155,6 +167,7 @@ async fn list(State(state): State<Supervisor>) -> Json<serde_json::Value> {
     Json(json!({
         "default_workspace_id": state.workspaces.default_id(),
         "workspaces": state.workspaces.list().await,
+        "remote_clients": state.workspaces.remote_clients(),
     }))
 }
 
@@ -222,6 +235,96 @@ async fn open_remote(
         .await
         .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
     Ok(Json(workspace))
+}
+
+async fn connect_remote(
+    State(state): State<Supervisor>,
+    Json(input): Json<OpenRemoteWorkspaceInput>,
+) -> Result<impl IntoResponse, ApiError> {
+    state
+        .workspaces
+        .connect_remote(input)
+        .await
+        .map(Json)
+        .map_err(|error| ApiError::bad_request(format!("{error:#}")))
+}
+
+async fn sync_remote(
+    State(state): State<Supervisor>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    state
+        .workspaces
+        .sync_remote(&id)
+        .await
+        .map(Json)
+        .map_err(|error| ApiError::conflict(format!("{error:#}")))
+}
+
+async fn disconnect_remote(
+    State(state): State<Supervisor>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .workspaces
+        .disconnect_remote(&id)
+        .await
+        .map_err(|error| ApiError::conflict(format!("{error:#}")))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remote_directories(
+    State(state): State<Supervisor>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let endpoint = state
+        .workspaces
+        .remote_client_endpoint(&id)
+        .map_err(|error| ApiError::conflict(format!("{error:#}")))?;
+    let mut path = "/v1/workspaces/directories".to_string();
+    if let Some(query) = request.uri().query() {
+        path.push('?');
+        path.push_str(query);
+    }
+    forward_to(&state, endpoint, &path, request).await
+}
+
+async fn open_on_client(
+    State(state): State<Supervisor>,
+    Path(id): Path<String>,
+    Json(input): Json<OpenWorkspace>,
+) -> Result<impl IntoResponse, ApiError> {
+    state
+        .workspaces
+        .open_on_client(&id, &input.path)
+        .await
+        .map(Json)
+        .map_err(|error| ApiError::bad_request(format!("{error:#}")))
+}
+
+async fn stop_remote(
+    State(state): State<Supervisor>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .workspaces
+        .stop_remote(&id)
+        .await
+        .map_err(|error| ApiError::conflict(format!("{error:#}")))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_remote(
+    State(state): State<Supervisor>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .workspaces
+        .remove_remote(&id)
+        .await
+        .map_err(|error| ApiError::conflict(format!("{error:#}")))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn start(
@@ -386,11 +489,25 @@ async fn forward(
     path: &str,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let endpoint = state
-        .workspaces
-        .endpoint(id)
-        .await
+    let resource = path
+        .strip_prefix("/v1/")
+        .and_then(|rest| rest.split(['/', '?']).next());
+    let endpoint =
+        if matches!(resource, Some("config" | "agents")) && state.workspaces.is_remote(id) {
+            state.workspaces.remote_client_endpoint(id)
+        } else {
+            state.workspaces.endpoint(id).await
+        }
         .map_err(|error| ApiError::conflict(format!("{error:#}")))?;
+    forward_to(state, endpoint, path, request).await
+}
+
+async fn forward_to(
+    state: &Supervisor,
+    endpoint: super::workspace::WorkerEndpoint,
+    path: &str,
+    request: Request,
+) -> Result<Response, ApiError> {
     let url = format!("{}{path}", endpoint.base_url);
     let (parts, body) = request.into_parts();
     let mut headers = parts.headers;

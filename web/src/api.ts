@@ -345,27 +345,10 @@ export async function updateSettings(
   patch: UpdateSettingsRequest,
   sessionId?: string,
 ): Promise<void> {
-  const { redact_enabled, ...workspacePatch } = patch;
-  const requests: Promise<unknown>[] = [];
-  if (redact_enabled !== undefined) {
-    requests.push(
-      request<void>(
-        "/v1/settings",
-        { method: "PATCH", body: JSON.stringify({ redact_enabled }) },
-        15_000,
-        true,
-      ),
-    );
-  }
-  if (Object.keys(workspacePatch).length > 0) {
-    requests.push(
-      request<void>(withSessionQuery("/v1/settings", sessionId), {
-        method: "PATCH",
-        body: JSON.stringify(workspacePatch),
-      }),
-    );
-  }
-  await Promise.all(requests);
+  await request<void>(withSessionQuery("/v1/settings", sessionId), {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
 }
 
 export async function fetchAgents(): Promise<AgentsCatalogResponse> {
@@ -441,10 +424,11 @@ export async function fetchWorkspaces(): Promise<WorkspacesResponse> {
 export async function fetchWorkspaceDirectories(
   path?: string,
   signal?: AbortSignal,
+  clientId?: string,
 ): Promise<WorkspaceDirectoriesResponse> {
   const query = path ? `?path=${encodeURIComponent(path)}` : "";
   return request<WorkspaceDirectoriesResponse>(
-    `/v1/workspaces/directories${query}`,
+    `${clientId ? remoteClientPath(clientId) : "/v1/workspaces"}/directories${query}`,
     { signal },
     15_000,
     true,
@@ -454,9 +438,13 @@ export async function fetchWorkspaceDirectories(
 // The supervisor waits up to 30s for a worker to report ready.
 const WORKSPACE_START_TIMEOUT_MS = 40_000;
 
-export async function registerWorkspace(path: string): Promise<WorkspaceView> {
+function remoteClientPath(id: string): string {
+  return `/v1/workspaces/${encodeURIComponent(id)}/client`;
+}
+
+export async function registerWorkspace(path: string, clientId?: string): Promise<WorkspaceView> {
   return request<WorkspaceView>(
-    "/v1/workspaces",
+    clientId ? `${remoteClientPath(clientId)}/open` : "/v1/workspaces",
     { method: "POST", body: JSON.stringify({ path }) },
     WORKSPACE_START_TIMEOUT_MS,
   );
@@ -482,6 +470,26 @@ export async function registerRemoteWorkspace(
   );
 }
 
+export function connectRemoteClient(payload: ConnectRemoteWorkspaceRequest): Promise<WorkspaceView[]> {
+  return request<WorkspaceView[]>(
+    "/v1/workspaces/remote/connect",
+    { method: "POST", body: JSON.stringify(payload) },
+    WORKSPACE_START_TIMEOUT_MS,
+  );
+}
+
+export function syncRemoteClient(id: string): Promise<WorkspaceView[]> {
+  return request<WorkspaceView[]>(
+    remoteClientPath(id),
+    { method: "POST" },
+    WORKSPACE_START_TIMEOUT_MS,
+  );
+}
+
+export function disconnectRemoteClient(id: string): Promise<void> {
+  return request<void>(remoteClientPath(id), { method: "DELETE" });
+}
+
 export async function startWorkspace(workspaceId: string): Promise<WorkspaceView> {
   return request<WorkspaceView>(
     `/v1/workspaces/${encodeURIComponent(workspaceId)}/start`,
@@ -490,14 +498,14 @@ export async function startWorkspace(workspaceId: string): Promise<WorkspaceView
   );
 }
 
-export async function stopWorkspace(workspaceId: string): Promise<void> {
-  await request<void>(`/v1/workspaces/${encodeURIComponent(workspaceId)}/stop`, {
+export async function stopWorkspace(workspaceId: string, remote = false): Promise<void> {
+  await request<void>(`/v1/workspaces/${encodeURIComponent(workspaceId)}${remote ? "/remote" : ""}/stop`, {
     method: "POST",
   });
 }
 
-export async function removeWorkspace(workspaceId: string): Promise<void> {
-  await request<void>(`/v1/workspaces/${encodeURIComponent(workspaceId)}`, {
+export async function removeWorkspace(workspaceId: string, remote = false): Promise<void> {
+  await request<void>(`/v1/workspaces/${encodeURIComponent(workspaceId)}${remote ? "/remote" : ""}`, {
     method: "DELETE",
   });
 }

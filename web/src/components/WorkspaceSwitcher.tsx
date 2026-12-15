@@ -3,7 +3,9 @@ import { Portal } from "solid-js/web";
 import { t } from "../i18n";
 import {
   clearWorkspaceError,
+  disconnectRemoteClient,
   openRemoteWorkspace,
+  syncRemoteClient,
   openWorkspace,
   refreshWorkspaces,
   removeWorkspace,
@@ -13,7 +15,7 @@ import {
   store,
   switchWorkspace,
 } from "../store";
-import type { ConnectRemoteWorkspaceRequest, WorkspaceStatus, WorkspaceView } from "../types";
+import type { ConnectRemoteWorkspaceRequest, RemoteClientView, WorkspaceStatus, WorkspaceView } from "../types";
 import { compactWorkspacePath } from "../workspace/path";
 import { DirectoryPicker } from "./DirectoryPicker";
 import { RemoteWorkspaceModal } from "./RemoteWorkspaceModal";
@@ -32,7 +34,7 @@ export interface WorkspaceSwitcherProps {
   onSwitch?: () => void;
 }
 
-type ConfirmAction = { id: string; kind: "stop" | "remove" };
+type ConfirmAction = { id: string; kind: "stop" | "restart" | "remove" | "disconnect" };
 
 function statusLabel(status: WorkspaceStatus): string {
   switch (status) {
@@ -75,6 +77,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     maxListHeight: 280,
   });
   const [pickerOpen, setPickerOpen] = createSignal(false);
+  const [pickerClient, setPickerClient] = createSignal<{ id: string; label: string }>();
   const [remoteModalOpen, setRemoteModalOpen] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [confirmAction, setConfirmAction] = createSignal<ConfirmAction | null>(null);
@@ -96,7 +99,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     store.workspaces.find((item) => item.id === store.activeWorkspaceId);
   const name = () => active()?.name ?? store.snapshot?.workspace_name ?? "letcode";
   const fullPath = () => active()?.path ?? store.snapshot?.workspace_dir ?? "";
-  const activeRemoteHost = () => remoteHostLabel(active()?.remote_url);
+  const activeRemoteHost = () => active()?.remote_client_name || remoteHostLabel(active()?.remote_url);
   const shortPath = () => {
     const compact = compactWorkspacePath(fullPath(), 2);
     const host = activeRemoteHost();
@@ -109,13 +112,16 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
 
   const filteredWorkspaces = createMemo(() => {
     const q = query().trim().toLowerCase();
-    const list = store.workspaces;
+    const list = [...store.workspaces].sort((a, b) =>
+      (a.remote_url ?? "").localeCompare(b.remote_url ?? ""),
+    );
     if (!q) return list;
     return list.filter(
       (item) =>
         item.name.toLowerCase().includes(q) ||
         item.path.toLowerCase().includes(q) ||
-        (item.remote_url?.toLowerCase().includes(q) ?? false),
+        item.remote_client_name?.toLowerCase().includes(q) ||
+        item.remote_url?.toLowerCase().includes(q),
     );
   });
 
@@ -252,7 +258,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
       if (!mounted()) {
         setConfirmAction(null);
         setQuery("");
-        const currentIdx = store.workspaces.findIndex(
+        const currentIdx = filteredWorkspaces().findIndex(
           (item) => item.id === store.activeWorkspaceId,
         );
         setActiveIndex(currentIdx >= 0 ? currentIdx : 0);
@@ -288,8 +294,9 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     setMenuOpen(false, event, restoreFocus);
   }
 
-  function openPicker(event: MouseEvent) {
+  function openPicker(event: MouseEvent, client?: RemoteClientView) {
     if (busy()) return;
+    setPickerClient(client && { id: client.id, label: client.name || remoteHostLabel(client.url) || client.url });
     pendingCloseAfterPicker = false;
     setConfirmAction(null);
     setMenuKeyboard(event.detail === 0);
@@ -307,7 +314,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
   }
 
   async function handlePickerOpen(path: string): Promise<boolean> {
-    const ok = await openWorkspace(path);
+    const ok = await openWorkspace(path, pickerClient()?.id);
     if (ok) {
       pendingCloseAfterPicker = true;
     }
@@ -329,8 +336,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     const ok = await openRemoteWorkspace(req);
     if (ok) {
       setRemoteModalOpen(false);
-      setMenuOpen(false);
-      props.onSwitch?.();
+      setQuery("");
     }
     return ok;
   }
@@ -446,19 +452,68 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     }
   }
 
+  async function refreshClient(id: string) {
+    setConfirmAction(null);
+    setPendingActionId(id);
+    try {
+      await syncRemoteClient(id);
+    } finally {
+      setPendingActionId(null);
+    }
+  }
+
+  const emptyClients = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    return store.remoteClients.filter((client) =>
+      !store.workspaces.some((item) => item.remote_url === client.url) &&
+      (!q || client.url.toLowerCase().includes(q) || client.name?.toLowerCase().includes(q)),
+    );
+  });
+
+  function ClientHeader(props: { client: RemoteClientView }) {
+    const label = () => props.client.name || remoteHostLabel(props.client.url);
+    const confirming = () => confirmAction()?.kind === "disconnect" && confirmAction()?.id === props.client.id;
+    return (
+      <div class="px-2 py-1.5 text-[11px] text-[var(--text-muted)]">
+        <div class="flex items-center gap-2">
+          <span class="min-w-0 flex-1 truncate font-medium" title={props.client.url}>{label()}</span>
+          <button type="button" disabled={busy()} onClick={(event) => openPicker(event, props.client)}
+            class="py-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40">
+            + {t("workspace.remote.open")}
+          </button>
+          <button type="button" disabled={busy()} onClick={() => void refreshClient(props.client.id)}
+            class="py-1 hover:text-[var(--text-primary)] disabled:opacity-40">{t("workspace.remote.sync")}</button>
+          <button type="button" disabled={busy()} onClick={() => setConfirmAction({ id: props.client.id, kind: "disconnect" })}
+            class="py-1 hover:text-[var(--danger)] disabled:opacity-40">{t("workspace.remote.disconnect")}</button>
+        </div>
+        <Show when={confirming()}>
+          <div class="py-1 text-[var(--danger)]">{t("workspace.remote.disconnectConfirm")}</div>
+          <div class="flex justify-end gap-3">
+            <button type="button" disabled={busy()} onClick={() => setConfirmAction(null)}>{t("workspace.cancel")}</button>
+            <button type="button" disabled={busy()} onClick={() => void runConfirmedAction()}
+              class="py-1 text-[var(--danger)]">{t("workspace.remote.disconnect")}</button>
+          </div>
+        </Show>
+      </div>
+    );
+  }
+
   async function runConfirmedAction() {
     const action = confirmAction();
     if (!action || pendingActionId() !== null) return;
     setPendingActionId(action.id);
     try {
-      if (action.kind === "stop") {
-        await stopWorkspace(action.id);
+      if (action.kind === "stop" || action.kind === "restart") {
+        if (action.kind === "restart") await restartWorkspace(action.id);
+        else await stopWorkspace(action.id);
         setConfirmAction(null);
       } else {
-        const wasActive = action.id === store.activeWorkspaceId;
-        const ok = await removeWorkspace(action.id);
+        const before = store.activeWorkspaceId;
+        const ok = action.kind === "disconnect"
+          ? await disconnectRemoteClient(action.id)
+          : await removeWorkspace(action.id);
         setConfirmAction(null);
-        if (ok && wasActive && store.activeWorkspaceId !== null) {
+        if (ok && before !== store.activeWorkspaceId && store.activeWorkspaceId !== null) {
           close(true);
         }
       }
@@ -622,7 +677,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                 <For each={filteredWorkspaces()}>
                   {(item, index) => {
                     const isActive = () => item.id === store.activeWorkspaceId;
-                    const isConfirming = () => confirmAction()?.id === item.id;
+                    const isConfirming = () => confirmAction()?.kind !== "disconnect" && confirmAction()?.id === item.id;
                     const confirmKind = () => confirmAction()?.kind;
                     const isRowBusy = () =>
                       pendingActionId() === item.id ||
@@ -631,8 +686,16 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                     const canStopOrRestart = () => item.status === "running";
                     const canRemove = () =>
                       item.status === "stopped" || item.status === "failed";
+                    const firstInGroup = () =>
+                      index() === 0 || filteredWorkspaces()[index() - 1]?.remote_url !== item.remote_url;
                     return (
                       <div data-workspace-index={index()}>
+                        <Show when={firstInGroup() && store.remoteClients.length}>
+                          <Show when={store.remoteClients.find((client) => client.url === item.remote_url)}
+                            fallback={<div class="px-2 py-1.5 text-[11px] text-[var(--text-muted)]">{t("workspace.local")}</div>}>
+                            {(client) => <ClientHeader client={client()} />}
+                          </Show>
+                        </Show>
                         <Show
                           when={isConfirming()}
                           fallback={
@@ -711,7 +774,9 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                                 <Show when={!isRowBusy() && canStopOrRestart()}>
                                   <button
                                     type="button"
-                                    onClick={() => void handleRestart(item)}
+                                    onClick={() => item.remote_workspace_id
+                                      ? setConfirmAction({ id: item.id, kind: "restart" })
+                                      : void handleRestart(item)}
                                     disabled={busy()}
                                     title={t("workspace.restart")}
                                     aria-label={t("workspace.restart")}
@@ -738,12 +803,12 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                                     }
                                     disabled={busy()}
                                     title={
-                                      item.remote_url
+                                      item.remote_url && !item.remote_workspace_id
                                         ? t("workspace.disconnect")
                                         : t("workspace.stopWorker")
                                     }
                                     aria-label={
-                                      item.remote_url
+                                      item.remote_url && !item.remote_workspace_id
                                         ? t("workspace.disconnect")
                                         : t("workspace.stopWorker")
                                     }
@@ -806,11 +871,11 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                               {compactWorkspacePath(item.path, 3)}
                             </div>
                             <div class="mt-1 text-[11px] leading-snug text-[var(--danger)]">
-                              {confirmKind() === "stop"
-                                ? item.remote_url
-                                  ? t("workspace.disconnectConfirm")
-                                  : t("workspace.stopConfirm")
-                                : t("workspace.removeConfirm")}
+                              {confirmKind() === "restart" ? t("workspace.remote.restartConfirm")
+                                : confirmKind() === "stop"
+                                ? item.remote_workspace_id ? t("workspace.remote.stopConfirm")
+                                  : item.remote_url ? t("workspace.disconnectConfirm") : t("workspace.stopConfirm")
+                                : item.remote_workspace_id ? t("workspace.remote.removeConfirm") : t("workspace.removeConfirm")}
                             </div>
                             <div class="mt-2 flex justify-end gap-1.5">
                               <button
@@ -831,8 +896,9 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                                   <span class="h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-white/35 border-t-white" />
                                 </Show>
                                 <span>
-                                  {confirmKind() === "stop"
-                                    ? item.remote_url
+                                  {confirmKind() === "restart" ? t("workspace.restart")
+                                    : confirmKind() === "stop"
+                                    ? item.remote_url && !item.remote_workspace_id
                                       ? t("workspace.disconnect")
                                       : t("workspace.stop")
                                     : t("workspace.remove")}
@@ -846,13 +912,14 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                   }}
                 </For>
 
-                <Show when={store.workspaces.length === 0}>
+                <For each={emptyClients()}>{(client) => <ClientHeader client={client} />}</For>
+                <Show when={store.workspaces.length === 0 && emptyClients().length === 0}>
                   <div class="px-2.5 py-3 text-center text-[11.5px] text-[var(--text-muted)]">
                     {t("workspace.empty")}
                   </div>
                 </Show>
 
-                <Show when={store.workspaces.length > 0 && filteredWorkspaces().length === 0}>
+                <Show when={store.workspaces.length > 0 && filteredWorkspaces().length === 0 && emptyClients().length === 0}>
                   <div class="px-2.5 py-3 text-center text-[11.5px] text-[var(--text-muted)]">
                     {t("workspace.noMatches")}
                   </div>
@@ -880,7 +947,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                 >
                   <path stroke-linecap="round" d="M8 3.5v9M3.5 8h9" />
                 </svg>
-                <span>{t("workspace.openDirectory")}</span>
+                <span>{store.remoteClients.length ? t("workspace.openLocal") : t("workspace.openDirectory")}</span>
               </button>
               <button
                 type="button"
@@ -916,7 +983,8 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
 
       <DirectoryPicker
         open={pickerOpen()}
-        initialPath={fullPath()}
+        client={pickerClient()}
+        initialPath={pickerClient() || active()?.remote_url ? "" : fullPath()}
         error={store.workspaceError}
         trigger={() => openDirectoryButton}
         keyboard={menuKeyboard()}

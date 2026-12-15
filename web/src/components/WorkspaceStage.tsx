@@ -27,11 +27,8 @@ export function WorkspaceStage() {
     return store.workspaces
       .filter((item) => item.id !== activeId)
       .sort((a, b) => {
-        if (a.status === "running" && b.status !== "running") return -1;
-        if (a.status !== "running" && b.status === "running") return 1;
-        return a.path.localeCompare(b.path);
-      })
-      .slice(0, 4);
+        return (a.remote_url ?? "").localeCompare(b.remote_url ?? "") || a.path.localeCompare(b.path);
+      });
   });
 
   function triggerPicker(event: MouseEvent) {
@@ -178,7 +175,7 @@ export function WorkspaceStage() {
               <div class="mb-2 text-[11px] font-medium text-[var(--text-muted)]">
                 {t("workspace.switchOther")}
               </div>
-              <div class="space-y-1">
+              <div class="max-h-52 space-y-1 overflow-y-auto">
                 <For each={otherWorkspaces()}>
                   {(item) => (
                     <button
@@ -190,7 +187,7 @@ export function WorkspaceStage() {
                         class={`h-1.5 w-1.5 shrink-0 rounded-full ${workspaceDotClass(item.status)}`}
                       />
                       <span class="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--text-primary)]">
-                        {item.name}
+                        {item.remote_url && `${item.remote_client_name || item.remote_url} · `}{item.name}
                       </span>
                       <span
                         class="max-w-[50%] truncate font-mono text-[10.5px] text-[var(--text-muted)]"
@@ -209,12 +206,13 @@ export function WorkspaceStage() {
 
       <DirectoryPicker
         open={pickerOpen()}
+        client={active()?.remote_url ? { id: active()!.id, label: active()!.remote_client_name || active()!.remote_url! } : undefined}
         initialPath={active()?.path ?? ""}
         error={store.workspaceError}
         trigger={() => openButton}
         keyboard={pickerKeyboard()}
         onClose={closePicker}
-        onOpen={openWorkspace}
+        onOpen={(path) => openWorkspace(path, active()?.remote_url ? active()?.id : undefined)}
       />
 
       <RemoteWorkspaceModal

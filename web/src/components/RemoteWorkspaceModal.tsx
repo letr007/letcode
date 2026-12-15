@@ -13,8 +13,6 @@ export interface RemoteWorkspaceModalProps {
   onConnect: (req: ConnectRemoteWorkspaceRequest) => Promise<boolean>;
 }
 
-const CUSTOM_PATH_KEY = "__custom__";
-
 export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
   const { mounted, closing } = useModalExit(() => props.open);
   let modalRef: HTMLDivElement | undefined;
@@ -26,7 +24,6 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
   const [showToken, setShowToken] = createSignal(false);
   const [name, setName] = createSignal("");
   const [customPath, setCustomPath] = createSignal("");
-  const [selectedWs, setSelectedWs] = createSignal<string>("");
   const [probe, setProbe] = createSignal<RemoteServerProbe | null>(null);
   const [probing, setProbing] = createSignal(false);
   const [submitting, setSubmitting] = createSignal(false);
@@ -51,7 +48,6 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
 
   function resetProbeIfConnectionChanged() {
     setProbe(null);
-    setSelectedWs("");
   }
 
   async function handleProbe() {
@@ -62,10 +58,7 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
     setLocalError(null);
     try {
       const result = await api.probeRemoteServer(targetUrl, targetToken);
-      setProbe(result);
-      const preferred =
-        result.default_workspace_id ?? result.workspaces[0]?.id ?? CUSTOM_PATH_KEY;
-      setSelectedWs(preferred);
+      if (targetUrl === url().trim() && targetToken === token().trim()) setProbe(result);
     } catch (err) {
       setProbe(null);
       setLocalError(err instanceof Error ? err.message : t("store.unexpectedError"));
@@ -87,19 +80,7 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
     const displayName = name().trim();
     if (displayName) payload.name = displayName;
 
-    const probed = probe();
-    const chosen = selectedWs();
-    if (probed) {
-      if (chosen === CUSTOM_PATH_KEY) {
-        const path = customPath().trim();
-        if (!path) return;
-        payload.path = path;
-      } else if (chosen) {
-        payload.workspace_id = chosen;
-      }
-    } else if (customPath().trim()) {
-      payload.path = customPath().trim();
-    }
+    if (probe()?.default_workspace_id !== null && customPath().trim()) payload.path = customPath().trim();
 
     setSubmitting(true);
     setLocalError(null);
@@ -111,7 +92,6 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
         setName("");
         setCustomPath("");
         setProbe(null);
-        setSelectedWs("");
         props.onClose();
       }
     } finally {
@@ -121,11 +101,7 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
 
   const displayError = () => localError() || props.error || null;
   const canProbe = () => url().trim().length > 0 && token().trim().length > 0 && !probing() && !submitting();
-  const canSubmit = () => {
-    if (!url().trim() || !token().trim() || submitting() || probing()) return false;
-    if (probe() && selectedWs() === CUSTOM_PATH_KEY && !customPath().trim()) return false;
-    return true;
-  };
+  const canSubmit = canProbe;
 
   return (
     <Show when={mounted()}>
@@ -246,56 +222,21 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
                       </div>
                       <div class="max-h-40 space-y-1 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
                         <For each={info().workspaces}>
-                          {(ws) => {
-                            const active = () => selectedWs() === ws.id;
-                            return (
-                              <button
-                                type="button"
-                                onClick={() => setSelectedWs(ws.id)}
-                                class={`flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
-                                  active()
-                                    ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
-                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]/60"
-                                }`}
-                              >
-                                <span
-                                  class={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
-                                    ws.status === "running"
-                                      ? "bg-[var(--ok)]"
-                                      : "bg-[var(--text-muted)]"
-                                  }`}
-                                />
-                                <span class="min-w-0 flex-1">
-                                  <span class="block truncate font-medium">{ws.name}</span>
-                                  <span class="block truncate font-mono text-[10.5px] text-[var(--text-muted)]">
-                                    {ws.path}
-                                  </span>
-                                </span>
-                              </button>
-                            );
-                          }}
+                          {(ws) => (
+                            <div class="px-2.5 py-1 text-[var(--text-secondary)]">
+                              <div class="truncate font-medium">{ws.name}</div>
+                              <div class="truncate font-mono text-[10.5px] text-[var(--text-muted)]" title={ws.path}>
+                                {ws.path}
+                              </div>
+                            </div>
+                          )}
                         </For>
-                        <Show when={info().default_workspace_id !== null}>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedWs(CUSTOM_PATH_KEY)}
-                            class={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
-                              selectedWs() === CUSTOM_PATH_KEY
-                                ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
-                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]/60"
-                            }`}
-                          >
-                            <span class="text-[11.5px] font-medium">
-                              + {t("workspace.remote.customPathOption")}
-                            </span>
-                          </button>
-                        </Show>
                       </div>
                     </div>
                   )}
                 </Show>
 
-                <Show when={!probe() || selectedWs() === CUSTOM_PATH_KEY}>
+                <Show when={probe()?.default_workspace_id !== null}>
                   <label class="block">
                     <span class="mb-1 block font-medium text-[var(--text-secondary)]">
                       {t("workspace.remote.pathLabel")}
