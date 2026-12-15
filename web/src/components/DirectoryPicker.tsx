@@ -45,12 +45,11 @@ export function DirectoryPicker(props: {
 
   let inputRef: HTMLInputElement | undefined;
   let dialogRef: HTMLDivElement | undefined;
-  let surfaceRef: HTMLDivElement | undefined;
   let backdropRef: HTMLDivElement | undefined;
   let contentRef: HTMLDivElement | undefined;
   let listRef: HTMLDivElement | undefined;
   let breadcrumbRef: HTMLDivElement | undefined;
-  let openingUntil = 0;
+  let heightMotion: Animation | undefined;
   let generation = 0;
   let visibility = 0;
   let controller: AbortController | undefined;
@@ -113,98 +112,29 @@ export function DirectoryPicker(props: {
     return animation;
   }
 
-  function frameTransform(from: DOMRect, to: DOMRect) {
-    return `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / Math.max(1, to.width)}, ${from.height / Math.max(1, to.height)})`;
-  }
-
-  function parts() {
-    return Array.from(dialogRef?.querySelectorAll<HTMLElement>("[data-directory-part]") ?? []);
-  }
-
-  function capture() {
-    return {
-      surface: surfaceRef?.getBoundingClientRect(),
-      parts: new Map(parts().map((node) => [node, node.getBoundingClientRect()])),
-    };
-  }
-
-  function resizeFrom(before: ReturnType<typeof capture>) {
-    if (!props.open || !surfaceRef || !dialogRef) return;
-    const after = dialogRef.getBoundingClientRect();
-    const opening = openingUntil > performance.now();
-    const ms = reduced.matches ? 150 : Math.max(200, openingUntil - performance.now());
-    if (before.surface) {
-      const opacity = getComputedStyle(surfaceRef).opacity;
-      animate(
-        surfaceRef,
-        reduced.matches
-          ? [{ opacity }, { opacity: 1 }]
-          : [
-              {
-                transform: frameTransform(before.surface, after),
-                opacity,
-                borderRadius: getComputedStyle(surfaceRef).borderRadius,
-              },
-              {
-                transform: "none",
-                opacity: 1,
-                borderRadius: getComputedStyle(dialogRef).borderRadius,
-              },
-            ],
-        ms,
-        opening ? curve : "ease-in-out",
-      );
-    }
-    for (const node of parts()) {
-      const from = before.parts.get(node);
-      const opacity = getComputedStyle(node).opacity;
-      motions.get(node)?.cancel();
-      const to = node.getBoundingClientRect();
-      animate(
-        node,
-        opening && !reduced.matches
-          ? [{ opacity }, { opacity, offset: 0.5 }, { opacity: 1 }]
-          : reduced.matches || !from
-            ? [{ opacity }, { opacity: 1 }]
-            : [
-                {
-                  transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)`,
-                  opacity,
-                },
-                { transform: "none", opacity: 1 },
-              ],
-        ms,
-        opening ? curve : "ease-in-out",
-      );
-    }
+  function collapsedTransform(target: DOMRect) {
+    const source = props.trigger?.()?.getBoundingClientRect();
+    if (!source) return "scale(0.96)";
+    const dx = source.left + source.width / 2 - (target.left + target.width / 2);
+    const dy = source.top + source.height / 2 - (target.top + target.height / 2);
+    const scale = Math.min(1, source.width / Math.max(1, target.width));
+    return `translate(${dx}px, ${dy}px) scale(${scale})`;
   }
 
   function present(open: boolean, fresh: boolean, version: number) {
-    if (!surfaceRef || !dialogRef || !backdropRef) return;
-    const target = dialogRef.getBoundingClientRect();
-    const trigger = props.trigger?.();
-    const origin = trigger?.getBoundingClientRect() ?? target;
-    const from = fresh ? origin : surfaceRef.getBoundingClientRect();
-    const to = open ? target : origin;
+    if (!dialogRef || !backdropRef) return;
+    const style = getComputedStyle(dialogRef);
+    const current = { transform: style.transform, opacity: style.opacity };
+    motions.get(dialogRef)?.cancel();
+    const collapsed = { transform: collapsedTransform(dialogRef.getBoundingClientRect()), opacity: 0 };
+    const from = fresh ? collapsed : current;
+    const to = open ? { transform: "none", opacity: 1 } : collapsed;
     const ms = reduced.matches ? 150 : duration();
-    openingUntil = open ? performance.now() + ms : 0;
-    const radius = parseFloat(getComputedStyle(trigger ?? dialogRef).borderTopLeftRadius) || 6;
-    const smallRadius = `${(radius * target.width) / Math.max(1, origin.width)}px / ${(radius * target.height) / Math.max(1, origin.height)}px`;
-    const fullRadius = getComputedStyle(dialogRef).borderRadius;
     const motion = animate(
-      surfaceRef,
+      dialogRef,
       reduced.matches
-        ? [{ opacity: fresh ? 0 : getComputedStyle(surfaceRef).opacity }, { opacity: open ? 1 : 0 }]
-        : [
-            {
-              transform: frameTransform(from, target),
-              borderRadius: fresh ? smallRadius : getComputedStyle(surfaceRef).borderRadius,
-            },
-            {
-              transform: frameTransform(to, target),
-              borderRadius: open ? fullRadius : smallRadius,
-            },
-          ],
+        ? [{ opacity: from.opacity }, { opacity: to.opacity }]
+        : [from, to],
       ms,
     );
     animate(
@@ -213,29 +143,9 @@ export function DirectoryPicker(props: {
         { opacity: fresh ? 0 : getComputedStyle(backdropRef).opacity },
         { opacity: open ? 1 : 0 },
       ],
-      reduced.matches ? 150 : ms,
+      ms,
       "ease-out",
     );
-    for (const node of parts()) {
-      const opacity = fresh ? 0 : Number(getComputedStyle(node).opacity);
-      const transform = reduced.matches ? "none" : getComputedStyle(node).transform;
-      animate(
-        node,
-        open
-          ? [
-              { opacity, transform },
-              { opacity, transform: "none", offset: 0.5 },
-              { opacity: 1, transform: "none" },
-            ]
-          : [
-              { opacity, transform },
-              { opacity: 0, transform, offset: 0.3 },
-              { opacity: 0, transform },
-            ],
-        ms,
-        "ease-out",
-      );
-    }
     if (!open) {
       void motion.finished.then(
         () => {
@@ -249,14 +159,36 @@ export function DirectoryPicker(props: {
     }
   }
 
+  function resize(update: () => void) {
+    if (!dialogRef || reduced.matches) {
+      update();
+      return;
+    }
+    const from = dialogRef.offsetHeight;
+    heightMotion?.cancel();
+    update();
+    const to = dialogRef.offsetHeight;
+    if (Math.abs(to - from) < 1) return;
+    const motion = dialogRef.animate([{ height: `${from}px` }, { height: `${to}px` }], {
+      duration: matchMedia("(pointer: coarse)").matches ? 360 : 260,
+      easing: curve,
+    });
+    heightMotion = motion;
+    motion.onfinish = () => {
+      if (heightMotion === motion) heightMotion = undefined;
+    };
+  }
+
   async function load(target?: string, direction = 1) {
     requestedPath = target;
     const gen = ++generation;
     controller?.abort();
     const next = new AbortController();
     controller = next;
-    setLoading(true);
-    setOpenError(null);
+    resize(() => {
+      setLoading(true);
+      setOpenError(null);
+    });
     try {
       const result = await fetchWorkspaceDirectories(target, next.signal);
       if (gen !== generation) return;
@@ -277,12 +209,12 @@ export function DirectoryPicker(props: {
       });
     } catch (err) {
       if (gen !== generation || next.signal.aborted) return;
-      const before = capture();
-      batch(() => {
-        setLoadError(errorText(err));
-        setLoading(false);
-      });
-      resizeFrom(before);
+      resize(() =>
+        batch(() => {
+          setLoadError(errorText(err));
+          setLoading(false);
+        }),
+      );
     } finally {
       if (gen === generation) setLoading(false);
     }
@@ -299,14 +231,14 @@ export function DirectoryPicker(props: {
       await fade.finished.catch(() => {});
     }
     if (gen !== generation || !props.open) return;
-    const before = capture();
-    batch(() => {
-      setOpenError(null);
-      update();
-      setLoading(false);
-    });
+    resize(() =>
+      batch(() => {
+        setOpenError(null);
+        update();
+        setLoading(false);
+      }),
+    );
     if (listRef) listRef.scrollTop = 0;
-    resizeFrom(before);
     if (contentRef) {
       animate(
         contentRef,
@@ -374,7 +306,7 @@ export function DirectoryPicker(props: {
 
   onMount(() => {
     const settle = () => {
-      openingUntil = 0;
+      heightMotion?.cancel();
       for (const motion of motions.values()) motion.cancel();
       motions.clear();
       if (mounted() && !props.open) {
@@ -395,6 +327,7 @@ export function DirectoryPicker(props: {
     generation++;
     visibility++;
     controller?.abort();
+    heightMotion?.cancel();
     for (const motion of motions.values()) motion.cancel();
     motions.clear();
   });
@@ -419,16 +352,18 @@ export function DirectoryPicker(props: {
   async function selectFolder() {
     const target = pathInput().trim() || listing()?.path || "";
     if (!target || submitting()) return;
-    setSubmitting(true);
-    setOpenError(null);
+    resize(() =>
+      batch(() => {
+        setSubmitting(true);
+        setOpenError(null);
+      }),
+    );
     const ok = await props.onOpen(target);
     setSubmitting(false);
     if (ok) {
       props.onClose();
     } else {
-      const before = capture();
-      setOpenError(props.error ?? null);
-      resizeFrom(before);
+      resize(() => setOpenError(props.error ?? null));
     }
   }
 
@@ -475,16 +410,10 @@ export function DirectoryPicker(props: {
             aria-busy={loading() || submitting()}
             inert={!props.open}
             onKeyDown={onTab}
-            class="relative flex max-h-[85dvh] w-full max-w-[540px] flex-col rounded-t-2xl border border-transparent text-sm text-[var(--text-primary)] sm:rounded-2xl"
+            class="relative flex max-h-[85dvh] w-full max-w-[540px] flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:rounded-2xl"
           >
-            <div
-              ref={surfaceRef}
-              aria-hidden="true"
-              class="pointer-events-none absolute -inset-px origin-top-left rounded-[inherit] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-elevated)]"
-            />
             <header
-              data-directory-part
-              class="relative flex shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-3.5"
+              class="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-3.5"
             >
               <h2 class="text-[15px] font-semibold tracking-[-0.015em]">
                 {t("workspace.serverDirectories")}
@@ -502,10 +431,7 @@ export function DirectoryPicker(props: {
               </button>
             </header>
 
-            <div
-              data-directory-part
-              class="relative flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden px-5 py-4"
-            >
+            <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden px-5 py-4">
               <form onSubmit={jump}>
                 <label
                   for="workspace-directory-path"
@@ -520,8 +446,13 @@ export function DirectoryPicker(props: {
                     type="text"
                     value={pathInput()}
                     onInput={(event) => {
-                      setPathInput(event.currentTarget.value);
-                      setOpenError(null);
+                      const value = event.currentTarget.value;
+                      resize(() =>
+                        batch(() => {
+                          setPathInput(value);
+                          setOpenError(null);
+                        }),
+                      );
                     }}
                     spellcheck={false}
                     autocomplete="off"
@@ -616,7 +547,10 @@ export function DirectoryPicker(props: {
                     <input
                       type="text"
                       value={filterQuery()}
-                      onInput={(event) => setFilterQuery(event.currentTarget.value)}
+                      onInput={(event) => {
+                        const value = event.currentTarget.value;
+                        resize(() => setFilterQuery(value));
+                      }}
                       placeholder={t("workspace.filterDirectories")}
                       disabled={submitting()}
                       class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] py-1 pl-7 pr-6 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none disabled:opacity-45"
@@ -624,7 +558,7 @@ export function DirectoryPicker(props: {
                     <Show when={filterQuery().length > 0}>
                       <button
                         type="button"
-                        onClick={() => setFilterQuery("")}
+                        onClick={() => resize(() => setFilterQuery(""))}
                         aria-label={t("sidebar.clearSearch")}
                         class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                       >
@@ -638,7 +572,7 @@ export function DirectoryPicker(props: {
                   <Show when={hiddenCount() > 0}>
                     <button
                       type="button"
-                      onClick={() => setShowHidden((v) => !v)}
+                      onClick={() => resize(() => setShowHidden((v) => !v))}
                       aria-pressed={showHidden()}
                       class={`press-scale shrink-0 rounded-lg border px-2 py-1 text-[11px] transition ${
                         showHidden()
@@ -734,8 +668,7 @@ export function DirectoryPicker(props: {
             </div>
 
             <footer
-              data-directory-part
-              class="relative flex shrink-0 items-center justify-end gap-1.5 border-t border-[var(--border-subtle)] px-5 py-3"
+              class="flex shrink-0 items-center justify-end gap-1.5 border-t border-[var(--border-subtle)] px-5 py-3"
             >
               <button
                 type="button"
