@@ -145,6 +145,9 @@ pub(crate) enum SessionTransportEvent {
     ReasoningDelta(ReasoningDeltaEvent),
     ReasoningDone(ReasoningDoneEvent),
     AssistantDelta(AssistantDeltaEvent),
+    AssistantPersisted {
+        sequence: u64,
+    },
     AssistantDone {
         message_id: Option<String>,
     },
@@ -371,7 +374,8 @@ impl SessionTransportEvent {
             Self::ToolBatchFinished => Some(SessionEvent::ToolBatchFinished),
             Self::RetryScheduled(event) => Some(SessionEvent::RetryScheduled(event.clone())),
             Self::RetryStarted(event) => Some(SessionEvent::RetryStarted(event.clone())),
-            Self::HistorianStatus { .. }
+            Self::AssistantPersisted { .. }
+            | Self::HistorianStatus { .. }
             | Self::FastModeChanged { .. }
             | Self::FastModeTierChanged { .. }
             | Self::ModelChanged { .. }

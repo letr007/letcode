@@ -9,6 +9,7 @@ import { setWorkspaceScope } from "./workspace/scope";
 import { composerDraftKey, composerDrafts } from "./composerDrafts";
 import { t } from "./i18n";
 import { ingestStreamText, resetStreamText } from "./components/streamText";
+import { recordedReplies } from "./components/timelineRows";
 import type {
   ActiveTurnStepView,
   ActiveTurnView,
@@ -367,6 +368,7 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string): void 
   if (!active || !Array.isArray(active.steps)) {
     return;
   }
+  const recorded = recordedReplies(s.messages, active.steps);
   active.steps.forEach((step, idx) => {
     const hasContent =
       step.assistant_text.trim().length > 0 ||
@@ -376,7 +378,23 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string): void 
       return;
     }
     const msgId = step.message_id ?? `${fallbackId}-${idx}`;
-    if (s.messages.some((m) => m.id === msgId)) {
+    const existing = recorded.get(step);
+    const tools = step.tools.map((tool) => ({
+      call_id: tool.call_id,
+      name: tool.name,
+      summary: tool.summary,
+      arguments: tool.arguments ?? null,
+      status: tool.status,
+      output: tool.output.length > 0 ? tool.output : null,
+    }));
+    if (existing) {
+      for (const tool of tools) {
+        const prior = existing.tools.find((item) => item.call_id === tool.call_id);
+        if (!prior) existing.tools.push(tool);
+        else if (prior.status === "pending" || prior.status === "running") {
+          Object.assign(prior, tool, { arguments: tool.arguments ?? prior.arguments });
+        }
+      }
       return;
     }
     s.messages.push({
@@ -387,14 +405,7 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string): void 
       stream_key: step.stream_key ?? null,
       reasoning: step.reasoning.length > 0 ? step.reasoning : null,
       attachments: [],
-      tools: step.tools.map((tool) => ({
-        call_id: tool.call_id,
-        name: tool.name,
-        summary: tool.summary,
-        arguments: tool.arguments ?? null,
-        status: tool.status,
-        output: tool.output.length > 0 ? tool.output : null,
-      })),
+      tools,
     });
   });
 }
@@ -708,7 +719,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
           const reuse =
             last !== undefined &&
             last.tools.length === 0 &&
-            (!messageId || !last.message_id || last.message_id === messageId);
+            (!last.message_id || last.message_id === messageId);
           const step = reuse ? last : emptyTurnStep(envelope.seq);
           if (!reuse) {
             active.steps.push(step);
@@ -730,6 +741,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       break;
     }
 
+    case "assistant_persisted":
     case "assistant_done": {
       const p = envelope.payload as { message_id?: string | null };
       setStore(
@@ -753,6 +765,9 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
           clearRetryAfterRecovery(s);
           const active = ensureActiveTurn(s);
           if (!findActiveTool(active, p.call_id)) {
+            if (active.steps.at(-1)?.message_id?.startsWith("seq-")) {
+              active.steps.push(emptyTurnStep(envelope.seq));
+            }
             const step = currentStepForTool(active, envelope.seq);
             step.tools.push({
               call_id: p.call_id,

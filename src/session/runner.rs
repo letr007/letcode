@@ -430,7 +430,7 @@ where {
                                 let mut recorder = transcript
                                     .lock()
                                     .map_err(|_| anyhow!("transcript recorder poisoned"))?;
-                                persist_agent_event(&mut recorder, &event)?
+                                persist_runner_event(&mut recorder, &event, sender.as_ref())?
                             } else {
                                 JournalEffect {
                                     persisted: false,
@@ -778,7 +778,10 @@ where {
                                 Some(transcript) => match transcript
                                     .lock()
                                     .map_err(|_| anyhow!("transcript recorder poisoned"))
-                                    .and_then(|mut recorder| persist_agent_event(&mut recorder, &event))
+                                    .and_then(|mut recorder| {
+                                        let root_sender = sender.as_ref().filter(|_| child_session_id.is_none());
+                                        persist_runner_event(&mut recorder, &event, root_sender)
+                                    })
                                 {
                                     Ok(effect) => effect,
                                     Err(error)
@@ -1489,6 +1492,25 @@ where {
 
         Ok(Some((session_id, agent.session_title_agent())))
     }
+}
+
+fn persist_runner_event(
+    recorder: &mut TranscriptRecorder,
+    event: &AgentEvent,
+    root_sender: Option<&SessionTransportEventSender>,
+) -> Result<JournalEffect> {
+    let effect = persist_agent_event(recorder, event)?;
+    if let Some(sender) = root_sender
+        && matches!(
+            event,
+            AgentEvent::AssistantMessage { .. } | AgentEvent::AssistantToolCallBatch { .. }
+        )
+    {
+        let _ = sender.send(SessionTransportEvent::AssistantPersisted {
+            sequence: recorder.sequence,
+        });
+    }
+    Ok(effect)
 }
 
 fn error_event(error: &anyhow::Error) -> ErrorEvent {

@@ -241,6 +241,38 @@ test("a lost stream with expired authentication does not reconnect", async () =>
   assert.equal(source.closed, true);
 });
 
+test("resync keeps one live row per recorded reply through tool completion and turn finish", async () => {
+  const text = "Checking the files";
+  const tool = { call_id: "read-1", name: "fs__read", summary: "read", status: "running", output: "" };
+  const reply = (sequence, tools) => ({ id: `seq-${sequence}`, sequence, role: "assistant", text, tools });
+  const step = (message_id, tools) => ({ message_id, assistant_text: text, reasoning: "", reasoning_done: true, tools });
+  const snapshot = snapshots.get("A");
+  snapshot.session.status = "running";
+  snapshot.active_turn = { steps: [step("seq-9", []), step(null, [tool])] };
+  override = (url) => url.pathname.endsWith("/messages")
+    ? Response.json({ messages: [reply(4, []), reply(9, []), reply(11, [tool])], next_before: 1 })
+    : undefined;
+  const oldSource = latestSource();
+  oldSource.emit("resync_required", {});
+  await until(() => latestSource() !== oldSource);
+  const rows = () => timelineRows(app.store.messages, app.store.snapshot.active_turn?.steps ?? [], []);
+  assert.deepEqual(rows().map((row) => row.text ?? row.assistant_text), [text, text, text]);
+  const emit = (seq, type, payload) => latestSource().emit(type, { seq, session_id: "A", type, payload });
+  emit(101, "assistant_persisted", { message_id: "seq-11" });
+  emit(102, "tool_finished", { call_id: tool.call_id, outcome: "success", summary: "read", output: "contents" });
+  assert.equal(rows().at(-1).tools[0].status, "success");
+  emit(103, "tool_pending", { call_id: "read-2", name: tool.name });
+  emit(104, "assistant_persisted", { message_id: "seq-14" });
+  emit(105, "tool_finished", { call_id: "read-2", outcome: "success", summary: "read" });
+  emit(106, "assistant_delta", { delta: text });
+  emit(107, "assistant_persisted", { message_id: "seq-17" });
+  emit(108, "turn_finished", { outcome: "completed" });
+  assert.deepEqual(rows().map((row) => row.id), ["seq-4", "seq-9", "seq-11", "seq-14", "seq-17"]);
+  assert.equal(rows()[2].tools[0].output, "contents");
+  assert.equal(rows()[3].tools[0].call_id, "read-2");
+  assert.equal(rows()[4].text, text);
+});
+
 test("switching sessions discards an older recovery and uses the new session cursor", async () => {
   const oldSource = latestSource();
   const pending = deferred();

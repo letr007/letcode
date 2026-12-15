@@ -1678,6 +1678,9 @@ async fn active_turn_preserves_interleaved_reasoning_text_and_tools_order() {
         ))
         .unwrap();
     h.event_tx
+        .send(SessionTransportEvent::AssistantPersisted { sequence: 41 })
+        .unwrap();
+    h.event_tx
         .send(SessionTransportEvent::UserShellStarted {
             id: "user-shell".into(),
             session_id: "sess-test-1".into(),
@@ -1716,6 +1719,7 @@ async fn active_turn_preserves_interleaved_reasoning_text_and_tools_order() {
     assert_eq!(steps[0]["reasoning"], "think 1");
     assert_eq!(steps[0]["reasoning_done"], true);
     assert_eq!(steps[0]["assistant_text"], "first text");
+    assert_eq!(steps[0]["message_id"], "seq-41");
     assert_eq!(steps[0]["tools"][0]["call_id"], "c1");
     assert_eq!(steps[1]["reasoning"], "think 2");
     assert_eq!(steps[1]["reasoning_done"], true);

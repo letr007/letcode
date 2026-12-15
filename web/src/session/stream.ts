@@ -11,6 +11,7 @@ const SSE_ENVELOPE_EVENTS = [
   "reasoning_delta",
   "reasoning_done",
   "assistant_delta",
+  "assistant_persisted",
   "assistant_done",
   "tool_pending",
   "tool_started",

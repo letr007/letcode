@@ -3593,11 +3593,15 @@ max_output_tokens = 4096
                 .unwrap();
             release.notify_one();
 
+            let mut recorded_replies = Vec::new();
             let mut assistant_done = None;
             let mut second_user_message = None;
             let mut done = false;
             while !done {
                 match events.recv().await.expect("engine events") {
+                    SessionTransportEvent::AssistantPersisted { sequence } => {
+                        recorded_replies.push(sequence);
+                    }
                     SessionTransportEvent::AssistantDone { .. } => {
                         assistant_done.get_or_insert(());
                     }
@@ -3614,6 +3618,16 @@ max_output_tokens = 4096
             }
             assert!(assistant_done.is_some());
             assert!(second_user_message.is_some());
+            let sequences: Vec<_> = transcript
+                .lock()
+                .unwrap()
+                .records()
+                .iter()
+                .filter(|record| matches!(record.event, TranscriptEvent::AssistantTurn(_)))
+                .skip(1) // The earlier answer predates the stream.
+                .map(|record| record.sequence)
+                .collect();
+            assert_eq!(recorded_replies, sequences);
 
             ingress.shutdown().unwrap();
             engine.join().await.unwrap();

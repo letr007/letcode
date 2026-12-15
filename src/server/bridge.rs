@@ -1429,6 +1429,21 @@ impl ServerBridge {
                 };
                 let _ = self.broadcast_tx.send(envelope);
             }
+            SessionTransportEvent::AssistantPersisted { sequence } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    let message_id = format!("seq-{sequence}");
+                    if let Some(step) = state
+                        .active_turn
+                        .as_mut()
+                        .and_then(|turn| turn.steps.last_mut())
+                    {
+                        step.message_id = Some(message_id.clone());
+                    }
+                    state.push_event("assistant_persisted", json!({ "message_id": message_id }))
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
             SessionTransportEvent::AssistantDone { message_id } => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
@@ -1450,6 +1465,17 @@ impl ServerBridge {
                         .active_turn
                         .get_or_insert_with(ActiveTurnView::default);
                     if find_active_tool_mut(active, &ev.call_id).is_none() {
+                        if active
+                            .steps
+                            .last()
+                            .and_then(|step| step.message_id.as_deref())
+                            .is_some_and(|id| id.starts_with("seq-"))
+                        {
+                            active.steps.push(ActiveTurnStepView {
+                                event_seq,
+                                ..Default::default()
+                            });
+                        }
                         let step = current_step_for_tool_mut(active, event_seq);
                         step.tools.push(ActiveToolView {
                             call_id: ev.call_id.clone(),
@@ -2955,9 +2981,7 @@ fn push_assistant_delta(
     }
     let reuse = active.steps.last().is_some_and(|step| {
         step.tools.is_empty()
-            && (message_id.is_none()
-                || step.message_id.is_none()
-                || step.message_id.as_deref() == message_id)
+            && (step.message_id.is_none() || step.message_id.as_deref() == message_id)
     });
     if !reuse {
         active.steps.push(ActiveTurnStepView {
