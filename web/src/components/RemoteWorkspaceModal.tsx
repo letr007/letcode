@@ -343,10 +343,10 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
                 <button
                   type="submit"
                   disabled={!canSubmit()}
-                  class="press-scale inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                  class="press-scale inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-xs font-medium text-[var(--btn-primary-fg)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Show when={submitting()}>
-                    <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-white/40 border-t-white" />
+                    <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current/35 border-t-current" />
                   </Show>
                   <span>
                     {submitting()
