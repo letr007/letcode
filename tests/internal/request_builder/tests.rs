@@ -411,6 +411,7 @@ fn effective_input_limit_counts_tool_schema_tokens() {
             "additionalProperties": false
         }),
         strict: true,
+        origin: ToolOrigin::Builtin,
     }];
 
     let capped = build_test_request(TestRequestBuilderInput {
@@ -901,5 +902,57 @@ mod integration_tests {
         assert!(!rendered.contains(&large_stdout));
         assert!(!rendered.contains(&large_stderr));
         assert_eq!(records.len(), original_len);
+    }
+
+    #[test]
+    fn tool_token_breakdown_uses_origin_conserves_total_and_omits_origin_from_json() {
+        let builtin = ToolSpec {
+            name: "shell__exec".into(),
+            description: "Run a shell command".into(),
+            parameters: json!({"type": "object", "properties": {"cmd": {"type": "string"}}}),
+            strict: true,
+            origin: ToolOrigin::Builtin,
+        };
+        let mcp = ToolSpec {
+            name: "agent__docs_search".into(),
+            description: "Search docs without any MCP prefix".into(),
+            parameters: json!({"type": "object", "properties": {"query": {"type": "string"}}}),
+            strict: false,
+            origin: ToolOrigin::Mcp,
+        };
+
+        let serialized = serde_json::to_value(&mcp).expect("tool spec serializes");
+        assert!(
+            serialized.get("origin").is_none(),
+            "origin must not be serialized onto provider wire: {serialized}"
+        );
+
+        assert_eq!(
+            estimate_tool_token_breakdown(&[]),
+            ToolTokenBreakdown::default()
+        );
+
+        let builtin_only = estimate_tool_token_breakdown(std::slice::from_ref(&builtin));
+        assert_eq!(
+            builtin_only,
+            ToolTokenBreakdown {
+                builtin: estimate_tools_tokens(std::slice::from_ref(&builtin)),
+                mcp: 0,
+            }
+        );
+
+        let mcp_only = estimate_tool_token_breakdown(std::slice::from_ref(&mcp));
+        assert_eq!(
+            mcp_only,
+            ToolTokenBreakdown {
+                builtin: 0,
+                mcp: estimate_tools_tokens(std::slice::from_ref(&mcp)),
+            }
+        );
+
+        let mixed_tools = vec![builtin, mcp];
+        let mixed = estimate_tool_token_breakdown(&mixed_tools);
+        assert!(mixed.builtin > 0 && mixed.mcp > 0, "{mixed:?}");
+        assert_eq!(mixed.total(), estimate_tools_tokens(&mixed_tools));
     }
 }

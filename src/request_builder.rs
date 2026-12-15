@@ -251,6 +251,14 @@ pub enum ModelTextVerbosity {
     High,
 }
 
+/// Producer-defined tool origin; never infer it from tool names or descriptions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToolOrigin {
+    #[default]
+    Builtin,
+    Mcp,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: String,
@@ -258,6 +266,8 @@ pub struct ToolSpec {
     pub parameters: Value,
     #[serde(default = "default_tool_strict")]
     pub strict: bool,
+    #[serde(skip)]
+    pub origin: ToolOrigin,
 }
 
 fn default_tool_strict() -> bool {
@@ -388,6 +398,18 @@ pub struct RequestBudgetClassification {
     pub safe: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ToolTokenBreakdown {
+    pub builtin: u64,
+    pub mcp: u64,
+}
+
+impl ToolTokenBreakdown {
+    pub const fn total(self) -> u64 {
+        self.builtin.saturating_add(self.mcp)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BudgetReport {
     pub context_window_tokens: u64,
@@ -400,6 +422,7 @@ pub struct BudgetReport {
     pub estimated_unaddressable_protected_tokens: u64,
     pub estimated_retained_history_tokens: u64,
     pub estimated_tools_tokens: u64,
+    pub estimated_tool_breakdown: ToolTokenBreakdown,
     pub estimated_required_fallback_tokens: u64,
     pub original_history_items: usize,
     pub retained_history_items: usize,
@@ -966,6 +989,46 @@ pub(crate) fn estimate_tools_tokens(tools: &[ToolSpec]) -> u64 {
     }
     let json_len = serde_json::to_string(tools).map(|s| s.len()).unwrap_or(0);
     (json_len as u64).div_ceil(3).saturating_add(16)
+}
+
+pub(crate) fn estimate_tool_token_breakdown(tools: &[ToolSpec]) -> ToolTokenBreakdown {
+    let total = estimate_tools_tokens(tools);
+    if total == 0 {
+        return ToolTokenBreakdown::default();
+    }
+
+    let mut builtin_weight = 0_u64;
+    let mut mcp_weight = 0_u64;
+    for tool in tools {
+        let len = serde_json::to_string(tool)
+            .map(|s| s.len() as u64)
+            .unwrap_or(0)
+            .max(1);
+        match tool.origin {
+            ToolOrigin::Builtin => builtin_weight += len,
+            ToolOrigin::Mcp => mcp_weight += len,
+        }
+    }
+
+    match (builtin_weight, mcp_weight) {
+        (_, 0) => ToolTokenBreakdown {
+            builtin: total,
+            mcp: 0,
+        },
+        (0, _) => ToolTokenBreakdown {
+            builtin: 0,
+            mcp: total,
+        },
+        (builtin_w, mcp_w) => {
+            let sum = u128::from(builtin_w) + u128::from(mcp_w);
+            let mcp = ((u128::from(mcp_w) * u128::from(total) + sum / 2) / sum) as u64;
+            let mcp = mcp.clamp(1, total - 1);
+            ToolTokenBreakdown {
+                builtin: total - mcp,
+                mcp,
+            }
+        }
+    }
 }
 
 #[cfg(test)]

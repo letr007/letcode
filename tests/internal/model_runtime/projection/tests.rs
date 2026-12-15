@@ -444,6 +444,7 @@ base_url = "https://example.invalid/v1"
             description: "search".into(),
             parameters: serde_json::json!({"type":"object"}),
             strict: true,
+            origin: crate::request_builder::ToolOrigin::Builtin,
         }],
     )
     .unwrap();

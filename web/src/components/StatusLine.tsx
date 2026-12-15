@@ -120,7 +120,13 @@ const COMPOSITION_COLORS: Record<string, string> = {
 };
 
 function compositionCategory(category: string): string {
-  if (category === "tools" || category === "tool_definitions") return "tools";
+  if (
+    category === "tools" ||
+    category === "tool_definitions" ||
+    category.startsWith("tools_")
+  ) {
+    return "tools";
+  }
   if (category === "skills" || category.startsWith("SkillMaterial:")) {
     return "skills";
   }

@@ -702,3 +702,81 @@ fn sidebar_labels_align_by_terminal_display_width() {
     assert_eq!(display_width(&padded_label("Git", 10)), 10);
     assert_eq!(display_width(&padded_label("服务商", 10)), 10);
 }
+
+#[test]
+fn sidebar_renders_builtin_and_mcp_tool_buckets_in_en_and_zh_with_distinct_colors() {
+    for (language, expected_builtin, expected_mcp) in [
+        (
+            crate::tui::i18n::Language::En,
+            "Built-in tools",
+            "MCP tools",
+        ),
+        (crate::tui::i18n::Language::ZhCn, "内置工具", "MCP 工具"),
+    ] {
+        let mut state = TuiState::default();
+        state.set_language(Some(language));
+        state.set_token_usage(crate::tui::state::ModelTokenUsage {
+            used_tokens: 40_000,
+            context_window_tokens: 128_000,
+            input_tokens: 40_000,
+            output_tokens: 0,
+            cached_tokens: 0,
+            prompt_composition: vec![
+                crate::agent::PromptCompositionEntry {
+                    category: "system".into(),
+                    estimated_tokens: 10_000,
+                    segments: 1,
+                },
+                crate::agent::PromptCompositionEntry {
+                    category: "tools_builtin".into(),
+                    estimated_tokens: 15_000,
+                    segments: 1,
+                },
+                crate::agent::PromptCompositionEntry {
+                    category: "tools_mcp".into(),
+                    estimated_tokens: 15_000,
+                    segments: 1,
+                },
+            ],
+            cache_report: None,
+        });
+
+        let backend = TestBackend::new(42, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let mut rendered = String::new();
+        for y in 0..buffer.area.height {
+            let mut x = 0;
+            while x < buffer.area.width {
+                let sym = buffer[(x, y)].symbol();
+                rendered.push_str(sym);
+                x += display_width(sym).max(1) as u16;
+            }
+            rendered.push('\n');
+        }
+
+        assert!(rendered.contains(expected_builtin), "{rendered}");
+        assert!(rendered.contains(expected_mcp), "{rendered}");
+    }
+
+    let builtin_entry = crate::agent::PromptCompositionEntry {
+        category: "tools_builtin".into(),
+        estimated_tokens: 100,
+        segments: 1,
+    };
+    let mcp_entry = crate::agent::PromptCompositionEntry {
+        category: "tools_mcp".into(),
+        estimated_tokens: 100,
+        segments: 1,
+    };
+    for theme in [Theme::dark(), Theme::wireframe(), Theme::light()] {
+        let builtin_color = context_composition_color(&builtin_entry, 0, theme);
+        let mcp_color = context_composition_color(&mcp_entry, 1, theme);
+        assert_eq!(builtin_color, theme.warning);
+        assert_eq!(mcp_color, theme.fake);
+        assert_ne!(builtin_color, mcp_color);
+    }
+}

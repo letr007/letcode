@@ -91,7 +91,9 @@ async fn mcp_tool_names_use_the_context_prefix() {
         registry
             .try_register(tool)
             .expect("MCP tool registers under its prefixed name");
-        assert!(registry.specs().iter().any(|spec| spec.name == name));
+        assert!(registry.specs().iter().any(|spec| {
+            spec.name == name && spec.origin == crate::request_builder::ToolOrigin::Mcp
+        }));
     }
 }
 

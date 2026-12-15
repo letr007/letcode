@@ -369,6 +369,8 @@ fn format_composition_label(
     state.t(match composition_category(entry.category.as_str()) {
         "system" => "sidebar.context_system",
         "tools" => "sidebar.context_tools",
+        "tools_builtin" => "sidebar.context_tools_builtin",
+        "tools_mcp" => "sidebar.context_tools_mcp",
         "skills" => "sidebar.context_skills",
         "messages" => "sidebar.context_messages",
         _ => "sidebar.context_other",
@@ -672,7 +674,8 @@ fn context_composition_color(
 ) -> Color {
     match composition_category(entry.category.as_str()) {
         "system" => theme.notice,
-        "tools" => theme.warning,
+        "tools" | "tools_builtin" => theme.warning,
+        "tools_mcp" => theme.fake,
         "skills" => theme.success,
         "messages" => theme.user,
         _ => [theme.accent, theme.success, theme.error][index % 3],
@@ -680,7 +683,11 @@ fn context_composition_color(
 }
 
 fn composition_category(value: &str) -> &'static str {
-    if value == "tools" || value == "tool_definitions" {
+    if value == "tools_builtin" {
+        "tools_builtin"
+    } else if value == "tools_mcp" {
+        "tools_mcp"
+    } else if value == "tools" || value == "tool_definitions" {
         "tools"
     } else if value == "skills" || value.starts_with("SkillMaterial:") {
         "skills"

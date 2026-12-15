@@ -2046,7 +2046,7 @@ impl Agent {
         };
         let composition = build
             .prompt_plan
-            .composition(build.budget.estimated_tools_tokens);
+            .composition(build.budget.estimated_tool_breakdown);
         Ok(Some((usage, composition)))
     }
 
@@ -2067,7 +2067,7 @@ impl Agent {
         };
         let composition = build
             .prompt_plan
-            .composition(build.budget.estimated_tools_tokens);
+            .composition(build.budget.estimated_tool_breakdown);
         Ok((usage, composition))
     }
 
@@ -2105,7 +2105,7 @@ impl Agent {
         };
         let composition = build
             .prompt_plan
-            .composition(build.budget.estimated_tools_tokens);
+            .composition(build.budget.estimated_tool_breakdown);
         Ok((usage, composition))
     }
 
@@ -3455,6 +3455,7 @@ impl Agent {
                     description: entry.tool_description.to_string(),
                     parameters,
                     strict: true,
+                    origin: crate::request_builder::ToolOrigin::Builtin,
                 }
             })
             .collect()
@@ -4457,6 +4458,7 @@ fn subagent_control_tool_specs(
                 "additionalProperties": false
             }),
             strict: true,
+            origin: crate::request_builder::ToolOrigin::Builtin,
         },
         crate::request_builder::ToolSpec {
             name: tool_names::TOOL_AGENT_STATUS.into(),
@@ -4478,18 +4480,21 @@ fn subagent_control_tool_specs(
                 subagent_run_id_schema()
             },
             strict: mode != crate::config::SubagentMode::Swarm,
+            origin: crate::request_builder::ToolOrigin::Builtin,
         },
         crate::request_builder::ToolSpec {
             name: tool_names::TOOL_AGENT_WAIT.into(),
             description: "Bring one active background subagent run to the foreground and block until it reaches a terminal state.".into(),
             parameters: subagent_run_id_schema(),
             strict: true,
+            origin: crate::request_builder::ToolOrigin::Builtin,
         },
         crate::request_builder::ToolSpec {
             name: tool_names::TOOL_AGENT_CANCEL.into(),
             description: "Request cancellation of one active subagent run by run_id.".into(),
             parameters: subagent_run_id_schema(),
             strict: true,
+            origin: crate::request_builder::ToolOrigin::Builtin,
         },
     ];
     if mode == crate::config::SubagentMode::Swarm {
@@ -4501,6 +4506,7 @@ fn subagent_control_tool_specs(
                 "message":{"type":"string","minLength":1}
             },"required":["session_id","message"],"additionalProperties":false}),
             strict: true,
+            origin: crate::request_builder::ToolOrigin::Builtin,
         });
     }
     specs

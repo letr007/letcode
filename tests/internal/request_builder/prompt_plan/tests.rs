@@ -96,7 +96,10 @@ fn prompt_composition_groups_request_material_by_context_category() {
         protected_suffix_len: 0,
     });
 
-    let composition = plan.composition(321);
+    let composition = plan.composition(crate::request_builder::ToolTokenBreakdown {
+        builtin: 200,
+        mcp: 121,
+    });
     assert!(
         composition
             .iter()
@@ -115,7 +118,27 @@ fn prompt_composition_groups_request_material_by_context_category() {
     assert!(
         composition
             .iter()
-            .any(|entry| { entry.category == "tools" && entry.estimated_tokens == 321 })
+            .any(|entry| { entry.category == "tools_builtin" && entry.estimated_tokens == 200 })
+    );
+    assert!(
+        composition
+            .iter()
+            .any(|entry| { entry.category == "tools_mcp" && entry.estimated_tokens == 121 })
+    );
+
+    let builtin_only = plan.composition(crate::request_builder::ToolTokenBreakdown {
+        builtin: 321,
+        mcp: 0,
+    });
+    assert!(
+        builtin_only
+            .iter()
+            .any(|entry| entry.category == "tools_builtin" && entry.estimated_tokens == 321)
+    );
+    assert!(
+        builtin_only
+            .iter()
+            .all(|entry| entry.category != "tools_mcp")
     );
 }
 

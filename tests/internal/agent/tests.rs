@@ -595,6 +595,7 @@ fn active_epoch_tools() -> Vec<crate::request_builder::ToolSpec> {
         description: "Lookup a value".into(),
         parameters: json!({"type": "object", "properties": {"key": {"type": "string"}}}),
         strict: true,
+        origin: crate::request_builder::ToolOrigin::Builtin,
     }]
 }
 
@@ -2227,7 +2228,7 @@ fn uncatalogued_candidate_session_usage_keeps_tools_enabled() {
     assert!(
         composition
             .iter()
-            .any(|entry| entry.category == "tools" && entry.estimated_tokens > 0)
+            .any(|entry| entry.category == "tools_builtin" && entry.estimated_tokens > 0)
     );
 }
 

@@ -200,6 +200,10 @@ pub trait ToolHandler: Send + Sync {
         true
     }
 
+    fn origin(&self) -> crate::request_builder::ToolOrigin {
+        crate::request_builder::ToolOrigin::Builtin
+    }
+
     fn permission_class(&self) -> ToolPermissionClass {
         classify_tool(self.name())
     }
@@ -260,6 +264,7 @@ pub trait ToolHandler: Send + Sync {
             description: self.description().to_string(),
             parameters,
             strict,
+            origin: self.origin(),
         }
     }
 }
