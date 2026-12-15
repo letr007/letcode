@@ -19,6 +19,11 @@ pub(crate) fn historian_runtime(
     let output_tx = event_tx.clone();
     let output_live_text = live_text.clone();
     let output: HistorianOutputSink = Arc::new(move |message: HistorianOutput| match message {
+        HistorianOutput::Fallback(message) => {
+            let _ = output_tx.send(SessionTransportEvent::Notice(
+                crate::session::NoticeEvent::info(message),
+            ));
+        }
         HistorianOutput::Status {
             session_id,
             running,

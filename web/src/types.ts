@@ -364,6 +364,7 @@ export interface ExpertAgentView {
   reasoning_effort?: string;
   reasoning_efforts: string[];
   backend?: "chat" | "jev";
+  fallback_to_main?: boolean;
 }
 
 export interface AgentsCatalogResponse {

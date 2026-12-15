@@ -108,6 +108,9 @@ max_message_bytes = 16384        # 单条消息 UTF-8 字节数上限
 # allowed_models = ["openai/gpt-5.5"] # 首项为专家默认路由
 # 同样适用于：fixer, oracle, designer, librarian, general, reviewer, historian
 #
+# [agents.historian]
+# fallback_to_main = false # 压缩失败时，用当前主代理模型重试一次
+#
 # [agents.reviewer]
 # provider = "typesafe"
 # model = "jev-latest"
@@ -219,6 +222,7 @@ protocol = "responses"
 - MCP 使用 `local` 或 `remote` 子表，二者只能选一个。本地 `local.command` 必须是字符串数组，不能是单个字符串。旧式顶层 `type`/`command`/`url` 等字段仍可读取，但新配置应使用子表。
 - 内置 expert agent 键固定为：`explorer`、`fixer`、`oracle`、`designer`、
   `librarian`、`general`、`reviewer`、`historian`。其中六个可委派 expert 是 explorer/fixer/oracle/designer/librarian/general，reviewer 仅用于权限自动审查，historian 仅用于历史整理；没有自由形式的 agent map。
+- `agents.historian.fallback_to_main` 仅适用于 Historian，默认关闭，支持热更新。Web 和 TUI 都可以在 `/agents` 的 Historian 面板中设置。TUI 用空格切换，Enter 保存，Esc 放弃。开启后，压缩模型调用失败或修复后仍无法生成有效摘要时，可用当前主代理模型重试一次。即使主模型不在 `allowed_models` 中也会使用，可能增加费用。两者路由相同或用户取消时不回退。下次压缩仍优先用原模型。
 - `agents.<expert>.allowed_models` 仅接受 `provider/model`。首项为专家默认路由，其余项供单次委派选择；空列表沿用专家配置的路由，未配置则跟随主路由。Web 专家设置支持调整默认项。单次委派的模型选择不会写回配置。
 - `permissions.mode = "auto"` 的 Ask 矩阵与 `default` 相同，但由粘性的
   `reviewer` expert 来回答审批。`agents.reviewer.backend` 选择审查传输：`chat`

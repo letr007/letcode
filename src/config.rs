@@ -110,9 +110,9 @@ use persistence::acquire_config_read_lock;
 #[allow(unused_imports)]
 pub use persistence::{
     ConfigEntry, ConfigEntryKind, ConfigScalar, config_array_in, config_entries_in,
-    config_value_in, leaf_config_entry, persist_expert_allowed_models, persist_mcp_server_enabled,
-    persist_redact_switch, remove_config_table, save_config_document, set_config_item,
-    set_config_scalar,
+    config_value_in, leaf_config_entry, persist_expert_allowed_models, persist_expert_settings,
+    persist_mcp_server_enabled, persist_redact_switch, remove_config_table, save_config_document,
+    set_config_item, set_config_scalar,
 };
 pub(crate) use persistence::{acquire_config_lock, replace_file, resolve_config_target};
 #[cfg(test)]
@@ -632,6 +632,7 @@ pub struct AgentConfig {
     pub route: Option<ModelRoute>,
     pub allowed_models: Vec<ModelRoute>,
     pub reasoning_effort: Option<ModelReasoningEffort>,
+    pub fallback_to_main: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1151,6 +1152,7 @@ struct RawAgentConfig {
     allowed_models: Vec<String>,
     reasoning_effort: Option<String>,
     backend: Option<ReviewerBackend>,
+    fallback_to_main: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1928,6 +1930,9 @@ fn build_agent_config(
     let Some(raw) = raw else {
         return Ok(AgentConfig::default());
     };
+    if agent_name != "historian" && raw.fallback_to_main.is_some() {
+        bail!("agents.{agent_name}.fallback_to_main is only supported for agents.historian");
+    }
     let backend = raw.backend;
     if agent_name != "reviewer" && backend.is_some() {
         bail!("agents.{agent_name}.backend is only supported for agents.reviewer");
@@ -2019,6 +2024,7 @@ fn build_agent_config(
         route,
         allowed_models,
         reasoning_effort,
+        fallback_to_main: raw.fallback_to_main.unwrap_or_default(),
     })
 }
 

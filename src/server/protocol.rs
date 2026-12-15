@@ -634,6 +634,8 @@ pub(crate) struct ExpertAgentView {
     pub reasoning_efforts: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_to_main: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -1063,6 +1063,7 @@ fn install_expert_route_factory(agent: &mut Agent, config: &AppConfig) -> Result
         ExpertRouteFactory::new_with_policies(policies, &config.providers, &config.global.retry)?
             .with_runtime_catalog(config.runtime_catalog.clone());
     agent.set_subagent_child_factory(Arc::new(factory));
+    agent.historian_fallback_to_main = config.agents.historian.fallback_to_main;
     Ok(())
 }
 

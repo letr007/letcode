@@ -689,3 +689,103 @@ max_output_tokens=4096
         assert!(!text.contains("scaffold module"), "{text}");
     }
 }
+
+#[tokio::test]
+async fn historian_retries_with_the_session_model_and_keeps_the_expert_route() {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        for (hosted, enabled, fail_main, expected) in [
+            (true, true, false, vec!["small", "m"]),
+            (false, true, false, vec!["small", "small", "m"]),
+            (true, true, true, vec!["small", "m"]),
+            (true, false, false, vec!["small"]),
+        ] {
+            let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let seen = requests.clone();
+            let app = axum::Router::new().fallback(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let seen = seen.clone();
+                async move {
+                    let model = body["model"].as_str().unwrap();
+                    assert!(body["instructions"].as_str().unwrap().contains("You are Historian"));
+                    assert!(body.get("tools").is_none_or(|tools| tools.as_array().unwrap().is_empty()));
+                    seen.lock().unwrap().push(model.to_owned());
+                    if hosted && model == "small" {
+                        return (axum::http::StatusCode::PAYMENT_REQUIRED, [("content-type", "application/json")], r#"{"error":{"message":"insufficient balance"}}"#.to_owned());
+                    }
+                    let text = if fail_main || model == "small" { "invalid" } else {
+                        "<episode><end>2</end><title>Parser fix</title><importance>70</importance><detailed>Fixed parser offsets</detailed><compact>Parser offset fix</compact><anchor>UTF-8 parser</anchor></episode>"
+                    };
+                    let delta = serde_json::json!({"type":"response.output_text.delta","delta":text});
+                    let done = serde_json::json!({"type":"response.completed","response":{"status":"completed"}});
+                    (axum::http::StatusCode::OK, [("content-type", "text/event-stream")], format!("data: {delta}\n\ndata: {done}\n\n"))
+                }
+            });
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("letcode.toml");
+            std::fs::write(&path, format!(r#"
+config_version = 1
+active_provider = "test"
+[providers.test]
+protocol = "responses"
+model = "small"
+[providers.test.auth]
+type = "none"
+[providers.test.endpoints]
+base_url = "http://{address}"
+[providers.test.retry]
+enabled = false
+[providers.test.models.small]
+[providers.test.models.m]
+[agents.historian]
+allowed_models = ["test/small"]
+fallback_to_main = {enabled}
+"#)).unwrap();
+            let config = crate::config::AppConfig::load_from_path(&path).unwrap();
+            let (mut agent, recorder) = agent_with_recorder(dir.path());
+            let factory = Arc::new(crate::ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
+                config.providers.clone(), config.global.retry.clone(), config.runtime_catalog.clone(),
+            ));
+            agent.apply_prepared_route(factory.prepare_route(ModelRoute::new("test", "m")).unwrap());
+            agent.set_primary_route_factory(factory);
+            crate::install_expert_route_factory(&mut agent, &config).unwrap();
+            {
+                let mut log = recorder.lock().unwrap();
+                log.record_user_message("Fix the parser").unwrap();
+                log.record_assistant_message("Fixed the parser").unwrap();
+            }
+            agent.reload_runtime_snapshot_from_provider().unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            if hosted {
+                agent.historian_runtime = Some(Arc::new(crate::session::historian::historian_runtime(
+                    crate::subagent::SubagentPool::new(), dir.path().into(), recorder.clone(), tx,
+                    crate::session::child_view::ChildLiveText::default(),
+                )));
+            }
+            let mut events = |event| std::future::ready(
+                crate::agent::event_journal::persist_agent_event(&mut recorder.lock().unwrap(), &event).map(|_| ())
+            );
+            let result = advance(&mut agent, true, true, &mut events).await;
+            if enabled && !fail_main {
+                assert!(result.unwrap());
+            } else {
+                assert!(result.is_err());
+                assert_eq!(agent.active_history_items().len(), 2);
+                if fail_main {
+                    assert!(advance(&mut agent, true, true, &mut events).await.is_err());
+                }
+            }
+            assert_eq!(*requests.lock().unwrap(), expected);
+            if hosted {
+                let notices = std::iter::from_fn(|| rx.try_recv().ok()).filter(|event| {
+                    matches!(event, crate::session::runner::SessionTransportEvent::Notice(notice) if notice.message.contains("test/m"))
+                }).count();
+                assert_eq!(notices, usize::from(enabled));
+            }
+            assert_eq!(historian_helper(&agent).unwrap().model(), "small");
+            assert_eq!(agent.model(), "m");
+            server.abort();
+        }
+    }).await.unwrap();
+}

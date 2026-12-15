@@ -1508,6 +1508,8 @@ async fn agents_catalog_response(
                 let route = config.expert_route_for(agent_name);
                 ExpertAgentView {
                     agent_name: agent_name.to_string(),
+                    fallback_to_main: (agent_name == "historian")
+                        .then_some(config.agents.historian.fallback_to_main),
                     route_id: route
                         .as_ref()
                         .map(|route| route.display_name())

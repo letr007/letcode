@@ -7,6 +7,7 @@ import { t } from "../i18n";
 import { showNotice, store } from "../store";
 import type { ExpertAgentView } from "../types";
 import { SegmentedControl, SelectMenu } from "./SelectMenu";
+import { ToggleSwitch } from "./ToggleSwitch";
 
 interface AgentsModalProps {
   open: boolean;
@@ -150,7 +151,7 @@ export function AgentsModal(props: AgentsModalProps) {
     ];
   });
 
-  async function saveRouteSetting(key: "reasoning_effort" | "backend", value: string) {
+  async function saveRouteSetting(key: "reasoning_effort" | "backend" | "fallback_to_main", value: string | boolean) {
     const expert = selectedExpert();
     if (!expert || saving()) return;
     setSaving(true);
@@ -159,8 +160,8 @@ export function AgentsModal(props: AgentsModalProps) {
       await api.updateConfig({
         set_entry: {
           path: ["agents", expert.agent_name, key],
-          kind: "text",
-          value,
+          kind: typeof value === "boolean" ? "bool" : "text",
+          value: String(value),
           delete: value === "",
         },
       });
@@ -352,6 +353,22 @@ export function AgentsModal(props: AgentsModalProps) {
                             mono={Boolean(expert().reasoning_effort)}
                             ariaLabel={t("agents.reasoningEffort")}
                             onChange={(value) => void saveRouteSetting("reasoning_effort", value)}
+                          />
+                        </div>
+                      </Show>
+                      <Show when={expert().agent_name === "historian"}>
+                        <div class="flex w-full items-center justify-between gap-3">
+                          <div>
+                            <div>{t("agents.historianFallback")}</div>
+                            <p class="mt-1 text-[10.5px] leading-snug text-[var(--text-muted)]">
+                              {t("agents.historianFallbackHint")}
+                            </p>
+                          </div>
+                          <ToggleSwitch
+                            checked={expert().fallback_to_main ?? false}
+                            disabled={saving()}
+                            ariaLabel={t("agents.historianFallback")}
+                            onChange={() => void saveRouteSetting("fallback_to_main", !expert().fallback_to_main)}
                           />
                         </div>
                       </Show>

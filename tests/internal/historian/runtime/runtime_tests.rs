@@ -55,6 +55,8 @@ fn failure_tracking_is_scoped_to_the_failing_region() {
             first_source_id: Some("raw:1".into()),
             source_len: 600,
             class: FailureClass::Contract,
+            failed_model: None,
+            is_fallback: false,
             attempts: 0,
             failed_at: Instant::now(),
             message: "cancelled".into(),
@@ -86,6 +88,8 @@ fn a_parked_region_is_offered_again_after_the_cooldown() {
         first_source_id: Some("raw:1".into()),
         source_len: 600,
         class: FailureClass::Transport,
+        failed_model: None,
+        is_fallback: false,
         attempts: 0,
         failed_at: at,
         message: "cancelled".into(),
@@ -107,4 +111,33 @@ fn a_parked_region_is_offered_again_after_the_cooldown() {
         Some(MAX_HISTORIAN_ATTEMPTS)
     );
     assert!(runtime.exhausted(Some("raw:1")));
+}
+
+#[test]
+fn historian_overflow_shrinks_first_and_cancellation_disarms_the_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = runtime(dir.path());
+    let route = crate::config::ModelRoute::new("test", "small");
+    let failure = HistorianFailure {
+        first_source_id: Some("raw:1".into()),
+        source_len: 10,
+        class: FailureClass::Overflow,
+        failed_model: Some(route.clone()),
+        is_fallback: false,
+        attempts: 0,
+        failed_at: Instant::now(),
+        message: "context_too_large".into(),
+    };
+    runtime.record_failure(failure.clone());
+    assert!(runtime.failure().unwrap().fallback_candidate().is_none());
+    runtime.record_failure(HistorianFailure {
+        source_len: 5,
+        ..failure
+    });
+    assert_eq!(
+        runtime.failure().unwrap().fallback_candidate(),
+        Some(&route)
+    );
+    runtime.cancel();
+    assert!(runtime.failure().unwrap().fallback_candidate().is_none());
 }

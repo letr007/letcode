@@ -55,6 +55,7 @@ pub enum SessionCommand {
     SetExpertAllowedModels {
         agent_name: String,
         model_ids: Vec<String>,
+        fallback_to_main: Option<bool>,
     },
     ToggleFastMode,
     SetFastMode(Option<FastModeTier>),

@@ -2455,6 +2455,7 @@ impl TuiRuntime {
             crate::session::SessionCommand::SetExpertAllowedModels {
                 agent_name,
                 model_ids,
+                ..
             } => {
                 if self.pending_expert_allowed_models.get(agent_name) == Some(model_ids) {
                     self.pending_expert_allowed_models.remove(agent_name);
@@ -2508,6 +2509,7 @@ impl TuiRuntime {
             crate::session::SessionCommand::SetExpertAllowedModels {
                 agent_name,
                 model_ids,
+                ..
             } => {
                 self.pending_expert_allowed_models
                     .insert(agent_name.clone(), model_ids.clone());
@@ -3020,15 +3022,9 @@ impl TuiRuntime {
                 Ok(Some(SubmittedCommand::Runtime(command)))
             }
             SessionCommand::SetModel(model_id) => self.handle_model_selection(model_id),
-            SessionCommand::SetExpertAllowedModels {
-                agent_name,
-                model_ids,
-            } => Ok(Some(SubmittedCommand::Runtime(
-                RuntimeCommand::SetExpertAllowedModels {
-                    agent_name,
-                    model_ids,
-                },
-            ))),
+            command @ SessionCommand::SetExpertAllowedModels { .. } => {
+                Ok(Some(SubmittedCommand::Runtime(command)))
+            }
             SessionCommand::ToggleFastMode => Ok(Some(SubmittedCommand::Runtime(
                 RuntimeCommand::ToggleFastMode,
             ))),
@@ -3625,30 +3621,39 @@ impl TuiRuntime {
                 })
             }
             DialogKind::AgentPicker => {
-                self.show_expert_model_dialog(selected.id);
+                self.show_expert_model_dialog(selected.id)?;
                 Ok(None)
             }
             DialogKind::ExpertModelPicker(agent_name) => {
-                let (model_ids, query, selected_agent) = self
-                    .state
-                    .dialog()
-                    .map(|dialog| {
-                        (
-                            dialog
-                                .items
-                                .iter()
-                                .filter(|item| item.checked)
-                                .map(|item| item.id.clone())
-                                .collect::<Vec<_>>(),
-                            dialog.expert_primary_query.clone().unwrap_or_default(),
-                            dialog.expert_primary_selected_agent.clone(),
-                        )
-                    })
-                    .unwrap_or_default();
+                let dialog = self.state.dialog().expect("open expert picker");
+                let fallback_to_main = dialog.historian_fallback_initial.and_then(|initial| {
+                    let checked = dialog.items[0].checked;
+                    (checked != initial).then_some(checked)
+                });
+                let mut model_ids = dialog
+                    .items
+                    .iter()
+                    .filter(|item| item.checked && item.id != model_dialog::HISTORIAN_FALLBACK)
+                    .map(|item| item.id.clone())
+                    .collect::<Vec<_>>();
+                if agent_name == "historian"
+                    && let Some(expert) = self
+                        .available_experts
+                        .iter()
+                        .find(|e| e.agent_name == agent_name)
+                {
+                    let previous = self.expert_allowed_models(expert);
+                    model_ids.sort_by_key(|id| {
+                        previous.iter().position(|m| m == id).unwrap_or(usize::MAX)
+                    });
+                }
+                let query = dialog.expert_primary_query.clone().unwrap_or_default();
+                let selected_agent = dialog.expert_primary_selected_agent.clone();
                 self.show_agents_dialog_with_state(query, selected_agent);
                 Ok(Some(RuntimeCommand::SetExpertAllowedModels {
                     agent_name,
                     model_ids,
+                    fallback_to_main,
                 }))
             }
             DialogKind::ConfigEditor => {

@@ -1564,15 +1564,18 @@ async fn run_engine_loop(
                 if let SessionEngineCommand::SetExpertAllowedModels {
                     agent_name,
                     model_ids,
+                    fallback_to_main,
                 } = &command
                 {
+                    let attempted = || crate::session::SessionCommand::SetExpertAllowedModels {
+                        agent_name: agent_name.clone(),
+                        model_ids: model_ids.clone(),
+                        fallback_to_main: *fallback_to_main,
+                    };
                     if !crate::delegation::supported_agent_names().any(|name| name == agent_name) {
                         send_setting_change_failed(
                             &session_transport_tx,
-                            crate::session::SessionCommand::SetExpertAllowedModels {
-                                agent_name: agent_name.clone(),
-                                model_ids: model_ids.clone(),
-                            },
+                            attempted(),
                             format!("unknown expert: {agent_name}"),
                         );
                         continue;
@@ -1594,10 +1597,7 @@ async fn run_engine_loop(
                     if let Some(error) = invalid {
                         send_setting_change_failed(
                             &session_transport_tx,
-                            crate::session::SessionCommand::SetExpertAllowedModels {
-                                agent_name: agent_name.clone(),
-                                model_ids: model_ids.clone(),
-                            },
+                            attempted(),
                             error,
                         );
                         continue;
@@ -1620,32 +1620,30 @@ async fn run_engine_loop(
                         Err(error) => {
                             send_setting_change_failed(
                                 &session_transport_tx,
-                                crate::session::SessionCommand::SetExpertAllowedModels {
-                                    agent_name: agent_name.clone(),
-                                    model_ids: model_ids.clone(),
-                                },
+                                attempted(),
                                 format!("failed to rebuild expert route factory: {error}"),
                             );
                             continue;
                         }
                     };
-                    if let Err(error) = crate::config::persist_expert_allowed_models(
+                    if let Err(error) = crate::config::persist_expert_settings(
                         &config.mcp_config_path,
                         agent_name,
                         &routes,
+                        *fallback_to_main,
                     ) {
                         send_setting_change_failed(
                             &session_transport_tx,
-                            crate::session::SessionCommand::SetExpertAllowedModels {
-                                agent_name: agent_name.clone(),
-                                model_ids: model_ids.clone(),
-                            },
+                            attempted(),
                             format!("failed to persist expert allowed models: {error}"),
                         );
                         continue;
                     }
                     agent.set_subagent_child_factory(Arc::new(expert_factory));
                     config.expert_allowed_models = updated_allowed_models;
+                    if let Some(enabled) = fallback_to_main {
+                        agent.historian_fallback_to_main = *enabled;
+                    }
                     if agent_name == "historian"
                         && let Some(historian) = &agent.historian_runtime { historian.cancel(); }
                     if agent_name == "reviewer" {

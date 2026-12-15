@@ -370,7 +370,23 @@
         "librarian": { "$ref": "#/definitions/agentRoute" },
         "general": { "$ref": "#/definitions/agentRoute" },
         "reviewer": { "$ref": "#/definitions/agentRoute" },
-        "historian": { "$ref": "#/definitions/agentRoute" }
+        "historian": { "$ref": "#/definitions/historianRoute" }
+      }
+    },
+    "historianRoute": {
+      "description": "Model route and optional fallback for history compaction.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": { "$ref": "#/definitions/agentRoute/properties/provider" },
+        "model": { "$ref": "#/definitions/agentRoute/properties/model" },
+        "allowed_models": { "$ref": "#/definitions/agentRoute/properties/allowed_models" },
+        "reasoning_effort": { "$ref": "#/definitions/agentRoute/properties/reasoning_effort" },
+        "fallback_to_main": {
+          "type": "boolean",
+          "default": false,
+          "description": "Retry failed history compaction once with the current main agent model. May incur additional costs."
+        }
       }
     },
     "agentRoute": {

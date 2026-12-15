@@ -58,6 +58,7 @@ pub(crate) enum SessionEngineCommand {
     SetExpertAllowedModels {
         agent_name: String,
         model_ids: Vec<String>,
+        fallback_to_main: Option<bool>,
     },
     ToggleFastMode,
     SetFastMode(Option<crate::fast_mode::FastModeTier>),
@@ -105,9 +106,11 @@ impl SessionEngineCommand {
             SessionCommand::SetExpertAllowedModels {
                 agent_name,
                 model_ids,
+                fallback_to_main,
             } => Self::SetExpertAllowedModels {
                 agent_name,
                 model_ids,
+                fallback_to_main,
             },
             SessionCommand::ToggleFastMode => Self::ToggleFastMode,
             SessionCommand::SetFastMode(tier) => Self::SetFastMode(tier),
@@ -186,9 +189,11 @@ pub(crate) fn session_engine_command_as_session_command(
         SessionEngineCommand::SetExpertAllowedModels {
             agent_name,
             model_ids,
+            fallback_to_main,
         } => Some(crate::session::SessionCommand::SetExpertAllowedModels {
             agent_name: agent_name.clone(),
             model_ids: model_ids.clone(),
+            fallback_to_main: *fallback_to_main,
         }),
         SessionEngineCommand::ResumeSession(session_id) => Some(
             crate::session::SessionCommand::ResumeSession(session_id.clone()),

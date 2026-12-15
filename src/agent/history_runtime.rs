@@ -19,6 +19,8 @@ pub(crate) struct HistoryWork {
     pub(crate) input: crate::user_content::UserMessageContent,
     pub(crate) project_path: String,
     pub(crate) external_fact_ids: Vec<String>,
+    pub(crate) route: Option<ModelRoute>,
+    pub(crate) fallback: Option<FailureClass>,
 }
 
 #[derive(Clone)]
@@ -26,6 +28,8 @@ pub(crate) struct HistorianFailure {
     pub first_source_id: Option<String>,
     pub source_len: usize,
     pub class: FailureClass,
+    pub failed_model: Option<ModelRoute>,
+    pub is_fallback: bool,
     pub attempts: u8,
     pub failed_at: Instant,
     pub message: String,
@@ -96,6 +100,15 @@ pub(super) fn work(
     manual: bool,
     pass_limit: Option<usize>,
 ) -> Result<Option<HistoryWork>> {
+    work_for_route(agent, agent, manual, pass_limit)
+}
+
+fn work_for_route(
+    agent: &Agent,
+    parent: &Agent,
+    manual: bool,
+    pass_limit: Option<usize>,
+) -> Result<Option<HistoryWork>> {
     let snapshot = persisted_history_snapshot(agent)?;
     let frames = snapshot.active_protocol_frames();
     let history = crate::protocol_frames::history_items_from_frames(&frames);
@@ -122,13 +135,7 @@ pub(super) fn work(
         return Ok(None);
     };
     let start = cut.cut_end - cut.prefix.len();
-    let helper = AgentFactory::create_child_with_route_and_max_tool_calls(
-        agent,
-        &AgentTemplate::historian(),
-        None,
-        false,
-        Some(0),
-    )?;
+    let helper = historian_helper(parent)?;
     let route = helper
         .resolved_model_route()
         .ok_or_else(|| anyhow!("historian requires a resolved route"))?;
@@ -232,6 +239,8 @@ pub(super) fn work(
                         .to_string_lossy()
                         .into_owned(),
                     external_fact_ids: external_fact_ids.clone(),
+                    route: helper.primary_route().cloned(),
+                    fallback: None,
                 }));
             }
             Err(error)
@@ -247,6 +256,48 @@ pub(super) fn work(
         }
     }
     Ok(None)
+}
+
+fn historian_helper(parent: &Agent) -> Result<Agent> {
+    AgentFactory::create_child_with_route_and_max_tool_calls(
+        parent,
+        &AgentTemplate::historian(),
+        None,
+        false,
+        Some(0),
+    )
+}
+
+fn main_route_for_retry<'a>(agent: &'a Agent, failed: &ModelRoute) -> Option<&'a ModelRoute> {
+    let main = agent
+        .inherited_main_route
+        .as_ref()
+        .or_else(|| agent.primary_route())?;
+    (agent.historian_fallback_to_main && main != failed).then_some(main)
+}
+
+fn fallback_work(
+    agent: &Agent,
+    manual: bool,
+    failed: &ModelRoute,
+    class: FailureClass,
+    source_len: usize,
+) -> Result<Option<(Agent, HistoryWork)>> {
+    let Some(main) = main_route_for_retry(agent, failed) else {
+        return Ok(None);
+    };
+    let mut seed = AgentFactory::launch_seed(agent);
+    if seed.primary_route() != Some(main) {
+        seed.apply_prepared_route(agent.prepare_primary_route(main.clone())?);
+    }
+    // Only this isolated launch inherits the main route instead of resolving the expert policy.
+    seed.subagent_child_factory = None;
+    let Some(mut work) = work_for_route(agent, &seed, manual, Some(source_len))? else {
+        return Ok(None);
+    };
+    work.fallback = Some(class);
+    tracing::warn!(from = %failed.display_name(), to = %main.display_name(), reason = ?class, "retrying historian with main model");
+    Ok(Some((seed, work)))
 }
 
 fn pending_application(agent: &Agent, hard: bool) -> Result<Option<HistoryApplication>> {
@@ -434,6 +485,101 @@ where
     Ok(())
 }
 
+fn start_next(
+    agent: &Agent,
+    runtime: &dyn HistoryCoordinator,
+    manual: bool,
+    blocking: bool,
+) -> Result<bool> {
+    let failure = runtime.failure();
+    if let Some(failure) = &failure
+        && failure.class.shrinks()
+        && !failure.is_fallback
+    {
+        runtime.reduce_pass_limit(failure.source_len);
+    }
+    let Some(work) = work(agent, manual, runtime.pass_limit())? else {
+        return Ok(false);
+    };
+    let first = work.source_ids.first();
+    if runtime.exhausted(first.map(String::as_str)) {
+        if blocking {
+            let detail = failure
+                .map(|f| f.message)
+                .unwrap_or_else(|| "unknown failure".to_string());
+            anyhow::bail!("historian history preparation failed: {detail}");
+        }
+        return Ok(false);
+    }
+    if !blocking && agent.last_historian_work.as_ref() == Some(&work.id) {
+        return Ok(false);
+    }
+    if let Some(failure) = &failure
+        && failure.first_source_id.as_ref() == first
+        && let Some(route) = failure.fallback_candidate()
+        && work.route.as_ref() == Some(route)
+        && let Some((seed, retry)) =
+            fallback_work(agent, manual, route, failure.class, failure.source_len)?
+    {
+        runtime.start(&seed, retry)?;
+    } else {
+        runtime.start(agent, work)?;
+    }
+    Ok(true)
+}
+
+async fn run_direct(
+    agent: &Agent,
+    manual: bool,
+    mut work: HistoryWork,
+) -> Result<(HistoryWork, HistorianRun)> {
+    let helper = historian_helper(agent)?;
+    let mut shrunk = false;
+    loop {
+        let error = match run_direct_attempt(&helper, &work).await {
+            Ok(run) => return Ok((work, run)),
+            Err(error) => error,
+        };
+        let Some(route) = work
+            .route
+            .as_ref()
+            .filter(|route| main_route_for_retry(agent, route).is_some())
+        else {
+            return Err(error);
+        };
+        let class = crate::historian::classify_failure(&error.to_string());
+        let len = work.source_ids.len();
+        if class == FailureClass::Overflow
+            && !shrunk
+            && len > 1
+            && let Some(smaller) = work_for_route(agent, agent, manual, Some(len / 2))?
+            && smaller.source_ids.len() < len
+        {
+            work = smaller;
+            shrunk = true;
+            continue;
+        }
+        let Some((seed, retry)) = fallback_work(agent, manual, route, class, len)? else {
+            return Err(error);
+        };
+        let run = run_direct_attempt(&historian_helper(&seed)?, &retry).await?;
+        return Ok((retry, run));
+    }
+}
+
+async fn run_direct_attempt(helper: &Agent, work: &HistoryWork) -> Result<HistorianRun> {
+    run_historian_with_repair(
+        helper,
+        &work.id,
+        &work.source_ids,
+        &work.input,
+        |_: &str| std::future::ready(Ok::<(), crate::model_runtime::ModelFailure>(())),
+        |_| {},
+        work.fallback.is_none(),
+    )
+    .await
+}
+
 pub(super) async fn advance<E, Efut>(
     agent: &mut Agent,
     blocking: bool,
@@ -482,22 +628,8 @@ where
     }
     if let Some(runtime) = &runtime {
         if !blocking {
-            if let Some(failure) = runtime.failure()
-                && failure.class.shrinks()
-            {
-                runtime.reduce_pass_limit(failure.source_len);
-            }
             if !runtime.is_running() {
-                let Some(work) = work(agent, manual, runtime.pass_limit())? else {
-                    return Ok(false);
-                };
-                let first_source_id = work.source_ids.first().map(String::as_str);
-                if agent.last_historian_work.as_ref() == Some(&work.id)
-                    || runtime.exhausted(first_source_id)
-                {
-                    return Ok(false);
-                }
-                runtime.start(agent, work)?;
+                start_next(agent, runtime.as_ref(), manual, false)?;
             }
             return Ok(false);
         }
@@ -513,23 +645,8 @@ where
         // within this bounded preparation round rather than failing the turn.
         let mut shrink_rounds = 0u8;
         loop {
-            if !runtime.is_running() {
-                if let Some(failure) = runtime.failure()
-                    && failure.class.shrinks()
-                {
-                    runtime.reduce_pass_limit(failure.source_len);
-                }
-                let Some(work) = work(agent, manual, runtime.pass_limit())? else {
-                    return Ok(false);
-                };
-                if runtime.exhausted(work.source_ids.first().map(String::as_str)) {
-                    let detail = runtime
-                        .failure()
-                        .map(|failure| failure.message)
-                        .unwrap_or_else(|| "unknown failure".to_string());
-                    anyhow::bail!("historian history preparation failed: {detail}");
-                }
-                runtime.start(agent, work)?;
+            if !runtime.is_running() && !start_next(agent, runtime.as_ref(), manual, true)? {
+                return Ok(false);
             }
             let outcome = tokio::time::timeout(std::time::Duration::from_secs(610), async {
                 loop {
@@ -550,13 +667,16 @@ where
                     break;
                 }
                 Err(error) => {
-                    let shrinkable = runtime
-                        .failure()
-                        .is_some_and(|failure| failure.class.shrinks());
-                    if shrinkable && shrink_rounds < 6 {
-                        if let Some(failure) = runtime.failure() {
-                            runtime.reduce_pass_limit(failure.source_len);
-                        }
+                    if let Some(failure) = runtime.failure()
+                        && !failure.is_fallback
+                        && failure.failed_model.is_some()
+                        && (failure.class.shrinks()
+                            || failure
+                                .fallback_candidate()
+                                .and_then(|route| main_route_for_retry(agent, route))
+                                .is_some())
+                        && shrink_rounds < 6
+                    {
                         shrink_rounds += 1;
                         continue;
                     }
@@ -571,24 +691,12 @@ where
         let Some(work) = work(agent, manual, None)? else {
             return Ok(false);
         };
-        let helper = AgentFactory::create_child_with_route_and_max_tool_calls(
-            agent,
-            &AgentTemplate::historian(),
-            None,
-            false,
-            Some(0),
-        )?;
-        let crate::historian::HistorianRun {
-            mut publication, ..
-        } = run_historian_with_repair(
-            &helper,
-            &work.id,
-            &work.source_ids,
-            &work.input,
-            |_: &str| std::future::ready(Ok::<(), crate::model_runtime::ModelFailure>(())),
-            |_| {},
-        )
-        .await?;
+        let (
+            work,
+            HistorianRun {
+                mut publication, ..
+            },
+        ) = run_direct(agent, manual, work).await?;
         publication.project_path = Some(work.project_path.clone());
         publication.external_fact_ids = work.external_fact_ids.clone();
         let publication_id = publication.id.clone();
@@ -626,6 +734,7 @@ pub(crate) async fn run_historian_with_repair<F, Fut, A>(
     input: &UserMessageContent,
     mut on_delta: F,
     mut on_attempt: A,
+    allow_repair: bool,
 ) -> Result<HistorianRun>
 where
     F: FnMut(&str) -> Fut + Send,
@@ -662,6 +771,9 @@ where
         usage: &usage,
         payload_bytes: chunk_bytes,
     });
+    if !allow_repair {
+        return Err(anyhow::Error::msg(error));
+    }
     let repair = repair_input(input, &raw, &error);
     let repair_bytes = payload_bytes(&repair);
     let (raw, usage) = match agent.run_historian(&repair, &mut on_delta).await {

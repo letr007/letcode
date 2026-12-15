@@ -230,6 +230,7 @@ pub(crate) fn apply_config_reload(
         && *provider_api_key_hints == next_provider_api_key_hints
         && engine_config.global_retry == next_global_retry;
     let settings_unchanged = agent.compaction_config() == &config.global.compaction
+        && agent.historian_fallback_to_main == config.agents.historian.fallback_to_main
         && agent.tool_timeout_secs() == config.global.tool_timeout_secs
         && agent.retry_config() == &next_agent_retry
         && agent.tool_parallelism_overrides() == &next_parallelism
@@ -289,6 +290,7 @@ pub(crate) fn apply_config_reload(
     if agent.fake_config() != &config.fake {
         agent.set_fake_config(config.fake.clone());
     }
+    agent.historian_fallback_to_main = config.agents.historian.fallback_to_main;
     if agent.compaction_config() != &config.global.compaction {
         agent.set_compaction_config(config.global.compaction.clone());
     }

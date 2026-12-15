@@ -652,6 +652,8 @@ pub struct Agent {
     // Only the main session engine delivers background shell completions.
     can_background_shell: bool,
     compaction_config: CompactionConfig,
+    pub(crate) historian_fallback_to_main: bool,
+    inherited_main_route: Option<ModelRoute>,
     retry_config: RetryConfig,
     tool_timeout_secs: Option<u64>,
     turn: TurnRuntimeState,
@@ -914,6 +916,11 @@ impl AgentFactory {
             // Scope is installed per invocation by SubagentPool::start_run.
             subagent_path_scope: None,
             compaction_config: parent.compaction_config.clone(),
+            historian_fallback_to_main: parent.historian_fallback_to_main,
+            inherited_main_route: parent
+                .inherited_main_route
+                .clone()
+                .or_else(|| parent.primary_route.clone()),
             retry_config,
             tool_timeout_secs: parent.tool_timeout_secs,
             can_background_shell: false,
@@ -1491,6 +1498,8 @@ impl Agent {
             permission_session: Arc::new(Mutex::new(PermissionSessionState::default())),
             subagent_path_scope: None,
             compaction_config: CompactionConfig::default(),
+            historian_fallback_to_main: false,
+            inherited_main_route: None,
             retry_config: RetryConfig::default(),
             tool_timeout_secs: Some(60),
             can_background_shell: true,
@@ -3118,6 +3127,8 @@ impl Agent {
             permission_session: Arc::new(Mutex::new(PermissionSessionState::default())),
             subagent_path_scope: None,
             compaction_config: CompactionConfig::default(),
+            historian_fallback_to_main: false,
+            inherited_main_route: None,
             retry_config: self.retry_config.clone(),
             tool_timeout_secs: self.tool_timeout_secs,
             can_background_shell: false,

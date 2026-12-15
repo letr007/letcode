@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const HISTORIAN_FALLBACK: &str = "fallback_to_main";
+
 impl TuiRuntime {
     pub(super) fn apply_model_catalog_update(&mut self, catalog: &ModelCatalogUpdatedEvent) {
         self.available_models = catalog
@@ -8,7 +10,7 @@ impl TuiRuntime {
             .map(AvailableModel::from_catalog_entry)
             .collect();
 
-        let items = self.model_dialog_items();
+        let mut items = self.model_dialog_items();
         let Some(dialog) = self.state.dialog_mut() else {
             return;
         };
@@ -29,6 +31,13 @@ impl TuiRuntime {
         });
         let query = dialog.query.clone();
         let old_selected = dialog.selected;
+        if let Some(toggle) = dialog
+            .items
+            .first()
+            .filter(|item| item.id == HISTORIAN_FALLBACK)
+        {
+            items.insert(0, toggle.clone());
+        }
         dialog.items = items;
         if let Some(checked_ids) = checked_ids {
             for item in &mut dialog.items {
@@ -105,7 +114,9 @@ impl TuiRuntime {
             )
         }) {
             for item in &mut dialog.items {
-                item.checked = allowed_models.contains(&item.id);
+                if item.id != HISTORIAN_FALLBACK {
+                    item.checked = allowed_models.contains(&item.id);
+                }
             }
         }
     }
@@ -157,7 +168,7 @@ impl TuiRuntime {
         self.state.open_dialog(dialog);
     }
 
-    pub(super) fn show_expert_model_dialog(&mut self, agent_name: String) {
+    pub(super) fn show_expert_model_dialog(&mut self, agent_name: String) -> Result<()> {
         let (primary_query, primary_selected_agent) = self
             .state
             .dialog()
@@ -179,6 +190,7 @@ impl TuiRuntime {
         let allowed_models = expert
             .map(|expert| self.expert_allowed_models(expert).to_vec())
             .unwrap_or_default();
+        let historian = agent_name == "historian";
         let mut dialog = DialogState::new(
             DialogKind::ExpertModelPicker(agent_name),
             self.state.t("runtime.select_expert_model"),
@@ -191,16 +203,43 @@ impl TuiRuntime {
                 })
                 .collect(),
         );
+        if historian {
+            let enabled = match self.config_path.as_deref() {
+                Some(path) => {
+                    let document =
+                        std::fs::read_to_string(path)?.parse::<toml_edit::DocumentMut>()?;
+                    crate::config::config_value_in(
+                        &document,
+                        &["agents", "historian", HISTORIAN_FALLBACK],
+                    )
+                    .is_some_and(|(_, value)| value == "true")
+                }
+                None => false,
+            };
+            dialog.historian_fallback_initial = Some(enabled);
+            dialog.items.insert(
+                0,
+                DialogItem::new(
+                    HISTORIAN_FALLBACK,
+                    self.state.t("runtime.historian_fallback"),
+                    None,
+                )
+                .with_right_detail(self.state.t("runtime.historian_fallback_hint"))
+                .with_checked(enabled),
+            );
+        }
         dialog.expert_primary_query = Some(primary_query);
         dialog.expert_primary_selected_agent = primary_selected_agent;
-        if let Some(index) = dialog
-            .items
-            .iter()
-            .position(|item| item.id == current_route)
+        if !historian
+            && let Some(index) = dialog
+                .items
+                .iter()
+                .position(|item| item.id == current_route)
         {
             dialog.selected = index;
         }
         self.state.open_dialog(dialog);
+        Ok(())
     }
 
     pub(super) fn apply_restored_model(&mut self, model_id: String) {

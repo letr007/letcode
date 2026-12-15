@@ -18,11 +18,17 @@ struct Pending {
     session_id: String,
     branch_id: String,
     revision: u64,
-    receiver: oneshot::Receiver<Result<HistoryPublication>>,
+    receiver: oneshot::Receiver<(
+        Result<HistoryPublication>,
+        Option<crate::historian::FailureClass>,
+    )>,
+    route: Option<crate::config::ModelRoute>,
+    is_fallback: bool,
     cancelled: Arc<Mutex<bool>>,
 }
 
 pub(crate) enum HistorianOutput {
+    Fallback(String),
     Status {
         session_id: String,
         running: bool,
@@ -56,6 +62,20 @@ pub(crate) type HistorianOutputSink = Arc<dyn Fn(HistorianOutput) + Send + Sync>
 /// without stranding a session whose provider recovers.
 const MAX_HISTORIAN_ATTEMPTS: u8 = 3;
 const HISTORIAN_RETRY_COOLDOWN: Duration = Duration::from_secs(300);
+
+impl HistorianFailure {
+    pub(crate) fn fallback_candidate(&self) -> Option<&crate::config::ModelRoute> {
+        if self.is_fallback
+            || self.failed_at.elapsed() >= HISTORIAN_RETRY_COOLDOWN
+            || (self.class == crate::historian::FailureClass::Overflow
+                && self.attempts == 1
+                && self.source_len > 1)
+        {
+            return None;
+        }
+        self.failed_model.as_ref()
+    }
+}
 
 pub(crate) struct HistorianRuntime {
     pool: SubagentPool,
@@ -106,7 +126,7 @@ impl HistorianRuntime {
             .ok()
             .and_then(|failure| {
                 failure.as_ref().map(|failure| {
-                    failure.attempts >= MAX_HISTORIAN_ATTEMPTS
+                    (failure.is_fallback || failure.attempts >= MAX_HISTORIAN_ATTEMPTS)
                         && failure.failed_at.elapsed() < HISTORIAN_RETRY_COOLDOWN
                         && failure.first_source_id.as_deref() == first_source_id
                 })
@@ -163,6 +183,11 @@ impl HistorianRuntime {
             }
             self.pool.cancel_run(&job.run_id);
         }
+        if let Ok(mut slot) = self.failure.lock()
+            && let Some(failure) = slot.as_mut()
+        {
+            failure.failed_model = None;
+        }
         self.emit(false, false);
     }
     fn emit(&self, running: bool, failed: bool) {
@@ -185,7 +210,20 @@ impl HistorianRuntime {
         if pending.is_some() {
             return Ok(());
         }
-        let summary = format!("Organize {} history items", work.source_ids.len());
+        let summary = match (work.fallback, &work.route) {
+            (Some(reason), Some(route)) => {
+                let cause = match reason {
+                    crate::historian::FailureClass::Transport => "model request failed",
+                    crate::historian::FailureClass::Contract => "invalid summary after repair",
+                    crate::historian::FailureClass::Overflow => "context limit exceeded",
+                };
+                format!(
+                    "Historian: {cause}. Retrying with {}.",
+                    route.display_name()
+                )
+            }
+            _ => format!("Organize {} history items", work.source_ids.len()),
+        };
         let input = NormalizedSubagentInput {
             objective: summary.clone(),
             owned_paths: vec![],
@@ -200,7 +238,7 @@ impl HistorianRuntime {
         let started = self.pool.start_governed(
             parent,
             template,
-            summary,
+            summary.clone(),
             governance,
             &self.sessions_dir,
             work.session_id.clone(),
@@ -208,6 +246,9 @@ impl HistorianRuntime {
             Some(self.transcript.clone()),
             Some(self.subagent_events.clone().with_parent_tool_call_id(None)),
         )?;
+        if work.fallback.is_some() {
+            (self.output)(HistorianOutput::Fallback(summary));
+        }
         let run_id = started.run_id().to_string();
         let exchange_run_id = run_id.clone();
         let (tx, rx) = oneshot::channel();
@@ -219,6 +260,8 @@ impl HistorianRuntime {
             session_id: work.session_id.clone(),
             branch_id: work.branch_id.clone(),
             revision: work.revision,
+            route: work.route.clone(),
+            is_fallback: work.fallback.is_some(),
             receiver: rx,
             cancelled: cancelled.clone(),
         });
@@ -279,8 +322,13 @@ impl HistorianRuntime {
                             &input,
                             &mut on_delta,
                             on_attempt,
+                            work.fallback.is_none(),
                         )
-                        .await?;
+                        .await.inspect_err(|error| {
+                            if let Ok(mut slot) = produced_child.lock() {
+                                *slot = Some(Err(crate::historian::classify_failure(&error.to_string())));
+                            }
+                        })?;
                         record_exchange(&child, &exchange_run_id, source_ids.len(), payload_bytes, &usage, Exchange::Prepared);
                         publication.project_path = Some(project_path);
                         publication.external_fact_ids = external_fact_ids;
@@ -304,7 +352,7 @@ impl HistorianRuntime {
                             report_json,
                         });
                         let summary = serde_json::json!({"status":"completed","summary":format!("Prepared {} history episodes",publication.compartments.len())}).to_string();
-                        *produced_child.lock().map_err(|_| anyhow!("historian result poisoned"))? = Some(publication);
+                        *produced_child.lock().map_err(|_| anyhow!("historian result poisoned"))? = Some(Ok(publication));
                         Ok(summary)
                     }
                     .await;
@@ -322,6 +370,13 @@ impl HistorianRuntime {
                     summary: summary.clone(),
                 });
             }
+            let model_failure = match result.as_ref().map(|summary| summary.status) {
+                Ok(SubagentStatus::TimedOut) => Some(crate::historian::FailureClass::Transport),
+                Ok(SubagentStatus::Failed) => {
+                    produced.lock().ok().and_then(|mut slot| slot.take()?.err())
+                }
+                _ => None,
+            };
             let result = (|| -> Result<HistoryPublication> {
                 let summary = result?;
                 ensure!(
@@ -334,6 +389,7 @@ impl HistorianRuntime {
                     .lock()
                     .map_err(|_| anyhow!("historian result poisoned"))?
                     .take()
+                    .and_then(Result::ok)
                     .ok_or_else(|| anyhow!("historian produced no publication"))?;
                 // Serialize cancellation acknowledgement with durable publication:
                 // cancellation either wins first, or waits for the committed record.
@@ -372,7 +428,7 @@ impl HistorianRuntime {
                     failed,
                 });
             }
-            let _ = tx.send(result);
+            let _ = tx.send((result, model_failure));
         });
         Ok(())
     }
@@ -399,8 +455,10 @@ impl HistorianRuntime {
             return Ok(None);
         }
         match job.receiver.try_recv() {
-            Ok(result) => {
+            Ok((result, model_failure)) => {
                 let first_source_id = job.first_source_id.clone();
+                let failed_model = model_failure.and(job.route.take());
+                let is_fallback = job.is_fallback;
                 let source_len = job.source_len;
                 *guard = None;
                 match result {
@@ -414,7 +472,10 @@ impl HistorianRuntime {
                         self.record_failure(HistorianFailure {
                             first_source_id,
                             source_len,
-                            class: crate::historian::classify_failure(&message),
+                            class: model_failure
+                                .unwrap_or_else(|| crate::historian::classify_failure(&message)),
+                            failed_model,
+                            is_fallback,
                             attempts: 0,
                             failed_at: Instant::now(),
                             message,

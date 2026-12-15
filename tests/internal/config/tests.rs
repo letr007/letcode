@@ -1522,6 +1522,19 @@ fn persists_expert_allowed_models_without_rewriting_unrelated_config() {
         ],
     )
     .expect("persist expert allowed models");
+    persist_expert_settings(
+        &path,
+        "historian",
+        &[ModelRoute::new("expert", "shared")],
+        Some(true),
+    )
+    .unwrap();
+    let historian = AppConfig::load_from_path(&path).unwrap().agents.historian;
+    assert!(historian.fallback_to_main);
+    assert_eq!(
+        historian.allowed_models,
+        vec![ModelRoute::new("expert", "shared")]
+    );
     let written = fs::read_to_string(&path).unwrap();
     assert!(written.contains("# keep this comment"));
     assert!(written.contains("# preserve this trailing comment"));

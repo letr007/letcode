@@ -1607,6 +1607,7 @@ fn agent_model_picker_multiselect_confirms_and_returns_to_agent_picker() {
     assert_eq!(
         command,
         Some(RuntimeCommand::SetExpertAllowedModels {
+            fallback_to_main: None,
             agent_name: "explorer".into(),
             model_ids: Vec::new(),
         })
@@ -1617,6 +1618,44 @@ fn agent_model_picker_multiselect_confirms_and_returns_to_agent_picker() {
             if dialog.kind == DialogKind::AgentPicker
                 && dialog.selected_item().map(|item| item.id.as_str()) == Some("explorer")
     ));
+}
+
+#[test]
+fn historian_picker_discards_or_saves_the_fallback_separately_from_models() {
+    let mut runtime = runtime_with_experts(vec![AvailableExpert {
+        agent_name: "historian".into(),
+        route_id: "gpt-5.5".into(),
+        allowed_models: vec!["gpt-5.5".into()],
+    }]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("letcode.toml");
+    std::fs::write(&path, "[agents.historian]\nfallback_to_main = true\n").unwrap();
+    runtime.set_config_path(path);
+    runtime.state_mut().set_input("/agents");
+    runtime.handle_input_action(InputAction::Submit).unwrap();
+    for (action, save) in [
+        (InputAction::DialogCancel, false),
+        (InputAction::DialogAccept, true),
+    ] {
+        runtime
+            .handle_input_action(InputAction::DialogAccept)
+            .unwrap();
+        let item = runtime.state().dialog().unwrap().selected_item().unwrap();
+        assert_eq!(item.id, "fallback_to_main");
+        assert!(item.checked);
+        runtime
+            .handle_input_action(InputAction::DialogToggle)
+            .unwrap();
+        let command = runtime.handle_input_action(action).unwrap();
+        assert_eq!(
+            command,
+            save.then(|| RuntimeCommand::SetExpertAllowedModels {
+                agent_name: "historian".into(),
+                model_ids: vec!["gpt-5.5".into()],
+                fallback_to_main: Some(false),
+            })
+        );
+    }
 }
 
 #[test]
@@ -7981,6 +8020,7 @@ fn deferred_settings_use_last_write_wins_per_category() {
     enqueue_deferred_command(
         &mut commands,
         SessionEngineCommand::SetExpertAllowedModels {
+            fallback_to_main: None,
             agent_name: "explorer".into(),
             model_ids: vec!["allowed-first".into()],
         },
@@ -7988,6 +8028,7 @@ fn deferred_settings_use_last_write_wins_per_category() {
     enqueue_deferred_command(
         &mut commands,
         SessionEngineCommand::SetExpertAllowedModels {
+            fallback_to_main: None,
             agent_name: "explorer".into(),
             model_ids: vec!["allowed-last".into()],
         },
@@ -8005,7 +8046,7 @@ fn deferred_settings_use_last_write_wins_per_category() {
     ));
     assert!(matches!(
         commands.pop_front(),
-        Some(SessionEngineCommand::SetExpertAllowedModels { agent_name, model_ids })
+        Some(SessionEngineCommand::SetExpertAllowedModels { agent_name, model_ids, .. })
             if agent_name == "explorer" && model_ids == vec!["allowed-last"]
     ));
     assert!(commands.is_empty());

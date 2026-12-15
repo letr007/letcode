@@ -17,3 +17,18 @@ fn historian_uses_the_existing_optional_expert_route_shape() {
             .any(|expert| expert.agent_name == "historian")
     );
 }
+
+#[test]
+fn historian_fallback_is_opt_in_and_exclusive_to_historian() {
+    let parse = |s: &str, name: &str| {
+        build_agent_config(Some(toml::from_str(s).unwrap()), name, &IndexMap::new())
+    };
+    assert!(!parse("", "historian").unwrap().fallback_to_main);
+    assert!(
+        parse("fallback_to_main = true", "historian")
+            .unwrap()
+            .fallback_to_main
+    );
+    assert!(parse("fallback_to_main = false", "reviewer").is_err());
+    assert!(toml::from_str::<RawAgentConfig>("fallback_to_main = 'yes'").is_err());
+}

@@ -688,6 +688,7 @@ pub async fn run_repl(
                     SessionCommand::SetExpertAllowedModels {
                         agent_name: agent_name.clone(),
                         model_ids,
+                        fallback_to_main: None,
                     },
                     CommandWait::UntilExpertModelsChanged,
                     OutputMode::Streaming,

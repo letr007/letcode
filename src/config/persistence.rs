@@ -41,6 +41,15 @@ pub fn persist_expert_allowed_models(
     agent_name: &str,
     routes: &[ModelRoute],
 ) -> Result<()> {
+    persist_expert_settings(config_path, agent_name, routes, None)
+}
+
+pub fn persist_expert_settings(
+    config_path: &Path,
+    agent_name: &str,
+    routes: &[ModelRoute],
+    fallback_to_main: Option<bool>,
+) -> Result<()> {
     if !crate::delegation::supported_agent_names().any(|name| name == agent_name) {
         bail!("unknown expert '{agent_name}'");
     }
@@ -61,6 +70,9 @@ pub fn persist_expert_allowed_models(
             allowed_models.push(route.display_name());
         }
         agent.insert("allowed_models", Item::Value(allowed_models.into()));
+        if let Some(enabled) = fallback_to_main {
+            agent.insert("fallback_to_main", toml_edit::value(enabled));
+        }
         Ok(())
     })
 }
