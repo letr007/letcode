@@ -196,7 +196,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
           const rect = row.getBoundingClientRect();
           if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) continue;
         }
-        row.style.setProperty("--picker-stagger", `${Math.min(index++, 6) * 22}ms`);
+        row.style.setProperty("--picker-stagger", `${Math.min(index++, 6) * 50}ms`);
       }
     }
     // Commit starting geometry before enabling CSS transitions.
