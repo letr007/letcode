@@ -72,7 +72,7 @@ flowchart LR
 | 附件上传 | `POST /v1/attachments`、`GET /v1/sessions/{id}/attachments/{attachment_id}` | 上传图片、音频、视频或 PDF（单文件上限 20 MB，暂存 30 分钟，最多 32 份）；读取历史附件 |
 | 会话管理 | `GET/POST /v1/sessions`、`POST /v1/sessions/{id}/resume`、`PATCH/DELETE /v1/sessions/{id}`、`GET /v1/sessions/{id}/messages` | 列举、新建、恢复、重命名、删除会话与分页拉取消息（默认 50 条，上限 200 条） |
 | 子会话与历史 | `GET /v1/sessions/{id}/children`、`GET /v1/sessions/{id}/children/{child_id}/messages`、`GET /v1/sessions/{id}/history`、`POST /v1/sessions/{id}/navigate\|undo\|redo\|compact` | 查看子代理成员与对话、浏览历史树、分支导航、撤销、重做与上下文压缩 |
-| 设置与配置 | `PATCH /v1/settings`、`GET /v1/agents`、`PATCH /v1/agents/{name}/models`、`GET/PATCH /v1/config` | 调整当前会话设置、编辑专家可用模型列表、读写 `letcode.toml` 配置 |
+| 设置与配置 | `PATCH /v1/settings`、`GET /v1/agents`、`PATCH /v1/agents/{name}/models`、`GET/PATCH /v1/config`、`POST /v1/config/provider-models` | 调整当前会话设置、编辑专家可用模型列表、读写 `letcode.toml` 配置、按未保存的提供商表单请求上游 `/models` |
 | Web Push | `GET /v1/push/vapid-public-key`、`POST/DELETE /v1/push/subscriptions` | 获取 VAPID 公钥、注册与注销浏览器推送订阅 |
 
 `POST /v1/shells` 接收 `id`、`command` 和可选的 `session_id`。

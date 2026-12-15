@@ -461,6 +461,7 @@ export interface UpdateConfigRequest {
     credential_env?: string | null;
     default_model: string;
     advanced?: Record<string, unknown>;
+    import_models?: string[];
   };
   delete_provider?: string;
   upsert_model?: {

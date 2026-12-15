@@ -57,6 +57,8 @@ interface ModelEditorTarget {
   original: ProviderModelConfigView | null;
 }
 
+type ProviderUpsert = NonNullable<UpdateConfigRequest["upsert_provider"]>;
+
 type ModelRequestResult =
   | { status: "invalid"; field?: string }
   | { status: "unchanged" }
@@ -95,6 +97,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     setFormAdvanced((current) => ({ ...current, ...change }));
   const [modelEditor, setModelEditor] = createSignal<ModelEditorTarget | null>(null);
   const [modelError, setModelError] = createSignal<string | null>(null);
+  const [remoteModels, setRemoteModels] = createSignal<api.RemoteModel[] | null>(null);
+  const [remoteLoading, setRemoteLoading] = createSignal(false);
+  const [remoteError, setRemoteError] = createSignal<string | null>(null);
+  const [remoteQuery, setRemoteQuery] = createSignal("");
+  const [importIds, setImportIds] = createSignal<string[]>([]);
 
   const authTypeOptions = createMemo<SelectOption[]>(() => [
     { value: "", label: t("settings.providers.inherit") },
@@ -124,6 +131,27 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   const editingProv = createMemo(
     () => props.config?.providers.find((prov) => prov.name === editingProvider()) ?? null,
   );
+  const configuredIds = createMemo(
+    () => new Set(editingProv()?.models.map((model) => model.id) ?? []),
+  );
+  const visibleRemoteModels = createMemo(() => {
+    const query = remoteQuery().trim().toLowerCase();
+    const models = remoteModels() ?? [];
+    if (!query) return models;
+    return models.filter((model) =>
+      [model.id, model.display_name ?? ""].some((value) => value.toLowerCase().includes(query)),
+    );
+  });
+  const canFetchModels = () =>
+    !busy() && !remoteLoading() && Boolean(formName().trim() && formBaseUrl().trim());
+
+  function resetRemoteModels() {
+    setRemoteModels(null);
+    setRemoteLoading(false);
+    setRemoteError(null);
+    setRemoteQuery("");
+    setImportIds([]);
+  }
   const inspectedProvider = createMemo(
     () => props.config?.providers.find((prov) => prov.name === inspected()?.provider) ?? null,
   );
@@ -247,6 +275,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     setFormApiKey("");
     setProviderAdvancedOpen(false);
     setFormAdvanced(createProviderAdvancedDraft());
+    resetRemoteModels();
     setError(null);
     scrollTo(0);
     focusFormField();
@@ -269,6 +298,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     setFormAdvanced(createProviderAdvancedDraft(prov.advanced));
     setModelEditor(null);
     setModelError(null);
+    resetRemoteModels();
     setError(null);
     scrollTo(0);
     focusFormField();
@@ -295,13 +325,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     focusDirectoryView(inspected());
   }
 
-  async function submitProvider(e: Event) {
-    e.preventDefault();
-    if (busy()) return;
+  function buildProviderUpsert(): ProviderUpsert | null {
     const envName = formCredentialEnv().trim();
     if (!editingProv() && credMode() === "env" && !envName) {
       setError(t("settings.providers.credentialEnvRequired"));
-      return;
+      return null;
     }
     const advResult = buildProviderAdvancedPatch(
       formAdvanced(),
@@ -313,42 +341,95 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
       setError(
         t("settings.providers.invalidAdvancedField", { field: advResult.field }),
       );
+      return null;
+    }
+    const upsert: ProviderUpsert = {
+      name: formName().trim(),
+      protocol: creating() || formProtocol() !== (editingProv()?.protocol ?? "")
+        ? formProtocol() || null
+        : undefined,
+      base_url: formBaseUrl().trim(),
+      default_model: formDefaultModel().trim(),
+      api_key: formApiKey().trim() || undefined,
+      advanced: advResult.changed ? advResult.patch : undefined,
+    };
+    const original = editingProv();
+    if (credMode() === "inline") {
+      if (original?.credential_env) {
+        upsert.credential_env = null;
+      }
+    } else if (credMode() === "env") {
+      if (original) {
+        if (envName !== (original.credential_env ?? "")) {
+          upsert.credential_env = envName || null;
+        }
+      } else {
+        upsert.credential_env = envName || undefined;
+      }
+    }
+    if (credMode() !== "inline" && clearStoredKey()) {
+      upsert.api_key = null;
+    }
+    return upsert;
+  }
+
+  async function fetchRemoteModels() {
+    if (busy() || remoteLoading()) return;
+    const draft = buildProviderUpsert();
+    if (!draft) return;
+    setError(null);
+    setRemoteLoading(true);
+    setRemoteError(null);
+    try {
+      const models = await api.listProviderModels(draft);
+      setRemoteModels([...models].sort((a, b) => a.id.localeCompare(b.id)));
+    } catch (err) {
+      setRemoteError(formatConfigError(err));
+    } finally {
+      setRemoteLoading(false);
+    }
+  }
+
+  function toggleImport(id: string) {
+    if (configuredIds().has(id)) return;
+    if (importIds().includes(id)) {
+      setImportIds((ids) => ids.filter((item) => item !== id));
       return;
     }
+    setImportIds((ids) => [...ids, id]);
+    if (!formDefaultModel().trim()) setFormDefaultModel(id);
+  }
+
+  function makeDefault(id: string) {
+    setFormDefaultModel(id);
+    if (!configuredIds().has(id) && !importIds().includes(id)) {
+      setImportIds((ids) => [...ids, id]);
+    }
+  }
+
+  function toggleShownImports() {
+    const shown = visibleRemoteModels()
+      .map((model) => model.id)
+      .filter((id) => !configuredIds().has(id));
+    const selected = new Set(importIds());
+    if (shown.every((id) => selected.has(id))) {
+      setImportIds((ids) => ids.filter((id) => !shown.includes(id)));
+      return;
+    }
+    setImportIds((ids) => [...ids, ...shown.filter((id) => !selected.has(id))]);
+    if (!formDefaultModel().trim() && shown.length > 0) setFormDefaultModel(shown[0]);
+  }
+
+  async function submitProvider(e: Event) {
+    e.preventDefault();
+    if (busy()) return;
+    const upsert = buildProviderUpsert();
+    if (!upsert) return;
+    if (importIds().length > 0) upsert.import_models = importIds();
     setBusy(true);
     setError(null);
     try {
-      const request: UpdateConfigRequest = {
-        upsert_provider: {
-          name: formName().trim(),
-          protocol: creating() || formProtocol() !== (editingProv()?.protocol ?? "")
-            ? formProtocol() || null
-            : undefined,
-          base_url: formBaseUrl().trim(),
-          default_model: formDefaultModel().trim(),
-          api_key: formApiKey().trim() || undefined,
-          advanced: advResult.changed ? advResult.patch : undefined,
-        },
-      };
-      const upsert = request.upsert_provider!;
-      const original = editingProv();
-      if (credMode() === "inline") {
-        if (original?.credential_env) {
-          upsert.credential_env = null;
-        }
-      } else if (credMode() === "env") {
-        if (original) {
-          if (envName !== (original.credential_env ?? "")) {
-            upsert.credential_env = envName || null;
-          }
-        } else {
-          upsert.credential_env = envName || undefined;
-        }
-      }
-      if (credMode() !== "inline" && clearStoredKey()) {
-        upsert.api_key = null;
-      }
-      const next = await api.updateConfig(request);
+      const next = await api.updateConfig({ upsert_provider: upsert });
       props.onUpdated(next);
       closeForm(true);
       showNotice(t("settings.providers.saved"));
@@ -661,6 +742,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
 
   function defaultModelOptions(prov: ProviderConfigView): string[] {
     const ids = prov.models.map((model) => model.id);
+    ids.push(...importIds().filter((id) => !ids.includes(id)));
     const current = formDefaultModel().trim();
     if (current && !ids.includes(current)) {
       ids.unshift(current);
@@ -929,6 +1011,144 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
               <p class="text-[10.5px] text-[var(--text-muted)]">
                 {t("settings.providers.credentialPriorityHint")}
               </p>
+            </div>
+
+            <div class="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40 p-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="min-w-0 flex-1 text-[10.5px] text-[var(--text-muted)]">
+                  {t("settings.providers.fetchModelsHint")}
+                </p>
+                <button
+                  type="button"
+                  disabled={!canFetchModels()}
+                  onClick={() => void fetchRemoteModels()}
+                  class="press-scale inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+                >
+                  <Show when={remoteLoading()}>
+                    <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
+                  </Show>
+                  <span>
+                    {remoteLoading()
+                      ? t("settings.providers.fetchingModels")
+                      : remoteModels()
+                        ? t("settings.providers.refetchModels")
+                        : t("settings.providers.fetchModels")}
+                  </span>
+                </button>
+              </div>
+
+              <Show when={remoteError()}>
+                {(message) => (
+                  <div
+                    role="alert"
+                    class="anim-inline-in break-words rounded-md border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1.5 text-[11px] text-[var(--danger)]"
+                  >
+                    {message()}
+                  </div>
+                )}
+              </Show>
+
+              <Show when={remoteModels()}>
+                {(models) => (
+                  <div class="anim-inline-in space-y-2">
+                    <Show
+                      when={models().length > 0}
+                      fallback={
+                        <p class="text-[11px] text-[var(--text-muted)]">
+                          {t("settings.providers.remoteEmpty")}
+                        </p>
+                      }
+                    >
+                      <div class="flex flex-wrap items-center gap-2">
+                        <input
+                          type="search"
+                          value={remoteQuery()}
+                          onInput={(e) => setRemoteQuery(e.currentTarget.value)}
+                          placeholder={t("settings.providers.remoteSearch")}
+                          aria-label={t("settings.providers.remoteSearch")}
+                          class="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--text-muted)] focus:outline-none"
+                        />
+                        <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+                          {t("settings.providers.remoteSelected", { count: importIds().length })}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={visibleRemoteModels().every((model) => configuredIds().has(model.id))}
+                          onClick={toggleShownImports}
+                          class="press-scale shrink-0 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                        >
+                          {visibleRemoteModels()
+                            .filter((model) => !configuredIds().has(model.id))
+                            .every((model) => importIds().includes(model.id))
+                            ? t("settings.providers.remoteClearShown")
+                            : t("settings.providers.remoteSelectShown")}
+                        </button>
+                      </div>
+
+                      <div class="max-h-64 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                        <For
+                          each={visibleRemoteModels()}
+                          fallback={
+                            <p class="px-3 py-4 text-center text-[11px] text-[var(--text-muted)]">
+                              {t("settings.providers.remoteNoMatches")}
+                            </p>
+                          }
+                        >
+                          {(model) => {
+                            const configured = () => configuredIds().has(model.id);
+                            const checked = () => configured() || importIds().includes(model.id);
+                            const isDefault = () => formDefaultModel().trim() === model.id;
+                            return (
+                              <div class="group flex items-center gap-2 border-b border-[var(--border-subtle)] px-2.5 py-1.5 last:border-b-0 hover:bg-[var(--bg-surface-hover)]">
+                                <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked()}
+                                    disabled={configured()}
+                                    onChange={() => toggleImport(model.id)}
+                                    class="h-3.5 w-3.5 shrink-0 accent-[var(--text-primary)]"
+                                  />
+                                  <span class="min-w-0 flex-1">
+                                    <span class="block truncate font-mono text-[12px] text-[var(--text-primary)]">
+                                      {model.id}
+                                    </span>
+                                    <Show when={model.display_name && model.display_name !== model.id}>
+                                      <span class="block truncate text-[10.5px] text-[var(--text-muted)]">
+                                        {model.display_name}
+                                      </span>
+                                    </Show>
+                                  </span>
+                                </label>
+                                <Show when={configured()}>
+                                  <span class="shrink-0 text-[10.5px] text-[var(--text-muted)]">
+                                    {t("settings.providers.remoteAdded")}
+                                  </span>
+                                </Show>
+                                <Show
+                                  when={isDefault()}
+                                  fallback={
+                                    <button
+                                      type="button"
+                                      onClick={() => makeDefault(model.id)}
+                                      class="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] opacity-55 transition hover:bg-[var(--bg-canvas)] hover:opacity-100 hover:text-[var(--text-primary)] focus-visible:opacity-100 group-hover:opacity-100"
+                                    >
+                                      {t("settings.providers.remoteMakeDefault")}
+                                    </button>
+                                  }
+                                >
+                                  <span class="shrink-0 rounded bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
+                                    {t("settings.providers.remoteDefault")}
+                                  </span>
+                                </Show>
+                              </div>
+                            );
+                          }}
+                        </For>
+                      </div>
+                    </Show>
+                  </div>
+                )}
+              </Show>
             </div>
 
             <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/35">

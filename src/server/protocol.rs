@@ -734,6 +734,20 @@ pub(crate) struct UpsertProviderRequest {
     pub default_model: String,
     #[serde(default)]
     pub advanced: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default)]
+    pub import_models: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct RemoteModelView {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ProviderModelsResponse {
+    pub models: Vec<RemoteModelView>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -778,7 +792,7 @@ pub(crate) struct DeleteModelRequest {
     pub model_id: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub(crate) struct UpdateConfigRequest {
     #[serde(default)]
     pub active_provider: Option<String>,

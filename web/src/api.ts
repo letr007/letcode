@@ -393,6 +393,24 @@ export async function updateConfig(
   });
 }
 
+export interface RemoteModel {
+  id: string;
+  display_name?: string;
+}
+
+const PROVIDER_MODELS_TIMEOUT_MS = 45_000;
+
+export async function listProviderModels(
+  draft: NonNullable<UpdateConfigRequest["upsert_provider"]>,
+): Promise<RemoteModel[]> {
+  const response = await request<{ models: RemoteModel[] }>(
+    "/v1/config/provider-models",
+    { method: "POST", body: JSON.stringify(draft) },
+    PROVIDER_MODELS_TIMEOUT_MS,
+  );
+  return response.models;
+}
+
 export async function fetchVapidPublicKey(): Promise<VapidPublicKeyResponse> {
   return request<VapidPublicKeyResponse>("/v1/push/vapid-public-key");
 }

@@ -11,6 +11,7 @@ pub(crate) mod catalog;
 pub(crate) mod decorator;
 pub(crate) mod fixture;
 pub(crate) mod projection;
+pub(crate) mod provider_models;
 pub(crate) mod runtime;
 pub(crate) mod service_tier;
 pub(crate) mod tool_schema;

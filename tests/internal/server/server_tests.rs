@@ -4779,3 +4779,99 @@ async fn deleting_sole_active_session_spawns_placeholder_and_removes_session() {
     sessions.shutdown();
     server_task.abort();
 }
+
+#[tokio::test]
+async fn provider_models_resolve_unsaved_drafts_and_import_selection() {
+    let seen_auth = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let recorder = seen_auth.clone();
+    let upstream = Router::new().route(
+        "/v1/models",
+        axum::routing::get(move |headers: axum::http::HeaderMap| {
+            let recorder = recorder.clone();
+            async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string();
+                recorder.lock().unwrap().push(auth);
+                axum::Json(json!({"object": "list", "data": [{"id": "alpha"}, {"id": "beta"}]}))
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let upstream_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    let tmp = TempDir::new().unwrap();
+    let token = "global-token".to_string();
+    let path = tmp.path().join("letcode.toml");
+    let original = format!(
+        "config_version = 1\n[providers.local]\nbase_url = \"{base}\"\napi_key = \"stored-key\"\nmodel = \"m\"\n"
+    );
+    std::fs::write(&path, &original).unwrap();
+    let router = build_global_router(GlobalState {
+        auth: Arc::new(AuthManager::new(Some(token.clone()), Vec::new()).unwrap()),
+        push: Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap()),
+        config_path: path.clone(),
+        web_enabled: false,
+        config_write: Arc::new(tokio::sync::Mutex::new(())),
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let list = |draft: Value| {
+        client
+            .post(format!("{server}/v1/config/provider-models"))
+            .bearer_auth(&token)
+            .json(&draft)
+            .send()
+    };
+
+    let existing: Value = list(json!({"name": "local", "base_url": base, "default_model": "m"}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(existing["models"], json!([{"id": "alpha"}, {"id": "beta"}]));
+    list(json!({"name": "fresh", "base_url": base, "default_model": "", "api_key": "draft-key"}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        *seen_auth.lock().unwrap(),
+        ["Bearer stored-key", "Bearer draft-key"]
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+    client
+        .patch(format!("{server}/v1/config"))
+        .bearer_auth(&token)
+        .json(&json!({"upsert_provider": {
+            "name": "fresh",
+            "base_url": base,
+            "default_model": "beta",
+            "api_key": "draft-key",
+            "import_models": ["alpha", "beta"]
+        }}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let config = crate::config::AppConfig::load_from_path(&path).unwrap();
+    let fresh = &config.providers["fresh"];
+    assert_eq!(fresh.default_model, "beta");
+    assert_eq!(fresh.models.keys().collect::<Vec<_>>(), ["alpha", "beta"]);
+    server_task.abort();
+    upstream_task.abort();
+}

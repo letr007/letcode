@@ -50,12 +50,13 @@ use super::protocol::{
     ChildSessionView, ChildSessionsResponse, ConfigEntryView, ConfigSnapshotResponse,
     ExpertAgentView, HealthResponse, HistoryAttachmentView, HistoryEntryView, HistoryMessageView,
     HistoryToolView, LoginRequest, NavigateHistoryRequest, PROTOCOL_VERSION, PairExchangeRequest,
-    PermissionDecisionRequest, ProviderConfigView, ProviderModelConfigView,
-    PushSubscriptionRequest, PushUnsubscribeRequest, QuestionAnswerRequest, RenameSessionRequest,
-    RetryMessageRequest, SessionHistoryResponse, SessionListResponse, SessionMessagesResponse,
-    SessionRunStatus, SessionSummaryView, ShellListResponse, ShellStatus, ShellView,
-    SubagentResultView, SubmitPromptRequest, SubmitShellRequest, UpdateConfigRequest,
-    UpdateExpertModelsRequest, UpdateSettingsRequest, VapidPublicKeyResponse,
+    PermissionDecisionRequest, ProviderConfigView, ProviderModelConfigView, ProviderModelsResponse,
+    PushSubscriptionRequest, PushUnsubscribeRequest, QuestionAnswerRequest, RemoteModelView,
+    RenameSessionRequest, RetryMessageRequest, SessionHistoryResponse, SessionListResponse,
+    SessionMessagesResponse, SessionRunStatus, SessionSummaryView, ShellListResponse, ShellStatus,
+    ShellView, SubagentResultView, SubmitPromptRequest, SubmitShellRequest, UpdateConfigRequest,
+    UpdateExpertModelsRequest, UpdateSettingsRequest, UpsertProviderRequest,
+    VapidPublicKeyResponse,
 };
 use super::push::PushManager;
 
@@ -168,6 +169,10 @@ pub(crate) fn build_global_router(state: GlobalState) -> Router {
         .route(
             "/v1/config",
             get(global_get_config).patch(global_update_config),
+        )
+        .route(
+            "/v1/config/provider-models",
+            post(global_list_provider_models),
         )
         .route(
             "/v1/push/vapid-public-key",
@@ -1605,6 +1610,61 @@ async fn config_update_response(
     Ok(Json(updated))
 }
 
+async fn global_list_provider_models(
+    State(state): State<GlobalState>,
+    Json(draft): Json<UpsertProviderRequest>,
+) -> Result<Json<ProviderModelsResponse>, ApiError> {
+    let config_path = state.config_path.clone();
+    let provider = tokio::task::spawn_blocking(move || resolve_provider_draft(&config_path, draft))
+        .await
+        .map_err(|error| ApiError::internal(format!("provider resolve join failed: {error}")))?
+        .map_err(config_update_api_error)?;
+    let models = crate::model_runtime::provider_models::list_provider_models(&provider)
+        .await
+        .map_err(|error| {
+            ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "provider_models_failed",
+                format!("{error:#}"),
+            )
+        })?;
+    Ok(Json(ProviderModelsResponse {
+        models: models
+            .into_iter()
+            .map(|model| RemoteModelView {
+                id: model.id,
+                display_name: model.display_name,
+            })
+            .collect(),
+    }))
+}
+
+fn resolve_provider_draft(
+    config_path: &Path,
+    mut draft: UpsertProviderRequest,
+) -> anyhow::Result<crate::model_runtime::ResolvedProvider> {
+    const DRAFT_MODEL_ID: &str = "letcode-draft-model";
+    let name = draft.name.trim().to_string();
+    if draft.default_model.trim().is_empty() {
+        draft.default_model = DRAFT_MODEL_ID.to_string();
+    }
+    let raw_text = std::fs::read_to_string(config_path)?;
+    let document = edit_config_document(
+        raw_text.parse()?,
+        UpdateConfigRequest {
+            upsert_provider: Some(draft),
+            ..UpdateConfigRequest::default()
+        },
+    )?;
+    let mut config =
+        crate::config::AppConfig::load_from_str_at_path(config_path, &document.to_string())?;
+    config
+        .runtime_catalog
+        .providers
+        .remove(&name)
+        .ok_or_else(|| anyhow::anyhow!("provider '{name}' did not resolve"))
+}
+
 fn config_update_api_error(error: anyhow::Error) -> ApiError {
     use crate::model_runtime::RuntimeConfigError;
     let message = format!("{error:#}");
@@ -2721,12 +2781,18 @@ fn apply_config_update(
     config_path: &Path,
     payload: UpdateConfigRequest,
 ) -> anyhow::Result<ConfigSnapshotResponse> {
-    use crate::config::{
-        ConfigScalar, remove_config_table, save_config_document, set_config_scalar,
-    };
-
     let raw_text = std::fs::read_to_string(config_path)?;
-    let mut document = raw_text.parse::<toml_edit::DocumentMut>()?;
+    let document = edit_config_document(raw_text.parse()?, payload)?;
+    crate::config::save_config_document(config_path, &document)?;
+    build_config_snapshot(config_path)
+}
+
+fn edit_config_document(
+    mut document: toml_edit::DocumentMut,
+    payload: UpdateConfigRequest,
+) -> anyhow::Result<toml_edit::DocumentMut> {
+    use crate::config::{ConfigScalar, remove_config_table, set_config_scalar};
+
     let mut changed = false;
 
     if let Some(active) = payload.active_provider {
@@ -3023,6 +3089,34 @@ fn apply_config_update(
                 &["providers", name, "models", default_model],
                 toml_edit::Item::Table(toml_edit::Table::new()),
             )?;
+        }
+        let imports: Vec<&str> = prov
+            .import_models
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty() && *id != default_model)
+            .collect();
+        if !imports.is_empty() {
+            set_config_scalar(
+                &mut document,
+                &["providers", name, "model"],
+                ConfigScalar::String(default_model.to_string()),
+            )?;
+            for id in std::iter::once(default_model).chain(imports) {
+                let exists = document
+                    .get("providers")
+                    .and_then(|item| item.get(name))
+                    .and_then(|item| item.get("models"))
+                    .and_then(|item| item.get(id))
+                    .is_some();
+                if !exists {
+                    crate::config::set_config_item(
+                        &mut document,
+                        &["providers", name, "models", id],
+                        toml_edit::Item::Table(toml_edit::Table::new()),
+                    )?;
+                }
+            }
         }
         changed = true;
     }
@@ -3345,8 +3439,7 @@ fn apply_config_update(
     if !changed {
         anyhow::bail!("no configuration updates provided");
     }
-    save_config_document(config_path, &document)?;
-    build_config_snapshot(config_path)
+    Ok(document)
 }
 
 #[cfg(test)]
