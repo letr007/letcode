@@ -1,5 +1,5 @@
 import { createEffect } from "solid-js";
-import { createStore, produce } from "solid-js/store";
+import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import * as api from "./api";
 import { ApiClientError } from "./api";
 import { SessionSelection } from "./session/selection";
@@ -1662,16 +1662,15 @@ export async function refreshWorkspaces(): Promise<void> {
   try {
     const list = await api.fetchWorkspaces();
     if (revision !== workspaceRevision) return;
+    const previous = new Map(unwrap(store.workspaces).map((item) => [item.id, item]));
     setStore(
-      produce((s) => {
-        const previous = new Map(s.workspaces.map((item) => [item.id, item]));
-        s.workspaces = list.workspaces.map((item) => {
-          if (inFlightWorkspaceIds.has(item.id)) {
-            return previous.get(item.id) ?? item;
-          }
-          return item;
-        });
-      }),
+      "workspaces",
+      reconcile(
+        list.workspaces.map((item) =>
+          inFlightWorkspaceIds.has(item.id) ? (previous.get(item.id) ?? item) : item,
+        ),
+        { key: "id" },
+      ),
     );
   } catch {
     // Ignore background refresh failures
