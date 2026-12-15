@@ -13,6 +13,7 @@ import {
 } from "./composerEdit";
 import { useLeavingList } from "./useLeavingList";
 import { setCommandOrigin } from "./commandOrigin";
+import { animateParentHeight } from "./heightMotion";
 import {
   setDiffMode,
   setThoughtsMode,
@@ -1293,6 +1294,7 @@ export function Composer(props: ComposerProps) {
               </div>
               <div ref={modelList} class="relative max-h-72 overflow-y-auto rounded-b-[inherit] p-1.5" onPointerLeave={() => { if (modelHighlight) modelHighlight.hidden = true; }}>
                 <div ref={modelHighlight} hidden aria-hidden="true" class="model-picker-highlight pointer-events-none absolute left-0 top-0 rounded-xl bg-[var(--bg-surface-hover)]" />
+                <div ref={animateParentHeight}>
                 <Show
                   when={groupedModels().length > 0}
                   fallback={
@@ -1356,6 +1358,7 @@ export function Composer(props: ComposerProps) {
                     )}
                   </For>
                 </Show>
+                </div>
               </div>
             </div>
           )}
