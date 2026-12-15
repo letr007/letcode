@@ -21,8 +21,7 @@ impl DirectoryListing {
         if !path.is_absolute() {
             bail!("directory path must be absolute");
         }
-        let path = path
-            .canonicalize()
+        let path = dunce::canonicalize(path)
             .with_context(|| format!("cannot open directory {}", path.display()))?;
         let entries = std::fs::read_dir(&path)
             .with_context(|| format!("cannot list directory {}", path.display()))?;

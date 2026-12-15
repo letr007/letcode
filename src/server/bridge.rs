@@ -151,7 +151,9 @@ impl BridgeState {
         Self {
             latest_seq: 0,
             oldest_seq: 1,
-            workspace_dir: initial.workspace_dir.display().to_string(),
+            workspace_dir: dunce::simplified(&initial.workspace_dir)
+                .display()
+                .to_string(),
             workspace_name,
             git_branch,
             context_branch: None,

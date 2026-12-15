@@ -186,7 +186,9 @@ impl WorkspaceEntry {
         WorkspaceView {
             id: self.id.clone(),
             name: self.current_name(),
-            path: self.current_path().display().to_string(),
+            path: dunce::simplified(&self.current_path())
+                .display()
+                .to_string(),
             status: state.status.as_str().to_string(),
             error: state.last_error.clone(),
             remote_url: remote.as_ref().map(|cfg| cfg.url.clone()),
