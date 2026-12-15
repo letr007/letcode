@@ -94,8 +94,19 @@ fn a_parked_region_is_offered_again_after_the_cooldown() {
         failed_at: at,
         message: "cancelled".into(),
     };
+    runtime.record_failure(failure(Instant::now()));
+    let current = runtime.failure().unwrap();
+    assert!(current.defer_background_retry(Some("raw:1")));
+    assert!(!current.defer_background_retry(Some("raw:2")));
+    runtime.clear_failure();
     // A stale series does not carry over: this attempt starts a new one.
     runtime.record_failure(failure(Instant::now() - HISTORIAN_RETRY_COOLDOWN));
+    assert!(
+        !runtime
+            .failure()
+            .unwrap()
+            .defer_background_retry(Some("raw:1"))
+    );
     assert_eq!(runtime.failure().map(|failure| failure.attempts), Some(1));
     assert!(!runtime.exhausted(Some("raw:1")));
     runtime.record_failure(failure(Instant::now()));

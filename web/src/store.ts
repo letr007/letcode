@@ -1112,6 +1112,9 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         summary: string;
         structured_result?: Record<string, unknown> | null;
       };
+      setStore("childActivityVersion", (v) => v + 1);
+      void refreshChildSessions();
+      if (p.agent_name === "historian") break;
       if (p.run_id && p.child_session_id) {
         const result = {
           run_id: p.run_id,
@@ -1147,8 +1150,6 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         message: `${label} (${p.status}): ${p.summary}`,
         code: "child_session_summary",
       });
-      setStore("childActivityVersion", (v) => v + 1);
-      void refreshChildSessions();
       break;
     }
 

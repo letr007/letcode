@@ -2447,6 +2447,11 @@ async fn background_results_match_live_events_and_persist_without_duplicates() {
         assert_eq!(payload["status"], status.as_str());
         payloads.push(payload);
     }
+    let mut historian = records[0].clone();
+    if let TranscriptEvent::SubagentResult { agent_name, .. } = &mut historian.event {
+        *agent_name = "historian".into();
+    }
+    assert!(project_history_messages(&[historian]).is_empty());
     let mut foreground = records[0].clone();
     foreground.sequence = 5;
     if let TranscriptEvent::SubagentResult {

@@ -64,6 +64,11 @@ const MAX_HISTORIAN_ATTEMPTS: u8 = 3;
 const HISTORIAN_RETRY_COOLDOWN: Duration = Duration::from_secs(300);
 
 impl HistorianFailure {
+    pub(crate) fn defer_background_retry(&self, first: Option<&str>) -> bool {
+        let delay = Duration::from_secs(15 * u64::from(self.attempts));
+        self.first_source_id.as_deref() == first && self.failed_at.elapsed() < delay
+    }
+
     pub(crate) fn fallback_candidate(&self) -> Option<&crate::config::ModelRoute> {
         if self.is_fallback
             || self.failed_at.elapsed() >= HISTORIAN_RETRY_COOLDOWN

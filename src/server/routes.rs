@@ -4126,7 +4126,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                 structured_result,
                 background: true,
                 ..
-            } => {
+            } if agent_name != "historian" => {
                 let id = format!("subagent-result-{run_id}");
                 let view = HistoryMessageView {
                     sequence: record.sequence,

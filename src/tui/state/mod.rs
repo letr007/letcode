@@ -4022,9 +4022,10 @@ impl TuiState {
         parent_tool_call_id: Option<&str>,
         result: &crate::subagent::SubagentRunSummary,
     ) {
-        if self
-            .timeline
-            .finish_background_subagent_tool(parent_tool_call_id, result)
+        if result.agent_name != "historian"
+            && self
+                .timeline
+                .finish_background_subagent_tool(parent_tool_call_id, result)
         {
             self.transcript_render_cache.invalidate_row_metadata();
             self.last_transcript_total_rows = None;
@@ -4038,6 +4039,9 @@ impl TuiState {
         parent_tool_call_id: Option<&str>,
         event: &SessionEvent,
     ) {
+        if agent_name == Some("historian") {
+            return;
+        }
         if matches!(
             &self.transcript_view,
             TranscriptViewState::Child {

@@ -51,23 +51,13 @@ pub(crate) trait HistoryCoordinator: Send + Sync {
     ) -> Result<Option<crate::transcript::HistoryPublication>>;
 }
 
-const HISTORIAN_CHUNK_MIN_TOKENS: u64 = 20_000;
-const HISTORIAN_CHUNK_MAX_TOKENS: u64 = 50_000;
-
-/// Tokens one historian call may read. A summarizer call has to stay small
-/// enough that one response covers the whole chunk, so the budget comes from the
-/// historian route's own window: the producer's window says what the route
-/// accepts, not what the model can answer in one pass.
-///
-/// The floor keeps a region that one response can already cover from being split
-/// into several calls: a source image alone is charged several thousand tokens,
-/// so a small chunk is a handful of messages and pays a model round trip each.
-/// The ceiling keeps the derived share from growing without bound on a route
-/// whose window is far larger than any single response needs to be.
-fn historian_chunk_tokens(helper: &Agent) -> u64 {
-    let budget =
-        effective_input_budget_tokens(helper.active_model_metadata(), &helper.tool_definitions());
-    (budget / 4).clamp(HISTORIAN_CHUNK_MIN_TOKENS, HISTORIAN_CHUNK_MAX_TOKENS)
+fn historian_chunk_tokens(main_budget: u64, helper_budget: u64, manual: bool) -> u64 {
+    let ceiling = if manual {
+        50_000
+    } else {
+        (main_budget / 10).clamp(50_000, 80_000)
+    };
+    (helper_budget / 4).clamp(20_000, ceiling)
 }
 
 // Live appends retain process-local frame identities for request replay, but
@@ -165,7 +155,9 @@ fn work_for_route(
         }
     }
     let mut end = cut.cut_end;
-    let chunk_tokens = historian_chunk_tokens(&helper);
+    let helper_budget =
+        effective_input_budget_tokens(helper.active_model_metadata(), &helper.tool_definitions());
+    let chunk_tokens = historian_chunk_tokens(budget, helper_budget, manual);
     let mut tokens = 0u64;
     let mut requested = start;
     for (offset, item) in history[start..cut.cut_end].iter().enumerate() {
@@ -511,7 +503,12 @@ fn start_next(
         }
         return Ok(false);
     }
-    if !blocking && agent.last_historian_work.as_ref() == Some(&work.id) {
+    if !blocking
+        && (agent.last_historian_work.as_ref() == Some(&work.id)
+            || failure
+                .as_ref()
+                .is_some_and(|f| f.defer_background_retry(first.map(String::as_str))))
+    {
         return Ok(false);
     }
     if let Some(failure) = &failure

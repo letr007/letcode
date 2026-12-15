@@ -3,6 +3,14 @@ use crate::transcript::{TranscriptEvent, TranscriptRecorder};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[test]
+fn automatic_batches_scale_only_when_both_routes_have_room() {
+    assert_eq!(historian_chunk_tokens(830_000, 400_000, false), 80_000);
+    assert_eq!(historian_chunk_tokens(830_000, 100_000, false), 25_000);
+    assert_eq!(historian_chunk_tokens(100_000, 400_000, false), 50_000);
+    assert_eq!(historian_chunk_tokens(830_000, 400_000, true), 50_000);
+}
+
 mod integration_tests {
     use super::*;
 
