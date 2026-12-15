@@ -435,6 +435,7 @@ async fn remote_workspace_probe_open_persist_and_lifecycle() {
     server.abort();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn remote_client_syncs_its_own_workspaces_and_shares_configuration() {
     use axum::{Json, Router, routing::get};
