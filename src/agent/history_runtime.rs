@@ -60,6 +60,30 @@ fn historian_chunk_tokens(main_budget: u64, helper_budget: u64, manual: bool) ->
     (helper_budget / 4).clamp(20_000, ceiling)
 }
 
+const BATCHED_APPLICATION_MIN_BUDGET_TOKENS: u64 = 250_000;
+
+fn unapplied_published_tokens(agent: &Agent) -> u64 {
+    let archive = &agent.runtime_snapshot.history_archive;
+    let pending: std::collections::HashSet<_> = archive
+        .publications
+        .values()
+        .filter(|p| !archive.applied_ids.contains(&p.id))
+        .flat_map(|p| p.source_ids.iter())
+        .collect();
+    agent
+        .active_protocol_frames()
+        .iter()
+        .filter(|f| !matches!(f.item, HistoryItem::ContextSummary { .. }))
+        .take_while(|f| {
+            f.source_provenance
+                .as_ref()
+                .and_then(|p| p.source_id.as_ref())
+                .is_some_and(|id| pending.contains(id))
+        })
+        .map(|f| crate::request_builder::estimate_history_item_tokens(&f.item))
+        .sum()
+}
+
 // Live appends retain process-local frame identities for request replay, but
 // their provisional spans are not journal coordinates. History work and retained
 // boundaries must come from the recorder's selected projection, without replacing
@@ -124,7 +148,22 @@ fn work_for_route(
     else {
         return Ok(None);
     };
-    let start = cut.cut_end - cut.prefix.len();
+    let published: std::collections::HashSet<_> = snapshot
+        .history_archive
+        .publications
+        .values()
+        .flat_map(|p| p.source_ids.iter())
+        .collect();
+    // Published sources stay visible until applied; the next batch follows them.
+    let Some(start) = (cut.cut_end - cut.prefix.len()..cut.cut_end).find(|&i| {
+        !frames[i]
+            .source_provenance
+            .as_ref()
+            .and_then(|p| p.source_id.as_ref())
+            .is_some_and(|id| published.contains(id))
+    }) else {
+        return Ok(None);
+    };
     let helper = historian_helper(parent)?;
     let route = helper
         .resolved_model_route()
@@ -615,18 +654,27 @@ where
         .iter()
         .map(crate::request_builder::estimate_history_item_tokens)
         .sum();
-    let execute = blocking || raw_tokens >= input_budget.saturating_mul(65) / 100;
-    if execute && let Some(application) = pending_application(agent, blocking)? {
+    if !blocking && raw_tokens < input_budget.saturating_mul(65) / 100 {
+        return Ok(false);
+    }
+    let ready = blocking || {
+        let pending = unapplied_published_tokens(agent);
+        pending > 0
+            && (input_budget < BATCHED_APPLICATION_MIN_BUDGET_TOKENS
+                || raw_tokens.saturating_sub(pending) <= input_budget / 5)
+    };
+    if ready && let Some(application) = pending_application(agent, blocking)? {
         apply_history(agent, application, blocking, on_event).await?;
         return Ok(true);
     }
-    if !execute {
-        return Ok(false);
-    }
     if let Some(runtime) = &runtime {
         if !blocking {
-            if !runtime.is_running() {
-                start_next(agent, runtime.as_ref(), manual, false)?;
+            if !runtime.is_running()
+                && !start_next(agent, runtime.as_ref(), manual, false)?
+                && let Some(application) = pending_application(agent, false)?
+            {
+                apply_history(agent, application, false, on_event).await?;
+                return Ok(true);
             }
             return Ok(false);
         }

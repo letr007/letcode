@@ -417,6 +417,33 @@ max_output_tokens=4096
             .as_ref()
             .and_then(|provenance| provenance.source_id.clone());
         assert_eq!(Some(prepared.source_ids[0].clone()), oldest);
+
+        let publication = crate::historian::parse_publication(
+            &prepared.id,
+            &prepared.source_ids,
+            &format!(
+                "<episode><end>{}</end><title>First reads</title><importance>70</importance><detailed>Read</detailed><compact>Read</compact><anchor>Reads</anchor></episode>",
+                prepared.source_ids.len()
+            ),
+        )
+        .unwrap();
+        recorder
+            .lock()
+            .unwrap()
+            .record_history_event(
+                TranscriptEvent::HistoryPublished(publication),
+                prepared.revision,
+            )
+            .unwrap();
+        agent.reload_runtime_snapshot_from_provider().unwrap();
+        let next = work(&agent, true, None).unwrap().unwrap();
+        let following = persisted_history_snapshot(&agent)
+            .unwrap()
+            .active_protocol_frames()[prepared.source_ids.len()]
+        .source_provenance
+        .as_ref()
+        .and_then(|provenance| provenance.source_id.clone());
+        assert_eq!(Some(next.source_ids[0].clone()), following);
     }
 
     #[tokio::test]
