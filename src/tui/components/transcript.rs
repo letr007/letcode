@@ -1369,6 +1369,7 @@ fn push_drawn_horizontal_rule(out: &mut TimelineDocument, theme: Theme, width: u
 }
 
 const REASONING_SCROLL_LINES: usize = 3;
+const REASONING_PLAIN_TITLE_MAX_COLS: usize = 80;
 
 fn build_reasoning_lines(
     out: &mut TimelineDocument,
@@ -1380,22 +1381,20 @@ fn build_reasoning_lines(
     compact_group_elapsed_ms: Option<u64>,
 ) {
     let content_width = width.saturating_sub(2).max(1);
-    let (title, body) = reasoning_title_and_body(&reasoning.text);
-    let title = title.unwrap_or_else(|| {
-        if reasoning.streaming {
-            "Thinking".to_string()
-        } else {
-            "Thought".to_string()
-        }
-    });
+    let parsed = parse_reasoning(&reasoning.text);
+    let fallback_title = if reasoning.streaming {
+        "Thinking"
+    } else {
+        "Thought"
+    };
+    let preview_title = if parsed.preview.is_empty() {
+        fallback_title
+    } else {
+        parsed.preview
+    };
     let elapsed = compact_group_elapsed_ms
         .map(format_elapsed_duration)
         .unwrap_or_else(|| format_reasoning_elapsed(reasoning));
-    let title = if display == crate::command::ThoughtsDisplayMode::Compact {
-        animated_compact_reasoning_title(reasoning, &title, content_width)
-    } else {
-        title
-    };
 
     if display == crate::command::ThoughtsDisplayMode::Result {
         if !reasoning.streaming {
@@ -1406,7 +1405,7 @@ fn build_reasoning_lines(
         let available = width
             .saturating_sub(2 + display_width(label) + display_width(&suffix))
             .max(1);
-        let summary = animated_compact_reasoning_title(reasoning, &title, available);
+        let summary = animated_compact_reasoning_title(reasoning, preview_title, available);
         push_reasoning_title_line(out, label, &summary, &suffix, theme, Break::End);
         return;
     }
@@ -1415,36 +1414,69 @@ fn build_reasoning_lines(
         if next_reasoning {
             return;
         }
+        let compact_title =
+            animated_compact_reasoning_title(reasoning, preview_title, content_width);
         push_reasoning_status_line(out, reasoning.streaming, &elapsed, theme, width);
-        push_wrapped_reasoning_title(out, &title, theme, width, Break::End);
+        push_wrapped_reasoning_title(out, &compact_title, theme, width, Break::End);
         return;
     }
 
     let suffix = format!(" · {elapsed}");
-    if 2 + "Thought: ".chars().count() + title.chars().count() + suffix.chars().count() <= width {
-        push_reasoning_title_line(out, "Thought: ", &title, &suffix, theme, Break::HardBreak);
-    } else {
-        push_reasoning_status_line(out, reasoning.streaming, &elapsed, theme, width);
-        push_wrapped_reasoning_title(out, &title, theme, width, Break::HardBreak);
-    }
     if display == crate::command::ThoughtsDisplayMode::Titles {
+        if let Some(title) = parsed.title {
+            if 2 + display_width("Thought: ") + display_width(title) + display_width(&suffix)
+                <= width
+            {
+                push_reasoning_title_line(
+                    out,
+                    "Thought: ",
+                    title,
+                    &suffix,
+                    theme,
+                    Break::HardBreak,
+                );
+            } else {
+                push_reasoning_status_line(out, reasoning.streaming, &elapsed, theme, width);
+                push_wrapped_reasoning_title(out, title, theme, width, Break::HardBreak);
+            }
+        } else if !parsed.preview.is_empty() {
+            let summary =
+                tool_card::truncate_display_width(parsed.preview, REASONING_PLAIN_TITLE_MAX_COLS);
+            if 2 + display_width("Thought: ") + display_width(&summary) + display_width(&suffix)
+                <= width
+            {
+                push_reasoning_title_line(
+                    out,
+                    "Thought: ",
+                    &summary,
+                    &suffix,
+                    theme,
+                    Break::HardBreak,
+                );
+            } else {
+                push_reasoning_status_line(out, reasoning.streaming, &elapsed, theme, width);
+                push_wrapped_reasoning_title(out, &summary, theme, width, Break::HardBreak);
+            }
+        } else {
+            push_reasoning_status_line(out, reasoning.streaming, &elapsed, theme, width);
+        }
         return;
     }
 
-    let cleaned_body: String = {
-        let mut s = String::new();
-        let mut first = true;
-        for raw in body.lines() {
-            if !first {
-                s.push('\n');
-            }
-            first = false;
-            s.push_str(&clean_reasoning_line(raw));
+    if let Some(title) = parsed.title {
+        if 2 + display_width("Thought: ") + display_width(title) + display_width(&suffix) <= width {
+            push_reasoning_title_line(out, "Thought: ", title, &suffix, theme, Break::HardBreak);
+        } else {
+            push_reasoning_status_line(out, reasoning.streaming, &elapsed, theme, width);
+            push_wrapped_reasoning_title(out, title, theme, width, Break::HardBreak);
         }
-        s
-    };
-    let body_block = out.add_source(cleaned_body.clone());
-    let chunks = wrap_text_to_width_with_offsets(&cleaned_body, content_width);
+    } else {
+        push_reasoning_status_line(out, reasoning.streaming, &elapsed, theme, width);
+    }
+
+    let body = parsed.body.into_owned();
+    let chunks = wrap_text_to_width_with_offsets(&body, content_width);
+    let body_block = out.add_source(body);
 
     let visible = chunks
         .iter()
@@ -1502,10 +1534,15 @@ fn animated_compact_reasoning_title_at(
     ) else {
         return target;
     };
-    let previous = reasoning_title_and_body(previous)
-        .0
-        .unwrap_or_else(|| previous.to_string());
-    let previous = tool_card::truncate_display_width(&previous, width);
+    let previous = {
+        let parsed = parse_reasoning(previous);
+        if parsed.preview.is_empty() {
+            previous
+        } else {
+            parsed.preview
+        }
+    };
+    let previous = tool_card::truncate_display_width(previous, width);
     let elapsed_ms = now.saturating_duration_since(started_at).as_millis();
     let frame = usize::try_from(
         elapsed_ms / u128::from(crate::tui::timeline::REASONING_TRANSITION_FRAME_MS),
@@ -1636,47 +1673,101 @@ fn format_elapsed_duration(elapsed_ms: u64) -> String {
     }
 }
 
-fn reasoning_title_and_body(text: &str) -> (Option<String>, String) {
-    let mut title = None;
-    let mut body_lines = Vec::new();
-    let mut consumed_title = false;
-
-    for raw in text.lines() {
-        if !consumed_title {
-            let cleaned = clean_reasoning_line(raw);
-            if cleaned.is_empty() {
-                continue;
-            }
-            title = Some(
-                wrap_text_to_width(&cleaned, 80)
-                    .into_iter()
-                    .next()
-                    .unwrap_or(cleaned),
-            );
-            consumed_title = true;
-            continue;
-        }
-        body_lines.push(raw);
-    }
-
-    while body_lines
-        .first()
-        .is_some_and(|line| line.trim().is_empty())
-    {
-        body_lines.remove(0);
-    }
-    (title, body_lines.join("\n"))
+struct ParsedReasoning<'a> {
+    title: Option<&'a str>,
+    body: std::borrow::Cow<'a, str>,
+    preview: &'a str,
 }
 
-fn clean_reasoning_line(raw: &str) -> String {
-    let mut text = raw.trim().to_string();
-    while let Some(rest) = text.strip_prefix('#') {
-        text = rest.trim_start().to_string();
+fn extract_explicit_reasoning_heading(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes)
+        && trimmed[hashes..]
+            .chars()
+            .next()
+            .is_some_and(|ch| ch == ' ' || ch == '\t')
+    {
+        let heading = trimmed[hashes..].trim();
+        if !heading.is_empty() {
+            return Some(heading);
+        }
     }
-    for marker in ["**", "__", "`"] {
-        text = text.replace(marker, "");
+    if let Some(inner) = trimmed
+        .strip_prefix("**")
+        .and_then(|rest| rest.strip_suffix("**"))
+    {
+        let inner = inner.trim();
+        if !inner.is_empty() && !inner.contains("**") {
+            return Some(inner);
+        }
     }
-    text
+    None
+}
+
+fn normalize_reasoning_body(slice: &str) -> std::borrow::Cow<'_, str> {
+    if slice.contains('\r') {
+        std::borrow::Cow::Owned(slice.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(slice)
+    }
+}
+
+fn parse_reasoning(text: &str) -> ParsedReasoning<'_> {
+    let mut offset = 0;
+    let mut first_span = None;
+    for segment in text.split_inclusive('\n') {
+        let line = segment.strip_suffix('\n').unwrap_or(segment);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if !line.trim().is_empty() {
+            first_span = Some((offset, line, offset + segment.len()));
+            break;
+        }
+        offset += segment.len();
+    }
+
+    let Some((first_start, first_line, after_first)) = first_span else {
+        return ParsedReasoning {
+            title: None,
+            body: std::borrow::Cow::Borrowed(""),
+            preview: "",
+        };
+    };
+
+    let mut body_after_title = &text[after_first..];
+    while let Some(line_len) = body_after_title.find('\n') {
+        if body_after_title[..line_len].trim().is_empty() {
+            body_after_title = &body_after_title[line_len + 1..];
+        } else {
+            break;
+        }
+    }
+    if body_after_title.trim().is_empty() {
+        body_after_title = "";
+    }
+
+    if let Some(heading) = extract_explicit_reasoning_heading(first_line) {
+        return ParsedReasoning {
+            title: Some(heading),
+            body: normalize_reasoning_body(body_after_title),
+            preview: heading,
+        };
+    }
+
+    let first_trimmed = first_line.trim();
+    if display_width(first_trimmed) <= REASONING_PLAIN_TITLE_MAX_COLS {
+        return ParsedReasoning {
+            title: Some(first_trimmed),
+            body: normalize_reasoning_body(body_after_title),
+            preview: first_trimmed,
+        };
+    }
+
+    ParsedReasoning {
+        title: None,
+        body: normalize_reasoning_body(&text[first_start..]),
+        preview: first_trimmed,
+    }
 }
 
 fn message_text(message: &MessageView) -> &str {

@@ -2275,3 +2275,229 @@ fn streaming_assistant_tail_is_faded() {
     assert_eq!(trailing.text, "d");
     assert_ne!(trailing.style.fg, Some(theme.text));
 }
+
+#[test]
+fn reasoning_full_mode_preserves_long_first_line_and_identifiers() {
+    let start = std::time::Instant::now();
+    let long_first_line = "Checking config__validate, fs__read, shell__exec, and __init__ across the workspace before replying with the final verification summary TAIL_SENTINEL_99.";
+    let mut state = TuiState::default();
+    state.set_thoughts_display(crate::command::ThoughtsDisplayMode::Full);
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "reasoning-long",
+        long_first_line,
+        start,
+    )));
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-long",
+        long_first_line,
+        start + std::time::Duration::from_secs(2),
+    )));
+
+    let lines = transcript_lines(&state, Theme::dark(), 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    let joined_body: String = lines
+        .iter()
+        .skip_while(|line| line.trim().is_empty() || line.contains("Thought ·"))
+        .map(|line| line.strip_prefix("  ").unwrap_or(line.as_str()))
+        .collect();
+    for needle in [
+        "config__validate",
+        "fs__read",
+        "shell__exec",
+        "__init__",
+        "TAIL_SENTINEL_99",
+    ] {
+        assert!(
+            joined_body.contains(needle),
+            "missing {needle} in:\n{}\njoined: {joined_body}",
+            lines.join("\n")
+        );
+    }
+
+    state.set_thoughts_display(crate::command::ThoughtsDisplayMode::Titles);
+    let titles = transcript_lines(&state, Theme::dark(), 120)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(titles.contains("config__validate"), "{titles}");
+    assert!(
+        titles.contains('…'),
+        "expected bounded preview in Titles mode:\n{titles}"
+    );
+    assert!(
+        !titles.contains("TAIL_SENTINEL_99"),
+        "Titles mode should summarize untitled long paragraphs:\n{titles}"
+    );
+}
+
+#[test]
+fn reasoning_heading_parsing_handles_explicit_markdown_and_boundaries() {
+    let start = std::time::Instant::now();
+
+    // Explicit ATX and standalone paired bold headings keep double underscores and backticks.
+    let mut state = TuiState::default();
+    state.set_thoughts_display(crate::command::ThoughtsDisplayMode::Full);
+    let md_thought = "## Inspect `fs__read` output\n\n#include <stdio.h>\nCall config__validate().";
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-md",
+        md_thought,
+        start,
+    )));
+    let rendered = transcript_lines(&state, Theme::dark(), 100)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rendered.contains("Thought: Inspect `fs__read` output"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("#include <stdio.h>"), "{rendered}");
+    assert!(rendered.contains("config__validate()"), "{rendered}");
+
+    // Leading `#include` and multi-span bold on line 1 are not stripped as headings.
+    let mut code_state = TuiState::default();
+    code_state.set_thoughts_display(crate::command::ThoughtsDisplayMode::Full);
+    code_state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-code",
+        "#include <stdio.h>\nint main() { return 0; }",
+        start,
+    )));
+    let code_rendered = transcript_lines(&code_state, Theme::dark(), 100)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        code_rendered.contains("Thought: #include <stdio.h>"),
+        "{code_rendered}"
+    );
+
+    let mut bold_state = TuiState::default();
+    bold_state.set_thoughts_display(crate::command::ThoughtsDisplayMode::Full);
+    bold_state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-bold-single",
+        "**Review `config__validate`**\nDetail line",
+        start,
+    )));
+    let bold_rendered = transcript_lines(&bold_state, Theme::dark(), 100)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        bold_rendered.contains("Thought: Review `config__validate`"),
+        "{bold_rendered}"
+    );
+
+    let mut multi_bold_state = TuiState::default();
+    multi_bold_state.set_thoughts_display(crate::command::ThoughtsDisplayMode::Full);
+    multi_bold_state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-bold-multi",
+        "**First** and **Second**\nDetail line",
+        start,
+    )));
+    let multi_bold_rendered = transcript_lines(&multi_bold_state, Theme::dark(), 100)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        multi_bold_rendered.contains("Thought: **First** and **Second**"),
+        "{multi_bold_rendered}"
+    );
+
+    // 80 vs 81 display-column boundary (ASCII and CJK).
+    let exact_80 = "a".repeat(80);
+    let over_80 = format!("    {}", "b".repeat(81));
+    let exact_cjk_80 = "测".repeat(40);
+    let over_cjk_80 = "测".repeat(41);
+
+    for (text, expect_inline_title) in [
+        (exact_80.as_str(), true),
+        (over_80.as_str(), false),
+        (exact_cjk_80.as_str(), true),
+        (over_cjk_80.as_str(), false),
+    ] {
+        let mut boundary_state = TuiState::default();
+        boundary_state.set_thoughts_display(crate::command::ThoughtsDisplayMode::Full);
+        boundary_state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+            "reasoning-boundary",
+            text,
+            start,
+        )));
+        let out = transcript_lines(&boundary_state, Theme::dark(), 120)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            out.contains("Thought: "),
+            expect_inline_title,
+            "text width={}:\n{out}",
+            display_width(text.trim())
+        );
+        assert!(out.contains(text.trim()), "lost text:\n{out}");
+    }
+
+    // Empty streaming reasoning renders status without duplicated "Thought: Thought".
+    let mut empty_state = TuiState::default();
+    empty_state.set_thoughts_display(crate::command::ThoughtsDisplayMode::Titles);
+    empty_state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "reasoning-empty",
+        "   ",
+        start,
+    )));
+    let empty_out = transcript_lines(&empty_state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!empty_out.contains("Thought: Thought"), "{empty_out}");
+    assert!(!empty_out.contains("Thought: Thinking"), "{empty_out}");
+}
+
+#[test]
+fn reasoning_selection_copies_full_text_with_cjk_and_double_underscores() {
+    use crate::tui::{
+        selection::extract_selected_text,
+        state::{SelectionAnchor, TextSelection},
+    };
+
+    let start = std::time::Instant::now();
+    let raw = "    检查 config__validate 与 fs__read 在超长单行思考段落中的完整渲染和剪贴板复制结果——确保第 80 列之后的内容以及末尾标记 COPY_END_OK 完整保留。\r\n#include <stdio.h>\r\n    let value = __init__();";
+    let mut state = TuiState::default();
+    state.set_thoughts_display(crate::command::ThoughtsDisplayMode::Full);
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-copy",
+        raw,
+        start,
+    )));
+
+    let theme = Theme::dark();
+    cached_transcript_row_count(&mut state, theme, 48);
+    let entry = &state.transcript_render_cache.entries()[0];
+    assert!(entry.document.validate());
+    let last_line = entry.document.lines.len().saturating_sub(1);
+    state.text_selection = Some(TextSelection {
+        start: SelectionAnchor {
+            item_index: 0,
+            rendered_line_offset: 0,
+            char_offset: 0,
+        },
+        end: SelectionAnchor {
+            item_index: 0,
+            rendered_line_offset: last_line,
+            char_offset: usize::MAX,
+        },
+    });
+
+    let copied = extract_selected_text(&state);
+    assert_eq!(
+        copied,
+        "    检查 config__validate 与 fs__read 在超长单行思考段落中的完整渲染和剪贴板复制结果——确保第 80 列之后的内容以及末尾标记 COPY_END_OK 完整保留。\n#include <stdio.h>\n    let value = __init__();"
+    );
+}
