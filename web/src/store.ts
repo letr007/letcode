@@ -1151,6 +1151,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
           }),
         );
       }
+      if (p.status === "completed") break;
       const label = p.agent_name ? `${p.agent_name}` : "subagent";
       setStore("noticeBanner", {
         message: `${label} (${p.status}): ${p.summary}`,
