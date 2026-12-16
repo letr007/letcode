@@ -764,6 +764,7 @@ fn compact_reasoning_accumulates_adjacent_thinking_durations() {
 fn compact_reasoning_title_replaces_one_grapheme_per_frame() {
     let start = std::time::Instant::now();
     let reasoning = ReasoningView {
+        uid: 1,
         item_id: "reasoning-2".into(),
         text: "新标题".into(),
         streaming: true,
@@ -2499,5 +2500,382 @@ fn reasoning_selection_copies_full_text_with_cjk_and_double_underscores() {
     assert_eq!(
         copied,
         "    检查 config__validate 与 fs__read 在超长单行思考段落中的完整渲染和剪贴板复制结果——确保第 80 列之后的内容以及末尾标记 COPY_END_OK 完整保留。\n#include <stdio.h>\n    let value = __init__();"
+    );
+}
+
+fn draw_transcript_for_test(state: &mut TuiState, theme: Theme, width: u16, height: u16) -> String {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    let area = Rect::new(0, 0, width, height);
+    terminal
+        .draw(|frame| render_transcript(frame, state, area, theme))
+        .expect("draw transcript");
+    let buffer = terminal.backend().buffer();
+    let mut rows = Vec::with_capacity(usize::from(height));
+    for y in 0..height {
+        let mut line = String::new();
+        let mut x = 0u16;
+        while x < width {
+            let sym = buffer[(x, y)].symbol();
+            line.push_str(sym);
+            x = x.saturating_add(display_width(sym).max(1) as u16);
+        }
+        rows.push(line.trim_end().to_string());
+    }
+    rows.join("\n")
+}
+
+#[test]
+fn reasoning_click_toggles_collapse_and_reexpand_via_rendered_coordinates() {
+    use crate::command::ThoughtsDisplayMode::{Compact, Full, Result, Scroll, Titles};
+    use crate::tui::state::TranscriptClickTarget;
+
+    let start = std::time::Instant::now();
+    let theme = Theme::dark();
+    let mut state = TuiState::default();
+    state.set_thoughts_display(Full);
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "r-1",
+        "Check cache\nfirst detail line\nsecond detail line",
+        start,
+    )));
+    let uid = match &state.active_timeline().items()[0] {
+        TimelineItem::Reasoning(reasoning) => reasoning.uid,
+        other => panic!("expected reasoning item, got {other:?}"),
+    };
+
+    // Full mode: expanded -> click body (no-op) -> click header -> collapsed -> click header -> expanded.
+    let expanded = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(expanded.contains("▾ Thought: Check cache"), "{expanded}");
+    assert!(expanded.contains("first detail line"), "{expanded}");
+
+    let header_row = state.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(state.transcript_click_target(4, header_row + 1), None);
+    assert_eq!(
+        state.transcript_click_target(4, header_row),
+        Some(TranscriptClickTarget::ReasoningCard(uid))
+    );
+
+    state.toggle_reasoning_display(uid);
+    let collapsed = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(collapsed.contains("▸ Thought: Check cache"), "{collapsed}");
+    assert!(collapsed.contains("(+2 lines)"), "{collapsed}");
+    assert!(!collapsed.contains("first detail line"), "{collapsed}");
+
+    let collapsed_row = state.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(
+        state.transcript_click_target(4, collapsed_row),
+        Some(TranscriptClickTarget::ReasoningCard(uid))
+    );
+    state.toggle_reasoning_display(uid);
+    let reexpanded = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(
+        reexpanded.contains("▾ Thought: Check cache"),
+        "{reexpanded}"
+    );
+    assert!(reexpanded.contains("second detail line"), "{reexpanded}");
+
+    // Titles mode: collapsed -> click header -> expanded -> click header -> collapsed.
+    state.set_thoughts_display(Titles);
+    let titles_default = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(
+        titles_default.contains("▸ Thought: Check cache"),
+        "{titles_default}"
+    );
+    assert!(
+        !titles_default.contains("first detail line"),
+        "{titles_default}"
+    );
+
+    let titles_row = state.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(
+        state.transcript_click_target(4, titles_row),
+        Some(TranscriptClickTarget::ReasoningCard(uid))
+    );
+    state.toggle_reasoning_display(uid);
+    let titles_expanded = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(
+        titles_expanded.contains("▾ Thought: Check cache"),
+        "{titles_expanded}"
+    );
+    assert!(
+        titles_expanded.contains("first detail line"),
+        "{titles_expanded}"
+    );
+
+    let titles_expanded_row = state.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(
+        state.transcript_click_target(4, titles_expanded_row),
+        Some(TranscriptClickTarget::ReasoningCard(uid))
+    );
+    state.toggle_reasoning_display(uid);
+    let titles_restored = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(
+        titles_restored.contains("▸ Thought: Check cache"),
+        "{titles_restored}"
+    );
+    assert!(
+        !titles_restored.contains("first detail line"),
+        "{titles_restored}"
+    );
+
+    // Scroll mode: <=3 body lines is NOT toggleable; >3 body lines IS toggleable.
+    state.set_thoughts_display(Scroll);
+    let scroll_short = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(
+        !scroll_short.contains("▸ Thought: Check cache"),
+        "{scroll_short}"
+    );
+    let scroll_short_row = state.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(state.transcript_click_target(4, scroll_short_row), None);
+
+    let mut scroll_state = TuiState::default();
+    scroll_state.set_thoughts_display(Scroll);
+    scroll_state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "r-scroll",
+        "Scroll title\nline 1\nline 2\nline 3\nline 4\nline 5",
+        start,
+    )));
+    let scroll_uid = match &scroll_state.active_timeline().items()[0] {
+        TimelineItem::Reasoning(reasoning) => reasoning.uid,
+        other => panic!("expected reasoning item, got {other:?}"),
+    };
+    let scroll_default = draw_transcript_for_test(&mut scroll_state, theme, 80, 12);
+    assert!(
+        scroll_default.contains("▸ Thought: Scroll title"),
+        "{scroll_default}"
+    );
+    assert!(!scroll_default.contains("line 1"), "{scroll_default}");
+    assert!(scroll_default.contains("line 5"), "{scroll_default}");
+
+    let scroll_row = scroll_state.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(
+        scroll_state.transcript_click_target(4, scroll_row),
+        Some(TranscriptClickTarget::ReasoningCard(scroll_uid))
+    );
+    scroll_state.toggle_reasoning_display(scroll_uid);
+    let scroll_expanded = draw_transcript_for_test(&mut scroll_state, theme, 80, 12);
+    assert!(
+        scroll_expanded.contains("▾ Thought: Scroll title"),
+        "{scroll_expanded}"
+    );
+    assert!(scroll_expanded.contains("line 1"), "{scroll_expanded}");
+    assert!(scroll_expanded.contains("line 5"), "{scroll_expanded}");
+
+    // Compact and Result modes ignore clicks and toggles.
+    for mode in [Compact, Result] {
+        state.set_thoughts_display(mode);
+        let _ = draw_transcript_for_test(&mut state, theme, 80, 12);
+        let row = state
+            .transcript_render_cache
+            .row_starts()
+            .first()
+            .copied()
+            .unwrap_or(0) as u16;
+        assert_eq!(state.transcript_click_target(4, row), None);
+        state.toggle_reasoning_display(uid);
+        assert!(state.reasoning_display_overrides.is_empty());
+    }
+}
+
+#[test]
+fn reasoning_narrow_width_and_streaming_collapse_stay_within_bounds() {
+    use crate::command::ThoughtsDisplayMode::Full;
+
+    let start = std::time::Instant::now();
+    let theme = Theme::dark();
+
+    // Collapsed streaming thought keeps "Thinking" and never overflows narrow widths.
+    let mut streaming = TuiState::default();
+    streaming.set_thoughts_display(Full);
+    streaming.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "r-stream",
+        "分析中文超长标题与 config__validate\nbody line one\nbody line two",
+        start,
+    )));
+    let uid = match &streaming.active_timeline().items()[0] {
+        TimelineItem::Reasoning(reasoning) => reasoning.uid,
+        other => panic!("expected reasoning item, got {other:?}"),
+    };
+    streaming.toggle_reasoning_display(uid);
+
+    for width in [12usize, 18, 24, 36, 60] {
+        let lines = transcript_lines(&streaming, theme, width);
+        assert!(
+            lines
+                .iter()
+                .all(|line| display_width(&line.to_string()) <= width),
+            "width {width} overflowed: {lines:?}"
+        );
+    }
+    let wide = transcript_lines(&streaming, theme, 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(wide.contains("▸ Thinking:"), "{wide}");
+    assert!(wide.contains("(+2 lines)"), "{wide}");
+
+    // Title-only thought wrapped onto multiple rows at narrow width is NOT toggleable.
+    let mut title_only = TuiState::default();
+    title_only.set_thoughts_display(Full);
+    title_only.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "r-title-only",
+        "Inspecting workspace cache layout",
+        start,
+    )));
+    let narrow = draw_transcript_for_test(&mut title_only, theme, 18, 8);
+    assert!(!narrow.contains('▾'), "{narrow}");
+    let row = title_only.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(title_only.transcript_click_target(4, row), None);
+
+    // Empty streaming thought is NOT toggleable.
+    let mut empty = TuiState::default();
+    empty.set_thoughts_display(Full);
+    empty.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "r-empty", "", start,
+    )));
+    let _ = draw_transcript_for_test(&mut empty, theme, 40, 6);
+    let empty_row = empty.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(empty.transcript_click_target(4, empty_row), None);
+}
+
+#[test]
+fn reasoning_reused_provider_item_ids_and_session_replace_lifecycle() {
+    use crate::command::ThoughtsDisplayMode::Full;
+
+    let start = std::time::Instant::now() - std::time::Duration::from_secs(5);
+    let theme = Theme::dark();
+    let mut state = TuiState::default();
+    state.set_thoughts_display(Full);
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "rs_same",
+        "First block\nfirst body",
+        start,
+    )));
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "rs_same",
+        "First block\nfirst body",
+        start + std::time::Duration::from_secs(2),
+    )));
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "rs_same",
+        "Second block\nsecond body",
+        start + std::time::Duration::from_secs(3),
+    )));
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "rs_same",
+        "Second block\nsecond body",
+        start + std::time::Duration::from_secs(4),
+    )));
+
+    let uid_first = match &state.active_timeline().items()[0] {
+        TimelineItem::Reasoning(reasoning) => reasoning.uid,
+        other => panic!("expected first reasoning item, got {other:?}"),
+    };
+    let uid_second = match &state.active_timeline().items()[1] {
+        TimelineItem::Reasoning(reasoning) => reasoning.uid,
+        other => panic!("expected second reasoning item, got {other:?}"),
+    };
+    assert_ne!(uid_first, uid_second);
+
+    state.toggle_reasoning_display(uid_first);
+    let rendered = transcript_lines(&state, theme, 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rendered.contains("▸ Thought: First block · 2s (+1 line)"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("first body"), "{rendered}");
+    assert!(
+        rendered.contains("▾ Thought: Second block · 1s"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("second body"), "{rendered}");
+
+    // Session replacement clears stale overrides.
+    state.replace_session_timeline(Vec::new());
+    assert!(state.reasoning_display_overrides.is_empty());
+}
+
+#[test]
+fn reasoning_toggle_preserves_scroll_anchor_when_reading_history() {
+    use crate::command::ThoughtsDisplayMode::Titles;
+    use crate::tui::state::TranscriptClickTarget;
+
+    let start = std::time::Instant::now();
+    let theme = Theme::dark();
+    let mut state = TuiState::default();
+    state.set_thoughts_display(Titles);
+
+    for index in 0..8 {
+        state
+            .timeline
+            .push_restored_message(MessageRole::User, format!("before message {index}"));
+    }
+    let body = (1..=25)
+        .map(|line| format!("detail line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "r-tall",
+        format!("Anchored thought\n{body}"),
+        start,
+    )));
+    let reasoning_item_index = state.active_timeline().items().len() - 1;
+    let uid = match &state.active_timeline().items()[reasoning_item_index] {
+        TimelineItem::Reasoning(reasoning) => reasoning.uid,
+        other => panic!("expected reasoning item, got {other:?}"),
+    };
+    for index in 0..8 {
+        state
+            .timeline
+            .push_restored_message(MessageRole::Assistant, format!("after message {index}"));
+    }
+
+    // Initial render at bottom, then scroll up so the reasoning header sits at screen row 3.
+    let _ = draw_transcript_for_test(&mut state, theme, 80, 12);
+    let header_abs_row = state.transcript_render_cache.row_starts()[reasoning_item_index];
+    let target_top = header_abs_row.saturating_sub(3);
+    state.scroll_transcript_to_top_row(target_top);
+    let before = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(!state.auto_scroll);
+    assert_eq!(state.last_transcript_scroll_top, target_top);
+    let screen_row = (header_abs_row - state.last_transcript_scroll_top) as u16;
+    assert_eq!(screen_row, 3);
+    assert!(before.contains("▸ Thought: Anchored thought"), "{before}");
+
+    // Expand via clicked header coordinates: scroll top must remain anchored.
+    assert_eq!(
+        state.transcript_click_target(4, screen_row),
+        Some(TranscriptClickTarget::ReasoningCard(uid))
+    );
+    state.toggle_reasoning_display(uid);
+    let expanded = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert_eq!(state.last_transcript_scroll_top, target_top);
+    assert!(
+        expanded.contains("▾ Thought: Anchored thought"),
+        "{expanded}"
+    );
+    assert!(expanded.contains("detail line 1"), "{expanded}");
+
+    // Collapse again from the exact same screen row: scroll top stays anchored.
+    assert_eq!(
+        state.transcript_click_target(4, screen_row),
+        Some(TranscriptClickTarget::ReasoningCard(uid))
+    );
+    state.toggle_reasoning_display(uid);
+    let collapsed_back = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert_eq!(state.last_transcript_scroll_top, target_top);
+    assert!(
+        collapsed_back.contains("▸ Thought: Anchored thought"),
+        "{collapsed_back}"
+    );
+    assert!(
+        !collapsed_back.contains("detail line 1"),
+        "{collapsed_back}"
     );
 }
