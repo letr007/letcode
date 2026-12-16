@@ -771,11 +771,14 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         .json()
         .await
         .unwrap();
-    assert_eq!(listing["path"], json!(sandbox.cwd.canonicalize().unwrap()));
+    assert_eq!(
+        listing["path"],
+        json!(dunce::canonicalize(&sandbox.cwd).unwrap())
+    );
     assert_eq!(
         listing["directories"],
         json!([{
-            "name": "project #1", "path": selected.canonicalize().unwrap()
+            "name": "project #1", "path": dunce::canonicalize(&selected).unwrap()
         }])
     );
     let mut selected_url = reqwest::Url::parse(&browse_url).unwrap();
@@ -817,7 +820,7 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
     expect_status(status, 200, "default workspace compatibility", &body);
     assert_eq!(
         json_body(&body, "default state")["workspace_dir"],
-        sandbox.cwd.canonicalize().unwrap().to_str().unwrap()
+        json!(dunce::canonicalize(&sandbox.cwd).unwrap())
     );
     let (status, body) = http(
         supervisor.address,
@@ -834,12 +837,12 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
     let alpha_state = workspace_state(&supervisor, &alpha).await;
     let beta_state = workspace_state(&supervisor, &beta).await;
     assert_eq!(
-        alpha_state["workspace_dir"].as_str().unwrap(),
-        sandbox.alpha.canonicalize().unwrap().to_str().unwrap()
+        alpha_state["workspace_dir"],
+        json!(dunce::canonicalize(&sandbox.alpha).unwrap())
     );
     assert_eq!(
-        beta_state["workspace_dir"].as_str().unwrap(),
-        sandbox.beta.canonicalize().unwrap().to_str().unwrap()
+        beta_state["workspace_dir"],
+        json!(dunce::canonicalize(&sandbox.beta).unwrap())
     );
     let alpha_session = alpha_state["session"]["id"].as_str().unwrap().to_string();
     let beta_session = beta_state["session"]["id"].as_str().unwrap().to_string();
