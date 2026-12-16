@@ -162,6 +162,7 @@ pub struct TextSelection {
 pub enum TranscriptClickTarget {
     OpenUrl(String),
     ToolCard(String),
+    ReasoningCard(u64),
 }
 
 impl TextSelection {
@@ -1557,6 +1558,7 @@ pub struct TuiState {
     pub child_navigation_prefix_ticks_remaining: u8,
     pub tool_output_expanded: bool,
     pub tool_output_overrides: HashMap<String, bool>,
+    pub reasoning_display_overrides: HashSet<u64>,
     pub theme_id: String,
     pub custom_theme: Option<Theme>,
     terminal_bg: Option<Rgb>,
@@ -1566,6 +1568,7 @@ pub struct TuiState {
     pub transcript_render_cache: TranscriptRenderCache,
     pub frame_hyperlink_cells: Vec<super::transcript_ratatui::HyperlinkCell>,
     last_transcript_total_rows: Option<usize>,
+    pending_scroll_anchor_top: Option<usize>,
     pub status_spinner_frame: usize,
     pub toast: Option<ToastState>,
     pub quit_requested: bool,
@@ -1670,6 +1673,7 @@ impl Default for TuiState {
             child_navigation_prefix_ticks_remaining: 0,
             tool_output_expanded: false,
             tool_output_overrides: HashMap::new(),
+            reasoning_display_overrides: HashSet::new(),
             theme_id: ThemeName::default().as_str().to_string(),
             custom_theme: None,
             terminal_bg: None,
@@ -1679,6 +1683,7 @@ impl Default for TuiState {
             transcript_render_cache: TranscriptRenderCache::default(),
             frame_hyperlink_cells: Vec::new(),
             last_transcript_total_rows: None,
+            pending_scroll_anchor_top: None,
             status_spinner_frame: 0,
             toast: None,
             quit_requested: false,
@@ -1845,6 +1850,8 @@ impl TuiState {
     pub fn set_thoughts_display(&mut self, mode: ThoughtsDisplayMode) {
         if self.thoughts_display != mode {
             self.thoughts_display = mode;
+            self.reasoning_display_overrides.clear();
+            self.pending_scroll_anchor_top = None;
             self.invalidate_transcript_cache();
             self.last_transcript_total_rows = None;
         }
@@ -1994,6 +2001,27 @@ impl TuiState {
             .unwrap_or(self.tool_output_expanded);
         self.tool_output_overrides
             .insert(call_id.to_string(), expanded);
+        self.invalidate_transcript_cache();
+        self.last_transcript_total_rows = None;
+    }
+
+    pub fn is_reasoning_toggled(&self, uid: u64) -> bool {
+        self.reasoning_display_overrides.contains(&uid)
+    }
+
+    pub fn toggle_reasoning_display(&mut self, uid: u64) {
+        if !matches!(
+            self.thoughts_display,
+            ThoughtsDisplayMode::Full | ThoughtsDisplayMode::Scroll | ThoughtsDisplayMode::Titles
+        ) {
+            return;
+        }
+        if !self.reasoning_display_overrides.remove(&uid) {
+            self.reasoning_display_overrides.insert(uid);
+        }
+        if self.last_transcript_total_rows.is_some() {
+            self.pending_scroll_anchor_top = Some(self.last_transcript_scroll_top);
+        }
         self.invalidate_transcript_cache();
         self.last_transcript_total_rows = None;
     }
@@ -2843,6 +2871,7 @@ impl TuiState {
     pub fn scroll_transcript_to_bottom(&mut self) {
         self.transcript_scroll = 0;
         self.auto_scroll = true;
+        self.pending_scroll_anchor_top = None;
     }
 
     pub(crate) fn scroll_transcript_to_top_row(&mut self, top_row: usize) {
@@ -2882,6 +2911,16 @@ impl TuiState {
         total_rows: usize,
         width_reflowed: bool,
     ) {
+        if let Some(anchor_top) = self.pending_scroll_anchor_top.take()
+            && !width_reflowed
+        {
+            let max_scroll = measure::max_scroll(total_rows, self.last_transcript_area.height);
+            self.transcript_scroll = max_scroll.saturating_sub(anchor_top.min(max_scroll));
+            self.auto_scroll = self.transcript_scroll == 0;
+            self.last_transcript_total_rows = Some(total_rows);
+            return;
+        }
+
         if !width_reflowed
             && !self.auto_scroll
             && let Some(previous_total_rows) = self.last_transcript_total_rows
@@ -3429,6 +3468,8 @@ impl TuiState {
         self.sidebar_model_token_usage = None;
         self.output_token_rate = None;
         self.output_rate_graph.clear();
+        self.reasoning_display_overrides.clear();
+        self.pending_scroll_anchor_top = None;
         self.close_dialog();
         self.reset_slash_panel();
         self.scroll_transcript_to_bottom();
@@ -4130,6 +4171,11 @@ impl TuiState {
             Some(TimelineItem::AutoReview(decision)) => Some(TranscriptClickTarget::ToolCard(
                 format!("auto-review:{}", decision.call_id),
             )),
+            Some(TimelineItem::Reasoning(reasoning))
+                if rendered_line_offset == 0 && cache.is_reasoning_toggleable(item_index) =>
+            {
+                Some(TranscriptClickTarget::ReasoningCard(reasoning.uid))
+            }
             _ => None,
         }
     }

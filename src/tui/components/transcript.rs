@@ -54,6 +54,7 @@ pub struct TranscriptRenderCache {
     row_starts: Vec<usize>,
     row_counts: Vec<usize>,
     live_render_frames: Vec<Option<usize>>,
+    reasoning_toggleable: Vec<bool>,
     #[cfg(test)]
     row_count_rebuilds: usize,
     /// Characters of assistant text handed to the markdown renderer.
@@ -81,6 +82,7 @@ impl TranscriptRenderCache {
         self.row_starts.clear();
         self.row_counts.clear();
         self.live_render_frames.clear();
+        self.reasoning_toggleable.clear();
         self.streaming_markdown = None;
     }
 
@@ -95,6 +97,7 @@ impl TranscriptRenderCache {
             && self.row_starts.is_empty()
             && self.row_counts.is_empty()
             && self.live_render_frames.is_empty()
+            && self.reasoning_toggleable.is_empty()
             && self.streaming_markdown.is_none()
     }
 
@@ -113,6 +116,7 @@ impl TranscriptRenderCache {
             self.row_starts.clear();
             self.row_counts.clear();
             self.live_render_frames.clear();
+            self.reasoning_toggleable.clear();
             self.streaming_markdown = None;
         }
         width_changed
@@ -123,9 +127,17 @@ impl TranscriptRenderCache {
         &self.entries
     }
 
+    pub(crate) fn is_reasoning_toggleable(&self, index: usize) -> bool {
+        self.reasoning_toggleable
+            .get(index)
+            .copied()
+            .unwrap_or(false)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_entries_for_test(&mut self, entries: Vec<TranscriptRenderCacheEntry>) {
         self.live_render_frames.resize(entries.len(), None);
+        self.reasoning_toggleable.resize(entries.len(), false);
         self.entries = entries;
     }
 
@@ -275,29 +287,41 @@ pub(crate) fn transcript_lines(state: &TuiState, theme: Theme, width: usize) -> 
             lines.push(Line::from(""));
         }
 
-        lines.extend(transcript_ratatui::document_to_ratatui(
-            &render_timeline_item_document(
-                item,
-                theme,
-                width,
-                state.status_spinner_frame,
-                tool_output_expanded_for_item(state, item),
-                is_reviewer_child_view(state),
-                state
-                    .is_historian_child_view()
-                    .then_some(state.historian_report_options),
-                state.thoughts_display,
-                index + 1 < items.len() && matches!(items[index + 1], TimelineItem::Reasoning(_)),
-                state.tools_display,
-                index + 1 < items.len() && is_compact_tool_group_item(&items[index + 1]),
-                compact_tool_group_stats(items, index),
-                compact_reasoning_group_elapsed_ms(items, index),
-                std::time::Instant::now(),
-                theme.canvas(),
-                &state.translator(),
-                None,
-            ),
-        ));
+        let next_reasoning =
+            index + 1 < items.len() && matches!(items[index + 1], TimelineItem::Reasoning(_));
+        let reasoning_toggled = match item {
+            TimelineItem::Reasoning(reasoning) => state.is_reasoning_toggled(reasoning.uid),
+            _ => false,
+        };
+        let (document, _) = render_timeline_item(
+            item,
+            theme,
+            width,
+            state.status_spinner_frame,
+            tool_output_expanded_for_item(state, item),
+            is_reviewer_child_view(state),
+            state
+                .is_historian_child_view()
+                .then_some(state.historian_report_options),
+            state.thoughts_display,
+            reasoning_toggled,
+            next_reasoning,
+            state.tools_display,
+            index + 1 < items.len() && is_compact_tool_group_item(&items[index + 1]),
+            compact_tool_group_stats(items, index),
+            if state.thoughts_display == crate::command::ThoughtsDisplayMode::Compact
+                && !next_reasoning
+            {
+                compact_reasoning_group_elapsed_ms(items, index)
+            } else {
+                None
+            },
+            std::time::Instant::now(),
+            theme.canvas(),
+            &state.translator(),
+            None,
+        );
+        lines.extend(transcript_ratatui::document_to_ratatui(&document));
     }
 
     lines
@@ -353,6 +377,10 @@ fn cached_transcript_row_count_with_reflow(
         .transcript_render_cache
         .live_render_frames
         .resize(item_count, None);
+    state
+        .transcript_render_cache
+        .reasoning_toggleable
+        .resize(item_count, false);
 
     let mut rows = surface::TRANSCRIPT_TOP_SPACER;
     state.transcript_render_cache.row_starts.clear();
@@ -759,6 +787,18 @@ fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme
                 document: Document::default(),
             });
     }
+    if state.transcript_render_cache.live_render_frames.len() <= index {
+        state
+            .transcript_render_cache
+            .live_render_frames
+            .resize(index + 1, None);
+    }
+    if state.transcript_render_cache.reasoning_toggleable.len() <= index {
+        state
+            .transcript_render_cache
+            .reasoning_toggleable
+            .resize(index + 1, false);
+    }
 
     let streaming = matches!(
         state.active_timeline().items().get(index),
@@ -848,7 +888,11 @@ fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme
         state.transcript_render_cache.streaming_markdown = streaming_slot;
         return;
     }
-    let document = render_timeline_item_document(
+    let reasoning_toggled = match item {
+        TimelineItem::Reasoning(reasoning) => state.is_reasoning_toggled(reasoning.uid),
+        _ => false,
+    };
+    let (document, reasoning_toggleable) = render_timeline_item(
         item,
         theme,
         width,
@@ -859,15 +903,16 @@ fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme
             .is_historian_child_view()
             .then_some(state.historian_report_options),
         state.thoughts_display,
+        reasoning_toggled,
         next_reasoning,
         state.tools_display,
         next_tool,
         tool_group_stats,
-        if state.thoughts_display == crate::command::ThoughtsDisplayMode::Compact && next_reasoning
+        if state.thoughts_display == crate::command::ThoughtsDisplayMode::Compact && !next_reasoning
         {
-            None
-        } else {
             compact_reasoning_group_elapsed_ms(state.active_timeline().items(), index)
+        } else {
+            None
         },
         now,
         fade_backdrop,
@@ -892,6 +937,7 @@ fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme
     entry.revision = revision;
     entry.document = document;
     state.transcript_render_cache.live_render_frames[index] = live.then_some(frame);
+    state.transcript_render_cache.reasoning_toggleable[index] = reasoning_toggleable;
 }
 
 struct TimelineDocument {
@@ -960,6 +1006,8 @@ struct TimelineItemComponent<'a> {
     reviewer_view: bool,
     historian_view: Option<historian_report::ReportOptions>,
     thoughts_display: crate::command::ThoughtsDisplayMode,
+    reasoning_toggled: bool,
+    reasoning_toggleable: bool,
     next_reasoning: bool,
     tools_display: crate::command::ToolsDisplayMode,
     next_tool: bool,
@@ -1005,15 +1053,18 @@ impl Component<Style> for TimelineItemComponent<'_> {
             TimelineItem::User(message) => {
                 build_user_message(&mut out, message, self.theme, self.width)
             }
-            TimelineItem::Reasoning(reasoning) => build_reasoning_lines(
-                &mut out,
-                reasoning,
-                self.theme,
-                self.width,
-                self.thoughts_display,
-                self.next_reasoning,
-                self.compact_reasoning_elapsed_ms,
-            ),
+            TimelineItem::Reasoning(reasoning) => {
+                self.reasoning_toggleable = build_reasoning_lines(
+                    &mut out,
+                    reasoning,
+                    self.theme,
+                    self.width,
+                    self.thoughts_display,
+                    self.reasoning_toggled,
+                    self.next_reasoning,
+                    self.compact_reasoning_elapsed_ms,
+                );
+            }
             TimelineItem::Assistant(message) => {
                 let fade = message.is_fading(self.now).then_some(AssistantFade {
                     reveals: &message.reveal_tail,
@@ -1161,6 +1212,57 @@ fn try_render_reviewer_view_item(
     Some(pad_card_document(document, width, theme))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_timeline_item(
+    item: &TimelineItem,
+    theme: Theme,
+    width: usize,
+    frame: usize,
+    expanded_output: bool,
+    reviewer_view: bool,
+    historian_view: Option<historian_report::ReportOptions>,
+    thoughts_display: crate::command::ThoughtsDisplayMode,
+    reasoning_toggled: bool,
+    next_reasoning: bool,
+    tools_display: crate::command::ToolsDisplayMode,
+    next_tool: bool,
+    tool_group_stats: tool_card::ToolGroupStats,
+    compact_reasoning_elapsed_ms: Option<u64>,
+    now: std::time::Instant,
+    fade_backdrop: Color,
+    translator: &Translator,
+    streaming_markdown: Option<&mut StreamingMarkdownRenderer>,
+) -> (Document<Style>, bool) {
+    let mut document = Document::default();
+    let mut component = TimelineItemComponent {
+        item,
+        theme,
+        width,
+        frame,
+        expanded_output,
+        reviewer_view,
+        historian_view,
+        thoughts_display,
+        reasoning_toggled,
+        reasoning_toggleable: false,
+        next_reasoning,
+        tools_display,
+        next_tool,
+        tool_group_stats,
+        compact_reasoning_elapsed_ms,
+        now,
+        fade_backdrop,
+        translator,
+        streaming_markdown,
+    };
+    component.render(&mut document);
+    document.finish();
+    debug_assert!(document.validate());
+    (document, component.reasoning_toggleable)
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 fn render_timeline_item_document(
     item: &TimelineItem,
     theme: Theme,
@@ -1180,8 +1282,7 @@ fn render_timeline_item_document(
     translator: &Translator,
     streaming_markdown: Option<&mut StreamingMarkdownRenderer>,
 ) -> Document<Style> {
-    let mut document = Document::default();
-    TimelineItemComponent {
+    render_timeline_item(
         item,
         theme,
         width,
@@ -1190,6 +1291,7 @@ fn render_timeline_item_document(
         reviewer_view,
         historian_view,
         thoughts_display,
+        false,
         next_reasoning,
         tools_display,
         next_tool,
@@ -1199,11 +1301,8 @@ fn render_timeline_item_document(
         fade_backdrop,
         translator,
         streaming_markdown,
-    }
-    .render(&mut document);
-    document.finish();
-    debug_assert!(document.validate());
-    document
+    )
+    .0
 }
 
 /// Compaction lifecycle: opening rule, streamed markdown body, then a closing
@@ -1371,15 +1470,17 @@ fn push_drawn_horizontal_rule(out: &mut TimelineDocument, theme: Theme, width: u
 const REASONING_SCROLL_LINES: usize = 3;
 const REASONING_PLAIN_TITLE_MAX_COLS: usize = 80;
 
+#[allow(clippy::too_many_arguments)]
 fn build_reasoning_lines(
     out: &mut TimelineDocument,
     reasoning: &ReasoningView,
     theme: Theme,
     width: usize,
     display: crate::command::ThoughtsDisplayMode,
+    toggled: bool,
     next_reasoning: bool,
     compact_group_elapsed_ms: Option<u64>,
-) {
+) -> bool {
     let content_width = width.saturating_sub(2).max(1);
     let parsed = parse_reasoning(&reasoning.text);
     let fallback_title = if reasoning.streaming {
@@ -1398,7 +1499,7 @@ fn build_reasoning_lines(
 
     if display == crate::command::ThoughtsDisplayMode::Result {
         if !reasoning.streaming {
-            return;
+            return false;
         }
         let label = "Thinking: ";
         let suffix = format!(" · {elapsed}");
@@ -1407,84 +1508,130 @@ fn build_reasoning_lines(
             .max(1);
         let summary = animated_compact_reasoning_title(reasoning, preview_title, available);
         push_reasoning_title_line(out, label, &summary, &suffix, theme, Break::End);
-        return;
+        return false;
     }
 
     if display == crate::command::ThoughtsDisplayMode::Compact {
         if next_reasoning {
-            return;
+            return false;
         }
         let compact_title =
             animated_compact_reasoning_title(reasoning, preview_title, content_width);
         push_reasoning_status_line(out, reasoning.streaming, &elapsed, theme, width);
         push_wrapped_reasoning_title(out, &compact_title, theme, width, Break::End);
-        return;
+        return false;
     }
 
     let suffix = format!(" · {elapsed}");
-    if display == crate::command::ThoughtsDisplayMode::Titles {
+    let has_body = !parsed.body.trim().is_empty();
+    let collapsed = display == crate::command::ThoughtsDisplayMode::Full && toggled;
+    let effective_display = if toggled
+        && matches!(
+            display,
+            crate::command::ThoughtsDisplayMode::Titles
+                | crate::command::ThoughtsDisplayMode::Scroll
+        ) {
+        crate::command::ThoughtsDisplayMode::Full
+    } else {
+        display
+    };
+
+    if collapsed {
+        let hidden_lines = wrapped_non_empty_line_count(&parsed.body, content_width).max(1);
+        let badge = format_hidden_lines_badge(hidden_lines);
+        let full_suffix = format!("{suffix}{badge}");
+        let status_word = if reasoning.streaming {
+            "Thinking"
+        } else {
+            "Thought"
+        };
+        let label = format!("▸ {status_word}: ");
+        let compact_preview = collapse_inline_whitespace(parsed.preview);
+        let available =
+            width.saturating_sub(2 + display_width(&label) + display_width(&full_suffix));
+        if available > 0 && !compact_preview.is_empty() {
+            let shown = tool_card::truncate_display_width(&compact_preview, available);
+            push_reasoning_title_line(out, &label, &shown, &full_suffix, theme, Break::End);
+        } else {
+            let fallback = tool_card::truncate_display_width(
+                &format!("▸ {status_word}{full_suffix}"),
+                content_width,
+            );
+            out.push_decoration(
+                Line::from(Span::styled(
+                    format!("  {fallback}"),
+                    reasoning_label_style(theme),
+                )),
+                Break::End,
+            );
+        }
+        return true;
+    }
+
+    if effective_display == crate::command::ThoughtsDisplayMode::Titles {
+        let chevron = if has_body { "▸ " } else { "" };
         if let Some(title) = parsed.title {
-            if 2 + display_width("Thought: ") + display_width(title) + display_width(&suffix)
-                <= width
-            {
-                push_reasoning_title_line(
-                    out,
-                    "Thought: ",
-                    title,
-                    &suffix,
-                    theme,
-                    Break::HardBreak,
-                );
-            } else {
-                push_reasoning_status_line(out, reasoning.streaming, &elapsed, theme, width);
-                push_wrapped_reasoning_title(out, title, theme, width, Break::HardBreak);
-            }
+            push_reasoning_header(
+                out,
+                chevron,
+                Some(title),
+                reasoning.streaming,
+                &elapsed,
+                &suffix,
+                theme,
+                width,
+            );
         } else if !parsed.preview.is_empty() {
             let summary =
                 tool_card::truncate_display_width(parsed.preview, REASONING_PLAIN_TITLE_MAX_COLS);
-            if 2 + display_width("Thought: ") + display_width(&summary) + display_width(&suffix)
-                <= width
-            {
-                push_reasoning_title_line(
-                    out,
-                    "Thought: ",
-                    &summary,
-                    &suffix,
-                    theme,
-                    Break::HardBreak,
-                );
-            } else {
-                push_reasoning_status_line(out, reasoning.streaming, &elapsed, theme, width);
-                push_wrapped_reasoning_title(out, &summary, theme, width, Break::HardBreak);
-            }
+            push_reasoning_header(
+                out,
+                chevron,
+                Some(&summary),
+                reasoning.streaming,
+                &elapsed,
+                &suffix,
+                theme,
+                width,
+            );
         } else {
             push_reasoning_status_line(out, reasoning.streaming, &elapsed, theme, width);
         }
-        return;
-    }
-
-    if let Some(title) = parsed.title {
-        if 2 + display_width("Thought: ") + display_width(title) + display_width(&suffix) <= width {
-            push_reasoning_title_line(out, "Thought: ", title, &suffix, theme, Break::HardBreak);
-        } else {
-            push_reasoning_status_line(out, reasoning.streaming, &elapsed, theme, width);
-            push_wrapped_reasoning_title(out, title, theme, width, Break::HardBreak);
-        }
-    } else {
-        push_reasoning_status_line(out, reasoning.streaming, &elapsed, theme, width);
+        return has_body;
     }
 
     let body = parsed.body.into_owned();
     let chunks = wrap_text_to_width_with_offsets(&body, content_width);
-    let body_block = out.add_source(body);
-
     let visible = chunks
         .iter()
         .enumerate()
         .filter(|(_, chunk)| chunk.source_start_char != chunk.source_end_char)
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
-    let first = if display == crate::command::ThoughtsDisplayMode::Scroll {
+
+    let (toggleable, chevron) = if effective_display == crate::command::ThoughtsDisplayMode::Scroll
+    {
+        let has_hidden = visible.len() > REASONING_SCROLL_LINES;
+        (has_hidden, if has_hidden { "▸ " } else { "" })
+    } else if has_body {
+        (true, "▾ ")
+    } else {
+        (toggled, "")
+    };
+
+    push_reasoning_header(
+        out,
+        chevron,
+        parsed.title,
+        reasoning.streaming,
+        &elapsed,
+        &suffix,
+        theme,
+        width,
+    );
+
+    let body_block = out.add_source(body);
+    let first = if effective_display == crate::command::ThoughtsDisplayMode::Scroll {
         visible.len().saturating_sub(REASONING_SCROLL_LINES)
     } else {
         0
@@ -1510,6 +1657,61 @@ fn build_reasoning_lines(
             Line::from(Span::styled("  …", root_dim_style(theme))),
             Break::End,
         );
+    }
+
+    toggleable
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_reasoning_header(
+    out: &mut TimelineDocument,
+    chevron: &str,
+    title: Option<&str>,
+    streaming: bool,
+    elapsed: &str,
+    suffix: &str,
+    theme: Theme,
+    width: usize,
+) {
+    if let Some(title) = title {
+        let label = format!("{chevron}Thought: ");
+        if 2 + display_width(&label) + display_width(title) + display_width(suffix) <= width {
+            push_reasoning_title_line(out, &label, title, suffix, theme, Break::HardBreak);
+        } else {
+            push_reasoning_status_line_with_prefix(out, chevron, streaming, elapsed, theme, width);
+            push_wrapped_reasoning_title(out, title, theme, width, Break::HardBreak);
+        }
+    } else {
+        push_reasoning_status_line_with_prefix(out, chevron, streaming, elapsed, theme, width);
+    }
+}
+
+fn collapse_inline_whitespace(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+fn wrapped_non_empty_line_count(text: &str, width: usize) -> usize {
+    if text.trim().is_empty() {
+        return 0;
+    }
+    wrap_text_to_width_with_offsets(text, width.max(1))
+        .into_iter()
+        .filter(|chunk| chunk.source_start_char != chunk.source_end_char)
+        .count()
+}
+
+fn format_hidden_lines_badge(hidden_lines: usize) -> String {
+    if hidden_lines == 1 {
+        " (+1 line)".to_string()
+    } else {
+        format!(" (+{hidden_lines} lines)")
     }
 }
 
@@ -1576,8 +1778,19 @@ fn push_reasoning_status_line(
     theme: Theme,
     width: usize,
 ) {
+    push_reasoning_status_line_with_prefix(out, "", streaming, elapsed, theme, width);
+}
+
+fn push_reasoning_status_line_with_prefix(
+    out: &mut TimelineDocument,
+    prefix: &str,
+    streaming: bool,
+    elapsed: &str,
+    theme: Theme,
+    width: usize,
+) {
     let label = if streaming { "Thinking…" } else { "Thought" };
-    let status = format!("  {label} · {elapsed}");
+    let status = format!("  {prefix}{label} · {elapsed}");
     for line in wrap_text_to_width(&status, width) {
         out.push_decoration(
             Line::from(Span::styled(line, reasoning_label_style(theme))),

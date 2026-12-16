@@ -293,6 +293,7 @@ impl MessageView {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReasoningView {
+    pub uid: u64,
     pub item_id: String,
     pub text: String,
     pub streaming: bool,
@@ -864,6 +865,7 @@ impl Timeline {
         duration_ms: Option<u64>,
     ) {
         self.push_item(TimelineItem::Reasoning(ReasoningView {
+            uid: next_reasoning_uid(),
             item_id,
             text,
             streaming: false,
@@ -1025,6 +1027,7 @@ impl Timeline {
             _ => None,
         });
         self.push_item(TimelineItem::Reasoning(ReasoningView {
+            uid: next_reasoning_uid(),
             item_id: event.item_id,
             text: event.delta,
             streaming: true,
@@ -1167,6 +1170,7 @@ impl Timeline {
             .checked_sub(1)
             .filter(|index| matches!(self.items[*index], TimelineItem::Reasoning(_)));
         self.push_item(TimelineItem::Reasoning(ReasoningView {
+            uid: next_reasoning_uid(),
             item_id: event.item_id,
             text: event.text,
             streaming: false,
@@ -2358,6 +2362,11 @@ pub(crate) fn restored_tool_summary(name: &str, ok: bool) -> String {
 fn next_timeline_cache_id() -> u64 {
     static NEXT_TIMELINE_CACHE_ID: AtomicU64 = AtomicU64::new(1);
     NEXT_TIMELINE_CACHE_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(crate) fn next_reasoning_uid() -> u64 {
+    static NEXT_REASONING_UID: AtomicU64 = AtomicU64::new(1);
+    NEXT_REASONING_UID.fetch_add(1, Ordering::Relaxed)
 }
 
 #[cfg(test)]

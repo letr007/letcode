@@ -3969,7 +3969,11 @@ impl TuiRuntime {
             Some(TranscriptClickTarget::ToolCard(call_id)) if !activate_link => {
                 self.state.toggle_tool_output(&call_id);
             }
-            Some(TranscriptClickTarget::ToolCard(_)) | None => {}
+            Some(TranscriptClickTarget::ReasoningCard(uid)) if !activate_link => {
+                self.state.toggle_reasoning_display(uid);
+            }
+            Some(TranscriptClickTarget::ToolCard(_) | TranscriptClickTarget::ReasoningCard(_))
+            | None => {}
         }
     }
 
