@@ -390,7 +390,7 @@ pub fn read_sources(cursor: &HistoryCursor) -> Result<Vec<crate::transcript::Tra
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')),
         "invalid history session id"
     );
-    let root = crate::memory::configured_memory_sessions_dir()?;
+    let root = crate::session::configured_sessions_dir()?;
     let path = root.join(format!("{}.jsonl", cursor.session_id));
     let records = if path.is_file() {
         crate::transcript::read_records(&path)?

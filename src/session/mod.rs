@@ -65,7 +65,8 @@ pub use event::{
     ToolPendingEvent, ToolStartedEvent, TurnOutcome, UserMessageEvent,
 };
 
-pub use lifecycle::{prepare_new_session_package, resolve_session_prefix};
+pub(crate) use lifecycle::configured_sessions_dir;
+pub use lifecycle::{prepare_new_session_package, resolve_session_prefix, set_sessions_dir};
 pub use ports::SessionCommandHandler;
 #[cfg(test)]
 pub(crate) use restore::install_prepared_routed_resume_for_agent;

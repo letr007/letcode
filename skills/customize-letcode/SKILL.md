@@ -201,6 +201,12 @@ protocol = "responses"
 # cors_origins = []
 # push_enabled = true
 # push_idle_delay_secs = 5               # 0–300
+
+# 可选记忆配置（主 Agent 的用户级与项目级 MEMORY.md，修改需重启）
+# [memory]
+# enabled = true
+# user_limit = 1000                      # 用户级 MEMORY.md 字符上限
+# project_limit = 2000                   # 项目级 MEMORY.md 字符上限
 ```
 
 形状说明：
@@ -234,6 +240,7 @@ protocol = "responses"
 - `global.submit_while_running` 控制活动回合中新输入的处理时机，适用于本地提交与跨实例消息：`insert`（默认）在当前工具批次结束时关闭回合并作为下一回合执行，没有工具批次时在回合结束时执行，`queue` 等当前回合结束后按 FIFO 执行。
 - `[providers.<name>.retry]` 从 `[global.retry]` 继承未填写字段。`enabled` 控制是否重试；`exponential_backoff = false` 时每次固定等待 `initial_delay_secs`（不叠加 jitter），`true` 时按 `backoff_multiplier` 指数增长并可叠加 `jitter_secs`。服务端有效的 `Retry-After` 仍优先。`max_attempts` 包含首次请求。
 - `[server]` 用于 `letcode serve` 与 `letcode web`，修改需重启生效。`bind` 须为合法 `host:port`；`token` 与 `token_env` 互斥，优先级为 CLI 参数 > 环境变量（`LETCODE_SERVER_BIND` / `LETCODE_SERVER_TOKEN` / `LETCODE_SERVER_PUBLIC_URL`） > `[server]` > 默认值；`public_url` 与 `cors_origins` 项须以 `http://` 或 `https://` 开头；`push_idle_delay_secs` 范围为 `0`–`300`。
+- `[memory]` 配置主 Agent 的记忆文件，进程启动时读取，修改后需重启 letcode 生效。用户级文件为 `<config_dir>/MEMORY.md`，项目级文件为 `<config_dir>/memory/<hash>/MEMORY.md`，`<hash>` 取自 git common dir 规范化路径的 sha256，无 `.git` 时取当前目录。MEMORY.md 的内容在每个新会话或恢复会话开始时重新读取，两份文件的快照注入主 Agent 提示。子代理不注入也不能写。`memory__read` 按工作区路径只读读取其他项目的记忆。`user_limit` 与 `project_limit` 为正整数，写入超过字符上限时拒绝，字符按 Unicode 计。
 
 ## Skills
 

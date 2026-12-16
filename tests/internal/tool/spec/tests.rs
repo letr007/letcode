@@ -23,10 +23,12 @@ fn git_is_read_only_and_explorer_visible() {
 }
 
 #[test]
-fn memory_recall_is_read_only_but_not_explorer_visible() {
-    let class = tool_class(tool_names::TOOL_MEMORY_RECALL).unwrap();
-    assert_eq!(class.permission, ToolPermissionClass::Read);
-    assert!(!class.explorer_allowed);
+fn memory_tools_are_hidden_from_explorer_and_edit_needs_write_permission() {
+    let read = tool_class(tool_names::TOOL_MEMORY_READ).unwrap();
+    let edit = tool_class(tool_names::TOOL_MEMORY_EDIT).unwrap();
+    assert_eq!(read.permission, ToolPermissionClass::Read);
+    assert_eq!(edit.permission, ToolPermissionClass::Write);
+    assert!(!read.explorer_allowed && !edit.explorer_allowed);
 }
 
 #[test]

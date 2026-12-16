@@ -7,7 +7,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Result, anyhow};
 
@@ -21,6 +21,22 @@ use crate::transcript::{
     ROOT_CONTEXT_BRANCH_ID, TranscriptRecorder, read_records, remove_empty_session_file,
     resolve_session_id,
 };
+
+static SESSIONS_DIR: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
+
+pub fn set_sessions_dir(path: PathBuf) {
+    if let Ok(mut guard) = SESSIONS_DIR.lock() {
+        *guard = Some(path);
+    }
+}
+
+pub(crate) fn configured_sessions_dir() -> Result<PathBuf> {
+    SESSIONS_DIR
+        .lock()
+        .map_err(|_| anyhow!("sessions dir lock poisoned"))?
+        .clone()
+        .ok_or_else(|| anyhow!("sessions directory is not configured"))
+}
 
 /// Create a new on-disk session transcript and record the session-started event.
 pub fn bootstrap_new_transcript(

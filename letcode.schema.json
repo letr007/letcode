@@ -33,7 +33,8 @@
       "additionalProperties": { "$ref": "#/definitions/provider" }
     },
     "fake": { "$ref": "#/definitions/fake" },
-    "server": { "$ref": "#/definitions/server" }
+    "server": { "$ref": "#/definitions/server" },
+    "memory": { "$ref": "#/definitions/memory" }
   },
   "definitions": {
     "global": {
@@ -860,6 +861,30 @@
           "maximum": 300,
           "default": 5,
           "description": "Seconds to wait before sending a Web Push notification for a pending permission or question when an SSE client is active."
+        }
+      }
+    },
+    "memory": {
+      "description": "Markdown memory files for the main agent. Read at process start, so changes take effect after restart.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Inject the memory snapshots into the main agent prompt and expose the memory tools. Subagents never receive or write memory."
+        },
+        "user_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1000,
+          "description": "Maximum Unicode characters in the user memory file. Writes that exceed it are rejected."
+        },
+        "project_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2000,
+          "description": "Maximum Unicode characters in the project memory file. Writes that exceed it are rejected."
         }
       }
     }

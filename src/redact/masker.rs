@@ -244,7 +244,7 @@ pub(crate) fn load_or_create_key(path: &Path) -> Result<[u8; 32]> {
         };
         return Ok(key);
     }
-    if let Ok(sessions) = crate::memory::configured_memory_sessions_dir()
+    if let Ok(sessions) = crate::session::configured_sessions_dir()
         && sessions
             .join("maps")
             .read_dir()

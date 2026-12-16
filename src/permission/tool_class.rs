@@ -53,15 +53,15 @@ pub(crate) fn tool_class(name: &str) -> Option<ToolClass> {
             effect: Effect::Unknown,
         },
         // Read-only but not exposed to the read-only explorer.
-        tool_names::TOOL_MEMORY_RECALL
-        | tool_names::TOOL_CONFIG_VALIDATE
-        | tool_names::TOOL_PEER_DISCOVER => ToolClass {
+        tool_names::TOOL_CONFIG_VALIDATE | tool_names::TOOL_PEER_DISCOVER => ToolClass {
             permission: Permission::Read,
             explorer_allowed: false,
             effect: Effect::Unknown,
         },
         // Session-history retrieval is agent-facing and needs no approval.
-        tool_names::TOOL_CONTEXT_SEARCH | tool_names::TOOL_CONTEXT_EXPAND => ToolClass {
+        tool_names::TOOL_CONTEXT_SEARCH
+        | tool_names::TOOL_CONTEXT_EXPAND
+        | tool_names::TOOL_MEMORY_READ => ToolClass {
             permission: Permission::Read,
             explorer_allowed: false,
             effect: Effect::Read,
@@ -97,7 +97,8 @@ pub(crate) fn tool_class(name: &str) -> Option<ToolClass> {
         | tool_names::TOOL_FS_WRITE
         | tool_names::TOOL_FS_APPEND
         | tool_names::TOOL_FS_MKDIR
-        | tool_names::TOOL_EDIT_APPLY_PATCH => ToolClass {
+        | tool_names::TOOL_EDIT_APPLY_PATCH
+        | tool_names::TOOL_MEMORY_EDIT => ToolClass {
             permission: Permission::Write,
             explorer_allowed: false,
             effect: Effect::Write,

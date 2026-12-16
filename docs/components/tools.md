@@ -7,14 +7,15 @@ Tools 模块将模型工具调用分发到本地处理器、子代理任务池�
 系统内置以下工具：
 
 - 基础与交互：`util__echo`、`question`；
-- 工作流与辅助：`workflow__todos`、`workflow__auto_continue`、`memory__recall`、`context__search`、`context__expand`、`config__validate`；
+- 工作流与辅助：`workflow__todos`、`workflow__auto_continue`、`context__search`、`context__expand`、`config__validate`；
 - 技能加载：`skill`、`skill__resource_list`、`skill__resource_read`；
 - 子代理委派：`agent__explore`、`agent__fixer`、`agent__oracle`、`agent__designer`、`agent__librarian`、`agent__general`；
 - 任务池控制：`agent__jobs`、`agent__status`、`agent__wait`、`agent__cancel`、`agent__send`；
 - 文件与代码：`fs__list`、`fs__read`、`fs__write`、`fs__append`、`fs__mkdir`、`edit__apply_patch`、`code__ast_search`、`code__ast_replace_preview`；
 - 命令与版本库：`shell__exec`、`shell__output`、`shell__wait`、`shell__cancel`、`search__rg`、`git`；
 - 网络通信：`web__fetch`；
-- 本机会话：`peer__discover`、`peer__send`。
+- 本机会话：`peer__discover`、`peer__send`；
+- 跨会话记忆：`memory__edit`、`memory__read`，仅在启用 `[memory]` 时注册，子代理不可用。
 
 `explorer` 只读探索代码，`fixer` 实现和修复代码。`oracle` 分析根因与风险，`designer` 整理设计与接口，`librarian` 检索资料。`general` 处理限定范围的通用任务，可读取和修改文件。
 

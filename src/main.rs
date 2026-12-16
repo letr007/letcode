@@ -170,7 +170,7 @@ async fn main() -> Result<()> {
             })
         })
         .collect::<Vec<_>>();
-    memory::set_memory_sessions_dir(config.global.sessions_dir.clone());
+    session::set_sessions_dir(config.global.sessions_dir.clone());
     let mut agent = Agent::new(
         active_route.model.clone(),
         config.global.max_iterations,
@@ -186,8 +186,9 @@ async fn main() -> Result<()> {
             .route(&active_route.provider, &active_route.model),
     ));
     let workspace_dir = env::current_dir()?;
-    tool::memory::configure(&config.config_dir.join("memory"), &workspace_dir)?;
+    configure_memory(&config, &workspace_dir)?;
     agent.load_instruction_files_from(&config.config_dir, &workspace_dir)?;
+    agent.load_memory()?;
     agent.set_default_protocol(active_provider.protocol);
     let model_catalog = active_provider
         .models
@@ -433,6 +434,21 @@ fn server_model_options(config: &AppConfig) -> Vec<server::ModelOptionView> {
         .collect()
 }
 
+pub(crate) fn configure_memory(config: &AppConfig, workspace: &Path) -> Result<()> {
+    let files = if config.memory.enabled {
+        Some(memory::MemoryFiles::new(
+            &config.config_dir,
+            workspace,
+            config.memory.user_limit,
+            config.memory.project_limit,
+        )?)
+    } else {
+        None
+    };
+    memory::configure(files);
+    Ok(())
+}
+
 fn spawn_server_session(
     fallback_config: &AppConfig,
     workspace_dir: &std::path::Path,
@@ -473,6 +489,7 @@ fn spawn_server_session(
             .route(&active_route.provider, &active_route.model),
     ));
     agent.load_instruction_files_from(&config.config_dir, workspace_dir)?;
+    agent.load_memory()?;
     agent.set_default_protocol(active_provider.protocol);
     let model_catalog = active_provider
         .models

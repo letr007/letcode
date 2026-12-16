@@ -167,7 +167,7 @@ fn tool_kind(name: &str) -> ToolKind {
         | tool_names::TOOL_FS_LIST
         | tool_names::TOOL_SKILL_RESOURCE_LIST
         | tool_names::TOOL_SKILL_RESOURCE_READ
-        | tool_names::TOOL_MEMORY_RECALL
+        | tool_names::TOOL_MEMORY_READ
         | tool_names::TOOL_GIT
         | tool_names::TOOL_AGENT_STATUS
         | tool_names::TOOL_AGENT_WAIT => ToolKind::Read,
@@ -175,6 +175,7 @@ fn tool_kind(name: &str) -> ToolKind {
         | tool_names::TOOL_FS_APPEND
         | tool_names::TOOL_FS_MKDIR
         | tool_names::TOOL_EDIT_APPLY_PATCH
+        | tool_names::TOOL_MEMORY_EDIT
         | tool_names::TOOL_CODE_AST_REPLACE_PREVIEW => ToolKind::Edit,
         tool_names::TOOL_SEARCH_RG | tool_names::TOOL_CODE_AST_SEARCH => ToolKind::Search,
         tool_names::TOOL_SHELL_EXEC => ToolKind::Execute,

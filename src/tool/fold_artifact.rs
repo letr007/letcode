@@ -115,7 +115,7 @@ pub(crate) async fn retain_session_outputs(
     {
         return Ok(());
     }
-    let root = crate::memory::configured_memory_sessions_dir()?
+    let root = crate::session::configured_sessions_dir()?
         .join("artifacts")
         .join(session_id);
     for (flag, key) in [
@@ -194,7 +194,7 @@ fn persist_artifact(source: &std::path::Path, directory: &std::path::Path) -> Re
 mod retained_tests;
 
 pub(crate) fn is_retained_artifact_path(path: &std::path::Path) -> bool {
-    let Ok(root) = crate::memory::configured_memory_sessions_dir()
+    let Ok(root) = crate::session::configured_sessions_dir()
         .and_then(|p| Ok(p.join("artifacts").canonicalize()?))
     else {
         return false;

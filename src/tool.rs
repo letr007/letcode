@@ -673,6 +673,10 @@ pub fn permission_resource_for_tool(name: &str, args: &Value) -> Option<Permissi
             tool: name.into(),
             value: args.get("command")?.as_str()?.trim().to_string(),
         }),
+        tool_names::TOOL_MEMORY_EDIT => Some(PermissionResource::Exact {
+            tool: name.into(),
+            value: args.get("scope")?.as_str()?.to_string(),
+        }),
         _ => Some(PermissionResource::Exact {
             tool: name.into(),
             value: canonical_json(args),

@@ -235,6 +235,18 @@ fn targets() -> Result<Vec<Target>> {
             ],
             injection: Injection::Default(json!(super::DEFAULT_SERVER_PUSH_IDLE_DELAY_SECS)),
         },
+        Target {
+            pointer: &["definitions", "memory", "properties", "enabled"],
+            injection: Injection::Default(json!(super::DEFAULT_MEMORY_ENABLED)),
+        },
+        Target {
+            pointer: &["definitions", "memory", "properties", "user_limit"],
+            injection: Injection::Default(json!(super::DEFAULT_MEMORY_USER_LIMIT)),
+        },
+        Target {
+            pointer: &["definitions", "memory", "properties", "project_limit"],
+            injection: Injection::Default(json!(super::DEFAULT_MEMORY_PROJECT_LIMIT)),
+        },
     ])
 }
 

@@ -1792,6 +1792,39 @@ push_idle_delay_secs = 15
     }
 }
 
+#[test]
+fn memory_config_defaults_and_validation() {
+    let default_loaded = AppConfig::load_from_str_at_path(
+        Path::new("letcode.toml"),
+        &config("primary", "model-a", ""),
+    )
+    .expect("default config should load");
+    assert!(default_loaded.memory.enabled);
+    assert_eq!(default_loaded.memory.user_limit, 1000);
+    assert_eq!(default_loaded.memory.project_limit, 2000);
+
+    let custom = format!(
+        "{}\n[memory]\nenabled = false\nuser_limit = 500\nproject_limit = 800\n",
+        config("primary", "model-a", "")
+    );
+    let loaded = AppConfig::load_from_str_at_path(Path::new("letcode.toml"), &custom)
+        .expect("custom memory config should load");
+    assert!(!loaded.memory.enabled);
+    assert_eq!(loaded.memory.user_limit, 500);
+    assert_eq!(loaded.memory.project_limit, 800);
+
+    for invalid in [
+        "[memory]\nuser_limit = 0\n",
+        "[memory]\nproject_limit = 0\n",
+    ] {
+        let text = format!("{}\n{}", config("primary", "model-a", ""), invalid);
+        assert!(
+            AppConfig::load_from_str_at_path(Path::new("letcode.toml"), &text).is_err(),
+            "expected failure for:\n{invalid}"
+        );
+    }
+}
+
 fn write_missing_config_path() -> PathBuf {
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
     let timestamp = SystemTime::now()

@@ -426,6 +426,25 @@ push_idle_delay_secs = 5
 
 `bind`、`token` 与 `public_url` 的生效优先级依次为命令行参数、环境变量（`LETCODE_SERVER_BIND`、`LETCODE_SERVER_TOKEN`、`LETCODE_SERVER_PUBLIC_URL`）、`[server]` 配置表与内置默认值。`token` 与 `token_env` 均未提供时，服务启动生成 32 字节随机临时 Token。服务端架构与接口说明见 [HTTP / SSE 与 Web 服务端](server.md)。
 
+## 记忆配置 `[memory]`
+
+配置主 Agent 的用户级与项目级记忆文件。该表在进程启动时读取，修改后需重启 letcode 生效。MEMORY.md 的内容在每个新会话或恢复会话开始时重新读取。
+
+```toml
+[memory]
+enabled = true
+user_limit = 1000
+project_limit = 2000
+```
+
+| 配置项 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `enabled` | 布尔值 | `true` | 是否注入记忆快照并提供记忆工具 |
+| `user_limit` | 整数 | `1000` | 用户级 MEMORY.md 的字符上限，至少为 `1` |
+| `project_limit` | 整数 | `2000` | 项目级 MEMORY.md 的字符上限，至少为 `1` |
+
+用户级文件为 `~/.config/letcode/MEMORY.md`，项目级文件为 `~/.config/letcode/memory/<hash>/MEMORY.md`。`<hash>` 取自 git common dir 规范化路径的 sha256，无 `.git` 时取当前目录。两份文件的快照在会话开始时注入主 Agent 提示，子代理不注入也不能写。写入超过字符上限时拒绝，字符按 Unicode 计。
+
 ## 最小可用示例
 
 导出 `OPENAI_API_KEY` 后，将以下配置保存为 `~/.config/letcode/letcode.toml`。

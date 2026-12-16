@@ -177,7 +177,7 @@ test("parseToolOutput parses fs__list, fs__read media, ast search, ast replace p
   assert.equal(fetched?.redirects.length, 1);
 });
 
-test("parseToolOutput parses workflow, question, skill, config, memory, context, peers, agents, mcp, errors, and fallback", () => {
+test("parseToolOutput parses workflow, question, skill, config, context, peers, agents, mcp, errors, and fallback", () => {
   const todos = parseToolOutput(
     "workflow__todos",
     okEnvelope("workflow__todos", {
@@ -206,16 +206,6 @@ test("parseToolOutput parses workflow, question, skill, config, memory, context,
   );
   assert.equal(cfg?.kind, "config_validate");
   assert.equal(cfg?.valid, true);
-
-  const mem = parseToolOutput(
-    "memory__recall",
-    okEnvelope("memory__recall", {
-      memories: [{ id: "m1", kind: "decision", status: "useful", title: "Use SQLite", summary: "Fast", paths: ["src/db.rs"] }],
-      status: { active_memories: 1 },
-    }),
-  );
-  assert.equal(mem?.kind, "memory_recall");
-  assert.equal(mem?.memories.length, 1);
 
   const ctx = parseToolOutput(
     "context__search",

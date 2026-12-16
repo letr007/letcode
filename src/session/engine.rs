@@ -2279,6 +2279,15 @@ async fn run_engine_loop(
                             }
                             continue;
                         }
+                        let memory_snapshot = match crate::memory::read_configured_snapshot() {
+                            Ok(snapshot) => snapshot,
+                            Err(error) => {
+                                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!(
+                                    "failed to read memory: {error:#}"
+                                ))));
+                                continue;
+                            }
+                        };
                         let prepared = match crate::session::prepare_resume_package(
                             &config.sessions_dir,
                             session_id,
@@ -2351,6 +2360,7 @@ async fn run_engine_loop(
                             }
                             prepared_install.commit(&mut agent, &transcript).1
                         };
+                        agent.install_memory_snapshot(memory_snapshot);
                         register_background_shell_notifier(
                             agent.session_id(),
                             &control_tx,
@@ -2457,6 +2467,15 @@ async fn run_engine_loop(
                                 continue;
                             }
                         };
+                        let memory_snapshot = match crate::memory::read_configured_snapshot() {
+                            Ok(snapshot) => snapshot,
+                            Err(error) => {
+                                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!(
+                                    "failed to read memory: {error:#}"
+                                ))));
+                                continue;
+                            }
+                        };
                         let prepared = match crate::session::prepare_new_session_package(
                             &config.sessions_dir,
                             new_session_route.display_name(),
@@ -2517,6 +2536,7 @@ async fn run_engine_loop(
                         }
                         let new_session_fake_client = agent.fake_client();
                         prepared_install.commit(&mut agent, &transcript);
+                        agent.install_memory_snapshot(memory_snapshot);
                         register_background_shell_notifier(
                             agent.session_id(),
                             &control_tx,

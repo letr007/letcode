@@ -14,7 +14,6 @@ import {
   type MatchesView,
   type McpView,
   type MediaView,
-  type MemoryRecallView,
   type PeerDiscoverView,
   type QuestionView,
   type ReadView,
@@ -841,50 +840,6 @@ function ConfigValidateViewBlock(props: { view: ConfigValidateView }) {
   );
 }
 
-function MemoryRecallViewBlock(props: { view: MemoryRecallView }) {
-  return (
-    <div data-testid="tool-output-formatted" class="space-y-1.5">
-      <div class="text-[11px] text-[var(--text-muted)]">
-        {t("tool.memory.summary", { count: props.view.memories.length })}
-      </div>
-      <Show
-        when={props.view.memories.length > 0}
-        fallback={
-          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-2 text-[11.5px] text-[var(--text-muted)]">
-            {t("tool.memory.empty")}
-          </div>
-        }
-      >
-        <div class="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)]">
-          <For each={props.view.memories}>
-            {(item) => (
-              <div class="space-y-1 px-2.5 py-2 text-[11.5px]">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="font-medium text-[var(--text-primary)]">{item.title || item.id}</span>
-                  <Show when={item.kind}>{(kind) => <Badge>{kind()}</Badge>}</Show>
-                  <Show when={item.status}>{(status) => <Badge>{status()}</Badge>}</Show>
-                </div>
-                <Show when={item.summary}>
-                  {(summary) => (
-                    <div class="whitespace-pre-wrap break-words text-[var(--text-secondary)]">
-                      {summary()}
-                    </div>
-                  )}
-                </Show>
-                <Show when={item.paths.length > 0}>
-                  <div class="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
-                    {item.paths.join(", ")}
-                  </div>
-                </Show>
-              </div>
-            )}
-          </For>
-        </div>
-      </Show>
-    </div>
-  );
-}
-
 function ContextSearchViewBlock(props: { view: ContextSearchView }) {
   return (
     <div data-testid="tool-output-formatted" class="space-y-1.5">
@@ -1231,9 +1186,6 @@ export function ToolOutput(props: {
             </Match>
             <Match when={formatted().kind === "config_validate"}>
               <ConfigValidateViewBlock view={formatted() as ConfigValidateView} />
-            </Match>
-            <Match when={formatted().kind === "memory_recall"}>
-              <MemoryRecallViewBlock view={formatted() as MemoryRecallView} />
             </Match>
             <Match when={formatted().kind === "context_search"}>
               <ContextSearchViewBlock view={formatted() as ContextSearchView} />

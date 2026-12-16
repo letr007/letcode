@@ -35,8 +35,8 @@ pub(crate) async fn run() -> Result<()> {
         &config.config_dir,
         &config.global.sessions_dir,
     );
-    crate::memory::set_memory_sessions_dir(config.global.sessions_dir.clone());
-    crate::tool::memory::configure(&config.config_dir.join("memory"), &workspace)?;
+    crate::session::set_sessions_dir(config.global.sessions_dir.clone());
+    crate::configure_memory(&config, &workspace)?;
     let skills = Arc::new(crate::skills::SkillRegistry::load(
         &config.config_dir,
         &workspace,

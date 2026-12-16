@@ -633,6 +633,7 @@ pub struct Agent {
     model_catalog: HashMap<String, ModelRequestMetadata>,
     session_reasoning_efforts: HashMap<String, ModelReasoningEffort>,
     prelude: Vec<PromptMessage>,
+    memory_snapshot: Option<crate::memory::MemorySnapshot>,
     runtime_snapshot: RuntimeSnapshot,
     protocol_append_state: crate::protocol_frames::ProtocolAppendState,
     tools: ToolRegistry,
@@ -891,10 +892,12 @@ impl AgentFactory {
             model_catalog,
             session_reasoning_efforts: parent.session_reasoning_efforts.clone(),
             prelude,
+            memory_snapshot: None,
             runtime_snapshot: Agent::fresh_runtime_snapshot(&model),
             protocol_append_state: crate::protocol_frames::ProtocolAppendState::empty(),
             tools: parent.tools.scoped(template.tool_scope).without_tools(&[
-                tool_names::TOOL_MEMORY_RECALL,
+                tool_names::TOOL_MEMORY_EDIT,
+                tool_names::TOOL_MEMORY_READ,
                 tool_names::TOOL_PEER_DISCOVER,
                 tool_names::TOOL_PEER_SEND,
             ]),
@@ -1478,13 +1481,10 @@ impl Agent {
             model_catalog: HashMap::new(),
             session_reasoning_efforts: HashMap::new(),
             prelude: default_agent_prelude(),
+            memory_snapshot: None,
             runtime_snapshot: Agent::fresh_runtime_snapshot(&model),
             protocol_append_state: crate::protocol_frames::ProtocolAppendState::empty(),
-            tools: {
-                let mut tools = ToolRegistry::default_tools();
-                crate::tool::memory::register(&mut tools);
-                tools
-            },
+            tools: ToolRegistry::default_tools(),
             skill_registry: None,
             skill_cards: Vec::new(),
             subagent_delegate: None,
@@ -1527,6 +1527,24 @@ impl Agent {
             request_projection_generation: 0,
             pressure_compaction_suppressed: false,
             fast_mode: None,
+        }
+    }
+
+    pub(crate) fn load_memory(&mut self) -> Result<()> {
+        if let Some(snapshot) = crate::memory::read_configured_snapshot()? {
+            crate::tool::memory::register(&mut self.tools);
+            self.install_memory_snapshot(Some(snapshot));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn install_memory_snapshot(
+        &mut self,
+        snapshot: Option<crate::memory::MemorySnapshot>,
+    ) {
+        if self.memory_snapshot != snapshot {
+            self.memory_snapshot = snapshot;
+            self.invalidate_request_projection();
         }
     }
 
@@ -2173,6 +2191,7 @@ impl Agent {
         if let Some(protocol) = fake_protocol {
             prepend_fake_claude_client_blocks(self, protocol, &mut prelude);
         }
+        prelude.extend(self.memory_prelude_message());
         prelude.extend(self.delegation_prelude_message());
         prelude.push(runtime_message);
         if let Some(message) = skill_message {
@@ -3111,6 +3130,7 @@ impl Agent {
             model_catalog: self.model_catalog.clone(),
             session_reasoning_efforts: self.session_reasoning_efforts.clone(),
             prelude: vec![PromptMessage::system(SESSION_TITLE_PRELUDE)],
+            memory_snapshot: None,
             runtime_snapshot: Self::fresh_runtime_snapshot(&self.model),
             protocol_append_state: crate::protocol_frames::ProtocolAppendState::empty(),
             tools: ToolRegistry::new(),
@@ -3836,6 +3856,7 @@ impl Agent {
         if let Some(protocol) = fake_protocol.as_ref() {
             prepend_fake_claude_client_blocks(self, protocol, &mut turn_prelude);
         }
+        turn_prelude.extend(self.memory_prelude_message());
         turn_prelude.extend(self.delegation_prelude_message());
         turn_prelude.push(runtime_context_message(
             fake_protocol
@@ -3877,6 +3898,12 @@ impl Agent {
                 ))
             })
             .collect()
+    }
+
+    fn memory_prelude_message(&self) -> Option<PromptMessage> {
+        self.memory_snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.prompt_message(self.session_id()))
     }
 
     fn delegation_prelude_message(&self) -> Option<PromptMessage> {

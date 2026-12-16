@@ -55,6 +55,9 @@ pub(crate) const DEFAULT_SERVER_BIND: &str = "127.0.0.1:8765";
 pub(crate) const DEFAULT_SERVER_PUSH_ENABLED: bool = true;
 pub(crate) const DEFAULT_SERVER_PUSH_IDLE_DELAY_SECS: u64 = 5;
 const MAX_SERVER_PUSH_IDLE_DELAY_SECS: u64 = 300;
+pub(crate) const DEFAULT_MEMORY_ENABLED: bool = true;
+pub(crate) const DEFAULT_MEMORY_USER_LIMIT: usize = 1000;
+pub(crate) const DEFAULT_MEMORY_PROJECT_LIMIT: usize = 2000;
 /// Editor directive (Taplo, Even Better TOML, Zed) naming the published
 /// configuration schema. letcode itself ignores the comment.
 const CONFIG_SCHEMA_COMMENT: &str =
@@ -138,6 +141,7 @@ pub struct AppConfig {
     pub runtime_catalog: crate::model_runtime::ResolvedRuntimeCatalog,
     pub fake: FakeConfig,
     pub server: ServerConfig,
+    pub memory: MemoryConfig,
 }
 
 pub(crate) fn initialize_config(
@@ -350,6 +354,7 @@ impl AppConfig {
         let tools = build_tools_config(raw.tools.unwrap_or_default())?;
         let fake = build_fake_config(raw.fake.unwrap_or_default())?;
         let server = build_server_config(raw.server.unwrap_or_default())?;
+        let memory = build_memory_config(raw.memory.unwrap_or_default())?;
         let agents = build_agents_config(raw.agents.unwrap_or_default(), &providers)?;
         let subagents = build_subagents_config(raw.subagents.unwrap_or_default())?;
         let mcp = raw
@@ -372,6 +377,7 @@ impl AppConfig {
             runtime_catalog: resolved_catalog,
             fake,
             server,
+            memory,
         })
     }
 
@@ -523,6 +529,23 @@ impl Default for SubagentsConfig {
             max_pending_messages: 16,
             max_message_bytes: 16384,
             run_timeout_secs: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryConfig {
+    pub enabled: bool,
+    pub user_limit: usize,
+    pub project_limit: usize,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: DEFAULT_MEMORY_ENABLED,
+            user_limit: DEFAULT_MEMORY_USER_LIMIT,
+            project_limit: DEFAULT_MEMORY_PROJECT_LIMIT,
         }
     }
 }
@@ -986,6 +1009,16 @@ struct RawAppConfig {
     fake: Option<RawFakeConfig>,
     #[serde(default)]
     server: Option<RawServerConfig>,
+    #[serde(default)]
+    memory: Option<RawMemoryConfig>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMemoryConfig {
+    enabled: Option<bool>,
+    user_limit: Option<usize>,
+    project_limit: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1870,6 +1903,23 @@ fn build_server_config(raw: RawServerConfig) -> Result<ServerConfig> {
         cors_origins,
         push_enabled,
         push_idle_delay_secs,
+    })
+}
+
+fn build_memory_config(raw: RawMemoryConfig) -> Result<MemoryConfig> {
+    let defaults = MemoryConfig::default();
+    let user_limit = raw.user_limit.unwrap_or(defaults.user_limit);
+    if user_limit == 0 {
+        bail!("memory.user_limit must be at least 1");
+    }
+    let project_limit = raw.project_limit.unwrap_or(defaults.project_limit);
+    if project_limit == 0 {
+        bail!("memory.project_limit must be at least 1");
+    }
+    Ok(MemoryConfig {
+        enabled: raw.enabled.unwrap_or(defaults.enabled),
+        user_limit,
+        project_limit,
     })
 }
 

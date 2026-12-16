@@ -369,6 +369,9 @@ pub fn render_tool_card_document(
                 width,
                 expanded_output,
             )),
+            crate::tool_names::TOOL_MEMORY_EDIT if is_user_memory_edit(tool) => Some(
+                render_edit_diff_document(tool, theme, width, expanded_output),
+            ),
             _ => None,
         };
         if let Some(mut diff) = diff
@@ -484,6 +487,11 @@ pub fn render_permission_card_document(
     ));
     debug_assert!(document.validate());
     document
+}
+
+fn is_user_memory_edit(tool: &ToolView) -> bool {
+    tool_arguments(tool)
+        .is_some_and(|args| args.get("scope").and_then(Value::as_str) == Some("user"))
 }
 
 fn render_tool_trace_line(

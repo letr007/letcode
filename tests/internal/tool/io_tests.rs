@@ -671,7 +671,6 @@ mod integration_tests {
         assert!(!specs.iter().any(|spec| spec.name == "agent__fixer"));
         assert!(!specs.iter().any(|spec| spec.name == "fs__write"));
         assert!(!specs.iter().any(|spec| spec.name == "workflow__todos"));
-        assert!(!specs.iter().any(|spec| spec.name == "memory__recall"));
         assert!(!specs.iter().any(|spec| spec.name == "context__checkpoint"));
         assert!(!specs.iter().any(|spec| spec.name == "context__return"));
 

@@ -52,7 +52,8 @@ const TOOL_NAME_KEYS: Record<string, I18nKey> = {
   question: "tool.name.question",
   "workflow__todos": "tool.name.workflow_todos",
   "workflow__auto_continue": "tool.name.workflow_auto_continue",
-  "memory__recall": "tool.name.memory_recall",
+  "memory__edit": "tool.name.memory_edit",
+  "memory__read": "tool.name.memory_read",
   "context__search": "tool.name.context_search",
   "context__expand": "tool.name.context_expand",
   "config__validate": "tool.name.config_validate",
@@ -401,7 +402,13 @@ function buildFileDiff(
   if (typeof rawPatch === "string" && looksLikeDiff(rawPatch)) {
     return rawPatch;
   }
-  const path = typeof args.path === "string" ? args.path : "";
+  if (tool.name === "memory__edit" && args.scope !== "user") return null;
+  const path =
+    tool.name === "memory__edit"
+      ? t("tool.memory.userScope")
+      : typeof args.path === "string"
+        ? args.path
+        : "";
   if (Array.isArray(args.edits)) {
     const chunks: string[] = [];
     for (const raw of args.edits) {
@@ -878,7 +885,11 @@ export function ToolCard(props: { tool: ToolCardItem }) {
   const outputIsDiff = createMemo(() =>
     looksLikeDiff(rawOutput().slice(0, FILE_EDIT_PREVIEW_LIMIT)),
   );
-  const isFileEdit = createMemo(() => category() === "edit");
+  const isFileEdit = createMemo(
+    () =>
+      category() === "edit" &&
+      (props.tool.name !== "memory__edit" || argsObj()?.scope === "user"),
+  );
   const fileDiff = createMemo(() => {
     const patch = patchText();
     if (patch) return patch;

@@ -187,21 +187,6 @@ export interface ConfigValidateView {
   mcpServers: string[];
 }
 
-export interface MemoryItemView {
-  id: string;
-  kind: string;
-  status: string;
-  title: string;
-  summary: string;
-  paths: string[];
-}
-
-export interface MemoryRecallView {
-  kind: "memory_recall";
-  memories: MemoryItemView[];
-  activeMemories: number | null;
-}
-
 export interface ContextSearchView {
   kind: "context_search";
   results: { id: string; kind: string; preview: string; sourceIds: string[] }[];
@@ -289,7 +274,6 @@ export type ToolOutputView =
   | QuestionView
   | SkillView
   | ConfigValidateView
-  | MemoryRecallView
   | ContextSearchView
   | TextDocumentView
   | PeerDiscoverView
@@ -872,32 +856,6 @@ function parseConfigValidateView(data: Record<string, unknown>): ConfigValidateV
   };
 }
 
-function parseMemoryRecallView(data: Record<string, unknown>): MemoryRecallView | null {
-  if (!Array.isArray(data.memories)) return null;
-  const memories: MemoryItemView[] = [];
-  for (const item of data.memories) {
-    if (!isRecord(item)) continue;
-    const id = readString(item, "id");
-    const title = readString(item, "title") ?? "";
-    const summary = readString(item, "summary") ?? "";
-    if (!id) continue;
-    memories.push({
-      id,
-      kind: readString(item, "kind") ?? "",
-      status: readString(item, "status") ?? "",
-      title,
-      summary,
-      paths: readStringArray(item, "paths"),
-    });
-  }
-  const status = isRecord(data.status) ? data.status : null;
-  return {
-    kind: "memory_recall",
-    memories,
-    activeMemories: status ? readNumber(status, "active_memories") : null,
-  };
-}
-
 function parseContextSearchView(data: Record<string, unknown>): ContextSearchView | null {
   if (!Array.isArray(data.results)) return null;
   const results: { id: string; kind: string; preview: string; sourceIds: string[] }[] = [];
@@ -1072,8 +1030,6 @@ export function parseToolOutput(
     }
     case "config__validate":
       return parseConfigValidateView(data);
-    case "memory__recall":
-      return parseMemoryRecallView(data);
     case "context__search":
       return parseContextSearchView(data);
     case "context__expand": {
