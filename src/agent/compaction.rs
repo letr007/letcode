@@ -772,15 +772,10 @@ const COMPACTION_PREPARATION_RESERVE_TOKENS: u64 = 16_384;
 const MIN_COMPACTION_PREPARATION_RESERVE_TOKENS: u64 = 2_048;
 
 pub(super) fn default_preserve_recent_budget(input_budget: u64) -> u64 {
-    // `input_budget` already excludes the model output and request safety
-    // reserves. Keep a separate preparation reserve so a 20k raw tail is only
-    // selected when the compaction prompt and its checkpoint reply can fit.
-    input_budget
-        .saturating_sub(
-            COMPACTION_PREPARATION_RESERVE_TOKENS
-                .min(input_budget.saturating_sub(MIN_COMPACTION_PREPARATION_RESERVE_TOKENS)),
-        )
-        .min(20_000)
+    let prep_reserve = COMPACTION_PREPARATION_RESERVE_TOKENS
+        .min(input_budget.saturating_sub(MIN_COMPACTION_PREPARATION_RESERVE_TOKENS));
+    let available = input_budget.saturating_sub(prep_reserve);
+    (input_budget.saturating_mul(30) / 100).min(available)
 }
 
 #[cfg(test)]

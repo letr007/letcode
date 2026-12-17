@@ -1739,8 +1739,13 @@ where
     let Some(projected_usage) = agent.projected_token_usage() else {
         return Ok(prepared);
     };
-    let under_soft = !prepared.build.budget.truncated
-        && projected_usage.used_tokens < classification.high_watermark;
+    let projected_input = if projected_usage.input_tokens > 0 {
+        projected_usage.input_tokens
+    } else {
+        projected_usage.used_tokens
+    };
+    let under_soft =
+        !prepared.build.budget.truncated && projected_input < classification.high_watermark;
     if under_soft {
         return Ok(prepared);
     }

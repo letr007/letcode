@@ -98,10 +98,10 @@ fn summary_budget_fit_retires_only_the_visible_prefix() {
         },
     )]));
     let history = vec![
-        HistoryItem::user("first ".repeat(1_000)),
-        HistoryItem::assistant("second ".repeat(1_000)),
-        HistoryItem::user("third ".repeat(1_000)),
-        HistoryItem::assistant("fourth ".repeat(1_000)),
+        HistoryItem::user("first ".repeat(1_500)),
+        HistoryItem::assistant("second ".repeat(1_500)),
+        HistoryItem::user("third ".repeat(1_500)),
+        HistoryItem::assistant("fourth ".repeat(1_500)),
     ];
     agent
         .replace_history(history.clone())

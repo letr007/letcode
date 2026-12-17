@@ -116,6 +116,7 @@ impl ModelRequestMetadata {
                 .filter(|v| *v > 0)
                 .unwrap_or(context_window)
                 .min(context_window / 4)
+                .min(MAX_AUTO_OUTPUT_RESERVE_TOKENS)
         } else if let Some(explicit) = self.max_output_tokens.filter(|v| *v > 0) {
             explicit.max(MIN_OUTPUT_RESERVE_TOKENS)
         } else if let Some(limit) = self.output_limit.filter(|v| *v > 0) {
@@ -619,6 +620,7 @@ const MIN_CONTEXT_WINDOW_TOKENS: u64 = 1024;
 pub(crate) const DEFAULT_FALLBACK_CONTEXT_WINDOW_TOKENS: u64 = 256 * 1024;
 const MIN_OUTPUT_RESERVE_TOKENS: u64 = 128;
 const DEFAULT_FALLBACK_OUTPUT_RESERVE_TOKENS: u64 = 1024;
+const MAX_AUTO_OUTPUT_RESERVE_TOKENS: u64 = 32_768;
 const SAFETY_OVERHEAD_TOKENS: u64 = 256;
 
 pub fn effective_input_budget_tokens(model: ModelRequestMetadata, tools: &[ToolSpec]) -> u64 {
@@ -923,64 +925,70 @@ pub(crate) fn sha256_hex(input: &[u8]) -> String {
 }
 
 pub(crate) fn estimate_history_item_tokens(item: &HistoryItem) -> u64 {
-    if let HistoryItem::ToolOutput {
-        call_id,
-        output_json,
-        attachments,
-    } = item
-        && !attachments.is_empty()
-    {
-        let compact_text = format!(
-            "{call_id}\n{output_json}\n{}",
-            attachments
+    match item {
+        HistoryItem::ContextSummary { text }
+        | HistoryItem::InternalContinuation { text }
+        | HistoryItem::UserShell { text } => (text.len() as u64).div_ceil(4).saturating_add(8),
+        HistoryItem::UserMessage { content } => {
+            let text_bytes = content.prompt_plan_text().len() as u64;
+            let visual_tokens = content
+                .attachments
                 .iter()
-                .map(crate::user_content::UserAttachment::prompt_plan_placeholder)
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-        let text_tokens = (compact_text.len() as u64).div_ceil(3).saturating_add(8);
-        let visual_tokens = attachments
-            .iter()
-            .map(crate::user_content::UserAttachment::visual_token_charge)
-            .sum::<u64>();
-        return text_tokens.saturating_add(visual_tokens);
+                .map(crate::user_content::UserAttachment::visual_token_charge)
+                .sum::<u64>();
+            text_bytes
+                .div_ceil(4)
+                .saturating_add(8)
+                .saturating_add(visual_tokens)
+        }
+        HistoryItem::AssistantTurn { parts } => {
+            let text_bytes = parts
+                .iter()
+                .map(|part| match part {
+                    crate::protocol_frames::AssistantPart::MessageBoundary { .. } => 0,
+                    crate::protocol_frames::AssistantPart::Text { text } => text.len() as u64,
+                    crate::protocol_frames::AssistantPart::Reasoning { text, .. } => {
+                        text.len() as u64
+                    }
+                    crate::protocol_frames::AssistantPart::ToolCall(call) => {
+                        (call.call_id.len() + call.name.len() + call.arguments_json.len()) as u64
+                    }
+                })
+                .sum::<u64>();
+            text_bytes.div_ceil(4).saturating_add(8)
+        }
+        HistoryItem::ToolOutput {
+            call_id,
+            output_json,
+            attachments,
+        } => {
+            let placeholder_bytes = attachments
+                .iter()
+                .map(|attachment| attachment.prompt_plan_placeholder().len() as u64 + 1)
+                .sum::<u64>();
+            let text_bytes = (call_id.len() + output_json.len()) as u64 + placeholder_bytes;
+            let visual_tokens = attachments
+                .iter()
+                .map(crate::user_content::UserAttachment::visual_token_charge)
+                .sum::<u64>();
+            text_bytes
+                .div_ceil(4)
+                .saturating_add(8)
+                .saturating_add(visual_tokens)
+        }
     }
-
-    if let HistoryItem::UserMessage { content } = item
-        && !content.attachments.is_empty()
-    {
-        // Image data URLs are provider transport data, not prompt text. Match
-        // the prompt plan's compact attachment markers, then separately
-        // account for provider auto-detail visual input by image dimensions.
-        let compact_item = HistoryItem::user(content.prompt_plan_text());
-        let json_len = serde_json::to_string(&compact_item)
-            .map(|serialized| serialized.len())
-            .unwrap_or(0);
-        let text_tokens = (json_len as u64).div_ceil(3).saturating_add(8);
-        let visual_tokens = content
-            .attachments
-            .iter()
-            .map(crate::user_content::UserAttachment::visual_token_charge)
-            .sum::<u64>();
-        return text_tokens.saturating_add(visual_tokens);
-    }
-
-    let json_len = serde_json::to_string(item).map(|s| s.len()).unwrap_or(0);
-    (json_len as u64).div_ceil(3).saturating_add(8)
 }
 
 pub(crate) fn estimate_history_tokens(items: &[HistoryItem]) -> u64 {
     items.iter().map(estimate_history_item_tokens).sum()
 }
 
-fn estimate_prelude_tokens(items: &[PromptMessage]) -> u64 {
-    items
-        .iter()
-        .map(|item| {
-            let json_len = serde_json::to_string(item).map(|s| s.len()).unwrap_or(0);
-            (json_len as u64).div_ceil(3).saturating_add(8)
-        })
-        .sum()
+pub(crate) fn estimate_prompt_message_tokens(message: &PromptMessage) -> u64 {
+    (message.text.len() as u64).div_ceil(4).saturating_add(8)
+}
+
+pub(crate) fn estimate_prelude_tokens(items: &[PromptMessage]) -> u64 {
+    items.iter().map(estimate_prompt_message_tokens).sum()
 }
 
 pub(crate) fn estimate_tools_tokens(tools: &[ToolSpec]) -> u64 {
@@ -988,7 +996,7 @@ pub(crate) fn estimate_tools_tokens(tools: &[ToolSpec]) -> u64 {
         return 0;
     }
     let json_len = serde_json::to_string(tools).map(|s| s.len()).unwrap_or(0);
-    (json_len as u64).div_ceil(3).saturating_add(16)
+    (json_len as u64).div_ceil(4).saturating_add(16)
 }
 
 pub(crate) fn estimate_tool_token_breakdown(tools: &[ToolSpec]) -> ToolTokenBreakdown {

@@ -5,10 +5,230 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[test]
 fn automatic_batches_scale_only_when_both_routes_have_room() {
-    assert_eq!(historian_chunk_tokens(830_000, 400_000, false), 80_000);
-    assert_eq!(historian_chunk_tokens(830_000, 100_000, false), 25_000);
-    assert_eq!(historian_chunk_tokens(100_000, 400_000, false), 50_000);
-    assert_eq!(historian_chunk_tokens(830_000, 400_000, true), 50_000);
+    assert_eq!(historian_chunk_tokens(830_000, 600_000, false), 160_000);
+    assert_eq!(historian_chunk_tokens(830_000, 400_000, false), 133_333);
+    assert_eq!(historian_chunk_tokens(830_000, 100_000, false), 33_333);
+    assert_eq!(historian_chunk_tokens(100_000, 400_000, false), 60_000);
+    assert_eq!(historian_chunk_tokens(830_000, 400_000, true), 80_000);
+}
+
+struct StubCoordinator {
+    running: std::sync::atomic::AtomicBool,
+    started: Mutex<Vec<HistoryWork>>,
+}
+
+impl StubCoordinator {
+    fn new(running: bool) -> Self {
+        Self {
+            running: std::sync::atomic::AtomicBool::new(running),
+            started: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn started_count(&self) -> usize {
+        self.started.lock().unwrap().len()
+    }
+}
+
+impl HistoryCoordinator for StubCoordinator {
+    fn failure(&self) -> Option<HistorianFailure> {
+        None
+    }
+    fn pass_limit(&self) -> Option<usize> {
+        None
+    }
+    fn exhausted(&self, _first_source_id: Option<&str>) -> bool {
+        false
+    }
+    fn reduce_pass_limit(&self, _source_len: usize) {}
+    fn is_running(&self) -> bool {
+        self.running.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn cancel(&self) {
+        self.running
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn start(&self, _parent: &Agent, work: HistoryWork) -> Result<()> {
+        self.started.lock().unwrap().push(work);
+        self.running
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+    fn poll(
+        &self,
+        _session: &str,
+        _branch: &str,
+        _revision: u64,
+    ) -> Result<Option<crate::transcript::HistoryPublication>> {
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn background_advance_prepares_at_75_percent_and_applies_at_85_percent() {
+    let config = crate::model_runtime::RuntimeConfig::from_toml(
+        r#"
+active_provider="test"
+[providers.test]
+protocol="responses"
+default_model="m"
+[providers.test.auth]
+type="none"
+[providers.test.endpoints]
+base_url="http://127.0.0.1:1"
+[providers.test.models.m]
+context_window=200000
+output_limit=64000
+[providers.test.models.m.capabilities]
+generation={max_output_tokens=true}
+"#,
+    )
+    .unwrap()
+    .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+    .unwrap();
+    let route = config.route("test", "m").unwrap().clone();
+    let mut agent = Agent::new("m", 5, 0);
+    agent.set_model_catalog(std::collections::HashMap::from([(
+        "m".into(),
+        ModelRequestMetadata {
+            context_window: Some(200_000),
+            output_limit: Some(64_000),
+            output_auto: true,
+            ..Default::default()
+        },
+    )]));
+    agent.set_primary_route(crate::config::ModelRoute::new("test", "m"));
+    agent.set_resolved_model_route(Some(Arc::new(route)));
+    let directory = tempfile::tempdir().unwrap();
+    let mut recorder = TranscriptRecorder::create(directory.path()).unwrap();
+    recorder.record_session_started("test/m").unwrap();
+    for i in 0..8 {
+        recorder
+            .record_user_message(format!("turn {i} {}", "word ".repeat(8_000)))
+            .unwrap();
+        recorder
+            .record_assistant_message(format!("reply {i} {}", "text ".repeat(8_000)))
+            .unwrap();
+    }
+    let recorder = Arc::new(Mutex::new(recorder));
+    let projected = recorder.clone();
+    agent.set_runtime_snapshot_provider(Arc::new(move || {
+        let recorder = projected.lock().unwrap();
+        let records = crate::transcript::read_records(recorder.path())?;
+        Ok(
+            crate::transcript::transcript_projection::project_runtime_restore_snapshot(
+                recorder.session_id().to_string(),
+                records,
+                crate::transcript::transcript_projection::SessionContextCursor {
+                    branch_id: None,
+                    leaf_sequence: None,
+                },
+                &[],
+            )?
+            .snapshot,
+        )
+    }));
+    agent.reload_runtime_snapshot_from_provider().unwrap();
+
+    let coordinator = Arc::new(StubCoordinator::new(false));
+    agent.historian_runtime = Some(coordinator.clone());
+    let (_, limit) = current_input_usage_and_limit(&agent);
+    let anchor = |input_tokens| TokenUsageEstimate {
+        used_tokens: input_tokens + 20_000,
+        context_window_tokens: 200_000,
+        input_tokens,
+        output_tokens: 20_000,
+        cached_tokens: 0,
+    };
+
+    let observed = recorder.clone();
+    let mut events = move |event| {
+        let result =
+            crate::agent::event_journal::persist_agent_event(&mut observed.lock().unwrap(), &event)
+                .map(|_| ());
+        std::future::ready(result)
+    };
+
+    agent.install_provider_usage_anchor_for_test(anchor(limit * 70 / 100));
+    assert!(
+        !advance(&mut agent, false, false, &mut events)
+            .await
+            .unwrap()
+    );
+    assert_eq!(coordinator.started_count(), 0);
+
+    agent.install_provider_usage_anchor_for_test(anchor(limit * 76 / 100));
+    assert!(
+        !advance(&mut agent, false, false, &mut events)
+            .await
+            .unwrap()
+    );
+    assert_eq!(coordinator.started_count(), 1);
+
+    let first_work = coordinator.started.lock().unwrap().pop().unwrap();
+    let pub1 = crate::historian::parse_publication(
+        &first_work.id,
+        &first_work.source_ids,
+        &format!(
+            "<episode><end>{}</end><title>Batch 1</title><importance>70</importance><detailed>D1</detailed><compact>C1</compact><anchor>A1</anchor></episode>",
+            first_work.source_ids.len()
+        ),
+    )
+    .unwrap();
+    recorder
+        .lock()
+        .unwrap()
+        .record_history_event(TranscriptEvent::HistoryPublished(pub1), first_work.revision)
+        .unwrap();
+    agent.reload_runtime_snapshot_from_provider().unwrap();
+    coordinator.cancel();
+
+    while let Some(next_work) = work(&agent, false, None).unwrap() {
+        if next_work.uncovered_tokens < next_work.chunk_tokens / 2 {
+            break;
+        }
+        let next_pub = crate::historian::parse_publication(
+            &next_work.id,
+            &next_work.source_ids,
+            &format!(
+                "<episode><end>{}</end><title>Batch</title><importance>70</importance><detailed>D</detailed><compact>C</compact><anchor>A</anchor></episode>",
+                next_work.source_ids.len()
+            ),
+        )
+        .unwrap();
+        recorder
+            .lock()
+            .unwrap()
+            .record_history_event(
+                TranscriptEvent::HistoryPublished(next_pub),
+                next_work.revision,
+            )
+            .unwrap();
+        agent.reload_runtime_snapshot_from_provider().unwrap();
+    }
+
+    agent.install_provider_usage_anchor_for_test(anchor(limit * 80 / 100));
+    assert!(
+        !advance(&mut agent, false, false, &mut events)
+            .await
+            .unwrap()
+    );
+    assert_eq!(coordinator.started_count(), 0);
+
+    agent.install_provider_usage_anchor_for_test(anchor(limit * 86 / 100));
+    assert!(
+        advance(&mut agent, false, false, &mut events)
+            .await
+            .unwrap()
+    );
+    let records = crate::transcript::read_records(recorder.lock().unwrap().path()).unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(r.event, TranscriptEvent::HistoryApplied(_)))
+            .count(),
+        1
+    );
 }
 
 mod integration_tests {

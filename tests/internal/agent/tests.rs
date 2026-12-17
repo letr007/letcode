@@ -2291,10 +2291,11 @@ fn new_session_reset_discards_restored_runtime_metadata() {
 }
 
 #[test]
-fn default_preserve_recent_budget_uses_reserve_aware_pi_style_20k_tail() {
-    assert_eq!(default_preserve_recent_budget(1_000), 1_000);
+fn default_preserve_recent_budget_scales_with_input_budget() {
+    assert_eq!(default_preserve_recent_budget(1_000), 300);
     assert_eq!(default_preserve_recent_budget(20_000), 3_616);
-    assert_eq!(default_preserve_recent_budget(100_000), 20_000);
+    assert_eq!(default_preserve_recent_budget(100_000), 30_000);
+    assert_eq!(default_preserve_recent_budget(900_000), 270_000);
 }
 
 #[test]
@@ -3452,15 +3453,12 @@ mod integration_tests {
             .await
             .expect("tool call completes");
 
-        let expected_delta = serde_json::to_string(
+        let expected_delta = estimate_trailing_history_item_tokens(
             agent
                 .history_for_test()
                 .last()
                 .expect("tool output appended"),
-        )
-        .expect("tool output serializes")
-        .len()
-        .div_ceil(4) as u64;
+        );
         assert!(events.iter().any(|event| matches!(
             event,
             AgentEvent::TokenUsageUpdated {

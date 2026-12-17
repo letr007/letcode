@@ -955,4 +955,46 @@ mod integration_tests {
         assert!(mixed.builtin > 0 && mixed.mcp > 0, "{mixed:?}");
         assert_eq!(mixed.total(), estimate_tools_tokens(&mixed_tools));
     }
+
+    #[test]
+    fn auto_output_reserve_caps_at_32k_and_replay_payload_is_excluded_from_token_estimate() {
+        let auto_large = ModelRequestMetadata {
+            context_window: Some(200_000),
+            output_limit: Some(64_000),
+            output_auto: true,
+            ..Default::default()
+        };
+        assert_eq!(auto_large.history_output_reserve_tokens(), 32_768);
+
+        let plain = HistoryItem::AssistantTurn {
+            parts: vec![crate::protocol_frames::AssistantPart::Reasoning {
+                item_id: Some("rs-1".into()),
+                text: "short reasoning".into(),
+                replay: None,
+                progress_update: false,
+            }],
+        };
+        let with_replay = HistoryItem::AssistantTurn {
+            parts: vec![crate::protocol_frames::AssistantPart::Reasoning {
+                item_id: Some("rs-1".into()),
+                text: "short reasoning".into(),
+                replay: Some(crate::model_runtime::OpaqueReplayState::new(
+                    "openai.responses",
+                    1,
+                    crate::model_runtime::ReplayProducer {
+                        scope: crate::model_runtime::ReplayScope::Protocol,
+                        protocol_id: crate::model_runtime::ProtocolId::new("responses").unwrap(),
+                        profile_identity: None,
+                        route_identity: None,
+                    },
+                    json!({ "encrypted_content": "A".repeat(100_000) }),
+                )),
+                progress_update: false,
+            }],
+        };
+        assert_eq!(
+            estimate_history_item_tokens(&plain),
+            estimate_history_item_tokens(&with_replay)
+        );
+    }
 }

@@ -303,6 +303,7 @@ impl ProtocolItem {
         Self::ContextSummary { text: text.into() }
     }
 
+    #[cfg(test)]
     pub fn user(text: impl Into<String>) -> Self {
         Self::UserMessage {
             content: UserMessageContent::new(text, Vec::new()),

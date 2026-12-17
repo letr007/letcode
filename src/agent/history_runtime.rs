@@ -16,6 +16,8 @@ pub(crate) struct HistoryWork {
     pub(crate) branch_id: String,
     pub(crate) revision: u64,
     pub(crate) source_ids: Vec<String>,
+    pub(crate) uncovered_tokens: u64,
+    pub(crate) chunk_tokens: u64,
     pub(crate) input: crate::user_content::UserMessageContent,
     pub(crate) project_path: String,
     pub(crate) external_fact_ids: Vec<String>,
@@ -53,35 +55,61 @@ pub(crate) trait HistoryCoordinator: Send + Sync {
 
 fn historian_chunk_tokens(main_budget: u64, helper_budget: u64, manual: bool) -> u64 {
     let ceiling = if manual {
-        50_000
+        80_000
     } else {
-        (main_budget / 10).clamp(50_000, 80_000)
+        (main_budget / 5).clamp(60_000, 160_000)
     };
-    (helper_budget / 4).clamp(20_000, ceiling)
+    (helper_budget / 3).clamp(20_000, ceiling)
 }
 
-const BATCHED_APPLICATION_MIN_BUDGET_TOKENS: u64 = 250_000;
+const PREPARE_WATERMARK_PERCENT: u64 = 75;
+const APPLY_WATERMARK_PERCENT: u64 = 85;
+const EMERGENCY_APPLY_WATERMARK_PERCENT: u64 = 92;
 
-fn unapplied_published_tokens(agent: &Agent) -> u64 {
+fn current_input_usage_and_limit(agent: &Agent) -> (u64, u64) {
+    let model = agent.active_model_metadata();
+    let tools = agent.tool_definitions();
+    let tools_tokens = if model.supports_tools {
+        crate::request_builder::estimate_tools_tokens(&tools)
+    } else {
+        0
+    };
+    let total_input_limit =
+        effective_input_budget_tokens(model, &tools).saturating_add(tools_tokens);
+    if let Some(projected) = agent.projected_token_usage()
+        && projected.input_tokens > 0
+    {
+        return (projected.input_tokens, total_input_limit);
+    }
+    let prelude_tokens = crate::request_builder::estimate_prelude_tokens(&agent.prelude);
+    let history_tokens: u64 = agent
+        .active_history_items()
+        .iter()
+        .map(crate::request_builder::estimate_history_item_tokens)
+        .sum();
+    (
+        prelude_tokens
+            .saturating_add(tools_tokens)
+            .saturating_add(history_tokens),
+        total_input_limit,
+    )
+}
+
+fn has_pending_prefix_publication(agent: &Agent) -> bool {
     let archive = &agent.runtime_snapshot.history_archive;
-    let pending: std::collections::HashSet<_> = archive
+    let frames = agent.active_protocol_frames();
+    let Some(first) = frames
+        .iter()
+        .find(|f| !matches!(f.item, HistoryItem::ContextSummary { .. }))
+        .and_then(|f| f.source_provenance.as_ref())
+        .and_then(|p| p.source_id.as_ref())
+    else {
+        return false;
+    };
+    archive
         .publications
         .values()
-        .filter(|p| !archive.applied_ids.contains(&p.id))
-        .flat_map(|p| p.source_ids.iter())
-        .collect();
-    agent
-        .active_protocol_frames()
-        .iter()
-        .filter(|f| !matches!(f.item, HistoryItem::ContextSummary { .. }))
-        .take_while(|f| {
-            f.source_provenance
-                .as_ref()
-                .and_then(|p| p.source_id.as_ref())
-                .is_some_and(|id| pending.contains(id))
-        })
-        .map(|f| crate::request_builder::estimate_history_item_tokens(&f.item))
-        .sum()
+        .any(|p| !archive.applied_ids.contains(&p.id) && p.source_ids.first() == Some(first))
 }
 
 // Live appends retain process-local frame identities for request replay, but
@@ -197,6 +225,10 @@ fn work_for_route(
     let helper_budget =
         effective_input_budget_tokens(helper.active_model_metadata(), &helper.tool_definitions());
     let chunk_tokens = historian_chunk_tokens(budget, helper_budget, manual);
+    let uncovered_tokens: u64 = history[start..cut.cut_end]
+        .iter()
+        .map(crate::request_builder::estimate_history_item_tokens)
+        .sum();
     let mut tokens = 0u64;
     let mut requested = start;
     for (offset, item) in history[start..cut.cut_end].iter().enumerate() {
@@ -265,6 +297,8 @@ fn work_for_route(
                     branch_id: snapshot.active_context.branch_id.clone(),
                     revision: snapshot.context_scope_revision,
                     source_ids,
+                    uncovered_tokens,
+                    chunk_tokens,
                     input,
                     project_path: crate::tool::workspace_root_for_subagent_lock()?
                         .to_string_lossy()
@@ -521,6 +555,7 @@ fn start_next(
     runtime: &dyn HistoryCoordinator,
     manual: bool,
     blocking: bool,
+    has_pending: bool,
 ) -> Result<bool> {
     let failure = runtime.failure();
     if let Some(failure) = &failure
@@ -532,6 +567,9 @@ fn start_next(
     let Some(work) = work(agent, manual, runtime.pass_limit())? else {
         return Ok(false);
     };
+    if !blocking && !manual && has_pending && work.uncovered_tokens < work.chunk_tokens / 2 {
+        return Ok(false);
+    }
     let first = work.source_ids.first();
     if runtime.exhausted(first.map(String::as_str)) {
         if blocking {
@@ -647,37 +685,39 @@ where
             }
         }
     }
-    let input_budget =
-        effective_input_budget_tokens(agent.active_model_metadata(), &agent.tool_definitions());
-    let raw_tokens: u64 = agent
-        .active_history_items()
-        .iter()
-        .map(crate::request_builder::estimate_history_item_tokens)
-        .sum();
-    if !blocking && raw_tokens < input_budget.saturating_mul(65) / 100 {
-        return Ok(false);
-    }
-    let ready = blocking || {
-        let pending = unapplied_published_tokens(agent);
-        pending > 0
-            && (input_budget < BATCHED_APPLICATION_MIN_BUDGET_TOKENS
-                || raw_tokens.saturating_sub(pending) <= input_budget / 5)
-    };
-    if ready && let Some(application) = pending_application(agent, blocking)? {
-        apply_history(agent, application, blocking, on_event).await?;
-        return Ok(true);
-    }
-    if let Some(runtime) = &runtime {
-        if !blocking {
-            if !runtime.is_running()
-                && !start_next(agent, runtime.as_ref(), manual, false)?
-                && let Some(application) = pending_application(agent, false)?
-            {
-                apply_history(agent, application, false, on_event).await?;
-                return Ok(true);
-            }
+    if blocking {
+        if let Some(application) = pending_application(agent, true)? {
+            apply_history(agent, application, true, on_event).await?;
+            return Ok(true);
+        }
+    } else {
+        let (used_input, total_input_limit) = current_input_usage_and_limit(agent);
+        let prepare_threshold = total_input_limit.saturating_mul(PREPARE_WATERMARK_PERCENT) / 100;
+        if used_input < prepare_threshold {
             return Ok(false);
         }
+        let apply_threshold = total_input_limit.saturating_mul(APPLY_WATERMARK_PERCENT) / 100;
+        let emergency_threshold =
+            total_input_limit.saturating_mul(EMERGENCY_APPLY_WATERMARK_PERCENT) / 100;
+        let has_pending = has_pending_prefix_publication(agent);
+        let started_next = if let Some(runtime) = &runtime
+            && !runtime.is_running()
+        {
+            start_next(agent, runtime.as_ref(), manual, false, has_pending)?
+        } else {
+            false
+        };
+        let running = runtime.as_ref().is_some_and(|r| r.is_running());
+        let should_apply = has_pending
+            && ((used_input >= apply_threshold && !running && !started_next)
+                || used_input >= emergency_threshold);
+        if should_apply && let Some(application) = pending_application(agent, false)? {
+            apply_history(agent, application, false, on_event).await?;
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    if let Some(runtime) = &runtime {
         let session = agent
             .runtime_snapshot
             .session_id
@@ -690,7 +730,7 @@ where
         // within this bounded preparation round rather than failing the turn.
         let mut shrink_rounds = 0u8;
         loop {
-            if !runtime.is_running() && !start_next(agent, runtime.as_ref(), manual, true)? {
+            if !runtime.is_running() && !start_next(agent, runtime.as_ref(), manual, true, false)? {
                 return Ok(false);
             }
             let outcome = tokio::time::timeout(std::time::Duration::from_secs(610), async {

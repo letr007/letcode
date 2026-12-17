@@ -5138,25 +5138,7 @@ struct WorkflowAutoContinuePayload {
 }
 
 fn estimate_trailing_history_item_tokens(item: &HistoryItem) -> u64 {
-    if let HistoryItem::UserMessage { content } = item
-        && !content.attachments.is_empty()
-    {
-        let compact_item = HistoryItem::user(content.prompt_plan_text());
-        let json_len = serde_json::to_string(&compact_item)
-            .map(|serialized| serialized.len())
-            .unwrap_or(0);
-        let text_tokens = (json_len as u64).div_ceil(4);
-        let visual_tokens = content
-            .attachments
-            .iter()
-            .map(crate::user_content::UserAttachment::visual_token_charge)
-            .sum::<u64>();
-        return text_tokens.saturating_add(visual_tokens);
-    }
-
-    serde_json::to_string(item)
-        .map(|serialized| (serialized.len() as u64).div_ceil(4))
-        .unwrap_or(0)
+    crate::request_builder::estimate_history_item_tokens(item)
 }
 
 fn capped_tool_call_limit(

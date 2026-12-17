@@ -1323,8 +1323,7 @@ fn history_item_content(item: &HistoryItem) -> PromptSegmentContent {
 }
 
 fn estimate_prompt_message_tokens(message: &PromptMessage) -> Option<u64> {
-    let json_len = serde_json::to_string(message).ok()?.len();
-    Some((json_len as u64).div_ceil(3).saturating_add(8))
+    Some(super::estimate_prompt_message_tokens(message))
 }
 
 fn message_stable_key(message: &PromptMessage) -> String {
