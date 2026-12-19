@@ -103,8 +103,21 @@ export function WorkspaceStage() {
           >
             {(workspace) => {
               const failed = () => workspace().status === "failed";
-              const errorDetail = () =>
-                workspace().error ?? (failed() ? store.workspaceError : null);
+              const errorDetail = () => workspace().error ?? store.workspaceError;
+              const statusLabel = () => {
+                switch (workspace().status) {
+                  case "failed":
+                    return t("workspace.status.failed");
+                  case "running":
+                    return t("workspace.status.running");
+                  case "starting":
+                    return t("workspace.status.starting");
+                  case "stopping":
+                    return t("workspace.status.stopping");
+                  default:
+                    return t("workspace.status.stopped");
+                }
+              };
               return (
                 <>
                   <div class="flex items-center gap-2">
@@ -115,9 +128,7 @@ export function WorkspaceStage() {
                       {workspace().name}
                     </h2>
                     <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
-                      {failed()
-                        ? t("workspace.status.failed")
-                        : t("workspace.status.stopped")}
+                      {statusLabel()}
                     </span>
                   </div>
 
@@ -152,7 +163,7 @@ export function WorkspaceStage() {
                       onClick={() => void startActiveWorkspace()}
                       class="press-scale rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-2 text-[12px] font-medium text-[var(--btn-primary-fg)]"
                     >
-                      {failed()
+                      {failed() || errorDetail()
                         ? t("workspace.retryStart")
                         : t("workspace.startWorkspace")}
                     </button>
