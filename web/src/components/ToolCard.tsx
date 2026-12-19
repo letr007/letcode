@@ -552,7 +552,7 @@ function DiffPreview(props: { text: string }) {
           onClick={() => setShowAll(true)}
           class="sticky bottom-0 flex w-full items-center justify-center border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-1.5 text-[11px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
         >
-          {t("tool.showFull")} · {rows().length}
+          {t("tool.output.expand", { count: rows().length })}
         </button>
       </Show>
     </div>
