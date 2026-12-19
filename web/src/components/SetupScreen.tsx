@@ -1,6 +1,6 @@
 import { Show, createSignal } from "solid-js";
 import { locale, setLocale, t } from "../i18n";
-import { completeSetup } from "../store";
+import { completeSetup, logout } from "../store";
 
 const inputClass =
   "w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-input)] px-3.5 py-2.5 font-mono text-sm text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-45";
@@ -8,6 +8,7 @@ const inputClass =
 export function SetupScreen() {
   const [baseUrl, setBaseUrl] = createSignal("https://api.openai.com/v1");
   const [apiKey, setApiKey] = createSignal("");
+  const [showKey, setShowKey] = createSignal(false);
   const [model, setModel] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);
   const [submitting, setSubmitting] = createSignal(false);
@@ -33,7 +34,7 @@ export function SetupScreen() {
     label: string,
     value: () => string,
     setValue: (value: string) => void,
-    type = "text",
+    placeholder?: string,
   ) => (
     <div>
       <label for={id} class="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
@@ -41,8 +42,9 @@ export function SetupScreen() {
       </label>
       <input
         id={id}
-        type={type}
+        type="text"
         value={value()}
+        placeholder={placeholder}
         onInput={(event) => {
           setValue(event.currentTarget.value);
           setError(null);
@@ -57,7 +59,14 @@ export function SetupScreen() {
 
   return (
     <div class="relative flex min-h-dvh items-center justify-center bg-[var(--bg-canvas)] px-4 py-10 text-[var(--text-primary)]">
-      <div class="absolute right-4 top-4">
+      <div class="absolute right-4 top-4 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => void logout()}
+          class="press-scale rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+        >
+          {t("settings.signOut")}
+        </button>
         <button
           type="button"
           onClick={() => setLocale(locale() === "zh-CN" ? "en" : "zh-CN")}
@@ -94,9 +103,49 @@ export function SetupScreen() {
         </Show>
 
         <form onSubmit={onSubmit} class="space-y-4">
-          {field("setup-base-url", t("setup.baseUrl"), baseUrl, setBaseUrl)}
-          {field("setup-api-key", t("setup.apiKey"), apiKey, setApiKey, "password")}
-          {field("setup-model", t("setup.model"), model, setModel)}
+          {field("setup-base-url", t("setup.baseUrl"), baseUrl, setBaseUrl, "https://api.openai.com/v1")}
+          <div>
+            <label for="setup-api-key" class="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+              {t("setup.apiKey")}
+            </label>
+            <div class="relative">
+              <input
+                id="setup-api-key"
+                type={showKey() ? "text" : "password"}
+                value={apiKey()}
+                placeholder="sk-…"
+                onInput={(event) => {
+                  setApiKey(event.currentTarget.value);
+                  setError(null);
+                }}
+                spellcheck={false}
+                autocomplete="off"
+                disabled={submitting()}
+                class={`${inputClass} pr-10`}
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey((v) => !v)}
+                aria-label={showKey() ? t("login.hideToken") : t("login.showToken")}
+                class="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+              >
+                <Show
+                  when={showKey()}
+                  fallback={
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" class="h-4 w-4">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M2.5 10s2.8-5 7.5-5 7.5 5 7.5 5-2.8 5-7.5 5-7.5-5-7.5-5Z" />
+                      <circle cx="10" cy="10" r="2.2" />
+                    </svg>
+                  }
+                >
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" class="h-4 w-4">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M3 3l14 14M8.5 8.6a2.2 2.2 0 0 0 2.9 2.9M6.2 6.3C4.1 7.4 2.5 10 2.5 10s2.8 5 7.5 5c1.5 0 2.8-.4 3.9-1.1M9.1 5.1c.3-.1.6-.1.9-.1 4.7 0 7.5 5 7.5 5s-.9 1.6-2.5 3" />
+                  </svg>
+                </Show>
+              </button>
+            </div>
+          </div>
+          {field("setup-model", t("setup.model"), model, setModel, "gpt-5.4")}
           <button
             type="submit"
             disabled={!ready() || submitting()}

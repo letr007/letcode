@@ -394,6 +394,17 @@ export function DirectoryPicker(props: {
   }
 
   const selectDisabled = () => submitting() || !pathInput().trim();
+  const pathDiverged = () => {
+    const typed = pathInput().trim();
+    const current = listing()?.path;
+    return Boolean(typed && current && typed !== current);
+  };
+  const targetFolderLabel = () => {
+    const raw = (pathInput().trim() || listing()?.path || "").replace(/[\\/]+$/, "");
+    if (!raw) return "";
+    const parts = raw.split(/[\\/]/).filter(Boolean);
+    return parts[parts.length - 1] ?? raw;
+  };
 
   function onTab(event: KeyboardEvent) {
     if (event.key !== "Tab" || !dialogRef) return;
@@ -635,7 +646,7 @@ export function DirectoryPicker(props: {
                       class="flex items-center justify-between gap-2 break-words rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1.5 text-[11px] leading-snug text-[var(--danger)]"
                     >
                       <span class="min-w-0 flex-1">{message()}</span>
-                      <Show when={!listing() && loadError()}>
+                      <Show when={loadError()}>
                         <button
                           type="button"
                           onClick={() => void load(undefined, -1)}
@@ -709,29 +720,41 @@ export function DirectoryPicker(props: {
             </div>
 
             <footer
-              class="flex shrink-0 items-center justify-end gap-1.5 border-t border-[var(--border-subtle)] px-5 py-3"
+              class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-5 py-3"
             >
-              <button
-                type="button"
-                onClick={close}
-                disabled={submitting()}
-                class="press-scale rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
-              >
-                {t("workspace.cancel")}
-              </button>
-              <button
-                type="button"
-                onClick={() => void selectFolder()}
-                disabled={selectDisabled()}
-                class="press-scale inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--btn-primary-fg)] disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <Show when={submitting()}>
-                  <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current/30 border-t-current" />
-                </Show>
-                <span>
-                  {submitting() ? t("workspace.startingAction") : t("workspace.selectFolder")}
+              <Show when={pathDiverged()}>
+                <span class="min-w-0 truncate text-[11px] text-[var(--warn)]">
+                  {t("workspace.pathNotApplied")}
                 </span>
-              </button>
+              </Show>
+              <div class="ml-auto flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={close}
+                  disabled={submitting()}
+                  class="press-scale rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+                >
+                  {t("workspace.cancel")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void selectFolder()}
+                  disabled={selectDisabled()}
+                  title={pathInput().trim() || listing()?.path || undefined}
+                  class="press-scale inline-flex max-w-[220px] items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--btn-primary-fg)] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Show when={submitting()}>
+                    <span class="h-3 w-3 shrink-0 animate-spin rounded-full border-[1.5px] border-current/30 border-t-current" />
+                  </Show>
+                  <span class="truncate">
+                    {submitting()
+                      ? t("workspace.startingAction")
+                      : targetFolderLabel()
+                        ? t("workspace.selectTarget", { name: targetFolderLabel() })
+                        : t("workspace.selectFolder")}
+                  </span>
+                </button>
+              </div>
             </footer>
           </div>
         </div>

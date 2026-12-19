@@ -1,4 +1,5 @@
 import { createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { t } from "../i18n";
 import { store } from "../store";
 import { SessionTitle } from "./SessionTitle";
 
@@ -17,11 +18,8 @@ export function SessionHeading() {
   let heading!: HTMLHeadingElement;
   let flight: Animation | undefined;
   let launched: SessionTitleCapture | null = null;
-  const workspaceName = () =>
-    store.snapshot?.workspace_name ||
-    store.workspaces.find((item) => item.id === store.activeWorkspaceId)?.name ||
-    "letcode";
-  const title = () => store.snapshot?.session.title || workspaceName();
+  const fallbackTitle = () => t("sidebar.untitled");
+  const title = () => store.snapshot?.session.title || fallbackTitle();
   const requested = () => {
     const change = store.sessionTransition;
     const pick = selection();
@@ -69,7 +67,7 @@ export function SessionHeading() {
     <SessionTitle
       sessionId={requested()?.sessionId ?? store.snapshot?.session.id}
       title={displayed()}
-      placeholder={workspaceName()}
+      placeholder={fallbackTitle()}
     />
   </h1>;
 }

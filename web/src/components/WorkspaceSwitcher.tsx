@@ -588,6 +588,11 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
             class={`h-1.5 w-1.5 shrink-0 rounded-full ${workspaceDotClass(activeStatus())}`}
             aria-hidden="true"
           />
+          <Show when={active()?.remote_url}>
+            <span class="shrink-0 rounded bg-[var(--accent-soft)] px-1 py-px font-mono text-[9.5px] text-[var(--accent)]">
+              {active()?.remote_client_name || "remote"}
+            </span>
+          </Show>
           <span class="min-w-0 truncate">{name()}</span>
           <Show
             when={busy()}

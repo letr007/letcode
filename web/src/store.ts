@@ -46,6 +46,7 @@ export type AuthStatus = "checking" | "unauthenticated" | "authenticated";
 interface AppStoreState {
   authStatus: AuthStatus;
   authError: string | null;
+  authConnectionFailed: boolean;
   setupRequired: boolean;
   snapshot: ServerSnapshot | null;
   sessionTransition: SessionTransition | null;
@@ -77,6 +78,7 @@ interface AppStoreState {
 const [store, setStore] = createStore<AppStoreState>({
   authStatus: "checking",
   authError: null,
+  authConnectionFailed: false,
   setupRequired: false,
   snapshot: null,
   sessionTransition: null,
@@ -1983,14 +1985,21 @@ export async function initApp(): Promise<void> {
   }
 
   try {
+    setStore("authConnectionFailed", false);
     await loadAuthenticatedWorkspace(deepLinkOptions);
   } catch (err) {
     if (err instanceof ApiClientError && err.status === 401) {
-      setStore("authStatus", "unauthenticated");
+      setStore(
+        produce((s) => {
+          s.authStatus = "unauthenticated";
+          s.authConnectionFailed = false;
+        }),
+      );
     } else {
       setStore(
         produce((s) => {
           s.authStatus = "unauthenticated";
+          s.authConnectionFailed = true;
           s.authError =
             err instanceof Error ? err.message : t("store.connectFailed");
         }),
@@ -1999,8 +2008,28 @@ export async function initApp(): Promise<void> {
   }
 }
 
-export async function login(token: string): Promise<boolean> {
+export function clearAuthError(): void {
   setStore("authError", null);
+}
+
+export async function retryInitConnection(): Promise<void> {
+  setStore(
+    produce((s) => {
+      s.authStatus = "checking";
+      s.authError = null;
+      s.authConnectionFailed = false;
+    }),
+  );
+  await initApp();
+}
+
+export async function login(token: string): Promise<boolean> {
+  setStore(
+    produce((s) => {
+      s.authError = null;
+      s.authConnectionFailed = false;
+    }),
+  );
   try {
     await api.loginWithToken(token.trim());
     await loadAuthenticatedWorkspace();

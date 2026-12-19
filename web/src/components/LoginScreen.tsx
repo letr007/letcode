@@ -1,11 +1,16 @@
-import { Show, createSignal } from "solid-js";
+import { Show, createSignal, onMount } from "solid-js";
 import { locale, setLocale, t } from "../i18n";
-import { login, store } from "../store";
+import { clearAuthError, login, retryInitConnection, store } from "../store";
 
 export function LoginScreen() {
   const [token, setToken] = createSignal("");
   const [showToken, setShowToken] = createSignal(false);
   const [submitting, setSubmitting] = createSignal(false);
+  let tokenInputRef: HTMLInputElement | undefined;
+
+  onMount(() => {
+    tokenInputRef?.focus({ preventScroll: true });
+  });
 
   async function onSubmit(e: Event) {
     e.preventDefault();
@@ -50,8 +55,20 @@ export function LoginScreen() {
 
         <Show when={store.authError}>
           {(err) => (
-            <div class="anim-fade-up mb-4 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--danger)]">
-              {err()}
+            <div
+              role="alert"
+              class="anim-fade-up mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--danger)]"
+            >
+              <span class="min-w-0 flex-1">{err()}</span>
+              <Show when={store.authConnectionFailed}>
+                <button
+                  type="button"
+                  onClick={() => void retryInitConnection()}
+                  class="press-scale shrink-0 rounded-md border border-[var(--danger-border)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                >
+                  {t("login.retryConnection")}
+                </button>
+              </Show>
             </div>
           )}
         </Show>
@@ -66,12 +83,16 @@ export function LoginScreen() {
             </label>
             <div class="relative">
               <input
+                ref={tokenInputRef}
                 id="access-token"
                 type={showToken() ? "text" : "password"}
                 autocomplete="current-password"
                 placeholder={t("login.tokenPlaceholder")}
                 value={token()}
-                onInput={(e) => setToken(e.currentTarget.value)}
+                onInput={(e) => {
+                  setToken(e.currentTarget.value);
+                  if (store.authError) clearAuthError();
+                }}
                 class="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-input)] py-2.5 pl-3.5 pr-10 font-mono text-sm text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
               />
               <button
