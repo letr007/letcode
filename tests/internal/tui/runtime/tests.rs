@@ -1901,11 +1901,11 @@ fn running_turn_opens_session_setting_dialogs() {
 }
 
 #[test]
-fn thoughts_command_is_available_during_active_turn_and_child_view() {
+fn display_command_is_available_during_active_turn_and_child_view() {
     let mut runtime = runtime();
     runtime.session_turn_active = true;
     runtime.state_mut().phase = AppPhase::Running;
-    runtime.state_mut().set_input("/thoughts compact");
+    runtime.state_mut().set_input("/display compact");
 
     assert_eq!(
         runtime
@@ -1913,10 +1913,7 @@ fn thoughts_command_is_available_during_active_turn_and_child_view() {
             .expect("active turn accepts local display command"),
         None
     );
-    assert_eq!(
-        runtime.state().thoughts_display,
-        ThoughtsDisplayMode::Compact
-    );
+    assert_eq!(runtime.state().display_mode, DisplayMode::Compact);
 
     runtime.state_mut().replace_child_timeline_from_records(
         &[],
@@ -1927,14 +1924,14 @@ fn thoughts_command_is_available_during_active_turn_and_child_view() {
         1,
         1,
     );
-    runtime.state_mut().set_input("/thoughts full");
+    runtime.state_mut().set_input("/display full");
     assert_eq!(
         runtime
             .handle_input_action(InputAction::Submit)
             .expect("child view accepts local display command"),
         None
     );
-    assert_eq!(runtime.state().thoughts_display, ThoughtsDisplayMode::Full);
+    assert_eq!(runtime.state().display_mode, DisplayMode::Full);
 }
 
 #[test]
@@ -9134,74 +9131,40 @@ mod integration_tests {
     }
 
     #[test]
-    fn thoughts_command_opens_picker_and_persists_selected_mode() {
+    fn display_command_opens_picker_and_persists_selected_mode() {
         let mut runtime = runtime();
-        runtime.state_mut().set_input("/thoughts");
+        runtime.state_mut().set_input("/display");
 
         assert_eq!(
             runtime
                 .handle_input_action(InputAction::Submit)
-                .expect("thoughts picker opens"),
+                .expect("display picker opens"),
             None
         );
         assert!(matches!(
             runtime.state().dialog(),
             Some(dialog)
-                if dialog.kind == DialogKind::ThoughtsPicker
+                if dialog.kind == DialogKind::DisplayPicker
                     && dialog.selected_item().map(|item| item.id.as_str()) == Some("full")
         ));
 
         runtime
             .handle_input_action(InputAction::DialogPrev)
-            .expect("select scroll");
-        runtime
-            .handle_input_action(InputAction::DialogPrev)
-            .expect("select titles");
+            .expect("select standard");
         runtime
             .handle_input_action(InputAction::DialogAccept)
-            .expect("accept thoughts display");
+            .expect("accept display");
 
+        assert_eq!(runtime.state().display_mode, DisplayMode::Standard);
         assert_eq!(
             runtime.state().thoughts_display,
-            ThoughtsDisplayMode::Titles
+            ThoughtsDisplayMode::Scroll
         );
+        assert_eq!(runtime.state().tools_display, ToolsDisplayMode::Detailed);
         assert!(!runtime.state().dialog_is_open());
         assert_eq!(
-            TuiPreferences::load_from_dir(&runtime.preferences_dir).thoughts_display,
-            ThoughtsDisplayMode::Titles
-        );
-    }
-
-    #[test]
-    fn tools_command_opens_picker_and_persists_selected_mode() {
-        let mut runtime = runtime();
-        runtime.state_mut().set_input("/tools");
-
-        assert_eq!(
-            runtime
-                .handle_input_action(InputAction::Submit)
-                .expect("tools picker opens"),
-            None
-        );
-        assert!(matches!(
-            runtime.state().dialog(),
-            Some(dialog)
-                if dialog.kind == DialogKind::ToolsPicker
-                    && dialog.selected_item().map(|item| item.id.as_str()) == Some("detailed")
-        ));
-
-        runtime
-            .handle_input_action(InputAction::DialogPrev)
-            .expect("select compact");
-        runtime
-            .handle_input_action(InputAction::DialogAccept)
-            .expect("accept tools display");
-
-        assert_eq!(runtime.state().tools_display, ToolsDisplayMode::Compact);
-        assert!(!runtime.state().dialog_is_open());
-        assert_eq!(
-            TuiPreferences::load_from_dir(&runtime.preferences_dir).tools_display,
-            ToolsDisplayMode::Compact
+            TuiPreferences::load_from_dir(&runtime.preferences_dir).display,
+            DisplayMode::Standard
         );
     }
 
@@ -9272,21 +9235,18 @@ service_tier = true
     }
 
     #[test]
-    fn thoughts_numeric_alias_persists_and_loads_for_a_new_runtime() {
+    fn display_numeric_alias_persists_and_loads_for_a_new_runtime() {
         let mut runtime = runtime();
-        runtime.state_mut().set_input("/thoughts 1");
+        runtime.state_mut().set_input("/display 1");
         runtime
             .handle_input_action(InputAction::Submit)
             .expect("numeric thoughts command succeeds");
-        assert_eq!(
-            runtime.state().thoughts_display,
-            ThoughtsDisplayMode::Compact
-        );
+        assert_eq!(runtime.state().display_mode, DisplayMode::Compact);
 
         let loaded = TuiPreferences::load_from_dir(&runtime.preferences_dir);
         let (_tx, rx) = mpsc::unbounded_channel();
         let mut state = TuiState::new("gpt-5.5", "GPT-5.5", "default");
-        state.set_thoughts_display(loaded.thoughts_display);
+        state.set_display_mode(loaded.display);
         let restarted = TuiRuntime::new(
             state,
             rx,
@@ -9296,10 +9256,7 @@ service_tier = true
             runtime.preferences_dir.clone(),
         );
 
-        assert_eq!(
-            restarted.state().thoughts_display,
-            ThoughtsDisplayMode::Compact
-        );
+        assert_eq!(restarted.state().display_mode, DisplayMode::Compact);
     }
 
     fn test_agent() -> Agent {

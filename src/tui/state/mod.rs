@@ -14,7 +14,7 @@ use super::transcript_render::Interaction;
 #[cfg(test)]
 use crate::agent::ConversationMessage;
 use crate::agent::{AutoContinueState, CacheUsageReport};
-use crate::command::{ThoughtsDisplayMode, ToolsDisplayMode};
+use crate::command::{DisplayMode, ThoughtsDisplayMode, ToolsDisplayMode};
 use crate::context_tree::{ContextNodeStatus, ContextTreeState};
 use crate::context_view::{
     ContextBlock, ContextBlockSource, ContextViewProjection, ContextViewStatus,
@@ -507,8 +507,7 @@ pub enum DialogKind {
     ExpertModelPicker(String),
     PermissionPicker,
     ReasoningPicker,
-    ThoughtsPicker,
-    ToolsPicker,
+    DisplayPicker,
     ThemePicker,
     FakePicker,
     FastPicker,
@@ -1518,6 +1517,7 @@ pub struct TuiState {
     /// 压缩动画相对于全局 spinner 的起始帧，确保每次都从左→右填充开始。
     pub compaction_animation_start_frame: usize,
     pub reasoning_effort_label: Option<String>,
+    pub display_mode: DisplayMode,
     pub thoughts_display: ThoughtsDisplayMode,
     pub tools_display: ToolsDisplayMode,
     pub permission_mode_label: String,
@@ -1635,6 +1635,7 @@ impl Default for TuiState {
             compaction_active: false,
             compaction_animation_start_frame: 0,
             reasoning_effort_label: None,
+            display_mode: DisplayMode::default(),
             thoughts_display: ThoughtsDisplayMode::default(),
             tools_display: ToolsDisplayMode::default(),
             permission_mode_label: "default".into(),
@@ -1847,6 +1848,7 @@ impl TuiState {
         self.reasoning_effort_label = label;
     }
 
+    #[cfg(test)]
     pub fn set_thoughts_display(&mut self, mode: ThoughtsDisplayMode) {
         if self.thoughts_display != mode {
             self.thoughts_display = mode;
@@ -1857,6 +1859,23 @@ impl TuiState {
         }
     }
 
+    pub fn set_display_mode(&mut self, mode: DisplayMode) {
+        let thoughts = mode.thoughts();
+        let tools = mode.tools();
+        if self.display_mode == mode
+            && self.thoughts_display == thoughts
+            && self.tools_display == tools
+        {
+            return;
+        }
+        self.display_mode = mode;
+        self.thoughts_display = thoughts;
+        self.tools_display = tools;
+        self.invalidate_transcript_cache();
+        self.last_transcript_total_rows = None;
+    }
+
+    #[cfg(test)]
     pub fn set_tools_display(&mut self, mode: ToolsDisplayMode) {
         if self.tools_display != mode {
             self.tools_display = mode;

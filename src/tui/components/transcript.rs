@@ -278,6 +278,9 @@ pub(crate) fn transcript_lines(state: &TuiState, theme: Theme, width: usize) -> 
     }
 
     for (index, item) in items.iter().enumerate() {
+        if !timeline_item_is_visible(index, items, state.thoughts_display, state.tools_display) {
+            continue;
+        }
         if timeline_item_needs_separator_before(
             index,
             items,
@@ -615,7 +618,11 @@ fn timeline_item_is_visible(
 ) -> bool {
     match &items[index] {
         TimelineItem::Reasoning(reasoning) => match thoughts_display {
-            crate::command::ThoughtsDisplayMode::Result => reasoning.streaming,
+            crate::command::ThoughtsDisplayMode::Result => {
+                reasoning.streaming
+                    && (tools_display != crate::command::ToolsDisplayMode::Result
+                        || !has_result_activity_after(index, items))
+            }
             crate::command::ThoughtsDisplayMode::Compact => {
                 !(index + 1 < items.len() && matches!(items[index + 1], TimelineItem::Reasoning(_)))
             }
@@ -628,7 +635,10 @@ fn timeline_item_is_visible(
                 } else {
                     let next_tool =
                         index + 1 < items.len() && is_compact_tool_group_item(&items[index + 1]);
-                    !next_tool && compact_tool_group_stats(items, index).active
+                    !next_tool
+                        && compact_tool_group_stats(items, index).active
+                        && (thoughts_display != crate::command::ThoughtsDisplayMode::Result
+                            || !has_streaming_final_answer_after(index, items))
                 }
             }
             crate::command::ToolsDisplayMode::Compact => {
@@ -639,6 +649,32 @@ fn timeline_item_is_visible(
         },
         _ => true,
     }
+}
+
+fn has_result_activity_after(index: usize, items: &[TimelineItem]) -> bool {
+    items[index.saturating_add(1)..].iter().any(|item| {
+        matches!(
+            item,
+            TimelineItem::Reasoning(reasoning) if reasoning.streaming
+        ) || matches!(
+            item,
+            TimelineItem::Tool(tool) if tool_card::tool_is_active(tool)
+        ) || matches!(
+            item,
+            TimelineItem::Assistant(message)
+                if message.streaming && !message.text.trim().is_empty()
+        )
+    })
+}
+
+fn has_streaming_final_answer_after(index: usize, items: &[TimelineItem]) -> bool {
+    items[index.saturating_add(1)..].iter().any(|item| {
+        matches!(
+            item,
+            TimelineItem::Assistant(message)
+                if message.streaming && !message.text.trim().is_empty()
+        )
+    })
 }
 
 fn timeline_item_needs_separator_before(
@@ -798,6 +834,18 @@ fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme
             .transcript_render_cache
             .reasoning_toggleable
             .resize(index + 1, false);
+    }
+
+    let visible = {
+        let items = state.active_timeline().items();
+        timeline_item_is_visible(index, items, state.thoughts_display, state.tools_display)
+    };
+    if !visible {
+        state.transcript_render_cache.entries[index].revision = None;
+        state.transcript_render_cache.entries[index].document = Document::default();
+        state.transcript_render_cache.live_render_frames[index] = None;
+        state.transcript_render_cache.reasoning_toggleable[index] = false;
+        return;
     }
 
     let streaming = matches!(

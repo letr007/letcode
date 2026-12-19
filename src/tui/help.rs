@@ -1,7 +1,7 @@
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use ratatui::style::Style;
 
-use crate::command::command_metadata;
+use crate::command::{command_metadata, visible_in_tui};
 
 use super::{
     i18n::{Language, Translator},
@@ -152,7 +152,7 @@ pub fn handbook(language: Language) -> String {
     let translator = Translator::new(language);
     let commands = command_metadata()
         .iter()
-        .filter(|command| command.visible_in_help)
+        .filter(|command| command.visible_in_help && visible_in_tui(command))
         .map(|command| {
             format!(
                 "### `{}`\n\n{}\n\n`{}`\n\n",

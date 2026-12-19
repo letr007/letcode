@@ -509,21 +509,13 @@ fn render_picker_body(
                             &item.id,
                         ),
                     ),
-                    DialogKind::ThoughtsPicker => render_reasoning_row(
+                    DialogKind::DisplayPicker => render_reasoning_row(
                         frame,
                         row,
                         theme,
                         item,
                         selected,
-                        item.id == state.thoughts_display.as_str(),
-                    ),
-                    DialogKind::ToolsPicker => render_reasoning_row(
-                        frame,
-                        row,
-                        theme,
-                        item,
-                        selected,
-                        item.id == state.tools_display.as_str(),
+                        item.id == state.display_mode.as_str(),
                     ),
                     DialogKind::Help => unreachable!("help uses the document reader"),
                     DialogKind::SessionDeleteConfirm => {
@@ -566,8 +558,7 @@ fn render_picker_body(
             DialogKind::ThemePicker => state.t("dialog.no_themes"),
             DialogKind::FakePicker => state.t("dialog.no_fake_clients"),
             DialogKind::ReasoningPicker => state.t("dialog.no_reasoning"),
-            DialogKind::ThoughtsPicker => state.t("dialog.no_thoughts"),
-            DialogKind::ToolsPicker => state.t("dialog.no_items"),
+            DialogKind::DisplayPicker => state.t("dialog.no_items"),
             DialogKind::AgentPicker => state.t("dialog.no_experts"),
             DialogKind::ExpertModelPicker(_) | DialogKind::ModelPicker => {
                 state.t("dialog.no_models")

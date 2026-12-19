@@ -14,6 +14,54 @@ pub struct CommandMetadata {
     pub visible_in_summary: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DisplayMode {
+    Result,
+    Compact,
+    Standard,
+    #[default]
+    Full,
+}
+
+impl DisplayMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Result => "result",
+            Self::Compact => "compact",
+            Self::Standard => "standard",
+            Self::Full => "full",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "0" | "result" | "minimal" | "live" => Some(Self::Result),
+            "1" | "compact" => Some(Self::Compact),
+            "2" | "standard" | "normal" => Some(Self::Standard),
+            "3" | "full" | "detailed" | "expanded" => Some(Self::Full),
+            _ => None,
+        }
+    }
+
+    pub const fn thoughts(self) -> ThoughtsDisplayMode {
+        match self {
+            Self::Result => ThoughtsDisplayMode::Result,
+            Self::Compact => ThoughtsDisplayMode::Compact,
+            Self::Standard => ThoughtsDisplayMode::Scroll,
+            Self::Full => ThoughtsDisplayMode::Full,
+        }
+    }
+
+    pub const fn tools(self) -> ToolsDisplayMode {
+        match self {
+            Self::Result => ToolsDisplayMode::Result,
+            Self::Compact => ToolsDisplayMode::Compact,
+            Self::Standard | Self::Full => ToolsDisplayMode::Detailed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChildNavigation {
     Toggle,
@@ -75,29 +123,6 @@ pub enum ThoughtsDisplayMode {
     Scroll,
     #[default]
     Full,
-}
-
-impl ThoughtsDisplayMode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Result => "result",
-            Self::Compact => "compact",
-            Self::Titles => "titles",
-            Self::Scroll => "scroll",
-            Self::Full => "full",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "0" | "result" | "live" | "minimal" => Some(Self::Result),
-            "1" | "compact" => Some(Self::Compact),
-            "2" | "titles" => Some(Self::Titles),
-            "3" | "scroll" => Some(Self::Scroll),
-            "4" | "full" => Some(Self::Full),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,8 +190,8 @@ pub enum CommandIntent {
     FastSet(Option<FastModeTier>),
     ReasoningShow,
     ReasoningSet(ModelReasoningEffort),
-    ThoughtsShow,
-    ThoughtsSet(ThoughtsDisplayMode),
+    DisplayShow,
+    DisplaySet(DisplayMode),
     ToolsShow,
     ToolsSet(ToolsDisplayMode),
     TranscriptScrollbarSet(TranscriptScrollbarMode),
@@ -367,10 +392,10 @@ const COMMANDS: &[CommandMetadata] = &[
         visible_in_summary: false,
     },
     CommandMetadata {
-        name: "/thoughts",
-        insert_text: "/thoughts",
-        description_key: "command.thoughts",
-        usage: "/thoughts <result|compact|titles|scroll|full>",
+        name: "/display",
+        insert_text: "/display ",
+        description_key: "command.display",
+        usage: "/display [result|compact|standard|full]",
         visible_in_slash: true,
         visible_in_help: true,
         visible_in_summary: true,
@@ -552,6 +577,10 @@ pub fn command_metadata() -> &'static [CommandMetadata] {
     COMMANDS
 }
 
+pub fn visible_in_tui(command: &CommandMetadata) -> bool {
+    !matches!(command.name, "/tools" | "/tool-output")
+}
+
 pub fn parse_command(input: &str) -> Result<CommandIntent, CommandParseError> {
     let trimmed = input.trim();
 
@@ -586,7 +615,7 @@ pub fn parse_command(input: &str) -> Result<CommandIntent, CommandParseError> {
         "/agents" => expect_no_extra_args(&parts, "/agents", CommandIntent::AgentsShow),
         "/fast" => parse_fast(&parts),
         "/reasoning" | "/think" => parse_reasoning(&parts),
-        "/thoughts" => parse_thoughts(&parts),
+        "/display" => parse_display(&parts),
         "/tools" | "/tool-output" => parse_tools(&parts),
         "/scrollbar" => parse_transcript_scrollbar(&parts),
         "/panel" => parse_panel(&parts),
@@ -701,15 +730,17 @@ fn parse_reasoning(parts: &[&str]) -> Result<CommandIntent, CommandParseError> {
     }
 }
 
-fn parse_thoughts(parts: &[&str]) -> Result<CommandIntent, CommandParseError> {
+fn parse_display(parts: &[&str]) -> Result<CommandIntent, CommandParseError> {
     match parts {
-        ["/thoughts"] => Ok(CommandIntent::ThoughtsShow),
-        ["/thoughts", value] => match ThoughtsDisplayMode::parse(value) {
-            Some(mode) => Ok(CommandIntent::ThoughtsSet(mode)),
-            None => Err(CommandParseError::with_args("parse.unknown_thoughts", [])),
+        ["/display"] => Ok(CommandIntent::DisplayShow),
+        ["/display", value] => match DisplayMode::parse(value) {
+            Some(mode) => Ok(CommandIntent::DisplaySet(mode)),
+            None => Err(CommandParseError::new(
+                "Usage: /display <result|compact|standard|full>",
+            )),
         },
-        ["/thoughts", ..] => Err(CommandParseError::new(
-            "Usage: /thoughts <result|compact|titles|scroll|full>",
+        ["/display", ..] => Err(CommandParseError::new(
+            "Usage: /display <result|compact|standard|full>",
         )),
         _ => unreachable!(),
     }

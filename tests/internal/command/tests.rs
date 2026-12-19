@@ -250,30 +250,28 @@ fn rejects_unknown_and_invalid_commands_locally() {
             [("value", "absurd")]
         ))
     );
-    assert_eq!(parse_command("/thoughts"), Ok(CommandIntent::ThoughtsShow));
+    assert_eq!(parse_command("/display"), Ok(CommandIntent::DisplayShow));
     assert_eq!(
-        parse_command("/thoughts 0"),
-        Ok(CommandIntent::ThoughtsSet(ThoughtsDisplayMode::Result))
+        parse_command("/display 0"),
+        Ok(CommandIntent::DisplaySet(DisplayMode::Result))
     );
     assert_eq!(
-        parse_command("/thoughts result"),
-        Ok(CommandIntent::ThoughtsSet(ThoughtsDisplayMode::Result))
+        parse_command("/display compact"),
+        Ok(CommandIntent::DisplaySet(DisplayMode::Compact))
     );
     assert_eq!(
-        parse_command("/thoughts 2"),
-        Ok(CommandIntent::ThoughtsSet(ThoughtsDisplayMode::Titles))
+        parse_command("/display 2"),
+        Ok(CommandIntent::DisplaySet(DisplayMode::Standard))
     );
     assert_eq!(
-        parse_command("/thoughts 3"),
-        Ok(CommandIntent::ThoughtsSet(ThoughtsDisplayMode::Scroll))
+        parse_command("/display full"),
+        Ok(CommandIntent::DisplaySet(DisplayMode::Full))
     );
     assert_eq!(
-        parse_command("/thoughts full"),
-        Ok(CommandIntent::ThoughtsSet(ThoughtsDisplayMode::Full))
-    );
-    assert_eq!(
-        parse_command("/thoughts verbose"),
-        Err(CommandParseError::with_args("parse.unknown_thoughts", []))
+        parse_command("/display verbose"),
+        Err(CommandParseError::new(
+            "Usage: /display <result|compact|standard|full>",
+        ))
     );
     assert_eq!(parse_command("/tools"), Ok(CommandIntent::ToolsShow));
     assert_eq!(

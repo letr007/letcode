@@ -147,7 +147,7 @@ letcode
 切换模式会清空授权。新会话不继承授权。
 
 - `/model` 选择已配置的模型。`/reasoning` 选择支持的推理强度。
-- `/thoughts` 调整思考显示，`/tools` 调整工具输出显示。
+- `/display` 同时调整思考和工具的显示方式。
 - `/panel`、`/scrollbar` 和 `/theme` 调整界面。
 - `/redact` 开启或关闭请求脱敏。
 - `/language en` 和 `/language zh-CN` 切换界面语言。

@@ -85,7 +85,7 @@ flowchart LR
 
 - **对话与富文本渲染**。支持流式 Markdown、`highlight.js` 代码高亮、`KaTeX` 数学公式、`Mermaid` 矢量图表、Diff 视图与图片附件预览，支持粘贴或拖拽上传多模态附件。
 - **多会话与子代理视图**。侧边栏（移动端为会话抽屉）展示当前工作区所有会话的运行状态、未决审批提醒与空白草稿复用；提供任务托盘、待办清单、排队提示词管理、子代理活动卡片与子会话抽屉。
-- **历史导航与快捷命令**。提供可视化历史树、撤销、重做与上下文压缩。输入框支持 `/new`、`/compact`、`/undo`、`/redo`、`/tree`、`/todo`、`/fake`、`/redact`、`/skills`、`/agents`、`/subagents`、`/thoughts`、`/tools`、`/diff`、`/help` 与 `/settings` 斜杠命令。
+- **历史导航与快捷命令**。提供可视化历史树、撤销、重做与上下文压缩。输入框支持 `/new`、`/compact`、`/undo`、`/redo`、`/tree`、`/todo`、`/fake`、`/redact`、`/skills`、`/agents`、`/subagents`、`/display`、`/diff`、`/help` 与 `/settings` 斜杠命令。
 - **在线设置与配置管理**。设置弹窗包含六个分页（模型与推理、提供商、代理与策略、安全与隐私、工具与 MCP、外观与通用）。运行时支持切换当前会话路由、权限模式、快速模式、请求伪装、本地脱敏、MCP 开关、深浅色主题、中英文界面与 Web Push 通知，并可直接编辑 `letcode.toml` 中的服务商、模型与全局策略配置。
 
 在空输入框输入 `!` 进入 shell 模式，按 `Enter` 执行命令。

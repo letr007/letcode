@@ -8,8 +8,8 @@ use crossterm::event::{Event, KeyEventKind};
 use tokio::sync::mpsc;
 
 use crate::command::{
-    ChildNavigation as SharedChildNavigation, CommandIntent, FakeCommand, PanelMode, ThemeCommand,
-    ThoughtsDisplayMode, ToolsDisplayMode, TranscriptScrollbarMode, parse_command,
+    ChildNavigation as SharedChildNavigation, CommandIntent, DisplayMode, FakeCommand, PanelMode,
+    ThemeCommand, TranscriptScrollbarMode, parse_command,
 };
 use crate::mcp;
 use crate::permission::PermissionMode;
@@ -20,6 +20,9 @@ use crate::session::archive::{
 use crate::skills::SkillCard;
 use crate::transcript::{SessionSummary, read_records, transcript_projection};
 use crate::user_content::{UserAttachment, UserMessageSubmission};
+
+#[cfg(test)]
+use crate::command::{ThoughtsDisplayMode, ToolsDisplayMode};
 
 use super::catalog::{mcp_dialog_items, mcp_tool_dialog_items, skill_dialog_items};
 use super::events::{ErrorEvent, SessionEvent};
@@ -1830,7 +1833,7 @@ impl TuiRuntime {
             InputAction::ShowReasoning => {
                 self.handle_shortcut_command(CommandIntent::ReasoningShow)
             }
-            InputAction::ShowThoughts => self.handle_shortcut_command(CommandIntent::ThoughtsShow),
+            InputAction::ShowThoughts => self.handle_shortcut_command(CommandIntent::DisplayShow),
             InputAction::ShowAgents => self.handle_shortcut_command(CommandIntent::AgentsShow),
             InputAction::ShowContext => self.handle_shortcut_command(CommandIntent::ContextBrowse),
             InputAction::ShowMcp => self.handle_shortcut_command(CommandIntent::McpBrowse),
@@ -2667,8 +2670,8 @@ impl TuiRuntime {
                 | CommandIntent::ModelShow
                 | CommandIntent::AgentsShow
                 | CommandIntent::ReasoningShow
-                | CommandIntent::ThoughtsShow
-                | CommandIntent::ThoughtsSet(_)
+                | CommandIntent::DisplayShow
+                | CommandIntent::DisplaySet(_)
                 | CommandIntent::ToolsShow
                 | CommandIntent::ToolsSet(_)
                 | CommandIntent::ContextBrowse
@@ -2973,10 +2976,12 @@ impl TuiRuntime {
             }
             CommandIntent::AgentsShow => self.show_agents_dialog(),
             CommandIntent::ReasoningShow => self.show_reasoning_dialog(),
-            CommandIntent::ThoughtsShow => self.show_thoughts_dialog(),
-            CommandIntent::ThoughtsSet(mode) => self.handle_thoughts_command(mode),
-            CommandIntent::ToolsShow => self.show_tools_dialog(),
-            CommandIntent::ToolsSet(mode) => self.handle_tools_command(mode),
+            CommandIntent::DisplayShow => self.show_display_dialog(),
+            CommandIntent::DisplaySet(mode) => self.handle_display_command(mode),
+            CommandIntent::ToolsShow | CommandIntent::ToolsSet(_) => {
+                self.push_command_notice(self.state.t("runtime.display_use_command"));
+                Ok(Some(SubmittedCommand::LocalOnly))
+            }
             CommandIntent::PermissionShow => self.show_permission_dialog(),
             CommandIntent::Theme(command) => Ok(Some(self.handle_theme_command(command))),
             CommandIntent::Fake(command) => Ok(Some(self.handle_fake_command(command))),
@@ -3141,17 +3146,19 @@ impl TuiRuntime {
         Ok(Some(SubmittedCommand::LocalOnly))
     }
 
-    fn handle_tools_command(&mut self, mode: ToolsDisplayMode) -> Result<Option<SubmittedCommand>> {
-        self.apply_tools_display(mode);
+    fn handle_display_command(&mut self, mode: DisplayMode) -> Result<Option<SubmittedCommand>> {
+        self.apply_display_mode(mode);
         Ok(Some(SubmittedCommand::LocalOnly))
     }
 
-    fn apply_tools_display(&mut self, mode: ToolsDisplayMode) {
-        self.state.set_tools_display(mode);
+    fn apply_display_mode(&mut self, mode: DisplayMode) {
+        self.state.set_display_mode(mode);
         if let Err(error) = TuiPreferences::update_in_dir(&self.preferences_dir, |prefs| {
-            prefs.tools_display = mode;
+            prefs.display = mode;
+            prefs.thoughts_display = mode.thoughts();
+            prefs.tools_display = mode.tools();
         }) {
-            tracing::warn!(%error, "failed to save tools display preference");
+            tracing::warn!(%error, "failed to save display preference");
             self.state.show_toast(
                 self.state.t("runtime.preference_not_saved"),
                 ToastKind::Info,
@@ -3202,27 +3209,6 @@ impl TuiRuntime {
             );
         }
         SubmittedCommand::LocalOnly
-    }
-
-    fn handle_thoughts_command(
-        &mut self,
-        mode: ThoughtsDisplayMode,
-    ) -> Result<Option<SubmittedCommand>> {
-        self.apply_thoughts_display(mode);
-        Ok(Some(SubmittedCommand::LocalOnly))
-    }
-
-    fn apply_thoughts_display(&mut self, mode: ThoughtsDisplayMode) {
-        self.state.set_thoughts_display(mode);
-        if let Err(error) = TuiPreferences::update_in_dir(&self.preferences_dir, |prefs| {
-            prefs.thoughts_display = mode;
-        }) {
-            tracing::warn!(%error, "failed to save TUI preferences");
-            self.state.show_toast(
-                self.state.t("runtime.preference_not_saved"),
-                ToastKind::Info,
-            );
-        }
     }
 
     fn handle_theme_command(&mut self, command: ThemeCommand) -> SubmittedCommand {
@@ -3682,18 +3668,11 @@ impl TuiRuntime {
                 }
                 Ok(Some(RuntimeCommand::SetReasoningEffort(effort)))
             }
-            DialogKind::ThoughtsPicker => {
+            DialogKind::DisplayPicker => {
                 self.state.close_dialog();
-                let mode = ThoughtsDisplayMode::parse(&selected.id)
-                    .expect("thinking display picker items should use valid ids");
-                self.apply_thoughts_display(mode);
-                Ok(None)
-            }
-            DialogKind::ToolsPicker => {
-                self.state.close_dialog();
-                let mode = ToolsDisplayMode::parse(&selected.id)
-                    .expect("tools display picker items should use valid ids");
-                self.apply_tools_display(mode);
+                let mode = DisplayMode::parse(&selected.id)
+                    .expect("display picker items should use valid ids");
+                self.apply_display_mode(mode);
                 Ok(None)
             }
             DialogKind::ThemePicker => {
@@ -4412,7 +4391,7 @@ fn child_view_allows_prompt(prompt: &str) -> bool {
             | "/exit"
             | "/quit"
             | "/child"
-            | "/thoughts"
+            | "/display"
             | "/tools"
             | "/tool-output"
             | "/scrollbar"
@@ -4531,8 +4510,7 @@ pub async fn run_tui(
     state.set_tool_output_expanded(preferences.tool_output_expanded);
     state.set_transcript_scrollbar_visible(preferences.transcript_scrollbar_visible);
     state.set_sidebar_preference(preferences.sidebar_hidden, preferences.sidebar_forced_open);
-    state.set_thoughts_display(preferences.thoughts_display);
-    state.set_tools_display(preferences.tools_display);
+    state.set_display_mode(preferences.display);
     apply_preferences_theme(&mut state, &preferences_dir, &preferences.theme);
     state.set_fake_client(projection.fake_client);
     state.fake_installation_id = preferences.fake_installation_id;

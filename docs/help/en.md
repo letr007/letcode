@@ -151,7 +151,7 @@ Session approval covers the displayed resource or call scope, not every future o
 Changing the mode clears those grants. A new session does not inherit them.
 
 - `/model` chooses a configured model. `/reasoning` chooses a supported effort.
-- `/thoughts` changes thinking display; `/tools` changes tool-output display.
+- `/display` changes thinking and tool display together.
 - `/panel`, `/scrollbar` and `/theme` adjust the interface.
 - `/redact` toggles request redaction.
 - `/language en` and `/language zh-CN` change the interface language.

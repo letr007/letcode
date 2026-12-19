@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::command::{ThemeName, ThoughtsDisplayMode, ToolsDisplayMode};
+use crate::command::{DisplayMode, ThemeName, ThoughtsDisplayMode, ToolsDisplayMode};
 use crate::tui::i18n::Language;
 
 const TUI_PREFERENCES_FILE: &str = "tui-preferences.json";
@@ -43,6 +43,8 @@ pub struct TuiPreferences {
     #[serde(default = "default_theme_id")]
     pub theme: String,
     #[serde(default)]
+    pub display: DisplayMode,
+    #[serde(default)]
     pub thoughts_display: ThoughtsDisplayMode,
     #[serde(default)]
     pub tools_display: ToolsDisplayMode,
@@ -64,6 +66,7 @@ impl Default for TuiPreferences {
             sidebar_hidden: false,
             sidebar_forced_open: false,
             theme: default_theme_id(),
+            display: DisplayMode::default(),
             thoughts_display: ThoughtsDisplayMode::default(),
             tools_display: ToolsDisplayMode::default(),
             language: None,

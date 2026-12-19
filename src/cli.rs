@@ -1875,8 +1875,8 @@ fn parse_repl_command(input: &str) -> ReplCommand {
         CommandIntent::ModelShow => ReplCommand::ModelShow,
         CommandIntent::AgentsShow => ReplCommand::AgentsShow,
         CommandIntent::ReasoningShow => ReplCommand::ReasoningShow,
-        CommandIntent::ThoughtsShow | CommandIntent::ThoughtsSet(_) => {
-            ReplCommand::Unsupported("cli.unsupported_thoughts".into())
+        CommandIntent::DisplayShow | CommandIntent::DisplaySet(_) => {
+            ReplCommand::Unsupported("cli.unsupported_display".into())
         }
         CommandIntent::ResumeShow => ReplCommand::ResumeShow,
         CommandIntent::FastShow => ReplCommand::ToggleFastMode,

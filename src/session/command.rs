@@ -158,8 +158,8 @@ impl SessionCommand {
             | CommandIntent::AgentsShow
             | CommandIntent::FastShow
             | CommandIntent::ReasoningShow
-            | CommandIntent::ThoughtsShow
-            | CommandIntent::ThoughtsSet(_)
+            | CommandIntent::DisplayShow
+            | CommandIntent::DisplaySet(_)
             | CommandIntent::ToolsShow
             | CommandIntent::ToolsSet(_)
             | CommandIntent::TranscriptScrollbarSet(_)

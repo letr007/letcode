@@ -44,8 +44,7 @@ pub fn render_dialog(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, th
             | DialogKind::ContextPicker
             | DialogKind::PermissionPicker
             | DialogKind::ReasoningPicker
-            | DialogKind::ThoughtsPicker
-            | DialogKind::ToolsPicker
+            | DialogKind::DisplayPicker
             | DialogKind::ThemePicker
             | DialogKind::FakePicker
             | DialogKind::FastPicker

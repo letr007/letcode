@@ -1229,7 +1229,7 @@ fn scroll_reasoning_shows_only_the_latest_three_lines() {
 }
 
 #[test]
-fn result_mode_scrolls_live_thoughts_and_tools_then_leaves_only_final_answer() {
+fn result_mode_keeps_only_the_latest_live_activity() {
     let start = std::time::Instant::now();
     let mut state = TuiState::default();
     state.set_thoughts_display(crate::command::ThoughtsDisplayMode::Result);
@@ -1251,7 +1251,7 @@ fn result_mode_scrolls_live_thoughts_and_tools_then_leaves_only_final_answer() {
         .map(|line| line.to_string())
         .collect();
     let live = live_lines.join("\n");
-    assert!(live.contains("Inspecting"));
+    assert!(!live.contains("Inspecting"));
     assert!(!live.contains("l1"));
     assert!(!live.contains("l4"));
     assert!(live.contains("fs__read") || live.contains("Cargo.toml"));
@@ -1259,7 +1259,7 @@ fn result_mode_scrolls_live_thoughts_and_tools_then_leaves_only_final_answer() {
     assert_eq!(
         live_lines
             .iter()
-            .filter(|line| line.contains("Inspecting"))
+            .filter(|line| line.contains("Cargo.toml"))
             .count(),
         1
     );

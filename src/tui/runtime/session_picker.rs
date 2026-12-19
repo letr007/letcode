@@ -1,6 +1,44 @@
 use super::*;
 
 impl TuiRuntime {
+    pub(super) fn show_display_dialog(&mut self) -> Result<Option<SubmittedCommand>> {
+        let mut dialog = DialogState::new(
+            DialogKind::DisplayPicker,
+            self.state.t("runtime.display_title"),
+            Some(self.state.t("runtime.display_description")),
+            vec![
+                DialogItem::new(
+                    DisplayMode::Result.as_str(),
+                    self.state.t("runtime.display_level_result"),
+                    Some(self.state.t("runtime.display_level_result_desc")),
+                ),
+                DialogItem::new(
+                    DisplayMode::Compact.as_str(),
+                    self.state.t("runtime.display_level_compact"),
+                    Some(self.state.t("runtime.display_level_compact_desc")),
+                ),
+                DialogItem::new(
+                    DisplayMode::Standard.as_str(),
+                    self.state.t("runtime.display_level_standard"),
+                    Some(self.state.t("runtime.display_level_standard_desc")),
+                ),
+                DialogItem::new(
+                    DisplayMode::Full.as_str(),
+                    self.state.t("runtime.display_level_full"),
+                    Some(self.state.t("runtime.display_level_full_desc")),
+                ),
+            ],
+        );
+        dialog.selected = match self.state.display_mode {
+            DisplayMode::Result => 0,
+            DisplayMode::Compact => 1,
+            DisplayMode::Standard => 2,
+            DisplayMode::Full => 3,
+        };
+        self.state.open_dialog(dialog);
+        Ok(Some(SubmittedCommand::LocalOnly))
+    }
+
     pub(super) fn session_rows(
         &self,
         sessions: &[SessionSummary],
@@ -144,82 +182,6 @@ impl TuiRuntime {
         );
         dialog.selected = dialog.items.len().saturating_sub(1);
         self.state.open_dialog(dialog);
-    }
-
-    pub(super) fn show_thoughts_dialog(&mut self) -> Result<Option<SubmittedCommand>> {
-        let mut dialog = DialogState::new(
-            DialogKind::ThoughtsPicker,
-            self.state.t("runtime.thinking_display_title"),
-            Some(self.state.t("runtime.thinking_display_description")),
-            vec![
-                DialogItem::new(
-                    ThoughtsDisplayMode::Result.as_str(),
-                    self.state.t("runtime.thinking_level_result"),
-                    Some(self.state.t("runtime.thinking_level_result_desc")),
-                ),
-                DialogItem::new(
-                    ThoughtsDisplayMode::Compact.as_str(),
-                    self.state.t("runtime.thinking_level_compact"),
-                    Some(self.state.t("runtime.thinking_level_compact_desc")),
-                ),
-                DialogItem::new(
-                    ThoughtsDisplayMode::Titles.as_str(),
-                    self.state.t("runtime.thinking_level_titles"),
-                    Some(self.state.t("runtime.thinking_level_titles_desc")),
-                ),
-                DialogItem::new(
-                    ThoughtsDisplayMode::Scroll.as_str(),
-                    self.state.t("runtime.thinking_level_scroll"),
-                    Some(self.state.t("runtime.thinking_level_scroll_desc")),
-                ),
-                DialogItem::new(
-                    ThoughtsDisplayMode::Full.as_str(),
-                    self.state.t("runtime.thinking_level_full"),
-                    Some(self.state.t("runtime.thinking_level_full_desc")),
-                ),
-            ],
-        );
-        dialog.selected = match self.state.thoughts_display {
-            ThoughtsDisplayMode::Result => 0,
-            ThoughtsDisplayMode::Compact => 1,
-            ThoughtsDisplayMode::Titles => 2,
-            ThoughtsDisplayMode::Scroll => 3,
-            ThoughtsDisplayMode::Full => 4,
-        };
-        self.state.open_dialog(dialog);
-        Ok(Some(SubmittedCommand::LocalOnly))
-    }
-
-    pub(super) fn show_tools_dialog(&mut self) -> Result<Option<SubmittedCommand>> {
-        let mut dialog = DialogState::new(
-            DialogKind::ToolsPicker,
-            self.state.t("runtime.tools_display_title"),
-            Some(self.state.t("runtime.tools_display_description")),
-            vec![
-                DialogItem::new(
-                    ToolsDisplayMode::Result.as_str(),
-                    self.state.t("runtime.tools_level_result"),
-                    Some(self.state.t("runtime.tools_level_result_desc")),
-                ),
-                DialogItem::new(
-                    ToolsDisplayMode::Compact.as_str(),
-                    self.state.t("runtime.tools_level_compact"),
-                    Some(self.state.t("runtime.tools_level_compact_desc")),
-                ),
-                DialogItem::new(
-                    ToolsDisplayMode::Detailed.as_str(),
-                    self.state.t("runtime.tools_level_detailed"),
-                    Some(self.state.t("runtime.tools_level_detailed_desc")),
-                ),
-            ],
-        );
-        dialog.selected = match self.state.tools_display {
-            ToolsDisplayMode::Result => 0,
-            ToolsDisplayMode::Compact => 1,
-            ToolsDisplayMode::Detailed => 2,
-        };
-        self.state.open_dialog(dialog);
-        Ok(Some(SubmittedCommand::LocalOnly))
     }
 
     pub(super) fn show_reasoning_dialog(&mut self) -> Result<Option<SubmittedCommand>> {

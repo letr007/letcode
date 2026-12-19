@@ -100,7 +100,6 @@ fn commands_this_frontend_does_not_dispatch_are_refused() {
         "/lang",
         "/perm",
         "/think high",
-        "/thoughts",
         "/tools detailed",
         "/tool-output",
         "/scrollbar on",

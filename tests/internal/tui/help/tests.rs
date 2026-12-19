@@ -8,7 +8,7 @@ fn localized_handbooks_cover_visible_commands() {
         let chapters = chapters(&handbook);
         for command in command_metadata()
             .iter()
-            .filter(|command| command.visible_in_help)
+            .filter(|command| command.visible_in_help && crate::command::visible_in_tui(command))
         {
             assert!(chapters.iter().any(|chapter| {
                 chapter

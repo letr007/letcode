@@ -25,8 +25,7 @@ fn legacy_preferences_default_to_full_thoughts_display() {
         r#"{"tool_output_expanded":true,"transcript_scrollbar_visible":false,"theme":"dark"}"#,
     )
     .expect("legacy preferences deserialize");
-    assert_eq!(loaded.thoughts_display, ThoughtsDisplayMode::Full);
-    assert_eq!(loaded.tools_display, ToolsDisplayMode::Detailed);
+    assert_eq!(loaded.display, crate::command::DisplayMode::Full);
 }
 
 #[test]
@@ -68,6 +67,7 @@ fn custom_theme_id_round_trips() {
         sidebar_hidden: false,
         sidebar_forced_open: true,
         theme: "sunset".into(),
+        display: crate::command::DisplayMode::Compact,
         thoughts_display: ThoughtsDisplayMode::Compact,
         tools_display: ToolsDisplayMode::Detailed,
         language: None,
@@ -99,6 +99,7 @@ mod integration_tests {
             sidebar_hidden: true,
             sidebar_forced_open: false,
             theme: "forest".into(),
+            display: crate::command::DisplayMode::Standard,
             thoughts_display: ThoughtsDisplayMode::Titles,
             tools_display: ToolsDisplayMode::Compact,
             language: Some("zh-CN".into()),

@@ -1,4 +1,4 @@
-use crate::command::command_metadata;
+use crate::command::{command_metadata, visible_in_tui};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlashCommandEntry {
@@ -12,7 +12,7 @@ pub const MAX_VISIBLE_SLASH_COMMANDS: usize = 5;
 pub fn slash_commands() -> Vec<SlashCommandEntry> {
     command_metadata()
         .iter()
-        .filter(|command| command.visible_in_slash)
+        .filter(|command| command.visible_in_slash && visible_in_tui(command))
         .map(|command| SlashCommandEntry {
             command: command.name,
             insert_text: command.insert_text,

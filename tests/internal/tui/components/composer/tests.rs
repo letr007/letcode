@@ -503,11 +503,11 @@ fn child_view_with_command_input_renders_composer_instead_of_read_only_panel() {
         1,
         1,
     );
-    state.set_input("/tools".to_string());
+    state.set_input("/display".to_string());
 
     let rendered = draw_to_string(&mut state, 100, 8);
 
-    assert!(rendered.contains("/tools"), "{rendered}");
+    assert!(rendered.contains("/display"), "{rendered}");
     assert!(!rendered.contains("Read-only child view"), "{rendered}");
 }
 
