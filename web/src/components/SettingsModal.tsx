@@ -436,17 +436,32 @@ export function SettingsModal(props: SettingsModalProps) {
     }
   }
 
+  let previousFocus: HTMLElement | null = null;
+
   createEffect(() => {
     if (props.open && props.initialTab) {
       setActiveTab(props.initialTab);
     }
     if (props.open) {
+      previousFocus =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
       void loadConfigSnapshot();
+      queueMicrotask(() => {
+        if (!props.open || !modalRef) return;
+        if (!modalRef.contains(document.activeElement)) {
+          modalRef.focus({ preventScroll: true });
+        }
+      });
     } else {
       setModelQuery("");
       setEditModelTarget(null);
       setPendingDiscard(null);
       setDirtyMap({});
+      const target = previousFocus;
+      previousFocus = null;
+      if (target?.isConnected) {
+        target.focus({ preventScroll: true });
+      }
     }
   });
 
@@ -635,6 +650,25 @@ export function SettingsModal(props: SettingsModalProps) {
     }
   };
 
+  function onModalKeyDown(event: KeyboardEvent) {
+    if (event.key !== "Tab" || !modalRef) return;
+    const focusable = Array.from(
+      modalRef.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => el.offsetParent !== null && !el.closest("[inert]"));
+    if (focusable.length === 0) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && (document.activeElement === first || document.activeElement === modalRef)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
   return (
     <Show when={mounted()}>
       <div
@@ -645,10 +679,18 @@ export function SettingsModal(props: SettingsModalProps) {
           }
         }}
       >
-        <div ref={modalRef} class={`${closing() ? "anim-modal-out" : "anim-modal"} flex h-[88dvh] w-full max-w-[740px] flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:h-[min(600px,84dvh)] sm:flex-row sm:rounded-2xl`}>
+        <div
+          ref={modalRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="settings-modal-title"
+          tabindex="-1"
+          onKeyDown={onModalKeyDown}
+          class={`${closing() ? "anim-modal-out" : "anim-modal"} flex h-[88dvh] w-full max-w-[740px] flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] outline-none sm:h-[min(600px,84dvh)] sm:flex-row sm:rounded-2xl`}
+        >
           <aside class="hidden w-[196px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3.5 sm:flex">
             <div class="mb-3 px-2 pt-0.5">
-              <div class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+              <div id="settings-modal-title" class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
                 {t("settings.title")}
               </div>
               <div class="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
@@ -660,6 +702,9 @@ export function SettingsModal(props: SettingsModalProps) {
               ref={(el) => {
                 desktopNav = el;
               }}
+              role="tablist"
+              aria-orientation="vertical"
+              aria-label={t("settings.title")}
               data-settings-tabs
               class="relative space-y-1"
             >
@@ -674,6 +719,9 @@ export function SettingsModal(props: SettingsModalProps) {
                   return (
                     <button
                       type="button"
+                      role="tab"
+                      aria-selected={selected()}
+                      tabindex={selected() ? 0 : -1}
                       ref={(el) => {
                         desktopTabs[index()] = el;
                       }}
@@ -737,6 +785,9 @@ export function SettingsModal(props: SettingsModalProps) {
                 ref={(el) => {
                   mobileNav = el;
                 }}
+                role="tablist"
+                aria-orientation="horizontal"
+                aria-label={t("settings.title")}
                 data-settings-tabs
                 class="relative mt-3 flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:hidden"
               >
@@ -751,6 +802,9 @@ export function SettingsModal(props: SettingsModalProps) {
                     return (
                       <button
                         type="button"
+                        role="tab"
+                        aria-selected={selected()}
+                        tabindex={selected() ? 0 : -1}
                         ref={(el) => {
                           mobileTabs[index()] = el;
                         }}
@@ -778,6 +832,8 @@ export function SettingsModal(props: SettingsModalProps) {
               ref={(el) => {
                 contentEl = el;
               }}
+              role="tabpanel"
+              aria-label={t(currentTabMeta().labelKey)}
               data-settings-scroll
               class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 [scrollbar-gutter:stable] sm:px-6 sm:py-5"
             >

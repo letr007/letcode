@@ -255,7 +255,7 @@ export function SelectMenu(props: SelectMenuProps) {
       return;
     }
     if (event.key === "Tab") {
-      setMenuOpen(false, event);
+      setMenuOpen(false, event, true);
       return;
     }
     if (event.key === "ArrowDown") {

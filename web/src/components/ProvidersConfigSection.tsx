@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 import * as api from "../api";
 import {
   ModelConfigEditor,
+  modelAdvancedFieldLabel,
   validateMaxOutputTokens,
   validatePositiveInt,
 } from "./ModelConfigEditor";
@@ -18,7 +19,7 @@ import { ProviderModelDirectory } from "./ProviderModelDirectory";
 import { createProviderMotion } from "./providerMotion";
 import { SegmentedControl, SelectMenu, type SelectOption } from "./SelectMenu";
 import "./ProviderMotion.css";
-import { t } from "../i18n";
+import { t, type I18nKey } from "../i18n";
 import { formatConfigError } from "./configError";
 import {
   buildModelAdvancedPatch,
@@ -55,6 +56,22 @@ interface ModelEditorTarget {
   mode: "create" | "edit";
   initial: ModelConfigDraft;
   original: ProviderModelConfigView | null;
+}
+
+const PROVIDER_ADVANCED_FIELD_LABELS: Record<string, I18nKey> = {
+  connect_timeout_secs: "settings.providers.connectTimeout",
+  retry_max_attempts: "settings.providers.retryMaxAttempts",
+  retry_max_recovery_attempts: "settings.providers.retryMaxRecovery",
+  retry_initial_delay_secs: "settings.providers.retryInitialDelay",
+  retry_backoff_multiplier: "settings.providers.retryBackoffMultiplier",
+  retry_jitter_secs: "settings.providers.retryJitter",
+  headers: "settings.providers.extraHeaders",
+  query: "settings.providers.extraQuery",
+};
+
+function providerAdvancedFieldLabel(field: string): string {
+  const key = PROVIDER_ADVANCED_FIELD_LABELS[field];
+  return key ? t(key) : field;
 }
 
 type ProviderUpsert = NonNullable<UpdateConfigRequest["upsert_provider"]>;
@@ -164,6 +181,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   });
   let directoryEl: HTMLDivElement | undefined;
   let sectionEl: HTMLDivElement | undefined;
+  let errorEl: HTMLDivElement | undefined;
   let editorEl: HTMLDivElement | undefined;
   let formEl: HTMLFormElement | undefined;
   let detailsBackEl: HTMLButtonElement | undefined;
@@ -341,7 +359,9 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     if (!advResult.ok) {
       setProviderAdvancedOpen(true);
       setError(
-        t("settings.providers.invalidAdvancedField", { field: advResult.field }),
+        t("settings.providers.invalidAdvancedField", {
+          field: providerAdvancedFieldLabel(advResult.field),
+        }),
       );
       return null;
     }
@@ -592,6 +612,13 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     });
   });
 
+  createEffect(() => {
+    if (!error()) return;
+    requestAnimationFrame(() => {
+      errorEl?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
+  });
+
   onCleanup(() => {
     props.onDirtyChange?.(false);
     props.onRegisterEscape?.(null);
@@ -721,7 +748,9 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     if (result.status === "invalid") {
       setModelError(
         result.field
-          ? t("settings.providers.invalidAdvancedField", { field: result.field })
+          ? t("settings.providers.invalidAdvancedField", {
+              field: modelAdvancedFieldLabel(result.field),
+            })
           : t("settings.providers.invalidPositiveInt"),
       );
       return;
@@ -853,7 +882,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     <div ref={(el) => (sectionEl = el)} class="provider-settings space-y-4">
       <Show when={error()}>
         {(err) => (
-          <div class="anim-inline-in rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
+          <div
+            ref={(el) => (errorEl = el)}
+            role="alert"
+            class="anim-inline-in rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]"
+          >
             {err()}
           </div>
         )}

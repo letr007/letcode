@@ -1,6 +1,6 @@
 import { Show, createMemo, createSignal, createUniqueId, type JSX } from "solid-js";
-import { t } from "../i18n";
-import type { BoolChoice, ModelAdvancedDraft } from "./advancedConfigFields";
+import { t, type I18nKey } from "../i18n";
+import { buildModelAdvancedPatch, type BoolChoice, type ModelAdvancedDraft } from "./advancedConfigFields";
 import type { TriState } from "./providerModelConfig";
 import { SegmentedControl, SelectMenu, type SelectOption } from "./SelectMenu";
 
@@ -223,6 +223,22 @@ function TriStateField(props: {
   );
 }
 
+const MODEL_ADVANCED_FIELD_META: Record<string, { id: string; label: I18nKey }> = {
+  input_limit: { id: "input-limit", label: "settings.providers.inputLimit" },
+  output_limit: { id: "output-limit", label: "settings.providers.outputLimit" },
+  effective_input_limit_tokens: { id: "effective-input-limit", label: "settings.providers.effectiveInputLimit" },
+  temperature: { id: "temperature", label: "settings.providers.temperature" },
+  top_p: { id: "top-p", label: "settings.providers.topP" },
+  anthropic_thinking_budget: { id: "thinking-budget", label: "settings.providers.thinkingBudget" },
+  qwen_thinking_budget: { id: "qwen-thinking-budget", label: "settings.providers.qwenThinkingBudget" },
+  google_thinking_budget: { id: "google-thinking-budget", label: "settings.providers.googleThinkingBudget" },
+};
+
+export function modelAdvancedFieldLabel(field: string): string {
+  const meta = MODEL_ADVANCED_FIELD_META[field];
+  return meta ? t(meta.label) : field;
+}
+
 export function ModelConfigEditor(props: ModelConfigEditorProps) {
   const seed = `model-config-${createUniqueId()}`;
   const fieldId = (name: string) => `${seed}-${name}`;
@@ -233,14 +249,24 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
   });
   const [attempted, setAttempted] = createSignal(false);
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
+  const [invalidAdvField, setInvalidAdvField] = createSignal<string | null>(null);
 
   const patch = (change: Partial<ModelConfigDraft>) =>
     setDraft((current) => ({ ...current, ...change }));
-  const patchAdv = (change: Partial<ModelAdvancedDraft>) =>
+  const patchAdv = (change: Partial<ModelAdvancedDraft>) => {
+    setInvalidAdvField(null);
     setDraft((current) => ({
       ...current,
       advanced: { ...current.advanced, ...change },
     }));
+  };
+
+  const advFieldError = (key: string) => {
+    if (invalidAdvField() !== key) return null;
+    return t("settings.providers.invalidAdvancedField", {
+      field: modelAdvancedFieldLabel(key),
+    });
+  };
 
   const adv = () => draft().advanced;
   const effectiveProtocol = () => draft().protocol || props.providerProtocol || "completions";
@@ -356,6 +382,21 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
       return;
     }
     if (idError()) return;
+    const advCheck = buildModelAdvancedPatch(draft().advanced, undefined, true);
+    if (!advCheck.ok) {
+      setInvalidAdvField(advCheck.field);
+      setAdvancedOpen(true);
+      const meta = MODEL_ADVANCED_FIELD_META[advCheck.field];
+      if (meta) {
+        requestAnimationFrame(() => {
+          const el = document.getElementById(fieldId(meta.id));
+          el?.scrollIntoView({ block: "center", behavior: "smooth" });
+          el?.focus();
+        });
+      }
+      return;
+    }
+    setInvalidAdvField(null);
     props.onSubmit({ ...draft(), modelId: draft().modelId.trim() });
   }
 
@@ -618,6 +659,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                     label={t("settings.providers.inputLimit")}
                     value={adv().inputLimit}
                     inputmode="numeric"
+                    error={advFieldError("input_limit")}
                     onInput={(value) => patchAdv({ inputLimit: value })}
                     onClear={() => patchAdv({ inputLimit: "" })}
                     placeholder="200000"
@@ -628,6 +670,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                     label={t("settings.providers.outputLimit")}
                     value={adv().outputLimit}
                     inputmode="numeric"
+                    error={advFieldError("output_limit")}
                     onInput={(value) => patchAdv({ outputLimit: value })}
                     onClear={() => patchAdv({ outputLimit: "" })}
                     placeholder="32000"
@@ -638,6 +681,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                     label={t("settings.providers.effectiveInputLimit")}
                     value={adv().effectiveInputLimit}
                     inputmode="numeric"
+                    error={advFieldError("effective_input_limit_tokens")}
                     onInput={(value) => patchAdv({ effectiveInputLimit: value })}
                     onClear={() => patchAdv({ effectiveInputLimit: "" })}
                     placeholder="180000"
@@ -665,6 +709,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                       label={t("settings.providers.temperature")}
                       value={adv().temperature}
                       placeholder="0.0 - 2.0"
+                      error={advFieldError("temperature")}
                       onInput={(value) => patchAdv({ temperature: value })}
                       onClear={() => patchAdv({ temperature: "" })}
                     />
@@ -674,6 +719,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                       label={t("settings.providers.topP")}
                       value={adv().topP}
                       placeholder="0.0 - 1.0"
+                      error={advFieldError("top_p")}
                       onInput={(value) => patchAdv({ topP: value })}
                       onClear={() => patchAdv({ topP: "" })}
                     />
@@ -813,6 +859,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                             value={adv().anthropicThinkingBudget}
                             inputmode="numeric"
                             placeholder=">= 1024"
+                            error={advFieldError("anthropic_thinking_budget")}
                             onInput={(value) => patchAdv({ anthropicThinkingBudget: value })}
                             onClear={() => patchAdv({ anthropicThinkingBudget: "" })}
                           />
@@ -934,6 +981,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                           value={adv().qwenThinkingBudget}
                           inputmode="numeric"
                           placeholder=">= 0"
+                          error={advFieldError("qwen_thinking_budget")}
                           onInput={(value) => patchAdv({ qwenThinkingBudget: value })}
                           onClear={() => patchAdv({ qwenThinkingBudget: "" })}
                         />
@@ -974,6 +1022,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                           value={adv().googleThinkingBudget}
                           inputmode="numeric"
                           placeholder=">= -1"
+                          error={advFieldError("google_thinking_budget")}
                           onInput={(value) => patchAdv({ googleThinkingBudget: value })}
                           onClear={() => patchAdv({ googleThinkingBudget: "" })}
                         />
