@@ -171,12 +171,19 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
     }
   }
 
+  const customRationale = () => {
+    const raw = props.perm.rationale?.trim();
+    if (!raw || /permission requires approval$/i.test(raw)) return null;
+    return raw;
+  };
+
   return (
-    <div class="anim-fade-up bg-[var(--bg-surface)] text-xs">
+    <div class="anim-fade-up bg-[var(--bg-sidebar)] text-xs">
       <div class="space-y-2 px-3.5 pb-2.5 pt-2.5">
         <div class="flex items-center justify-between gap-2">
           <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span class="shrink-0 text-[11px] font-semibold tracking-[0.01em] text-[var(--warn)]">
+            <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--warn)]" aria-hidden="true" />
+            <span class="shrink-0 text-[11.5px] font-medium text-[var(--text-secondary)]">
               {t("interaction.permissionShort")}
             </span>
             <span class="select-none text-[var(--border-strong)]" aria-hidden="true">
@@ -216,7 +223,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
 
         <Show when={view().preview}>
           {(preview) => (
-            <div class="flex items-start gap-2 rounded-md bg-[var(--bg-sidebar)] px-2.5 py-1.5 font-mono text-[12px] leading-relaxed text-[var(--text-primary)]">
+            <div class="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 font-mono text-[12px] leading-relaxed text-[var(--text-primary)]">
               <Show when={preview().prefix}>
                 {(prefix) => (
                   <span class="shrink-0 select-none text-[var(--text-muted)]">
@@ -291,14 +298,6 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
             </div>
           )}
         </Show>
-
-        <Show when={props.perm.rationale}>
-          {(rationale) => (
-            <div class="text-[11px] leading-relaxed text-[var(--text-muted)]">
-              {rationale()}
-            </div>
-          )}
-        </Show>
       </div>
 
       <Show when={rawOpen() && view().rawJson}>
@@ -309,8 +308,21 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
         )}
       </Show>
 
-      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3.5 py-2">
-        <Show when={props.perm.can_allow_always && props.perm.grant_summary}>
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-3.5 py-2">
+        <Show
+          when={props.perm.can_allow_always && props.perm.grant_summary}
+          fallback={
+            <Show when={customRationale()}>
+              {(rationale) => (
+                <div class="flex min-w-[140px] max-w-full flex-1 items-center text-[11px] text-[var(--text-muted)]">
+                  <span class="truncate" title={rationale()}>
+                    {rationale()}
+                  </span>
+                </div>
+              )}
+            </Show>
+          }
+        >
           {(scope) => (
             <div class="flex min-w-[140px] max-w-full flex-1 items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
               <span class="shrink-0">{t("interaction.sessionScope")}</span>
@@ -377,9 +389,28 @@ function QuestionCard(props: {
     setDraft((prev) => updateQuestionCustomText(prev, qIndex, value, multiple));
   }
 
+  const nextStepIndex = () => {
+    const total = specs().length;
+    if (total <= 1) return null;
+    if (currentIndex() < total - 1) return currentIndex() + 1;
+    if (!allAnswered() && answered(currentIndex())) {
+      const missing = specs().findIndex((_, i) => !answered(i));
+      return missing >= 0 ? missing : null;
+    }
+    return null;
+  };
+
   async function handleSubmit(e: Event) {
     e.preventDefault();
-    if (busy() || !allAnswered()) {
+    if (busy()) {
+      return;
+    }
+    const next = nextStepIndex();
+    if (next !== null) {
+      setCurrentIndex(next);
+      return;
+    }
+    if (!allAnswered()) {
       return;
     }
     const answers = buildQuestionAnswers(specs(), draft());
@@ -406,7 +437,7 @@ function QuestionCard(props: {
   return (
     <form
       onSubmit={(e) => void handleSubmit(e)}
-      class="anim-fade-up space-y-3 bg-[var(--bg-surface)] p-3.5 text-xs"
+      class="anim-fade-up space-y-3 bg-[var(--bg-sidebar)] p-3.5 text-xs"
     >
       <div class="flex flex-wrap items-center gap-2">
         <span class="rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
@@ -513,52 +544,52 @@ function QuestionCard(props: {
       </div>
 
       <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+          {currentIndex() + 1}/{specs().length}
+        </span>
         <div class="flex items-center gap-1.5">
-          <Show when={specs().length > 1}>
-            <button
-              type="button"
-              disabled={busy() || currentIndex() === 0}
-              onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
-              class="press-scale rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
-            >
-              {t("interaction.prevQuestion")}
-            </button>
-          </Show>
-          <span class="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-            {currentIndex() + 1}/{specs().length}
-          </span>
-          <Show when={specs().length > 1}>
-            <button
-              type="button"
-              disabled={busy() || currentIndex() >= specs().length - 1}
-              onClick={() => setCurrentIndex((i) => Math.min(specs().length - 1, i + 1))}
-              class="press-scale rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
-            >
-              {t("interaction.nextQuestion")}
-            </button>
-          </Show>
-          <Show when={specs().length > 1 && specs().some((_, i) => !answered(i))}>
-            <span class="text-[11px] text-[var(--text-muted)]">
-              · {t("interaction.remainingQuestions", { count: specs().filter((_, i) => !answered(i)).length })}
-            </span>
-          </Show>
-        </div>
-        <div class="flex gap-2">
-          <button
-            type="submit"
-            disabled={busy() || !allAnswered()}
-            class="press-scale rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
-          >
-            {t("interaction.submit")}
-          </button>
           <button
             type="button"
             disabled={busy()}
             onClick={() => void handleCancel()}
-            class="press-scale rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            class="press-scale rounded-md border border-transparent px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
             {t("interaction.cancel")}
           </button>
+          <Show when={specs().length > 1 && currentIndex() > 0}>
+            <button
+              type="button"
+              disabled={busy()}
+              onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
+              class="press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+            >
+              {t("interaction.prevQuestion")}
+            </button>
+          </Show>
+          <Show
+            when={nextStepIndex() === null}
+            fallback={
+              <button
+                type="button"
+                disabled={busy()}
+                onClick={() => {
+                  const next = nextStepIndex();
+                  if (next !== null) setCurrentIndex(next);
+                }}
+                class="press-scale rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-[11.5px] font-semibold text-[var(--btn-primary-fg)] transition hover:opacity-90 disabled:opacity-50"
+              >
+                {t("interaction.nextQuestion")}
+              </button>
+            }
+          >
+            <button
+              type="submit"
+              disabled={busy() || !allAnswered()}
+              class="press-scale rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-[11.5px] font-semibold text-[var(--btn-primary-fg)] transition hover:opacity-90 disabled:opacity-40"
+            >
+              {t("interaction.submit")}
+            </button>
+          </Show>
         </div>
       </div>
     </form>
@@ -597,8 +628,7 @@ export function QuestionPanels() {
 
   return (
     <Show when={rendered().length > 0}>
-      <div class="max-h-[48dvh] overflow-y-auto bg-[var(--bg-surface)]">
-        <div class="h-[2px] bg-[var(--accent)] opacity-85" aria-hidden="true" />
+      <div class="max-h-[48dvh] overflow-y-auto bg-[var(--bg-sidebar)]">
         <Show when={questions().length > 1}>
           <div class="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3.5 py-2">
             <For each={questions()}>
@@ -644,8 +674,7 @@ export function InteractionCards() {
 
   return (
     <Show when={hasAny()}>
-      <div class="bg-[var(--bg-surface)]">
-        <div class="h-[2px] bg-[var(--warn)] opacity-85" aria-hidden="true" />
+      <div class="bg-[var(--bg-sidebar)]">
         <div class="divide-y divide-[var(--border-subtle)]">
           <For each={rendered()}>
             {(perm) => (

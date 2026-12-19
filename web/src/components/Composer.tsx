@@ -1510,11 +1510,13 @@ export function Composer(props: ComposerProps) {
           onDragLeave={() => setDragging(false)}
           onDrop={handleDrop}
           class={`relative border bg-[var(--bg-surface)] shadow-[var(--shadow-composer)] transition-colors ${
-            props.dockedTop ? "rounded-b-xl rounded-t-none" : "rounded-xl"
+            props.dockedTop ? "rounded-b-xl rounded-t-none border-t-[var(--border-subtle)]" : "rounded-xl"
           } ${
             dragging()
               ? "border-dashed border-[var(--accent)] bg-[var(--accent-soft)]"
-              : "border-[var(--border-strong)] focus-within:border-[var(--accent)]"
+              : props.dockedTop
+                ? "border-[var(--border-strong)]"
+                : "border-[var(--border-strong)] focus-within:border-[var(--accent)]"
           }`}
         >
           <Show when={dragging()}>
