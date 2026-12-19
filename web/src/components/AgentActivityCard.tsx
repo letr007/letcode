@@ -146,13 +146,23 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
     if (child) return childLabel(child);
     return value.agent_name || value.child_session_id;
   };
-  const resultSummary = () => {
+  const explicitSummary = () => {
     const value = result();
     if (value?.summary?.trim()) return value.summary.trim();
     const summary = structured().summary;
     if (typeof summary === "string" && summary.trim()) return summary.trim();
-    return summaryLine(props.message.text ?? "");
+    return "";
   };
+  const resultSummary = () =>
+    explicitSummary() || summaryLine(props.message.text ?? "");
+  const fullResultText = () => (props.message.text ?? "").trim();
+  const extraResultText = () => {
+    const raw = fullResultText();
+    const summary = explicitSummary();
+    if (!raw || raw === summary) return "";
+    return summary ? raw : "";
+  };
+  const expandedPrimaryText = () => explicitSummary() || fullResultText();
   const inspectId = () =>
     knownChild(result()?.child_session_id) ??
     (activity()?.kind === "swarm" ? knownChild(fromId()) : undefined);
@@ -252,9 +262,20 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
             when={activity()}
             fallback={
               <>
-                <div class="text-[12px] leading-relaxed text-[var(--text-primary)]">
-                  <MarkdownBlock content={resultSummary()} />
-                </div>
+                <Show when={expandedPrimaryText()}>
+                  {(body) => (
+                    <div class="max-h-96 overflow-auto text-[12px] leading-relaxed text-[var(--text-primary)]">
+                      <MarkdownBlock content={body()} />
+                    </div>
+                  )}
+                </Show>
+                <Show when={extraResultText()}>
+                  {(raw) => (
+                    <div class="max-h-96 overflow-auto border-t border-[var(--border-subtle)] pt-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                      <MarkdownBlock content={raw()} />
+                    </div>
+                  )}
+                </Show>
                 <Show when={result()?.child_session_id}>
                   {(id) => (
                     <div class="break-all font-mono text-[10.5px] text-[var(--text-muted)]">
@@ -284,9 +305,9 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
             }
           >
             {(message) => (
-              <pre class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                {message().body}
-              </pre>
+              <div class="max-h-80 overflow-auto text-[12px] leading-relaxed text-[var(--text-primary)]">
+                <MarkdownBlock content={message().body} />
+              </div>
             )}
           </Show>
 
