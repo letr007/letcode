@@ -1329,8 +1329,8 @@ impl TranscriptRecorder {
             return Err(error.into());
         }
         self.sequence = sequence;
-        self.records.push(envelope.record.clone());
         self.apply_active_turn_record(&envelope.record);
+        self.records.push(envelope.record);
         Ok(())
     }
 
