@@ -760,6 +760,7 @@ export function Composer(props: ComposerProps) {
 
   function executeSlashCommand(cmd: SlashCommand) {
     if (cmd.requiresIdle && !isIdle()) {
+      showNotice(t("composer.slashRequiresIdle", { cmd: cmd.name }));
       return;
     }
     if (panelCommands.has(cmd.name)) {
@@ -972,6 +973,8 @@ export function Composer(props: ComposerProps) {
         if (mode) {
           setProcessMode(mode);
           showNotice(t("composer.processSet", { mode: t(`settings.process.${mode}`) }));
+        } else {
+          showNotice(t("composer.displayInvalid", { value: arg }));
         }
         return;
       }
@@ -989,6 +992,8 @@ export function Composer(props: ComposerProps) {
         } else if (arg === "full" || arg === "3" || arg === "all") {
           setDiffMode("full");
           showNotice(t("composer.diffSet", { mode: t("settings.diff.full") }));
+        } else {
+          showNotice(t("composer.diffInvalid", { value: arg }));
         }
         return;
       }

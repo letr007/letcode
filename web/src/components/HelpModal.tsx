@@ -16,11 +16,15 @@ const SLASH_LIST: { cmd: string; descKey: I18nKey }[] = [
   { cmd: "/tree", descKey: "history.title" },
   { cmd: "/todo", descKey: "composer.slash.todo" },
   { cmd: "/skills", descKey: "composer.slash.skills" },
+  { cmd: "/agents", descKey: "composer.slash.agents" },
+  { cmd: "/subagents", descKey: "composer.slash.subagents" },
   { cmd: "/fake", descKey: "composer.slash.fake" },
   { cmd: "/redact", descKey: "composer.slash.redact" },
   { cmd: "/display", descKey: "composer.slash.display" },
+  { cmd: "/diff", descKey: "composer.slash.diff" },
   { cmd: "/settings", descKey: "composer.slash.settings" },
   { cmd: "/help", descKey: "composer.slash.help" },
+  { cmd: "!<cmd>", descKey: "composer.slash.shell" },
 ];
 
 const SHORTCUTS: { keys: string[]; descKey: I18nKey }[] = [
@@ -61,7 +65,13 @@ export function HelpModal(props: HelpModalProps) {
           }
         }}
       >
-        <div ref={modalRef} class={`${closing() ? "anim-modal-out" : "anim-modal"} flex max-h-[85dvh] w-full max-w-[580px] flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:rounded-2xl`}>
+        <div
+          ref={modalRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("help.title")}
+          class={`${closing() ? "anim-modal-out" : "anim-modal"} flex max-h-[85dvh] w-full max-w-[580px] flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:rounded-2xl`}
+        >
           <header class="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-4">
             <div class="min-w-0">
               <h2 class="text-[15px] font-semibold tracking-[-0.015em]">
