@@ -193,11 +193,6 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
   const [content, setContent] = createStore<ChildTimeline>({ messages: [], steps: [] });
   const filteredHistory = createMemo(() => filterHistoryRows(content.messages, processMode()));
   const filteredActive = createMemo(() => filterActiveSteps(content.steps, processMode()));
-  const reviewerEntries = createMemo(() =>
-    selectedChild()?.agent_name.toLowerCase() === "reviewer"
-      ? groupReviewerTimeline(filteredHistory().rows, filteredHistory().titles)
-      : null,
-  );
   const hasContent = () => content.messages.length > 0 || content.steps.length > 0;
   let selectionVersion = 0;
   let requestVersion = 0;
@@ -236,6 +231,11 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
     if (!id) return children()[0] ?? null;
     return children().find((c) => c.child_session_id === id) ?? children()[0] ?? null;
   });
+  const reviewerEntries = createMemo(() =>
+    selectedChild()?.agent_name.toLowerCase() === "reviewer"
+      ? groupReviewerTimeline(filteredHistory().rows, filteredHistory().titles)
+      : null,
+  );
 
   const selectedChildId = createMemo(() => selectedChild()?.child_session_id);
   const parentSessionId = createMemo(() => store.snapshot?.session.id);
