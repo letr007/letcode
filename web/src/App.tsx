@@ -154,6 +154,7 @@ export function App() {
 
   const sessionStatus = () => store.snapshot?.session.status ?? "idle";
   const hasDockedTray = () =>
+    (store.snapshot?.pending_permissions.length ?? 0) > 0 ||
     (store.snapshot?.tasks.length ?? 0) > 0 ||
     (store.snapshot?.todos.length ?? 0) > 0 ||
     (store.snapshot?.queued_prompts.length ?? 0) > 0 ||
@@ -510,12 +511,11 @@ export function App() {
                 </div>
               </div>
 
-              <InteractionCards />
-
               <div ref={composerDockRef} class="shrink-0 bg-[var(--bg-canvas)] px-3.5 pb-1 pt-2 sm:px-6">
                 <div class="mx-auto w-full max-w-[780px]">
                   <Show when={hasDockedTray()}>
                     <div class="overflow-hidden rounded-t-xl border border-b-0 border-[var(--border-strong)] bg-[var(--bg-sidebar)] divide-y divide-[var(--border-subtle)]">
+                      <InteractionCards />
                       <TaskTray onInspectSubagent={openSubagents} />
                       <TodoTray
                         open={todoOpen()}

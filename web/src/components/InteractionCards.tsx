@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useLeavingList } from "./useLeavingList";
 import {
   buildQuestionAnswers,
@@ -6,12 +6,120 @@ import {
   selectQuestionOption,
   updateQuestionCustomText,
 } from "./questionDraft";
+import {
+  classifyTool,
+  extractTitle,
+  parseArgsObject,
+  toolDisplayName,
+} from "./ToolCard";
+import { parseToolArgs } from "./toolFormat";
 import { t } from "../i18n";
 import { dismissQuestion, resolvePermission, store, submitQuestion } from "../store";
 import type { PendingPermissionView, PendingQuestionView } from "../types";
 
+interface PermissionPresentation {
+  headline: string;
+  preview: { prefix: string; code: string } | null;
+  meta: string[];
+  rawJson: string | null;
+}
+
+const PRIMARY_FIELD_KEYS = new Set(["path", "file_path", "url", "target", "command", "cmd"]);
+const LARGE_FIELD_KEYS = new Set(["content", "patch", "diff", "new_str", "old_str", "body"]);
+
+function formatRawArgs(raw?: string | null): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.stringify(JSON.parse(trimmed), null, 2);
+  } catch {
+    return trimmed;
+  }
+}
+
+function stripToolPrefix(summary: string, toolName: string): string {
+  const trimmed = summary.trim();
+  if (trimmed === toolName) return "";
+  if (trimmed.startsWith(`${toolName} `)) {
+    return trimmed.slice(toolName.length + 1).trim();
+  }
+  return trimmed;
+}
+
+function describePermission(perm: PendingPermissionView): PermissionPresentation {
+  const argsObj = parseArgsObject(perm.arguments);
+  const parsed = parseToolArgs(perm.tool_name, argsObj);
+  const rawJson = formatRawArgs(perm.arguments);
+  const meta: string[] = [];
+  let preview: { prefix: string; code: string } | null = null;
+  let showingRawDirectly = false;
+
+  if (parsed?.kind === "command") {
+    preview = { prefix: "$", code: parsed.command };
+    if (parsed.timeoutSecs !== null) {
+      meta.push(`${parsed.timeoutSecs}s`);
+    }
+    if (parsed.background) {
+      meta.push(t("tool.command.background"));
+    }
+  } else if (parsed?.kind === "git") {
+    preview = { prefix: "$", code: parsed.command };
+    if (parsed.maxCount !== null) {
+      meta.push(`-n ${parsed.maxCount}`);
+    }
+  } else if (parsed?.kind === "fields") {
+    const primary = parsed.fields.find((field) => PRIMARY_FIELD_KEYS.has(field.key));
+    if (primary) {
+      const category = classifyTool(perm.tool_name);
+      const prefix =
+        category === "edit" ? "±" : perm.tool_name === "web__fetch" ? "→" : "";
+      preview = { prefix, code: primary.value };
+      for (const field of parsed.fields) {
+        if (field === primary || LARGE_FIELD_KEYS.has(field.key)) continue;
+        if (field.value.includes("\n") || field.value.length > 32) continue;
+        meta.push(`${field.key} ${field.value}`);
+        if (meta.length >= 2) break;
+      }
+    } else {
+      const summaryLine = parsed.fields
+        .filter((field) => !LARGE_FIELD_KEYS.has(field.key))
+        .slice(0, 3)
+        .map((field) => {
+          const singleLine = field.value.replace(/\s+/g, " ").trim();
+          const clipped = singleLine.length > 48 ? `${singleLine.slice(0, 48)}…` : singleLine;
+          return `${field.key}=${clipped}`;
+        })
+        .join("  ");
+      if (summaryLine) {
+        preview = { prefix: "", code: summaryLine };
+      }
+    }
+  }
+
+  if (!preview && rawJson) {
+    preview = { prefix: "", code: rawJson };
+    showingRawDirectly = true;
+  }
+
+  const strippedSummary = stripToolPrefix(perm.summary, perm.tool_name);
+  const explicitTitle = extractTitle(argsObj);
+  const headline =
+    explicitTitle ||
+    (strippedSummary && strippedSummary !== preview?.code ? strippedSummary : "") ||
+    toolDisplayName(perm.tool_name);
+
+  return {
+    headline,
+    preview,
+    meta,
+    rawJson: showingRawDirectly ? null : rawJson,
+  };
+}
+
 function PermissionCard(props: { perm: PendingPermissionView }) {
   const [busy, setBusy] = createSignal(false);
+  const [rawOpen, setRawOpen] = createSignal(false);
+  const view = createMemo(() => describePermission(props.perm));
 
   async function decide(decision: "allow_once" | "allow_always" | "deny") {
     if (busy()) {
@@ -26,82 +134,130 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
   }
 
   return (
-    <div class="anim-fade-up rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 text-xs shadow-[var(--shadow-composer)]">
-      <div class="mb-2 flex flex-wrap items-center gap-2">
-        <span class="inline-flex items-center gap-1.5 rounded-md border border-[var(--warn-border)] px-2 py-0.5 text-[11px] font-semibold text-[var(--warn)]">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="h-3.5 w-3.5">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M8 2.2 13 4v4c0 2.9-2 4.9-5 5.8-3-.9-5-2.9-5-5.8V4l5-1.8Z" />
-          </svg>
-          <span>{t("interaction.permission")}</span>
-        </span>
-        <Show when={props.perm.agent_name}>
-          {(agent) => (
-            <span class="rounded-md border border-[var(--border-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
-              {agent()}
+    <div class="anim-fade-up bg-[var(--bg-surface)] text-xs">
+      <div class="space-y-2 px-3.5 pb-2.5 pt-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span class="shrink-0 text-[11px] font-semibold tracking-[0.01em] text-[var(--warn)]">
+              {t("interaction.permissionShort")}
             </span>
-          )}
-        </Show>
-        <span class="font-mono text-[12px] font-semibold text-[var(--text-primary)]">
-          {props.perm.tool_name}
-        </span>
-      </div>
-
-      <div class="mb-1.5 break-words text-[13px] text-[var(--text-primary)]">
-        {props.perm.summary}
-      </div>
-
-      <Show when={props.perm.rationale}>
-        {(rationale) => (
-          <div class="mb-2 text-[12px] text-[var(--text-secondary)]">
-            {rationale()}
-          </div>
-        )}
-      </Show>
-
-      <Show when={props.perm.arguments}>
-        {(args) => (
-          <pre class="mb-3 max-h-32 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
-            {args()}
-          </pre>
-        )}
-      </Show>
-
-      <div class="flex flex-wrap items-start gap-2">
-        <button
-          type="button"
-          disabled={busy()}
-          onClick={() => void decide("allow_once")}
-          class="press-scale rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-xs font-semibold text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-50"
-        >
-          {t("interaction.allowOnce")}
-        </button>
-        <Show when={props.perm.can_allow_always}>
-          <div class="flex min-w-0 flex-col items-start gap-1">
-            <button
-              type="button"
-              disabled={busy()}
-              onClick={() => void decide("allow_always")}
-              class="press-scale rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--text-muted)] disabled:opacity-50"
+            <span class="select-none text-[var(--border-strong)]" aria-hidden="true">
+              ·
+            </span>
+            <span
+              class="min-w-0 truncate text-[12.5px] font-semibold text-[var(--text-primary)]"
+              title={props.perm.tool_name}
             >
-              {t("interaction.allowAlways")}
-            </button>
-            <Show when={props.perm.grant_summary}>
-              {(scope) => (
-                <span class="max-w-[280px] text-[10.5px] leading-snug text-[var(--text-muted)]">
-                  {t("interaction.allowAlwaysScope", { scope: scope() })}
+              {view().headline}
+            </span>
+            <Show when={props.perm.agent_name}>
+              {(agent) => (
+                <span class="shrink-0 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-px font-mono text-[10.5px] text-[var(--text-secondary)]">
+                  {agent()}
                 </span>
               )}
             </Show>
           </div>
+
+          <div class="flex shrink-0 items-center gap-1.5 font-mono text-[11px] text-[var(--text-muted)]">
+            <Show when={view().meta.length > 0}>
+              <span class="hidden sm:inline">{view().meta.join(" · ")}</span>
+            </Show>
+            <Show when={view().rawJson}>
+              <button
+                type="button"
+                aria-expanded={rawOpen()}
+                onClick={() => setRawOpen((v) => !v)}
+                class="rounded-md px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+              >
+                {rawOpen() ? t("interaction.hideRawArgs") : t("interaction.rawArgs")}
+              </button>
+            </Show>
+          </div>
+        </div>
+
+        <Show when={view().preview}>
+          {(preview) => (
+            <div class="flex items-start gap-2 rounded-md bg-[var(--bg-sidebar)] px-2.5 py-1.5 font-mono text-[12px] leading-relaxed text-[var(--text-primary)]">
+              <Show when={preview().prefix}>
+                {(prefix) => (
+                  <span class="shrink-0 select-none text-[var(--text-muted)]">
+                    {prefix()}
+                  </span>
+                )}
+              </Show>
+              <pre class="max-h-28 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed">
+                {preview().code}
+              </pre>
+            </div>
+          )}
         </Show>
-        <button
-          type="button"
-          disabled={busy()}
-          onClick={() => void decide("deny")}
-          class="press-scale rounded-lg border border-[var(--danger-border)] px-3.5 py-1.5 text-xs font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)] disabled:opacity-50"
+      </div>
+
+      <Show when={rawOpen() && view().rawJson}>
+        {(raw) => (
+          <pre class="max-h-44 overflow-auto border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-3.5 py-2.5 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            {raw()}
+          </pre>
+        )}
+      </Show>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3.5 py-2">
+        <Show
+          when={props.perm.can_allow_always && props.perm.grant_summary}
+          fallback={
+            <Show when={props.perm.rationale}>
+              {(rationale) => (
+                <div class="flex min-w-[140px] max-w-full flex-1 items-center text-[11px] text-[var(--text-muted)]">
+                  <span class="truncate" title={rationale()}>
+                    {rationale()}
+                  </span>
+                </div>
+              )}
+            </Show>
+          }
         >
-          {t("interaction.deny")}
-        </button>
+          {(scope) => (
+            <div class="flex min-w-[140px] max-w-full flex-1 items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+              <span class="shrink-0">{t("interaction.sessionScope")}</span>
+              <code
+                class="min-w-0 truncate font-mono text-[11px] text-[var(--text-secondary)]"
+                title={scope()}
+              >
+                {scope()}
+              </code>
+            </div>
+          )}
+        </Show>
+
+        <div class="ml-auto flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            disabled={busy()}
+            onClick={() => void decide("deny")}
+            class="press-scale rounded-md border border-transparent px-2.5 py-1 text-[11.5px] font-medium text-[var(--danger)] transition hover:border-[var(--danger-border)] hover:bg-[var(--danger-soft)] disabled:opacity-50"
+          >
+            {t("interaction.deny")}
+          </button>
+          <Show when={props.perm.can_allow_always}>
+            <button
+              type="button"
+              disabled={busy()}
+              onClick={() => void decide("allow_always")}
+              class="press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+            >
+              {t("interaction.allowAlways")}
+            </button>
+          </Show>
+          <button
+            type="button"
+            disabled={busy()}
+            onClick={() => void decide("allow_once")}
+            class="press-scale rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-[11.5px] font-semibold text-[var(--btn-primary-fg)] transition hover:opacity-90 disabled:opacity-50"
+          >
+            {t("interaction.allowOnce")}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -348,8 +504,9 @@ export function InteractionCards() {
 
   return (
     <Show when={hasAny()}>
-      <div class="px-3.5 pb-2 pt-1 sm:px-6">
-        <div class="mx-auto max-w-[780px] space-y-2.5">
+      <div class="bg-[var(--bg-surface)]">
+        <div class="h-[2px] bg-[var(--warn)] opacity-85" aria-hidden="true" />
+        <div class="divide-y divide-[var(--border-subtle)]">
           <For each={rendered()}>
             {(perm) => (
               <div class={rendered.isLeaving(perm) ? "list-item-leaving" : undefined}>
