@@ -1,5 +1,6 @@
 import { Match, Show, Switch, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { setCommandOrigin } from "./components/commandOrigin";
+import { useModalExit } from "./components/useModalExit";
 import { AgentsModal } from "./components/AgentsModal";
 import { Composer } from "./components/Composer";
 import { HelpModal } from "./components/HelpModal";
@@ -161,6 +162,7 @@ export function App() {
     (store.snapshot?.todos.length ?? 0) > 0 ||
     (store.snapshot?.queued_prompts.length ?? 0) > 0 ||
     todoForceEmpty();
+  const dockedTrayExit = useModalExit(hasDockedTray, 210);
   const isEmptySession = () =>
     Boolean(store.snapshot) &&
     !store.sessionTransition &&
@@ -521,20 +523,30 @@ export function App() {
 
               <div ref={composerDockRef} class="shrink-0 bg-[var(--bg-canvas)] px-3.5 pb-1 pt-2 sm:px-6">
                 <div class="mx-auto w-full max-w-[780px]">
-                  <Show when={hasDockedTray()}>
-                    <div class="overflow-hidden rounded-t-xl border border-b-0 border-[var(--border-strong)] bg-[var(--bg-sidebar)] divide-y divide-[var(--border-subtle)]">
-                      <InteractionCards />
-                      <QuestionPanels />
-                      <TaskTray onInspectSubagent={openSubagents} />
-                      <TodoTray
-                        open={todoOpen()}
-                        forceShowEmpty={todoForceEmpty()}
-                        onToggle={() => setTodoOpen((v) => !v)}
-                        onDismissEmpty={() => setTodoForceEmpty(false)}
-                      />
-                      <QueuedPromptTray onEditQueued={(text) => composerRecall?.(text)} />
+                  <div
+                    class="accordion-grid"
+                    data-open={hasDockedTray() ? "true" : "false"}
+                    inert={!hasDockedTray() ? true : undefined}
+                  >
+                    <div class="accordion-inner">
+                      <Show when={dockedTrayExit.mounted()}>
+                        <div class="overflow-hidden rounded-t-xl border border-b-0 border-[var(--border-strong)] bg-[var(--bg-sidebar)]">
+                          <div class="divide-y divide-[var(--border-subtle)]">
+                            <InteractionCards />
+                            <QuestionPanels />
+                            <TaskTray onInspectSubagent={openSubagents} />
+                            <TodoTray
+                              open={todoOpen()}
+                              forceShowEmpty={todoForceEmpty()}
+                              onToggle={() => setTodoOpen((v) => !v)}
+                              onDismissEmpty={() => setTodoForceEmpty(false)}
+                            />
+                            <QueuedPromptTray onEditQueued={(text) => composerRecall?.(text)} />
+                          </div>
+                        </div>
+                      </Show>
                     </div>
-                  </Show>
+                  </div>
 
                   <Composer
                     introLayout={isEmptySession()}
@@ -542,7 +554,7 @@ export function App() {
                     onRegisterRecall={(fn) => {
                       composerRecall = fn;
                     }}
-                    dockedTop={hasDockedTray()}
+                    dockedTop={dockedTrayExit.mounted()}
                     onOpenHistory={openHistory}
                     onOpenSettings={openSettings}
                     onOpenSkills={() => setSkillsOpen(true)}

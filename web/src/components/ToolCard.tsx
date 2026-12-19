@@ -403,8 +403,85 @@ function splitDiffLines(text: string): string[] {
   return lines;
 }
 
-function buildFileDiff(
-  tool: ToolCardItem,
+function diffLineHunk(findLines: string[], replaceLines: string[]): string[] {
+  if (findLines.length === 0) return replaceLines.map((line) => `+${line}`);
+  if (replaceLines.length === 0) return findLines.map((line) => `-${line}`);
+
+  let prefix = 0;
+  const minLen = Math.min(findLines.length, replaceLines.length);
+  while (prefix < minLen && findLines[prefix] === replaceLines[prefix]) {
+    prefix += 1;
+  }
+
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    findLines[findLines.length - 1 - suffix] === replaceLines[replaceLines.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const out: string[] = [];
+  for (let i = 0; i < prefix; i += 1) {
+    out.push(` ${findLines[i]}`);
+  }
+
+  const a = findLines.slice(prefix, findLines.length - suffix);
+  const b = replaceLines.slice(prefix, replaceLines.length - suffix);
+
+  if (a.length === 0) {
+    for (const line of b) out.push(`+${line}`);
+  } else if (b.length === 0) {
+    for (const line of a) out.push(`-${line}`);
+  } else if (a.length * b.length <= 10_000) {
+    const m = a.length;
+    const n = b.length;
+    const dp = new Uint16Array((m + 1) * (n + 1));
+    const stride = n + 1;
+    for (let i = m - 1; i >= 0; i -= 1) {
+      for (let j = n - 1; j >= 0; j -= 1) {
+        dp[i * stride + j] =
+          a[i] === b[j]
+            ? dp[(i + 1) * stride + (j + 1)] + 1
+            : Math.max(dp[(i + 1) * stride + j], dp[i * stride + (j + 1)]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (a[i] === b[j]) {
+        out.push(` ${a[i]}`);
+        i += 1;
+        j += 1;
+      } else if (dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)]) {
+        out.push(`-${a[i]}`);
+        i += 1;
+      } else {
+        out.push(`+${b[j]}`);
+        j += 1;
+      }
+    }
+    while (i < m) {
+      out.push(`-${a[i]}`);
+      i += 1;
+    }
+    while (j < n) {
+      out.push(`+${b[j]}`);
+      j += 1;
+    }
+  } else {
+    for (const line of a) out.push(`-${line}`);
+    for (const line of b) out.push(`+${line}`);
+  }
+
+  for (let i = findLines.length - suffix; i < findLines.length; i += 1) {
+    out.push(` ${findLines[i]}`);
+  }
+  return out;
+}
+
+export function buildFileDiff(
+  tool: Pick<ToolCardItem, "name">,
   args: Record<string, unknown> | null,
 ): string | null {
   if (!args) return null;
@@ -418,7 +495,9 @@ function buildFileDiff(
       ? t("tool.memory.userScope")
       : typeof args.path === "string"
         ? args.path
-        : "";
+        : typeof args.file_path === "string"
+          ? args.file_path
+          : "";
   if (Array.isArray(args.edits)) {
     const chunks: string[] = [];
     for (const raw of args.edits) {
@@ -429,12 +508,24 @@ function buildFileDiff(
       const replaceLines = splitDiffLines(edit.replace ?? "");
       chunks.push(`--- a/${editPath}`, `+++ b/${editPath}`);
       chunks.push(
-        `@@ -${findLines.length > 0 ? 1 : 0},${findLines.length} +1,${replaceLines.length} @@`,
+        `@@ -${findLines.length > 0 ? 1 : 0},${findLines.length} +${replaceLines.length > 0 ? 1 : 0},${replaceLines.length} @@`,
       );
-      chunks.push(...findLines.map((line) => `-${line}`));
-      chunks.push(...replaceLines.map((line) => `+${line}`));
+      chunks.push(...diffLineHunk(findLines, replaceLines));
     }
     return chunks.length > 0 ? chunks.join("\n") : null;
+  }
+  const oldStr = typeof args.old_str === "string" ? args.old_str : null;
+  const newStr = typeof args.new_str === "string" ? args.new_str : null;
+  if (oldStr !== null || newStr !== null) {
+    const findLines = splitDiffLines(oldStr ?? "");
+    const replaceLines = splitDiffLines(newStr ?? "");
+    const chunks: string[] = [];
+    if (path) chunks.push(`--- a/${path}`, `+++ b/${path}`);
+    chunks.push(
+      `@@ -${findLines.length > 0 ? 1 : 0},${findLines.length} +${replaceLines.length > 0 ? 1 : 0},${replaceLines.length} @@`,
+    );
+    chunks.push(...diffLineHunk(findLines, replaceLines));
+    return chunks.join("\n");
   }
   const content = typeof args.content === "string" ? args.content : null;
   if (path && content !== null && (tool.name === "fs__write" || tool.name === "fs__append")) {
@@ -448,6 +539,17 @@ function buildFileDiff(
   return null;
 }
 
+export function diffStats(text: string): { added: number; removed: number; lines: number } {
+  let added = 0;
+  let removed = 0;
+  const rows = parseDiffRows(text);
+  for (const row of rows) {
+    if (row.kind === "add") added += 1;
+    else if (row.kind === "del") removed += 1;
+  }
+  return { added, removed, lines: rows.length };
+}
+
 function parseDiffRows(text: string): DiffRow[] {
   const rows: DiffRow[] = [];
   let oldLine = 0;
@@ -458,6 +560,9 @@ function parseDiffRows(text: string): DiffRow[] {
       if (match) {
         oldLine = Number(match[1]);
         newLine = Number(match[2]);
+      } else {
+        oldLine = 0;
+        newLine = 1;
       }
       rows.push({ kind: "hunk", text: line, oldLine: null, newLine: null });
       continue;
@@ -514,7 +619,7 @@ const DIFF_LIMITS: Record<DiffDisplayMode, number> = {
   full: Infinity,
 };
 
-function DiffPreview(props: { text: string }) {
+export function DiffPreview(props: { text: string; maxHeightClass?: string }) {
   const [showAll, setShowAll] = createSignal(false);
   const rows = createMemo(() => parseDiffRows(props.text));
   const visibleRows = createMemo(() => {
@@ -530,7 +635,7 @@ function DiffPreview(props: { text: string }) {
   });
 
   return (
-    <div class="max-h-80 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1.5 font-mono text-[11.5px] leading-relaxed">
+    <div class={`${props.maxHeightClass ?? "max-h-80"} overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1.5 font-mono text-[11.5px] leading-relaxed`}>
       <For each={visibleRows()}>
         {(row) => (
           <div class={`flex min-w-max ${diffRowClass(row.kind)}`}>

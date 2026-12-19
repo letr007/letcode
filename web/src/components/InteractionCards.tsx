@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { animateParentHeight } from "./heightMotion";
 import { useLeavingList } from "./useLeavingList";
 import {
   buildQuestionAnswers,
@@ -7,7 +8,10 @@ import {
   updateQuestionCustomText,
 } from "./questionDraft";
 import {
+  DiffPreview,
+  buildFileDiff,
   classifyTool,
+  diffStats,
   extractTitle,
   parseArgsObject,
   toolDisplayName,
@@ -17,16 +21,24 @@ import { t } from "../i18n";
 import { dismissQuestion, resolvePermission, store, submitQuestion } from "../store";
 import type { PendingPermissionView, PendingQuestionView } from "../types";
 
+interface PermissionDetailPreview {
+  kind: "diff" | "text";
+  text: string;
+  lines: number;
+  added: number;
+  removed: number;
+}
+
 interface PermissionPresentation {
   headline: string;
   preview: { prefix: string; code: string } | null;
-  detailPreview: { text: string; lines: number; isDiff: boolean } | null;
+  detailPreview: PermissionDetailPreview | null;
   meta: string[];
   rawJson: string | null;
 }
 
 const PRIMARY_FIELD_KEYS = new Set(["path", "file_path", "url", "target", "command", "cmd"]);
-const LARGE_FIELD_KEYS = new Set(["content", "patch", "diff", "new_str", "old_str", "body"]);
+const LARGE_FIELD_KEYS = new Set(["content", "patch", "input", "edits", "diff", "new_str", "old_str", "body"]);
 
 function formatRawArgs(raw?: string | null): string | null {
   const trimmed = raw?.trim();
@@ -48,33 +60,31 @@ function stripToolPrefix(summary: string, toolName: string): string {
 }
 
 function extractDetailPreview(
+  toolName: string,
   argsObj: Record<string, unknown> | null,
-): { text: string; lines: number; isDiff: boolean } | null {
+): PermissionDetailPreview | null {
   if (!argsObj) return null;
-  for (const key of ["patch", "diff"]) {
-    const val = argsObj[key];
-    if (typeof val === "string" && val.trim()) {
-      return { text: val, lines: val.split("\n").length, isDiff: true };
-    }
-  }
-  const oldStr = typeof argsObj.old_str === "string" ? argsObj.old_str : null;
-  const newStr = typeof argsObj.new_str === "string" ? argsObj.new_str : null;
-  if (oldStr !== null || newStr !== null) {
-    const parts: string[] = [];
-    if (oldStr) {
-      for (const line of oldStr.split("\n")) parts.push(`- ${line}`);
-    }
-    if (newStr) {
-      for (const line of newStr.split("\n")) parts.push(`+ ${line}`);
-    }
-    if (parts.length > 0) {
-      return { text: parts.join("\n"), lines: parts.length, isDiff: true };
-    }
+  const diff = buildFileDiff({ name: toolName }, argsObj);
+  if (diff) {
+    const stats = diffStats(diff);
+    return {
+      kind: "diff",
+      text: diff,
+      lines: stats.lines,
+      added: stats.added,
+      removed: stats.removed,
+    };
   }
   for (const key of ["content", "body"]) {
     const val = argsObj[key];
     if (typeof val === "string" && val.trim()) {
-      return { text: val, lines: val.split("\n").length, isDiff: false };
+      return {
+        kind: "text",
+        text: val,
+        lines: val.split("\n").length,
+        added: 0,
+        removed: 0,
+      };
     }
   }
   return null;
@@ -130,7 +140,31 @@ function describePermission(perm: PendingPermissionView): PermissionPresentation
     }
   }
 
-  if (!preview && rawJson) {
+  const detailPreview = extractDetailPreview(perm.tool_name, argsObj);
+
+  if (!preview && detailPreview?.kind === "diff") {
+    const paths: string[] = [];
+    if (Array.isArray(argsObj?.edits)) {
+      for (const item of argsObj.edits) {
+        if (item && typeof item === "object" && typeof (item as { path?: unknown }).path === "string") {
+          const p = (item as { path: string }).path.trim();
+          if (p && !paths.includes(p)) paths.push(p);
+        }
+      }
+    }
+    if (paths.length === 0) {
+      for (const line of detailPreview.text.split("\n")) {
+        const match = line.match(/^\+\+\+\s+(?:b\/)?(.+)$/);
+        const p = match?.[1]?.trim();
+        if (p && p !== "/dev/null" && !paths.includes(p)) paths.push(p);
+      }
+    }
+    if (paths.length > 0) {
+      preview = { prefix: "±", code: paths.join(", ") };
+    }
+  }
+
+  if (!preview && !detailPreview && rawJson) {
     preview = { prefix: "", code: rawJson };
     showingRawDirectly = true;
   }
@@ -142,12 +176,10 @@ function describePermission(perm: PendingPermissionView): PermissionPresentation
     (strippedSummary && strippedSummary !== preview?.code ? strippedSummary : "") ||
     toolDisplayName(perm.tool_name);
 
-  const detailPreview = showingRawDirectly ? null : extractDetailPreview(argsObj);
-
   return {
     headline,
     preview,
-    detailPreview,
+    detailPreview: showingRawDirectly ? null : detailPreview,
     meta,
     rawJson: showingRawDirectly ? null : rawJson,
   };
@@ -156,8 +188,11 @@ function describePermission(perm: PendingPermissionView): PermissionPresentation
 function PermissionCard(props: { perm: PendingPermissionView }) {
   const [busy, setBusy] = createSignal(false);
   const [rawOpen, setRawOpen] = createSignal(false);
-  const [detailOpen, setDetailOpen] = createSignal(false);
   const view = createMemo(() => describePermission(props.perm));
+  const [detailOpen, setDetailOpen] = createSignal(
+    view().detailPreview?.kind === "diff" ||
+      ((view().detailPreview?.lines ?? 0) > 0 && (view().detailPreview?.lines ?? 0) <= 12),
+  );
 
   async function decide(decision: "allow_once" | "allow_always" | "deny") {
     if (busy()) {
@@ -245,12 +280,12 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
                 type="button"
                 aria-expanded={detailOpen()}
                 onClick={() => setDetailOpen((v) => !v)}
-                class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                class="press-scale inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
               >
                 <svg
                   viewBox="0 0 16 16"
                   fill="currentColor"
-                  class={`h-3 w-3 transition-transform duration-150 ${detailOpen() ? "rotate-90" : ""}`}
+                  class={`h-3 w-3 transition-transform duration-200 motion-reduce:transition-none ${detailOpen() ? "rotate-90" : ""}`}
                 >
                   <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
                 </svg>
@@ -259,52 +294,55 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
                     ? t("interaction.hideChanges")
                     : t("interaction.showChanges", { lines: detail().lines })}
                 </span>
+                <Show when={detail().kind === "diff" && (detail().added > 0 || detail().removed > 0)}>
+                  <span class="inline-flex items-center gap-1 text-[10.5px]">
+                    <Show when={detail().added > 0}>
+                      <span class="text-[var(--ok)]">+{detail().added}</span>
+                    </Show>
+                    <Show when={detail().removed > 0}>
+                      <span class="text-[var(--danger)]">-{detail().removed}</span>
+                    </Show>
+                  </span>
+                </Show>
               </button>
-              <Show when={detailOpen()}>
-                <div class="mt-1.5 max-h-52 overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1.5 font-mono text-[11px] leading-relaxed">
-                  <Show
-                    when={detail().isDiff}
-                    fallback={
-                      <pre class="whitespace-pre-wrap break-words px-2.5 text-[var(--text-secondary)]">
-                        {detail().text}
-                      </pre>
-                    }
-                  >
-                    <For each={detail().text.split("\n")}>
-                      {(line) => {
-                        const kind = line.startsWith("+") && !line.startsWith("+++")
-                          ? "add"
-                          : line.startsWith("-") && !line.startsWith("---")
-                            ? "del"
-                            : "ctx";
-                        return (
-                          <div
-                            class={`whitespace-pre px-2.5 ${
-                              kind === "add"
-                                ? "bg-[var(--ok-soft)] text-[var(--ok)]"
-                                : kind === "del"
-                                  ? "bg-[var(--danger-soft)] text-[var(--danger)]"
-                                  : "text-[var(--text-secondary)]"
-                            }`}
-                          >
-                            {line || " "}
-                          </div>
-                        );
-                      }}
-                    </For>
-                  </Show>
+              <div
+                class="accordion-grid"
+                data-open={detailOpen() ? "true" : "false"}
+                inert={!detailOpen() ? true : undefined}
+              >
+                <div class="accordion-inner">
+                  <div class="pt-1.5">
+                    <Show
+                      when={detail().kind === "diff"}
+                      fallback={
+                        <pre class="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-2 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                          {detail().text}
+                        </pre>
+                      }
+                    >
+                      <DiffPreview text={detail().text} maxHeightClass="max-h-56" />
+                    </Show>
+                  </div>
                 </div>
-              </Show>
+              </div>
             </div>
           )}
         </Show>
       </div>
 
-      <Show when={rawOpen() && view().rawJson}>
+      <Show when={view().rawJson}>
         {(raw) => (
-          <pre class="max-h-44 overflow-auto border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-3.5 py-2.5 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
-            {raw()}
-          </pre>
+          <div
+            class="accordion-grid"
+            data-open={rawOpen() ? "true" : "false"}
+            inert={!rawOpen() ? true : undefined}
+          >
+            <div class="accordion-inner">
+              <pre class="max-h-44 overflow-auto border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-3.5 py-2.5 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                {raw()}
+              </pre>
+            </div>
+          </div>
         )}
       </Show>
 
@@ -510,7 +548,7 @@ function QuestionCard(props: {
                           }`}
                         >
                           <Show when={isPicked()}>
-                            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" class="h-2.5 w-2.5">
+                            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" class="anim-check-in h-2.5 w-2.5">
                               <path stroke-linecap="round" stroke-linejoin="round" d="m2.5 6.2 2.2 2.3 4.8-5" />
                             </svg>
                           </Show>
@@ -561,7 +599,7 @@ function QuestionCard(props: {
               type="button"
               disabled={busy()}
               onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
-              class="press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+              class="anim-inline-in press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
             >
               {t("interaction.prevQuestion")}
             </button>
@@ -650,17 +688,19 @@ export function QuestionPanels() {
             </For>
           </div>
         </Show>
-        <div class="relative">
-          <For each={rendered()}>
-            {(question, index) => (
-              <div class="question-page" inert={activeId() !== question.request_id || rendered.isLeaving(question)}
-                data-side={activeId() === question.request_id ? 0 : index() < questions().findIndex(q => q.request_id === activeId()) ? -1 : 1}>
-                <div class={rendered.isLeaving(question) ? "list-item-leaving" : undefined}>
-                  <QuestionCard question={question} />
+        <div class="relative overflow-hidden">
+          <div ref={animateParentHeight}>
+            <For each={rendered()}>
+              {(question, index) => (
+                <div class="question-page" inert={activeId() !== question.request_id || rendered.isLeaving(question)}
+                  data-side={activeId() === question.request_id ? 0 : index() < questions().findIndex(q => q.request_id === activeId()) ? -1 : 1}>
+                  <div class={rendered.isLeaving(question) ? "list-item-leaving" : undefined}>
+                    <QuestionCard question={question} />
+                  </div>
                 </div>
-              </div>
-            )}
-          </For>
+              )}
+            </For>
+          </div>
         </div>
       </div>
     </Show>

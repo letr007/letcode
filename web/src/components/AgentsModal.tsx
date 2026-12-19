@@ -266,30 +266,36 @@ export function AgentsModal(props: AgentsModalProps) {
             </button>
           </div>
 
-          <Show when={pendingDiscard()}>
-            <div
-              role="alert"
-              class="anim-inline-in flex flex-wrap items-center justify-between gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-soft)] px-5 py-2 text-xs text-[var(--warn)]"
-            >
-              <span>{t("settings.unsavedPrompt")}</span>
-              <div class="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setPendingDiscard(null)}
-                  class="press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
-                >
-                  {t("settings.keepEditing")}
-                </button>
-                <button
-                  type="button"
-                  onClick={confirmDiscard}
-                  class="press-scale rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
-                >
-                  {t("settings.discardChanges")}
-                </button>
+          <div
+            class="accordion-grid"
+            data-open={pendingDiscard() ? "true" : "false"}
+            inert={!pendingDiscard() ? true : undefined}
+          >
+            <div class="accordion-inner">
+              <div
+                role={pendingDiscard() ? "alert" : undefined}
+                class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-soft)] px-5 py-2 text-xs text-[var(--warn)]"
+              >
+                <span>{t("settings.unsavedPrompt")}</span>
+                <div class="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPendingDiscard(null)}
+                    class="press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                  >
+                    {t("settings.keepEditing")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={confirmDiscard}
+                    class="press-scale rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+                  >
+                    {t("settings.discardChanges")}
+                  </button>
+                </div>
               </div>
             </div>
-          </Show>
+          </div>
 
           <Show when={error()}>
             {(err) => (

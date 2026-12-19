@@ -243,7 +243,7 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
           <svg
             viewBox="0 0 16 16"
             fill="currentColor"
-            class={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-200 ${open() ? "rotate-90" : ""}`}
+            class={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-200 motion-reduce:transition-none ${open() ? "rotate-90" : ""}`}
           >
             <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
           </svg>
@@ -256,79 +256,85 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
         </div>
       </Show>
 
-      <Show when={open()}>
-        <div class="space-y-2.5 border-t border-[var(--border-subtle)] px-3.5 py-2.5 text-xs">
-          <Show
-            when={activity()}
-            fallback={
-              <>
-                <Show when={expandedPrimaryText()}>
-                  {(body) => (
-                    <div class="max-h-96 overflow-auto text-[12px] leading-relaxed text-[var(--text-primary)]">
-                      <MarkdownBlock content={body()} />
-                    </div>
-                  )}
-                </Show>
-                <Show when={extraResultText()}>
-                  {(raw) => (
-                    <div class="max-h-96 overflow-auto border-t border-[var(--border-subtle)] pt-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
-                      <MarkdownBlock content={raw()} />
-                    </div>
-                  )}
-                </Show>
-                <Show when={result()?.child_session_id}>
-                  {(id) => (
-                    <div class="break-all font-mono text-[10.5px] text-[var(--text-muted)]">
-                      {id()}
-                    </div>
-                  )}
-                </Show>
-                <For each={sections()}>
-                  {(section) => (
-                    <div>
-                      <div class="mb-1 text-[11px] font-medium text-[var(--text-muted)]">
-                        {t(section.label)}
+      <div
+        class="accordion-grid"
+        data-open={open() ? "true" : "false"}
+        inert={!open() ? true : undefined}
+      >
+        <div class="accordion-inner">
+          <div class="space-y-2.5 border-t border-[var(--border-subtle)] px-3.5 py-2.5 text-xs">
+            <Show
+              when={activity()}
+              fallback={
+                <>
+                  <Show when={expandedPrimaryText()}>
+                    {(body) => (
+                      <div class="max-h-96 overflow-auto text-[12px] leading-relaxed text-[var(--text-primary)]">
+                        <MarkdownBlock content={body()} />
                       </div>
-                      <div class="space-y-1">
-                        <For each={section.items}>
-                          {(item) => (
-                            <div class="whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                              {item}
-                            </div>
-                          )}
-                        </For>
+                    )}
+                  </Show>
+                  <Show when={extraResultText()}>
+                    {(raw) => (
+                      <div class="max-h-96 overflow-auto border-t border-[var(--border-subtle)] pt-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                        <MarkdownBlock content={raw()} />
                       </div>
-                    </div>
-                  )}
-                </For>
-              </>
-            }
-          >
-            {(message) => (
-              <div class="max-h-80 overflow-auto text-[12px] leading-relaxed text-[var(--text-primary)]">
-                <MarkdownBlock content={message().body} />
-              </div>
-            )}
-          </Show>
-
-          <div class="flex items-center justify-between gap-2">
-            <Show when={props.onInspectSubagent ? inspectId() : undefined}>
-              {(id) => (
-                <button
-                  type="button"
-                  onClick={() => props.onInspectSubagent?.(id())}
-                  class="press-scale rounded-md px-1.5 py-1 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
-                >
-                  {t("activity.openSession")}
-                </button>
+                    )}
+                  </Show>
+                  <Show when={result()?.child_session_id}>
+                    {(id) => (
+                      <div class="break-all font-mono text-[10.5px] text-[var(--text-muted)]">
+                        {id()}
+                      </div>
+                    )}
+                  </Show>
+                  <For each={sections()}>
+                    {(section) => (
+                      <div>
+                        <div class="mb-1 text-[11px] font-medium text-[var(--text-muted)]">
+                          {t(section.label)}
+                        </div>
+                        <div class="space-y-1">
+                          <For each={section.items}>
+                            {(item) => (
+                              <div class="whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                                {item}
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </div>
+                    )}
+                  </For>
+                </>
+              }
+            >
+              {(message) => (
+                <div class="max-h-80 overflow-auto text-[12px] leading-relaxed text-[var(--text-primary)]">
+                  <MarkdownBlock content={message().body} />
+                </div>
               )}
             </Show>
-            <div class="ml-auto">
-              <CopyFullButton text={copyText()} />
+
+            <div class="flex items-center justify-between gap-2">
+              <Show when={props.onInspectSubagent ? inspectId() : undefined}>
+                {(id) => (
+                  <button
+                    type="button"
+                    onClick={() => props.onInspectSubagent?.(id())}
+                    class="press-scale rounded-md px-1.5 py-1 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    {t("activity.openSession")}
+                  </button>
+                )}
+              </Show>
+              <div class="ml-auto">
+                <CopyFullButton text={copyText()} />
+              </div>
             </div>
           </div>
         </div>
-      </Show>
+      </div>
     </div>
   );
 }
