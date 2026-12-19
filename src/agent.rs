@@ -4146,10 +4146,13 @@ impl Agent {
         self.turn.pressure_compaction.reset_for_turn_end();
         self.turn.current_turn_start_index = None;
         self.runtime_snapshot.current_turn_id = None;
+        let active_protocol_frames = self.active_protocol_frames();
+        let active_history_items =
+            crate::protocol_frames::history_items_from_frames(&active_protocol_frames);
         self.runtime_snapshot = self.rebuilt_runtime_snapshot_from_protocol_frames(
-            &self.active_protocol_frames(),
-            self.active_protocol_frames().len(),
-            &self.active_history_items(),
+            &active_protocol_frames,
+            active_protocol_frames.len(),
+            &active_history_items,
         )?;
         self.protocol_append_state = crate::protocol_frames::ProtocolAppendState::from_frames(
             &self.runtime_snapshot.active_protocol_frames(),
