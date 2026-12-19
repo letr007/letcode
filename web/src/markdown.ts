@@ -16,7 +16,7 @@ import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 import katex from "katex";
-import { Marked, type Tokens } from "marked";
+import { Marked, Renderer, type Tokens } from "marked";
 
 hljs.registerLanguage("rust", rust);
 hljs.registerLanguage("rs", rust);
@@ -139,6 +139,9 @@ export function createMarkdownRenderer(copyLabel: string): Marked {
         const displayLang = escapeHtml(normalized || "text");
         const safeCopy = escapeHtml(copyLabel);
         return `<div class="code-block"><div class="code-block-header"><span class="code-block-lang">${displayLang}</span><button type="button" class="code-copy-btn" data-copy-code="1">${safeCopy}</button></div><pre><code class="${cls}">${highlighted}</code></pre></div>`;
+      },
+      table(token: Tokens.Table): string {
+        return `<div class="overflow-x-auto">${Renderer.prototype.table.call(this, token)}</div>`;
       },
     },
   });

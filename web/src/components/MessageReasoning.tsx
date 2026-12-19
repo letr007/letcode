@@ -37,29 +37,48 @@ export function MessageReasoning(props: {
         }
       >
         <Show when={props.compactTitle !== undefined}>
-          <div class="flex min-w-0 items-center gap-1.5 border-l-2 border-[var(--border-strong)] py-1 pl-3 text-xs">
-            <span
-              class={`shrink-0 font-medium ${
-                props.streaming ? "shimmer-text" : "text-[var(--text-secondary)]"
-              }`}
-            >
-              {props.streaming
-                ? t("messages.reasoningStreaming")
-                : t("messages.reasoning")}
-            </span>
-            <Show when={props.compactTitle}>
-              <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-muted)]">
-                · {props.compactTitle}
-              </span>
-            </Show>
-          </div>
+          <Show
+            when={props.text}
+            fallback={
+              <div class="flex min-w-0 items-center gap-1.5 border-l-2 border-[var(--border-strong)] py-1 pl-3 text-xs">
+                <span
+                  class={`shrink-0 font-medium ${
+                    props.streaming ? "shimmer-text" : "text-[var(--text-secondary)]"
+                  }`}
+                >
+                  {props.streaming
+                    ? t("messages.reasoningStreaming")
+                    : t("messages.reasoning")}
+                </span>
+                <Show when={props.compactTitle}>
+                  <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-muted)]">
+                    · {props.compactTitle}
+                  </span>
+                </Show>
+              </div>
+            }
+          >
+            {(text) => (
+              <ReasoningBlock
+                text={text()}
+                streaming={props.streaming}
+                cacheKey={props.cacheKey}
+                titleOverride={props.compactTitle}
+              />
+            )}
+          </Show>
         </Show>
       </Show>
     </Show>
   );
 }
 
-function ReasoningBlock(props: { text: string; streaming?: boolean; cacheKey?: string }) {
+function ReasoningBlock(props: {
+  text: string;
+  streaming?: boolean;
+  cacheKey?: string;
+  titleOverride?: string;
+}) {
   const initialOpen = () => {
     const cached = props.cacheKey ? reasoningOpenCache.get(props.cacheKey) : undefined;
     return cached !== undefined ? cached : processMode() === "full";
@@ -68,6 +87,7 @@ function ReasoningBlock(props: { text: string; streaming?: boolean; cacheKey?: s
   const [elapsedSec, setElapsedSec] = createSignal(0);
   let peekRef: HTMLPreElement | undefined;
   const parsed = createMemo(() => splitReasoning(props.text));
+  const displayTitle = () => props.titleOverride || parsed().title;
 
   createEffect(
     on(
@@ -103,7 +123,7 @@ function ReasoningBlock(props: { text: string; streaming?: boolean; cacheKey?: s
     elapsedSec() >= 0.2 ? ` · ${elapsedSec().toFixed(1)}s` : "";
 
   const peekText = () => {
-    if (open() || processMode() !== "standard") return "";
+    if (open() || !props.streaming || processMode() !== "standard") return "";
     const lines = parsed().body.split("\n").filter((line) => line.trim().length > 0);
     return lines.slice(-3).join("\n");
   };
@@ -137,9 +157,9 @@ function ReasoningBlock(props: { text: string; streaming?: boolean; cacheKey?: s
             ? t("messages.reasoningStreaming")
             : t("messages.reasoning")}
         </span>
-        <Show when={parsed().title}>
+        <Show when={displayTitle()}>
           <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-muted)]">
-            · {parsed().title}
+            · {displayTitle()}
           </span>
         </Show>
         <Show when={formattedDuration()}>

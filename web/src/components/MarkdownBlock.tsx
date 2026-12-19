@@ -1,4 +1,5 @@
-import { Index, createEffect, createMemo, on } from "solid-js";
+import { Index, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { Portal } from "solid-js/web";
 import { t } from "../i18n";
 import { renderMarkdownBlock, splitMarkdownBlocks } from "../markdown";
 import { scopedPath } from "../workspace/scope";
@@ -62,6 +63,7 @@ async function renderMermaidElement(el: HTMLElement): Promise<void> {
   if (!source) return;
   const version = ++mermaidRenderCount;
   el.dataset.mermaidVersion = String(version);
+  el.classList.remove("mermaid-error");
   try {
     const mermaid = await loadMermaid();
     const { svg } = await mermaid.render(`letcode-mermaid-${version}`, source);
@@ -69,7 +71,14 @@ async function renderMermaidElement(el: HTMLElement): Promise<void> {
     el.innerHTML = svg;
   } catch {
     if (el.dataset.mermaidVersion !== String(version) || !el.isConnected) return;
-    el.textContent = source;
+    el.textContent = "";
+    const note = document.createElement("div");
+    note.className = "mb-1.5 font-sans text-[11px] font-medium text-[var(--danger)]";
+    note.textContent = t("messages.mermaidError");
+    const pre = document.createElement("pre");
+    pre.className = "m-0 whitespace-pre-wrap break-words";
+    pre.textContent = source;
+    el.append(note, pre);
     el.classList.add("mermaid-error");
   }
 }
@@ -79,13 +88,32 @@ async function enhanceMermaid(root: HTMLElement): Promise<void> {
   if (codes.length === 0) return;
   await loadMermaid();
   for (const code of Array.from(codes)) {
-    const block = code.closest<HTMLElement>(".code-block") ?? code.closest("pre");
-    if (!block || !block.isConnected) continue;
+    const pre = code.closest("pre");
+    const block = code.closest<HTMLElement>(".code-block");
+    if (!pre || !pre.isConnected) continue;
     const source = code.textContent ?? "";
     const container = document.createElement("div");
     container.className = "mermaid-block";
     container.dataset.mermaidSource = source;
-    block.replaceWith(container);
+    if (block) {
+      const header = block.querySelector(".code-block-header");
+      if (header && !header.querySelector("[data-expand-mermaid]")) {
+        const actions = document.createElement("div");
+        actions.className = "flex items-center gap-1.5";
+        const expandBtn = document.createElement("button");
+        expandBtn.type = "button";
+        expandBtn.className = "code-copy-btn";
+        expandBtn.dataset.expandMermaid = "1";
+        expandBtn.textContent = t("messages.expandDiagram");
+        const copyBtn = header.querySelector("button[data-copy-code]");
+        actions.append(expandBtn);
+        if (copyBtn) actions.append(copyBtn);
+        header.append(actions);
+      }
+      pre.replaceWith(container);
+    } else {
+      pre.replaceWith(container);
+    }
     void renderMermaidElement(container);
   }
 }
@@ -100,14 +128,24 @@ function scopeLocalUrls(root: HTMLElement): void {
   }
 }
 
-function handleCodeCopyClick(e: MouseEvent) {
+function handleCodeCopyClick(e: MouseEvent, onExpandMermaid: (svg: string) => void) {
   const target = e.target as HTMLElement | null;
+  const expandBtn = target?.closest<HTMLButtonElement>("button[data-expand-mermaid]");
+  if (expandBtn) {
+    const svg = expandBtn.closest(".code-block")?.querySelector(".mermaid-block svg");
+    if (svg) {
+      onExpandMermaid(svg.outerHTML);
+    }
+    return;
+  }
   const button = target?.closest<HTMLButtonElement>("button[data-copy-code]");
   if (!button) {
     return;
   }
-  const codeEl = button.closest(".code-block")?.querySelector("pre code");
-  const text = codeEl?.textContent ?? "";
+  const block = button.closest(".code-block");
+  const codeEl = block?.querySelector("pre code");
+  const mermaidEl = block?.querySelector<HTMLElement>(".mermaid-block[data-mermaid-source]");
+  const text = codeEl?.textContent ?? mermaidEl?.dataset.mermaidSource ?? "";
   if (!text) {
     return;
   }
@@ -233,7 +271,11 @@ function applyTailFade(root: HTMLElement, trail: FadeChunk[], now: number): void
   }
 }
 
-function MarkdownSegment(props: { block: string; streaming: boolean }) {
+function MarkdownSegment(props: {
+  block: string;
+  streaming: boolean;
+  onExpandMermaid: (svg: string) => void;
+}) {
   let containerRef: HTMLDivElement | undefined;
   let prevText: string | undefined;
   let lastRendered: string | undefined;
@@ -293,13 +335,26 @@ function MarkdownSegment(props: { block: string; streaming: boolean }) {
     <div
       ref={containerRef}
       class="markdown-body"
-      onClick={handleCodeCopyClick}
+      onClick={(e) => handleCodeCopyClick(e, props.onExpandMermaid)}
     />
   );
 }
 
 export function MarkdownBlock(props: MarkdownBlockProps) {
   const blocks = createMemo(() => splitMarkdownBlocks(props.content));
+  const [mermaidLightboxSvg, setMermaidLightboxSvg] = createSignal<string | null>(null);
+
+  createEffect(() => {
+    if (!mermaidLightboxSvg()) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMermaidLightboxSvg(null);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    onCleanup(() => document.removeEventListener("keydown", onKeyDown));
+  });
 
   return (
     <div class="space-y-2.5">
@@ -308,9 +363,44 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
           <MarkdownSegment
             block={block()}
             streaming={!!props.streaming && index === blocks().length - 1}
+            onExpandMermaid={setMermaidLightboxSvg}
           />
         )}
       </Index>
+      <Show when={mermaidLightboxSvg()}>
+        {(svg) => (
+          <Portal>
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Mermaid"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setMermaidLightboxSvg(null);
+              }}
+              class="anim-backdrop fixed inset-0 z-[75] flex items-center justify-center bg-black/75 p-4 backdrop-blur-[2px] sm:p-8"
+            >
+              <div class="anim-modal relative flex max-h-[90dvh] max-w-[94vw] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-elevated)]">
+                <div class="flex items-center justify-end border-b border-[var(--border-subtle)] px-3 py-2">
+                  <button
+                    type="button"
+                    onClick={() => setMermaidLightboxSvg(null)}
+                    aria-label={t("settings.close")}
+                    class="press-scale flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
+                      <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
+                    </svg>
+                  </button>
+                </div>
+                <div
+                  class="mermaid-lightbox-body overflow-auto p-6"
+                  innerHTML={svg()}
+                />
+              </div>
+            </div>
+          </Portal>
+        )}
+      </Show>
     </div>
   );
 }

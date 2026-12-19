@@ -439,10 +439,9 @@ function buildFileDiff(
   const content = typeof args.content === "string" ? args.content : null;
   if (path && content !== null && (tool.name === "fs__write" || tool.name === "fs__append")) {
     const lines = splitDiffLines(content);
+    const label = tool.name === "fs__append" ? "append" : "write";
     return [
-      `--- a/${path}`,
-      `+++ b/${path}`,
-      `@@ -0,0 +1,${lines.length} @@`,
+      `@@ ${label} ${path} (${lines.length}) @@`,
       ...lines.map((line) => `+${line}`),
     ].join("\n");
   }
@@ -849,7 +848,9 @@ function toggleDetail(
 export function ToolCard(props: { tool: ToolCardItem }) {
   const initialExpanded = () => {
     const cached = toolOpenCache.get(props.tool.call_id);
-    return cached !== undefined ? cached : processMode() === "full";
+    return cached !== undefined
+      ? cached
+      : processMode() === "full" || props.tool.status === "failure";
   };
   const [expanded, setExpanded] = createSignal(initialExpanded());
   const [detailHidden, setDetailHidden] = createSignal(!initialExpanded());
@@ -861,10 +862,23 @@ export function ToolCard(props: { tool: ToolCardItem }) {
 
   createEffect(
     on(
+      () => props.tool.status,
+      (status) => {
+        if (status === "failure" && !toolOpenCache.has(props.tool.call_id)) {
+          setExpanded(true);
+          setDetailHidden(false);
+        }
+      },
+      { defer: true },
+    ),
+  );
+
+  createEffect(
+    on(
       processMode,
       (mode) => {
         toolOpenCache.delete(props.tool.call_id);
-        const open = mode === "full";
+        const open = mode === "full" || props.tool.status === "failure";
         motion.animation?.cancel();
         motion.animation = undefined;
         setExpanded(open);
@@ -914,13 +928,13 @@ export function ToolCard(props: { tool: ToolCardItem }) {
   const fileDiff = createMemo(() => {
     const patch = patchText();
     if (patch) return patch;
+    if (props.tool.status === "failure") return null;
     return outputIsDiff() ? rawOutput().slice(0, FILE_EDIT_PREVIEW_LIMIT) : null;
   });
   const fileEditError = createMemo(
     () =>
       props.tool.status === "failure" &&
-      rawOutput().length > 0 &&
-      !outputIsDiff(),
+      rawOutput().length > 0,
   );
   const meta = createMemo(() => statusMeta(props.tool.status));
 
