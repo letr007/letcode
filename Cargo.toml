@@ -105,6 +105,7 @@ debug = 0
 
 [profile.release]
 lto = "thin"
+panic = "abort"
 strip = "symbols"
 
 [profile.local]
