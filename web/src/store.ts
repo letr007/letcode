@@ -2460,11 +2460,13 @@ export function continueFromMessage(messageId: string): Promise<boolean> {
     api.navigateHistory(sessionId, messageId.replace(/^seq-/, "entry-")));
 }
 
-export async function cancelPrompt(submissionId: string): Promise<void> {
+export async function cancelPrompt(submissionId: string): Promise<boolean> {
   try {
     await api.cancelQueuedPrompt(submissionId, currentSessionId());
+    return true;
   } catch (err) {
     handleActionError(err);
+    return false;
   }
 }
 

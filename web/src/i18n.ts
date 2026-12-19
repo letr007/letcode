@@ -397,6 +397,7 @@ const EN = {
   "queue.title": "Queued messages · {count}",
   "queue.attachmentsOnly": "Attachment-only message",
   "queue.attachments": "{count} attachment(s)",
+  "queue.edit": "Move back to input",
   "queue.cancel": "Cancel queued message",
 
   "composer.placeholder": "Ask anything, or type / for commands…",
@@ -1208,6 +1209,7 @@ const ZH_CN: Record<I18nKey, string> = {
   "queue.title": "排队消息 · {count}",
   "queue.attachmentsOnly": "仅附件消息",
   "queue.attachments": "{count} 个附件",
+  "queue.edit": "取回编辑",
   "queue.cancel": "取消排队消息",
 
   "composer.placeholder": "输入消息，或输入 / 使用快捷命令…",

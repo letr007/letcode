@@ -152,6 +152,7 @@ export function App() {
     onCleanup(() => window.clearTimeout(timer));
   });
 
+  let composerRecall: ((text: string) => void) | null = null;
   const sessionStatus = () => store.snapshot?.session.status ?? "idle";
   const hasDockedTray = () =>
     (store.snapshot?.pending_permissions.length ?? 0) > 0 ||
@@ -526,13 +527,16 @@ export function App() {
                         onToggle={() => setTodoOpen((v) => !v)}
                         onDismissEmpty={() => setTodoForceEmpty(false)}
                       />
-                      <QueuedPromptTray />
+                      <QueuedPromptTray onEditQueued={(text) => composerRecall?.(text)} />
                     </div>
                   </Show>
 
                   <Composer
                     introLayout={isEmptySession()}
                     onFirstSubmit={captureFirstSend}
+                    onRegisterRecall={(fn) => {
+                      composerRecall = fn;
+                    }}
                     dockedTop={hasDockedTray()}
                     onOpenHistory={openHistory}
                     onOpenSettings={openSettings}

@@ -54,6 +54,7 @@ interface ComposerProps {
   onToggleTodos?: () => void;
   onOpenHistory: () => void;
   onOpenHelp?: () => void;
+  onRegisterRecall?: (fn: ((text: string) => void) | null) => void;
   dockedTop?: boolean;
 }
 
@@ -869,6 +870,19 @@ export function Composer(props: ComposerProps) {
     });
   }
 
+  createEffect(() => {
+    props.onRegisterRecall?.((recalled: string) => {
+      undoHistory.record(currentComposerSnapshot(), "discrete", recalled.length);
+      setShellMode(false);
+      setText((prev) => (prev.trim() ? `${recalled}\n${prev}` : recalled));
+      requestAnimationFrame(() => {
+        resizeTextarea();
+        textareaRef?.focus();
+      });
+    });
+    onCleanup(() => props.onRegisterRecall?.(null));
+  });
+
   async function handleShellSubmit() {
     const command = text().trim();
     if (!command || sending() || uploading()) return;
@@ -889,7 +903,7 @@ export function Composer(props: ComposerProps) {
       if (ok) {
         setShellHistory((prev) => prev[prev.length - 1] === command ? prev : [...prev.slice(-49), command]);
       }
-      if (!ok && draftKey() === submitKey) {
+      if (!ok && draftKey() === submitKey && text().trim().length === 0) {
         setText(command);
         setShellMode(true);
         requestAnimationFrame(() => resizeTextarea());
@@ -1028,7 +1042,7 @@ export function Composer(props: ComposerProps) {
         }
         return;
       }
-      setText((prev) => (trimmed ? (prev ? `${trimmed}\n${prev}` : trimmed) : prev));
+      setText((prev) => (trimmed && prev.trim().length === 0 ? trimmed : prev));
       setAttachments((prev) => {
         const restoredIds = new Set(currentAttachments.map((item) => item.attachment_id));
         return [...currentAttachments, ...prev.filter((item) => !restoredIds.has(item.attachment_id))];

@@ -3,10 +3,43 @@ import { t } from "../i18n";
 import { cancelPrompt, store } from "../store";
 import { useLeavingList } from "./useLeavingList";
 
-export function QueuedPromptTray() {
+export function QueuedPromptTray(props: { onEditQueued?: (text: string) => void }) {
   const [open, setOpen] = createSignal(true);
+  const [pendingIds, setPendingIds] = createSignal<Set<string>>(new Set());
   const queued = () => store.snapshot?.queued_prompts ?? [];
   const rendered = useLeavingList(queued, (item) => item.submission_id);
+
+  function setRowPending(id: string, active: boolean) {
+    setPendingIds((prev) => {
+      const next = new Set(prev);
+      if (active) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  async function handleCancel(id: string) {
+    if (pendingIds().has(id)) return;
+    setRowPending(id, true);
+    try {
+      await cancelPrompt(id);
+    } finally {
+      setRowPending(id, false);
+    }
+  }
+
+  async function handleEdit(id: string, text: string) {
+    if (pendingIds().has(id)) return;
+    setRowPending(id, true);
+    try {
+      const ok = await cancelPrompt(id);
+      if (ok) {
+        props.onEditQueued?.(text);
+      }
+    } finally {
+      setRowPending(id, false);
+    }
+  }
 
   return (
     <Show when={rendered().length > 0}>
@@ -58,31 +91,52 @@ export function QueuedPromptTray() {
           <div class="accordion-inner">
             <div class="max-h-44 divide-y divide-[var(--border-subtle)] overflow-y-auto border-t border-[var(--border-subtle)]">
               <For each={rendered()}>
-                {(item) => (
-                  <div
-                    class={`${rendered.isLeaving(item) ? "list-item-leaving" : ""} flex items-center gap-2 px-3.5 py-1.5`}
-                  >
-                    <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--text-primary)]">
-                      {item.text || t("queue.attachmentsOnly")}
-                    </span>
-                    <Show when={item.attachment_count > 0}>
-                      <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
-                        {t("queue.attachments", { count: item.attachment_count })}
-                      </span>
-                    </Show>
-                    <button
-                      type="button"
-                      onClick={() => void cancelPrompt(item.submission_id)}
-                      class="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--danger)]"
-                      title={t("queue.cancel")}
-                      aria-label={t("queue.cancel")}
+                {(item) => {
+                  const busy = () => pendingIds().has(item.submission_id);
+                  return (
+                    <div
+                      class={`${rendered.isLeaving(item) ? "list-item-leaving" : ""} flex items-center gap-2 px-3.5 py-1.5`}
                     >
-                      <svg viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5">
-                        <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
-                      </svg>
-                    </button>
-                  </div>
-                )}
+                      <span
+                        class="min-w-0 flex-1 truncate text-[12px] text-[var(--text-primary)]"
+                        title={item.text || undefined}
+                      >
+                        {item.text || t("queue.attachmentsOnly")}
+                      </span>
+                      <Show when={item.attachment_count > 0}>
+                        <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+                          {t("queue.attachments", { count: item.attachment_count })}
+                        </span>
+                      </Show>
+                      <Show when={props.onEditQueued && item.text}>
+                        <button
+                          type="button"
+                          disabled={busy()}
+                          onClick={() => void handleEdit(item.submission_id, item.text)}
+                          class="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                          title={t("queue.edit")}
+                          aria-label={t("queue.edit")}
+                        >
+                          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L6 12.2l-3 .8.8-3 7.5-7.3Z" />
+                          </svg>
+                        </button>
+                      </Show>
+                      <button
+                        type="button"
+                        disabled={busy()}
+                        onClick={() => void handleCancel(item.submission_id)}
+                        class="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--danger)] disabled:opacity-40"
+                        title={t("queue.cancel")}
+                        aria-label={t("queue.cancel")}
+                      >
+                        <svg viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5">
+                          <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
+                        </svg>
+                      </button>
+                    </div>
+                  );
+                }}
               </For>
             </div>
           </div>
