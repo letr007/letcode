@@ -406,7 +406,7 @@ function QuestionCard(props: {
   return (
     <form
       onSubmit={(e) => void handleSubmit(e)}
-      class="space-y-3 rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-surface)] p-3.5 text-xs shadow-[var(--shadow-composer)]"
+      class="anim-fade-up space-y-3 bg-[var(--bg-surface)] p-3.5 text-xs"
     >
       <div class="flex flex-wrap items-center gap-2">
         <span class="rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
@@ -552,9 +552,10 @@ export function QuestionPanels() {
 
   return (
     <Show when={rendered().length > 0}>
-      <div class="space-y-2">
+      <div class="max-h-[48dvh] overflow-y-auto bg-[var(--bg-surface)]">
+        <div class="h-[2px] bg-[var(--accent)] opacity-85" aria-hidden="true" />
         <Show when={questions().length > 1}>
-          <div class="flex flex-wrap items-center gap-1.5">
+          <div class="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3.5 py-2">
             <For each={questions()}>
               {(question, index) => (
                 <button

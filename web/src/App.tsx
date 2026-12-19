@@ -4,7 +4,7 @@ import { AgentsModal } from "./components/AgentsModal";
 import { Composer } from "./components/Composer";
 import { HelpModal } from "./components/HelpModal";
 import { HistoryTree } from "./components/HistoryTree";
-import { InteractionCards } from "./components/InteractionCards";
+import { InteractionCards, QuestionPanels } from "./components/InteractionCards";
 import { LetcodeLogo } from "./components/LetcodeLogo";
 import { LoginScreen } from "./components/LoginScreen";
 import { MessageList } from "./components/MessageList";
@@ -155,6 +155,7 @@ export function App() {
   const sessionStatus = () => store.snapshot?.session.status ?? "idle";
   const hasDockedTray = () =>
     (store.snapshot?.pending_permissions.length ?? 0) > 0 ||
+    (store.snapshot?.pending_questions.length ?? 0) > 0 ||
     (store.snapshot?.tasks.length ?? 0) > 0 ||
     (store.snapshot?.todos.length ?? 0) > 0 ||
     (store.snapshot?.queued_prompts.length ?? 0) > 0 ||
@@ -166,6 +167,7 @@ export function App() {
     store.messages.length === 0 &&
     (store.snapshot?.shells.length ?? 0) === 0 &&
     !store.snapshot?.active_turn &&
+    (store.snapshot?.pending_questions.length ?? 0) === 0 &&
     (store.snapshot?.todos.length ?? 0) === 0 &&
     (store.snapshot?.tasks.length ?? 0) === 0 &&
     store.compactionPreview === null;
@@ -516,6 +518,7 @@ export function App() {
                   <Show when={hasDockedTray()}>
                     <div class="overflow-hidden rounded-t-xl border border-b-0 border-[var(--border-strong)] bg-[var(--bg-sidebar)] divide-y divide-[var(--border-subtle)]">
                       <InteractionCards />
+                      <QuestionPanels />
                       <TaskTray onInspectSubagent={openSubagents} />
                       <TodoTray
                         open={todoOpen()}

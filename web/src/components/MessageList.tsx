@@ -9,7 +9,6 @@ import { scopedPath } from "../workspace/scope";
 import type { ActiveTurnStepView, HistoryAttachmentView, HistoryMessageView } from "../types";
 import { AgentActivityCard } from "./AgentActivityCard";
 import { agentActivityKind } from "./agentActivity";
-import { QuestionPanels } from "./InteractionCards";
 import { LIST_EXIT_MS } from "./useLeavingList";
 import { LiveActivityRoll } from "./LiveActivityRoll";
 import { MarkdownBlock } from "./MarkdownBlock";
@@ -327,7 +326,6 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
   createEffect(() => {
     const count = store.messages.length;
     const steps = store.snapshot?.active_turn?.steps ?? [];
-    const pendingQuestions = store.snapshot?.pending_questions.length ?? 0;
     let progress = 0;
     for (const step of steps) {
       progress +=
@@ -341,7 +339,6 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
     }
     void count;
     void progress;
-    void pendingQuestions;
     if (pinnedToBottom() && containerRef) {
       requestAnimationFrame(() => {
         if (containerRef) {
@@ -451,8 +448,6 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
               </span>
             </div>
           </Show>
-
-          <QuestionPanels />
 
           <Show when={store.compactionPreview !== null}>
             <div class="anim-fade-up rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
