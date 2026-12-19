@@ -105,6 +105,7 @@ pub(crate) struct AssistantTypewriter {
     pub(crate) agent_name: Option<String>,
     pub(crate) pending: String,
     pending_start: usize,
+    pending_grapheme_count: usize,
     display_budget: f64,
     pub(crate) graphemes_per_second: f64,
     last_delta_at: Option<Instant>,
@@ -122,6 +123,7 @@ impl AssistantTypewriter {
             agent_name,
             pending: String::new(),
             pending_start: 0,
+            pending_grapheme_count: 0,
             display_budget: 0.0,
             graphemes_per_second: ASSISTANT_TYPEWRITER_INITIAL_RATE,
             last_delta_at: None,
@@ -136,11 +138,13 @@ impl AssistantTypewriter {
         if self.pending_text().is_empty() {
             self.pending.clear();
             self.pending_start = 0;
+            self.pending_grapheme_count = 0;
             self.display_budget = 0.0;
             self.last_frame_at = now;
         }
         self.pending.push_str(delta);
         let grapheme_count = UnicodeSegmentation::graphemes(delta, true).count();
+        self.pending_grapheme_count += grapheme_count;
         if grapheme_count == 0 {
             return;
         }
@@ -185,9 +189,8 @@ impl AssistantTypewriter {
         let released = self.pending[start..start + split_at].to_owned();
         self.pending_start += split_at;
         self.compact_pending();
-        self.display_budget = (self.display_budget
-            - UnicodeSegmentation::graphemes(released.as_str(), true).count() as f64)
-            .max(0.0);
+        self.pending_grapheme_count -= count;
+        self.display_budget = (self.display_budget - count as f64).max(0.0);
         released
     }
 
@@ -198,12 +201,13 @@ impl AssistantTypewriter {
     pub(crate) fn take_pending(&mut self) -> String {
         let pending_start = self.pending_start;
         self.pending_start = 0;
+        self.pending_grapheme_count = 0;
         let pending = std::mem::take(&mut self.pending);
         pending[pending_start..].to_owned()
     }
 
     pub(crate) fn pending_graphemes(&self) -> usize {
-        UnicodeSegmentation::graphemes(self.pending_text(), true).count()
+        self.pending_grapheme_count
     }
 
     fn compact_pending(&mut self) {
