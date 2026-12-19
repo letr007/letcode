@@ -26,7 +26,7 @@ export function selectQuestionOption(
       ? current.filter((item) => item !== label)
       : [...current, label];
   } else {
-    selected[qIndex] = [label];
+    selected[qIndex] = current.includes(label) ? [] : [label];
     customText[qIndex] = "";
   }
   return { selected, customText };

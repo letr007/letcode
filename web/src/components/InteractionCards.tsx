@@ -512,10 +512,37 @@ function QuestionCard(props: {
         </For>
       </div>
 
-      <div class="flex items-center justify-between gap-2">
-        <span class="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-          {currentIndex() + 1}/{specs().length}
-        </span>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5">
+          <Show when={specs().length > 1}>
+            <button
+              type="button"
+              disabled={busy() || currentIndex() === 0}
+              onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
+              class="press-scale rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              {t("interaction.prevQuestion")}
+            </button>
+          </Show>
+          <span class="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+            {currentIndex() + 1}/{specs().length}
+          </span>
+          <Show when={specs().length > 1}>
+            <button
+              type="button"
+              disabled={busy() || currentIndex() >= specs().length - 1}
+              onClick={() => setCurrentIndex((i) => Math.min(specs().length - 1, i + 1))}
+              class="press-scale rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              {t("interaction.nextQuestion")}
+            </button>
+          </Show>
+          <Show when={specs().length > 1 && specs().some((_, i) => !answered(i))}>
+            <span class="text-[11px] text-[var(--text-muted)]">
+              · {t("interaction.remainingQuestions", { count: specs().filter((_, i) => !answered(i)).length })}
+            </span>
+          </Show>
+        </div>
         <div class="flex gap-2">
           <button
             type="submit"
@@ -550,6 +577,24 @@ export function QuestionPanels() {
     }
   });
 
+  function panelLabel(question: PendingQuestionView, index: number): string {
+    const child = question.child_session_id
+      ? store.childSessions.find((item) => item.child_session_id === question.child_session_id)
+      : undefined;
+    const first = question.questions?.[0];
+    const topic = first?.header?.trim() || first?.question?.trim();
+    const prefix = child?.agent_name || (question.child_session_id ? t("interaction.subagent") : "");
+    if (prefix && topic) {
+      const short = topic.length > 24 ? `${topic.slice(0, 24)}…` : topic;
+      return `${prefix} · ${short}`;
+    }
+    if (topic) {
+      return topic.length > 28 ? `${topic.slice(0, 28)}…` : topic;
+    }
+    if (prefix) return `${prefix} ${index + 1}`;
+    return `${t("interaction.question")} ${index + 1}`;
+  }
+
   return (
     <Show when={rendered().length > 0}>
       <div class="max-h-[48dvh] overflow-y-auto bg-[var(--bg-surface)]">
@@ -562,14 +607,14 @@ export function QuestionPanels() {
                   type="button"
                   aria-pressed={activeId() === question.request_id}
                   onClick={() => setActiveId(question.request_id)}
-                  aria-label={`${t("interaction.question")} ${index() + 1}`}
-                  class={`press-scale rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                  aria-label={panelLabel(question, index())}
+                  class={`press-scale max-w-[220px] truncate rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
                     activeId() === question.request_id
                       ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                       : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  {t("interaction.question")} {index() + 1}
+                  {panelLabel(question, index())}
                 </button>
               )}
             </For>
