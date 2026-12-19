@@ -47,29 +47,38 @@ impl IncrementalSseFramer {
             if delimiter == b'\r' && index + 1 == self.buffer.len() && !flush_partial {
                 break;
             }
-            let line = self.buffer[consumed..index].to_vec();
+            let line = &self.buffer[consumed..index];
             consumed = index + 1;
             if delimiter == b'\r' && self.buffer.get(consumed) == Some(&b'\n') {
                 consumed += 1;
             }
-            events.extend(self.process_line(&line)?);
+            events.extend(Self::process_line_into(
+                line,
+                &mut self.event,
+                &mut self.data,
+            )?);
         }
         if flush_partial && consumed < self.buffer.len() {
-            let line = self.buffer[consumed..].to_vec();
-            events.extend(self.process_line(&line)?);
+            let line = &self.buffer[consumed..];
+            events.extend(Self::process_line_into(
+                line,
+                &mut self.event,
+                &mut self.data,
+            )?);
             consumed = self.buffer.len();
         }
         self.buffer.drain(..consumed);
         Ok(events)
     }
 
-    pub(super) fn process_line(
-        &mut self,
+    fn process_line_into(
         line: &[u8],
+        event: &mut Option<String>,
+        data: &mut Vec<String>,
     ) -> Result<Vec<SseEvent>, std::str::Utf8Error> {
         let line = std::str::from_utf8(line)?;
         if line.is_empty() {
-            return Ok(self.dispatch().into_iter().collect());
+            return Ok(dispatch(event, data).into_iter().collect());
         }
         if line.starts_with(':') {
             return Ok(Vec::new());
@@ -77,23 +86,27 @@ impl IncrementalSseFramer {
         let (field, value) = line.split_once(':').unwrap_or((line, ""));
         let value = value.strip_prefix(' ').unwrap_or(value);
         match field {
-            "event" => self.event = Some(value.to_owned()),
-            "data" => self.data.push(value.to_owned()),
+            "event" => *event = Some(value.to_owned()),
+            "data" => data.push(value.to_owned()),
             _ => {}
         }
         Ok(Vec::new())
     }
 
     pub(super) fn dispatch(&mut self) -> Option<SseEvent> {
-        if self.data.is_empty() {
-            self.event = None;
-            return None;
-        }
-        Some(SseEvent {
-            event: self.event.take(),
-            data: std::mem::take(&mut self.data).join("\n"),
-        })
+        dispatch(&mut self.event, &mut self.data)
     }
+}
+
+fn dispatch(event: &mut Option<String>, data: &mut Vec<String>) -> Option<SseEvent> {
+    if data.is_empty() {
+        *event = None;
+        return None;
+    }
+    Some(SseEvent {
+        event: event.take(),
+        data: std::mem::take(data).join("\n"),
+    })
 }
 
 #[cfg(test)]
