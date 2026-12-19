@@ -21,7 +21,7 @@ const ASSISTANT_TYPEWRITER_CATCHUP_WINDOW: Duration = Duration::from_millis(132)
 
 pub(crate) fn assistant_delta_parts(
     event: &SessionTransportEvent,
-) -> Option<(AssistantDeltaStream, Option<String>, String)> {
+) -> Option<(AssistantDeltaStream, Option<String>, &str)> {
     match event {
         SessionTransportEvent::AssistantDelta(delta) => Some((
             AssistantDeltaStream {
@@ -30,7 +30,7 @@ pub(crate) fn assistant_delta_parts(
                 message_id: delta.message_id.clone(),
             },
             None,
-            delta.delta.clone(),
+            &delta.delta,
         )),
         SessionTransportEvent::ChildSessionEvent {
             child_session_id,
@@ -44,7 +44,7 @@ pub(crate) fn assistant_delta_parts(
                 message_id: delta.message_id.clone(),
             },
             agent_name.clone(),
-            delta.delta.clone(),
+            &delta.delta,
         )),
         _ => None,
     }

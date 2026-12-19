@@ -828,7 +828,7 @@ impl TuiRuntime {
         &mut self,
         stream: AssistantDeltaStream,
         agent_name: Option<String>,
-        delta: String,
+        delta: &str,
     ) {
         let now = Instant::now();
         let index = self.typewriter_index(&stream).unwrap_or_else(|| {
