@@ -49,6 +49,7 @@ const EN = {
   "app.status.disconnected": "Disconnected",
   "app.status.running": "Running",
   "app.status.compacting": "Compacting",
+  "app.reconnectNow": "Click to reconnect now",
   "app.tokensTooltip": "Context usage: {used} / {window} ({pct}%)",
 
   "workspace.title": "Workspace",
@@ -411,6 +412,7 @@ const EN = {
   "composer.stop": "Stop current turn",
   "composer.send": "Send",
   "composer.uploadFailed": "Attachment upload failed",
+  "composer.uploading": "Uploading…",
   "composer.unsupportedMedia": "Only images, PDF, and plain text files are supported",
   "composer.modelNoImages": "The current model does not declare image input support",
   "composer.modelNoPdf": "The current model does not declare PDF input support",
@@ -868,6 +870,7 @@ const ZH_CN: Record<I18nKey, string> = {
   "app.status.disconnected": "已断开",
   "app.status.running": "运行中",
   "app.status.compacting": "压缩中",
+  "app.reconnectNow": "点击立即重连",
   "app.tokensTooltip": "上下文用量 {used} / {window}（{pct}%）",
 
   "workspace.title": "工作区",
@@ -1230,6 +1233,7 @@ const ZH_CN: Record<I18nKey, string> = {
   "composer.stop": "停止当前回合",
   "composer.send": "发送",
   "composer.uploadFailed": "附件上传失败",
+  "composer.uploading": "正在上传…",
   "composer.unsupportedMedia": "仅支持图片、PDF 和纯文本文件",
   "composer.modelNoImages": "当前模型未声明图像输入能力",
   "composer.modelNoPdf": "当前模型未声明 PDF 输入能力",

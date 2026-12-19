@@ -63,63 +63,124 @@ function ToastItem(props: {
   );
 }
 
+interface QueuedToast {
+  id: number;
+  kind: "error" | "notice";
+  message: string;
+}
+
+const MAX_TOASTS = 3;
+
 export function ToastOverlay() {
   const retryToasts = useLeavingList(
     () => (store.retryBanner ? [store.retryBanner] : []),
     () => "retry",
   );
-  const errorToasts = useLeavingList(
-    () => (store.errorBanner ? [store.errorBanner] : []),
-    () => "error",
-  );
-  const noticeToasts = useLeavingList(
-    () => (store.noticeBanner ? [store.noticeBanner] : []),
-    () => "notice",
-  );
+  const [queue, setQueue] = createSignal<QueuedToast[]>([]);
+  const renderedQueue = useLeavingList(queue, (item) => String(item.id));
   const [now, setNow] = createSignal(Date.now());
-  let noticeTimer: number | null = null;
-  let noticeDeadline = 0;
-  let noticeRemaining = NOTICE_AUTO_DISMISS_MS;
+  let nextId = 1;
+  const noticeTimers = new Map<number, { timer: number | null; deadline: number; remaining: number }>();
 
-  function clearNoticeTimer() {
-    if (noticeTimer !== null) {
-      window.clearTimeout(noticeTimer);
-      noticeTimer = null;
+  function clearTimer(id: number) {
+    const entry = noticeTimers.get(id);
+    if (entry?.timer != null) {
+      window.clearTimeout(entry.timer);
+      entry.timer = null;
     }
   }
 
-  function scheduleNoticeDismiss() {
-    clearNoticeTimer();
-    noticeDeadline = Date.now() + noticeRemaining;
-    noticeTimer = window.setTimeout(() => {
-      noticeTimer = null;
-      if (store.noticeBanner) {
-        clearNoticeBanner();
+  function dismissToast(id: number) {
+    clearTimer(id);
+    noticeTimers.delete(id);
+    let targetKind: "error" | "notice" | null = null;
+    let remainingSameKind = 0;
+    setQueue((prev) => {
+      const target = prev.find((item) => item.id === id);
+      targetKind = target?.kind ?? null;
+      const next = prev.filter((item) => item.id !== id);
+      if (targetKind) {
+        remainingSameKind = next.filter((item) => item.kind === targetKind).length;
       }
-    }, noticeRemaining);
+      return next;
+    });
+    if (targetKind === "error" && remainingSameKind === 0 && store.errorBanner) {
+      clearErrorBanner();
+    } else if (targetKind === "notice" && remainingSameKind === 0 && store.noticeBanner) {
+      clearNoticeBanner();
+    }
   }
 
-  function pauseNotice() {
-    if (noticeTimer === null) return;
-    clearNoticeTimer();
-    noticeRemaining = Math.max(0, noticeDeadline - Date.now());
+  function scheduleNotice(id: number, delay = NOTICE_AUTO_DISMISS_MS) {
+    clearTimer(id);
+    const deadline = Date.now() + delay;
+    const timer = window.setTimeout(() => dismissToast(id), delay);
+    noticeTimers.set(id, { timer, deadline, remaining: delay });
   }
 
-  function resumeNotice() {
-    if (!store.noticeBanner || noticeTimer !== null || noticeRemaining <= 0) return;
-    scheduleNoticeDismiss();
+  function pauseNotice(id: number) {
+    const entry = noticeTimers.get(id);
+    if (!entry || entry.timer === null) return;
+    window.clearTimeout(entry.timer);
+    entry.timer = null;
+    entry.remaining = Math.max(0, entry.deadline - Date.now());
   }
+
+  function resumeNotice(id: number) {
+    const entry = noticeTimers.get(id);
+    if (!entry || entry.timer !== null || entry.remaining <= 0) return;
+    scheduleNotice(id, entry.remaining);
+  }
+
+  function enqueue(kind: "error" | "notice", message: string) {
+    const id = nextId++;
+    setQueue((prev) => {
+      const next = [...prev, { id, kind, message }];
+      while (next.length > MAX_TOASTS) {
+        const dropped = next.shift();
+        if (dropped) {
+          clearTimer(dropped.id);
+          noticeTimers.delete(dropped.id);
+        }
+      }
+      return next;
+    });
+    if (kind === "notice") {
+      scheduleNotice(id);
+    }
+  }
+
+  onCleanup(() => {
+    for (const id of noticeTimers.keys()) {
+      clearTimer(id);
+    }
+    noticeTimers.clear();
+  });
 
   createEffect(() => {
-    const notice = store.noticeBanner;
-    if (!notice) {
-      clearNoticeTimer();
-      noticeRemaining = NOTICE_AUTO_DISMISS_MS;
+    const banner = store.errorBanner;
+    if (!banner) {
+      setQueue((prev) => prev.filter((item) => item.kind !== "error"));
       return;
     }
-    noticeRemaining = NOTICE_AUTO_DISMISS_MS;
-    scheduleNoticeDismiss();
-    onCleanup(clearNoticeTimer);
+    enqueue("error", banner.message);
+  });
+
+  createEffect(() => {
+    const banner = store.noticeBanner;
+    if (!banner) {
+      setQueue((prev) => {
+        for (const item of prev) {
+          if (item.kind === "notice") {
+            clearTimer(item.id);
+            noticeTimers.delete(item.id);
+          }
+        }
+        return prev.filter((item) => item.kind !== "notice");
+      });
+      return;
+    }
+    enqueue("notice", banner.message);
   });
 
   createEffect(() => {
@@ -151,31 +212,18 @@ export function ToastOverlay() {
         )}
       </For>
 
-      <For each={errorToasts()}>
-        {(banner) => (
+      <For each={renderedQueue()}>
+        {(item) => (
           <ToastItem
-            tone="danger"
-            role="alert"
-            leaving={errorToasts.isLeaving(banner)}
-            onDismiss={clearErrorBanner}
-          >
-            {banner.message}
-          </ToastItem>
-        )}
-      </For>
-
-      <For each={noticeToasts()}>
-        {(banner) => (
-          <ToastItem
-            tone="info"
-            role="status"
-            leaving={noticeToasts.isLeaving(banner)}
-            onDismiss={clearNoticeBanner}
+            tone={item.kind === "error" ? "danger" : "info"}
+            role={item.kind === "error" ? "alert" : "status"}
+            leaving={renderedQueue.isLeaving(item)}
+            onDismiss={() => dismissToast(item.id)}
             dismissOnClick
-            onMouseEnter={pauseNotice}
-            onMouseLeave={resumeNotice}
+            onMouseEnter={item.kind === "notice" ? () => pauseNotice(item.id) : undefined}
+            onMouseLeave={item.kind === "notice" ? () => resumeNotice(item.id) : undefined}
           >
-            {banner.message}
+            {item.message}
           </ToastItem>
         )}
       </For>

@@ -23,7 +23,7 @@ import { TaskTray } from "./components/TaskTray";
 import { WorkspaceStage } from "./components/WorkspaceStage";
 import { WorkspaceSwitcher } from "./components/WorkspaceSwitcher";
 import { initLocale, locale, setLocale, t } from "./i18n";
-import { initApp, store } from "./store";
+import { initApp, reconnectNow, store } from "./store";
 import { initTheme, resolvedTheme, toggleTheme } from "./theme";
 
 const SIDEBAR_STORAGE_KEY = "letcode.sidebarCollapsed";
@@ -366,13 +366,18 @@ export function App() {
 
                 <Show when={connectionLabel()}>
                   {(label) => (
-                    <span class="shrink-0 rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--warn)]">
+                    <button
+                      type="button"
+                      onClick={() => reconnectNow()}
+                      title={t("app.reconnectNow")}
+                      class="press-scale shrink-0 rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--warn)] transition hover:opacity-85"
+                    >
                       {label()}
-                    </span>
+                    </button>
                   )}
                 </Show>
 
-                <Show when={!connectionLabel() && sessionStatus() !== "idle"}>
+                <Show when={sessionStatus() !== "idle"}>
                   <span class="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] text-[var(--text-muted)]">
                     <span class="h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
                     <span>

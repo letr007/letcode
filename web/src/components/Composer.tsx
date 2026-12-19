@@ -268,6 +268,7 @@ export function Composer(props: ComposerProps) {
   const attachmentItems = useLeavingList(attachments, (att) => att.attachment_id);
   const skillItems = useLeavingList(() => store.attachedSkills, (skill) => skill);
   const [uploading, setUploading] = createSignal(false);
+  const [uploadingCount, setUploadingCount] = createSignal(0);
   const [sending, setSending] = createSignal(false);
   const [stopping, setStopping] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
@@ -807,6 +808,7 @@ export function Composer(props: ComposerProps) {
     }
     setUploadError(rejection);
     setUploading(true);
+    setUploadingCount(allowed.length);
     const generation = ++uploadGeneration;
     try {
       for (const file of allowed) {
@@ -817,6 +819,7 @@ export function Composer(props: ComposerProps) {
             ? URL.createObjectURL(file)
             : undefined;
         setAttachments((prev) => [...prev, { ...uploaded, previewUrl }]);
+        setUploadingCount((n) => Math.max(0, n - 1));
       }
     } catch (err) {
       if (generation === uploadGeneration) {
@@ -825,6 +828,7 @@ export function Composer(props: ComposerProps) {
     } finally {
       if (generation === uploadGeneration) {
         setUploading(false);
+        setUploadingCount(0);
         if (fileInputRef) {
           fileInputRef.value = "";
         }
@@ -862,6 +866,7 @@ export function Composer(props: ComposerProps) {
   }
 
   function removeAttachment(id: string) {
+    setUploadError(null);
     setAttachments((prev) => {
       const target = prev.find((item) => item.attachment_id === id);
       if (target?.previewUrl) {
@@ -1027,6 +1032,7 @@ export function Composer(props: ComposerProps) {
       const ids = currentAttachments.map((item) => item.attachment_id);
       const ok = await sendPrompt(trimmed, ids, skills);
       if (ok) {
+        setUploadError(null);
         if (trimmed) {
           setPromptHistory((prev) =>
             prev[prev.length - 1] === trimmed ? prev : [...prev.slice(-49), trimmed],
@@ -1223,8 +1229,18 @@ export function Composer(props: ComposerProps) {
       <div class="relative space-y-2">
         <Show when={uploadError()}>
           {(err) => (
-            <div class="anim-fade-up rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-1.5 text-xs text-[var(--danger)]">
-              {err()}
+            <div class="anim-fade-up flex items-center justify-between gap-2 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-1.5 text-xs text-[var(--danger)]">
+              <span class="min-w-0 flex-1">{err()}</span>
+              <button
+                type="button"
+                onClick={() => setUploadError(null)}
+                aria-label={t("app.dismiss")}
+                class="shrink-0 rounded p-0.5 text-[var(--danger)] opacity-75 transition hover:opacity-100"
+              >
+                <svg viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5">
+                  <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
+                </svg>
+              </button>
             </div>
           )}
         </Show>
@@ -1507,7 +1523,7 @@ export function Composer(props: ComposerProps) {
             </div>
           </Show>
 
-          <Show when={attachmentItems().length > 0 || skillItems().length > 0}>
+          <Show when={attachmentItems().length > 0 || skillItems().length > 0 || uploadingCount() > 0}>
             <div class="flex flex-wrap items-center gap-2 px-3.5 pt-3">
               <For each={skillItems()}>
                 {(skill) => (
@@ -1607,6 +1623,12 @@ export function Composer(props: ComposerProps) {
                   </Show>
                 )}
               </For>
+              <Show when={uploadingCount() > 0}>
+                <div class="anim-fade-up inline-flex h-14 items-center gap-2 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-input)] px-3 text-[11.5px] text-[var(--text-muted)]">
+                  <span class="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--accent)]" />
+                  <span>{t("composer.uploading")}</span>
+                </div>
+              </Show>
             </div>
           </Show>
 

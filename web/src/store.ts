@@ -1370,6 +1370,10 @@ function canReconnect(): boolean {
     && store.workspaces.some((item) => item.id === store.activeWorkspaceId && item.status === "running");
 }
 
+export function reconnectNow(): void {
+  void reconnectSelectedStream();
+}
+
 async function reconnectSelectedStream(): Promise<void> {
   const generation = selection.generation;
   if (!canReconnect() || stream.hasConnection() || recovery?.generation === generation
