@@ -20,6 +20,7 @@ import type { PendingPermissionView, PendingQuestionView } from "../types";
 interface PermissionPresentation {
   headline: string;
   preview: { prefix: string; code: string } | null;
+  detailPreview: { text: string; lines: number; isDiff: boolean } | null;
   meta: string[];
   rawJson: string | null;
 }
@@ -44,6 +45,39 @@ function stripToolPrefix(summary: string, toolName: string): string {
     return trimmed.slice(toolName.length + 1).trim();
   }
   return trimmed;
+}
+
+function extractDetailPreview(
+  argsObj: Record<string, unknown> | null,
+): { text: string; lines: number; isDiff: boolean } | null {
+  if (!argsObj) return null;
+  for (const key of ["patch", "diff"]) {
+    const val = argsObj[key];
+    if (typeof val === "string" && val.trim()) {
+      return { text: val, lines: val.split("\n").length, isDiff: true };
+    }
+  }
+  const oldStr = typeof argsObj.old_str === "string" ? argsObj.old_str : null;
+  const newStr = typeof argsObj.new_str === "string" ? argsObj.new_str : null;
+  if (oldStr !== null || newStr !== null) {
+    const parts: string[] = [];
+    if (oldStr) {
+      for (const line of oldStr.split("\n")) parts.push(`- ${line}`);
+    }
+    if (newStr) {
+      for (const line of newStr.split("\n")) parts.push(`+ ${line}`);
+    }
+    if (parts.length > 0) {
+      return { text: parts.join("\n"), lines: parts.length, isDiff: true };
+    }
+  }
+  for (const key of ["content", "body"]) {
+    const val = argsObj[key];
+    if (typeof val === "string" && val.trim()) {
+      return { text: val, lines: val.split("\n").length, isDiff: false };
+    }
+  }
+  return null;
 }
 
 function describePermission(perm: PendingPermissionView): PermissionPresentation {
@@ -108,9 +142,12 @@ function describePermission(perm: PendingPermissionView): PermissionPresentation
     (strippedSummary && strippedSummary !== preview?.code ? strippedSummary : "") ||
     toolDisplayName(perm.tool_name);
 
+  const detailPreview = showingRawDirectly ? null : extractDetailPreview(argsObj);
+
   return {
     headline,
     preview,
+    detailPreview,
     meta,
     rawJson: showingRawDirectly ? null : rawJson,
   };
@@ -119,6 +156,7 @@ function describePermission(perm: PendingPermissionView): PermissionPresentation
 function PermissionCard(props: { perm: PendingPermissionView }) {
   const [busy, setBusy] = createSignal(false);
   const [rawOpen, setRawOpen] = createSignal(false);
+  const [detailOpen, setDetailOpen] = createSignal(false);
   const view = createMemo(() => describePermission(props.perm));
 
   async function decide(decision: "allow_once" | "allow_always" | "deny") {
@@ -161,7 +199,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
 
           <div class="flex shrink-0 items-center gap-1.5 font-mono text-[11px] text-[var(--text-muted)]">
             <Show when={view().meta.length > 0}>
-              <span class="hidden sm:inline">{view().meta.join(" · ")}</span>
+              <span>{view().meta.join(" · ")}</span>
             </Show>
             <Show when={view().rawJson}>
               <button
@@ -192,6 +230,75 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
             </div>
           )}
         </Show>
+
+        <Show when={view().detailPreview}>
+          {(detail) => (
+            <div>
+              <button
+                type="button"
+                aria-expanded={detailOpen()}
+                onClick={() => setDetailOpen((v) => !v)}
+                class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+              >
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="currentColor"
+                  class={`h-3 w-3 transition-transform duration-150 ${detailOpen() ? "rotate-90" : ""}`}
+                >
+                  <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
+                </svg>
+                <span>
+                  {detailOpen()
+                    ? t("interaction.hideChanges")
+                    : t("interaction.showChanges", { lines: detail().lines })}
+                </span>
+              </button>
+              <Show when={detailOpen()}>
+                <div class="mt-1.5 max-h-52 overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1.5 font-mono text-[11px] leading-relaxed">
+                  <Show
+                    when={detail().isDiff}
+                    fallback={
+                      <pre class="whitespace-pre-wrap break-words px-2.5 text-[var(--text-secondary)]">
+                        {detail().text}
+                      </pre>
+                    }
+                  >
+                    <For each={detail().text.split("\n")}>
+                      {(line) => {
+                        const kind = line.startsWith("+") && !line.startsWith("+++")
+                          ? "add"
+                          : line.startsWith("-") && !line.startsWith("---")
+                            ? "del"
+                            : "ctx";
+                        return (
+                          <div
+                            class={`whitespace-pre px-2.5 ${
+                              kind === "add"
+                                ? "bg-[var(--ok-soft)] text-[var(--ok)]"
+                                : kind === "del"
+                                  ? "bg-[var(--danger-soft)] text-[var(--danger)]"
+                                  : "text-[var(--text-secondary)]"
+                            }`}
+                          >
+                            {line || " "}
+                          </div>
+                        );
+                      }}
+                    </For>
+                  </Show>
+                </div>
+              </Show>
+            </div>
+          )}
+        </Show>
+
+        <Show when={props.perm.rationale}>
+          {(rationale) => (
+            <div class="text-[11px] leading-relaxed text-[var(--text-muted)]">
+              {rationale()}
+            </div>
+          )}
+        </Show>
       </div>
 
       <Show when={rawOpen() && view().rawJson}>
@@ -203,20 +310,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
       </Show>
 
       <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3.5 py-2">
-        <Show
-          when={props.perm.can_allow_always && props.perm.grant_summary}
-          fallback={
-            <Show when={props.perm.rationale}>
-              {(rationale) => (
-                <div class="flex min-w-[140px] max-w-full flex-1 items-center text-[11px] text-[var(--text-muted)]">
-                  <span class="truncate" title={rationale()}>
-                    {rationale()}
-                  </span>
-                </div>
-              )}
-            </Show>
-          }
-        >
+        <Show when={props.perm.can_allow_always && props.perm.grant_summary}>
           {(scope) => (
             <div class="flex min-w-[140px] max-w-full flex-1 items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
               <span class="shrink-0">{t("interaction.sessionScope")}</span>
