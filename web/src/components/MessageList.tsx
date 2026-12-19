@@ -130,7 +130,7 @@ function MessageRow(props: {
               <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
                 <MarkdownBlock content={stream.text()} streaming={stream.pending()} />
               </div>
-              <div class="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+              <div class="user-message-actions flex items-center gap-1">
                 <CopyButton text={props.message.text ?? ""} />
               </div>
             </Show>

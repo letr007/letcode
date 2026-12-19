@@ -291,6 +291,15 @@ export function SelectMenu(props: SelectMenuProps) {
       if (!target) return;
       if (triggerRef?.contains(target) || panelRef?.contains(target)) return;
       setMenuOpen(false);
+      const suppressClick = (clickEvent: MouseEvent) => {
+        clickEvent.stopPropagation();
+        clickEvent.preventDefault();
+      };
+      window.addEventListener("click", suppressClick, { capture: true, once: true });
+      window.setTimeout(
+        () => window.removeEventListener("click", suppressClick, true),
+        400,
+      );
     };
     const onWindowKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;

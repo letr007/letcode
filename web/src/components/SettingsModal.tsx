@@ -499,6 +499,7 @@ export function SettingsModal(props: SettingsModalProps) {
         pendingKeyboard = false;
         desktopIndicator.sync({ fast });
         mobileIndicator.sync({ fast });
+        mobileTabs[activeIndex()]?.scrollIntoView({ inline: "nearest", block: "nearest" });
       },
       { defer: true },
     ),
@@ -542,6 +543,7 @@ export function SettingsModal(props: SettingsModalProps) {
         if (!props.open) return;
         desktopIndicator.attach();
         mobileIndicator.attach();
+        mobileTabs[activeIndex()]?.scrollIntoView({ inline: "nearest", block: "nearest" });
       });
     } else {
       contentAnimation?.cancel();
@@ -835,7 +837,7 @@ export function SettingsModal(props: SettingsModalProps) {
               role="tabpanel"
               aria-label={t(currentTabMeta().labelKey)}
               data-settings-scroll
-              class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 [scrollbar-gutter:stable] sm:px-6 sm:py-5"
+              class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] [scrollbar-gutter:stable] sm:px-6 sm:py-5"
             >
               <Show when={pendingDiscard()}>
                 <div
@@ -944,6 +946,7 @@ export function SettingsModal(props: SettingsModalProps) {
                                       return (
                                         <button
                                           type="button"
+                                          aria-pressed={active()}
                                           disabled={settingPending("model_id")}
                                           onClick={() => void patchSettings({ model_id: model.id })}
                                           class={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
@@ -1001,6 +1004,7 @@ export function SettingsModal(props: SettingsModalProps) {
                             {(level) => (
                               <button
                                 type="button"
+                                aria-pressed={s().reasoning_effort === level}
                                 disabled={settingPending("reasoning_effort")}
                                 onClick={() => void patchSettings({ reasoning_effort: level })}
                                 class={`press-scale rounded-lg border px-3 py-1.5 font-mono text-[12px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
@@ -1029,6 +1033,7 @@ export function SettingsModal(props: SettingsModalProps) {
                               return (
                                 <button
                                   type="button"
+                                  aria-pressed={active()}
                                   disabled={settingPending("fast_mode")}
                                   onClick={() =>
                                     void patchSettings({
@@ -1090,6 +1095,7 @@ export function SettingsModal(props: SettingsModalProps) {
                           return (
                             <button
                               type="button"
+                              aria-pressed={active()}
                               disabled={subagentModeBusy()}
                               onClick={() => void updateSubagentsMode(opt.value)}
                               class={`press-scale rounded-xl border p-3 text-left transition ${
@@ -1151,6 +1157,7 @@ export function SettingsModal(props: SettingsModalProps) {
                               return (
                                 <button
                                   type="button"
+                                  aria-pressed={active()}
                                   disabled={submitWhileRunningBusy()}
                                   onClick={() => void updateSubmitWhileRunning(opt.value)}
                                   class={`press-scale rounded-xl border p-3 text-left transition disabled:opacity-50 ${
@@ -1222,6 +1229,7 @@ export function SettingsModal(props: SettingsModalProps) {
                             return (
                               <button
                                 type="button"
+                                aria-pressed={active()}
                                 onClick={() => void patchSettings({ permission_mode: opt.value })}
                                 class={`press-scale rounded-xl border p-3 text-left transition ${
                                   active()
@@ -1336,6 +1344,7 @@ export function SettingsModal(props: SettingsModalProps) {
                             return (
                               <button
                                 type="button"
+                                aria-pressed={active()}
                                 disabled={settingPending("fake_client")}
                                 onClick={() => void setFakeClient(opt.value)}
                                 class={`press-scale rounded-xl border p-3 text-left transition ${
@@ -1418,6 +1427,7 @@ export function SettingsModal(props: SettingsModalProps) {
                                 <button
                                   type="button"
                                   disabled={!canExpand()}
+                                  aria-expanded={canExpand() ? isExpanded() : undefined}
                                   onClick={() =>
                                     setExpandedMcp((prev) => ({
                                       ...prev,
@@ -1506,6 +1516,7 @@ export function SettingsModal(props: SettingsModalProps) {
                           return (
                             <button
                               type="button"
+                              aria-pressed={active()}
                               onClick={(event) => setTheme(mode, event)}
                               class={`press-scale flex flex-col gap-2 rounded-xl border p-2.5 text-left transition ${
                                 active()

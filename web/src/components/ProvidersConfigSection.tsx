@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, createUniqueId, onCleanup } from "solid-js";
 import * as api from "../api";
 import {
   ModelConfigEditor,
@@ -92,6 +92,8 @@ interface ProvidersConfigSectionProps {
 }
 
 export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
+  const formSeed = `provider-form-${createUniqueId()}`;
+  const pFieldId = (name: string) => `${formSeed}-${name}`;
   const [editingProvider, setEditingProvider] = createSignal<string | null>(null);
   const [creating, setCreating] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
@@ -902,10 +904,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
             <legend class="mb-3 text-base font-semibold"><span class="inline-block">{creating() ? t("settings.providers.add") : t("settings.providers.connection")}</span></legend>
             <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
-                <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                <label for={pFieldId("name")} class="mb-1 block text-[11px] text-[var(--text-muted)]">
                   {t("settings.providers.name")}
                 </label>
                 <input
+                  id={pFieldId("name")}
                   type="text"
                   required
                   disabled={editingProvider() !== null}
@@ -916,10 +919,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                 />
               </div>
               <div>
-                <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                <label for={pFieldId("protocol")} class="mb-1 block text-[11px] text-[var(--text-muted)]">
                   {t("settings.providers.protocol")}
                 </label>
                 <SelectMenu
+                  id={pFieldId("protocol")}
                   value={formProtocol()}
                   options={protocolOptions()}
                   disabled={busy()}
@@ -930,10 +934,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
             </div>
 
             <div>
-              <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+              <label for={pFieldId("base-url")} class="mb-1 block text-[11px] text-[var(--text-muted)]">
                 {t("settings.providers.baseUrl")}
               </label>
               <input
+                id={pFieldId("base-url")}
                 type="text"
                 required
                 value={formBaseUrl()}
@@ -944,13 +949,14 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
             </div>
 
             <div>
-              <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+              <label for={pFieldId("default-model")} class="mb-1 block text-[11px] text-[var(--text-muted)]">
                 {t("settings.providers.defaultModel")}
               </label>
               <Show
                 when={editingProv()}
                 fallback={
                   <input
+                    id={pFieldId("default-model")}
                     type="text"
                     required
                     value={formDefaultModel()}
@@ -962,6 +968,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
               >
                 {(prov) => (
                   <SelectMenu
+                    id={pFieldId("default-model")}
                     value={formDefaultModel()}
                     options={defaultModelOptions(prov()).map((id) => ({ value: id, label: id }))}
                     disabled={busy()}
@@ -999,10 +1006,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
 
               <Show when={credMode() === "inline"}>
                 <div class="anim-inline-in">
-                  <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                  <label for={pFieldId("api-key")} class="mb-1 block text-[11px] text-[var(--text-muted)]">
                     {t("settings.providers.apiKey")}
                   </label>
                   <input
+                    id={pFieldId("api-key")}
                     type="password"
                     value={formApiKey()}
                     onInput={(e) => {
@@ -1021,10 +1029,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
 
               <Show when={credMode() === "env"}>
                 <div class="anim-inline-in">
-                  <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                  <label for={pFieldId("credential-env")} class="mb-1 block text-[11px] text-[var(--text-muted)]">
                     {t("settings.providers.credentialEnv")}
                   </label>
                   <input
+                    id={pFieldId("credential-env")}
                     type="text"
                     value={formCredentialEnv()}
                     onInput={(e) => setFormCredentialEnv(e.currentTarget.value)}
@@ -1194,7 +1203,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                                     <button
                                       type="button"
                                       onClick={() => makeDefault(model.id)}
-                                      class="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] opacity-55 transition hover:bg-[var(--bg-canvas)] hover:opacity-100 hover:text-[var(--text-primary)] focus-visible:opacity-100 group-hover:opacity-100"
+                                      class="shrink-0 rounded px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
                                     >
                                       {t("settings.providers.remoteMakeDefault")}
                                     </button>
