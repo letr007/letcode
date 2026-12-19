@@ -836,7 +836,7 @@ impl TuiRuntime {
                 .push(AssistantTypewriter::new(stream, agent_name, now));
             self.assistant_typewriters.len() - 1
         });
-        self.assistant_typewriters[index].push(&delta, now);
+        self.assistant_typewriters[index].push(delta, now);
     }
 
     fn has_pending_text(&self) -> bool {
