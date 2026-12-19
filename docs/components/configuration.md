@@ -375,15 +375,16 @@ reasoning_effort = "medium"
 timezone = "Asia/Shanghai"
 
 [fake.codex]
-version = "0.167.2"
+version = "0.178.0"
 originator = "Codex Desktop"
 sandbox = "none"
 sandbox_mode = "danger-full-access"
 shell = "zsh"
 
 [fake.claude]
-version = "2.1.322"
+version = "2.1.353"
 package_version = "0.128.0"
+runtime_version = "v26.15.1"
 timeout = "600"
 
 [fake.antigravity]

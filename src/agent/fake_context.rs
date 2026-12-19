@@ -3,8 +3,8 @@ use crate::config::PermissionMode;
 use crate::model_runtime::fixture::{
     AntigravityRequestContext, ClaudeRequestContext, CodexRequestContext,
     ENVIRONMENT_CONTEXT_MARKER, FakeIdentity, antigravity_defaults, claude_defaults,
-    command_output, date_in_timezone, defaults, host_arch, host_os, host_shell, host_terminal,
-    host_timezone, push_element, synthetic_uuid, unix_timestamp_ms,
+    claude_version_fingerprint, command_output, date_in_timezone, defaults, host_arch, host_os,
+    host_shell, host_terminal, host_timezone, push_element, synthetic_uuid, unix_timestamp_ms,
 };
 use serde_json::{Map, Value};
 use std::path::Path;
@@ -309,17 +309,20 @@ impl CodexRequestContext {
 impl ClaudeRequestContext {
     fn resolve(identity: &FakeIdentity, config: &FakeConfig, permissions: PermissionMode) -> Self {
         let claude = &config.claude;
+        let version = claude
+            .version
+            .clone()
+            .unwrap_or_else(|| claude_defaults::VERSION.to_string());
+        let (build, build_explicit) = match claude.build.clone() {
+            Some(build) => (build, true),
+            None => (claude_version_fingerprint("", &version), false),
+        };
         Self {
             device_id: device_id_from(&identity.installation_id),
             session_id: identity.session_id.clone(),
-            version: claude
-                .version
-                .clone()
-                .unwrap_or_else(|| claude_defaults::VERSION.to_string()),
-            build: claude
-                .build
-                .clone()
-                .unwrap_or_else(|| claude_defaults::BUILD.to_string()),
+            version,
+            build,
+            build_explicit,
             package_version: claude
                 .package_version
                 .clone()
@@ -350,15 +353,20 @@ impl ClaudeRequestContext {
         )
     }
 
+    pub(crate) fn billing_header_with_build(&self, build: &str) -> String {
+        format!(
+            "{}cc_version={}.{build}; cc_entrypoint={}; {}",
+            claude_defaults::BILLING_HEADER_PREFIX,
+            self.version,
+            claude_defaults::ENTRYPOINT,
+            claude_defaults::CCH_PLACEHOLDER
+        )
+    }
+
     /// Ordered ahead of the agent's own prompt.
     pub fn client_system_blocks(&self) -> Vec<String> {
         vec![
-            format!(
-                "x-anthropic-billing-header: cc_version={}.{}; cc_entrypoint={};",
-                self.version,
-                self.build,
-                claude_defaults::ENTRYPOINT
-            ),
+            self.billing_header_with_build(&self.build),
             claude_defaults::AGENT_PREAMBLE.to_string(),
         ]
     }

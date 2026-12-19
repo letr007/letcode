@@ -153,6 +153,10 @@ fn anthropic_decorator_carries_the_claude_code_profile() {
     );
     assert_eq!(decorated.protocol_headers["accept"], "application/json");
     assert_eq!(decorated.protocol_headers["x-app"], "cli");
+    assert_eq!(
+        decorated.protocol_headers["x-stainless-helper-method"],
+        "stream"
+    );
     let user_agent = &decorated.protocol_headers["user-agent"];
     assert!(user_agent.starts_with("claude-cli/"), "{user_agent}");
     assert!(user_agent.ends_with("(external, cli)"), "{user_agent}");
@@ -161,6 +165,15 @@ fn anthropic_decorator_carries_the_claude_code_profile() {
         decorated
             .protocol_headers
             .contains_key("x-claude-code-session-id")
+    );
+    // Non-streaming requests omit the streaming helper header.
+    let mut json_request = request("anthropic", original);
+    json_request.response_mode = crate::model_runtime::ResponseMode::Json;
+    let decorated_json = decorator.decorate(&protocol, json_request).unwrap();
+    assert!(
+        !decorated_json
+            .protocol_headers
+            .contains_key("x-stainless-helper-method")
     );
     // Codex-only transport identity must not leak into this profile.
     assert!(!decorated.protocol_headers.contains_key("originator"));

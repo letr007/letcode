@@ -64,10 +64,18 @@ impl FakeRequestDecorator {
                 request.body = rewrite_body(&request.body, |body| {
                     super::fixture::apply_claude_body_shape(body, context);
                 })?;
+                super::fixture::patch_claude_billing_cch(&mut request.body);
                 if !request.url.contains('?') {
                     request.url.push_str(super::fixture::CLAUDE_MESSAGES_QUERY);
                 }
-                self.replace_headers(&mut request, context.headers())?;
+                let mut headers = context.headers();
+                if request.response_mode == super::ResponseMode::Sse {
+                    headers.push((
+                        "x-stainless-helper-method".into(),
+                        super::fixture::claude_defaults::HELPER_METHOD_STREAM.into(),
+                    ));
+                }
+                self.replace_headers(&mut request, headers)?;
             }
             ("google", FakeRequestContext::Antigravity(context)) => {
                 self.replace_headers(&mut request, context.headers())?;

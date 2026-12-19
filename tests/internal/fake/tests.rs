@@ -367,9 +367,9 @@ fn claude_client_blocks_name_the_reported_client() {
         context.client_system_blocks(),
         vec![
             format!(
-                "x-anthropic-billing-header: cc_version={}.{}; cc_entrypoint={};",
+                "x-anthropic-billing-header: cc_version={}.{}; cc_entrypoint={}; cch=00000;",
                 super::claude_defaults::VERSION,
-                super::claude_defaults::BUILD,
+                super::claude_version_fingerprint("", super::claude_defaults::VERSION),
                 super::claude_defaults::ENTRYPOINT
             ),
             "You are a Claude agent, built on Anthropic's Claude Agent SDK.".to_string(),
@@ -382,6 +382,55 @@ fn claude_client_blocks_name_the_reported_client() {
     let declared =
         FakeIdentity::new("installation").claude_turn_context(&declared, PermissionMode::Auto);
     assert!(declared.client_system_blocks()[0].contains("cc_version=9.9.9.abc;"));
+}
+
+#[test]
+fn claude_billing_header_computes_version_fingerprint_and_cch() {
+    assert_eq!(super::claude_version_fingerprint("hello", "2.1.285"), "6bf");
+    assert_eq!(super::xxhash64(b"", 0), 0xef46_db37_51d8_e999);
+    assert_eq!(
+        super::xxhash64(b"The quick brown fox jumps over the lazy dog", 0),
+        0x0b24_2d36_1fda_71bc
+    );
+
+    let context = FakeIdentity::new("installation")
+        .claude_turn_context(&FakeConfig::default(), PermissionMode::Auto);
+    let mut request = serde_json::json!({
+        "model": "claude",
+        "system": [{"type": "text", "text": context.client_system_blocks()[0]}],
+        "messages": [{"role": "user", "content": "hello with cch=00000; literal"}]
+    });
+    apply_claude_body_shape(&mut request, &context);
+    let expected_fp = super::claude_version_fingerprint(
+        "hello with cch=00000; literal",
+        super::claude_defaults::VERSION,
+    );
+    assert_eq!(
+        request["system"][0]["text"],
+        format!(
+            "x-anthropic-billing-header: cc_version={}.{expected_fp}; cc_entrypoint=cli; cch=00000;",
+            super::claude_defaults::VERSION
+        )
+    );
+
+    let mut body = serde_json::to_vec(&request).unwrap();
+    let expected_cch = format!(
+        "{:05x}",
+        super::xxhash64(&body, super::claude_defaults::CCH_SEED) & 0xFFFFF
+    );
+    super::patch_claude_billing_cch(&mut body);
+    let patched: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        patched["system"][0]["text"],
+        format!(
+            "x-anthropic-billing-header: cc_version={}.{expected_fp}; cc_entrypoint=cli; cch={expected_cch};",
+            super::claude_defaults::VERSION
+        )
+    );
+    assert_eq!(
+        patched["messages"][0]["content"],
+        "hello with cch=00000; literal"
+    );
 }
 
 #[test]

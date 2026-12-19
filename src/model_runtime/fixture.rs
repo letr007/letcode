@@ -85,6 +85,7 @@ pub struct ClaudeRequestContext {
     pub session_id: String,
     pub version: String,
     pub build: String,
+    pub build_explicit: bool,
     pub package_version: String,
     pub runtime_version: String,
     pub timeout: String,
@@ -154,6 +155,22 @@ pub fn apply_claude_body_shape(request: &mut Value, context: &ClaudeRequestConte
     let Some(object) = request.as_object_mut() else {
         return;
     };
+    if !context.build_explicit {
+        let fingerprint =
+            claude_version_fingerprint(first_user_message_text(object), &context.version);
+        if let Some(system) = object.get_mut("system").and_then(Value::as_array_mut)
+            && let Some(first) = system.first_mut().and_then(Value::as_object_mut)
+            && first
+                .get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.starts_with(claude_defaults::BILLING_HEADER_PREFIX))
+        {
+            first.insert(
+                "text".into(),
+                Value::String(context.billing_header_with_build(&fingerprint)),
+            );
+        }
+    }
     let metadata = object
         .entry("metadata")
         .or_insert_with(|| Value::Object(Map::new()));
@@ -171,6 +188,188 @@ pub fn apply_claude_body_shape(request: &mut Value, context: &ClaudeRequestConte
             serde_json::json!({"edits": [{"type": "clear_thinking_20251015", "keep": "all"}]}),
         );
     }
+}
+
+pub(crate) fn claude_version_fingerprint(first_user_text: &str, version: &str) -> String {
+    let mut units = [b'0' as u16; 3];
+    for (slot, index) in [4usize, 7, 20].into_iter().enumerate() {
+        if let Some(unit) = first_user_text.encode_utf16().nth(index) {
+            units[slot] = unit;
+        }
+    }
+    let sampled = String::from_utf16_lossy(&units);
+    let input = format!("{}{sampled}{version}", claude_defaults::BILLING_SALT);
+    crate::request_builder::sha256_hex(input.as_bytes())[..3].to_string()
+}
+
+fn first_user_message_text(object: &Map<String, Value>) -> &str {
+    let Some(messages) = object.get("messages").and_then(Value::as_array) else {
+        return "";
+    };
+    let Some(first_user) = messages
+        .iter()
+        .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+    else {
+        return "";
+    };
+    let Some(content) = first_user.get("content") else {
+        return "";
+    };
+    if let Some(text) = content.as_str() {
+        return text;
+    }
+    content
+        .as_array()
+        .and_then(|blocks| {
+            blocks.iter().find_map(|block| {
+                (block.get("type").and_then(Value::as_str) == Some("text"))
+                    .then(|| block.get("text").and_then(Value::as_str))
+                    .flatten()
+            })
+        })
+        .unwrap_or("")
+}
+
+/// Replaces the `cch=00000;` sentinel inside the `system` billing block with
+/// the lower 20 bits of xxHash64 over the serialized body.
+pub(crate) fn patch_claude_billing_cch(body: &mut [u8]) {
+    const SYSTEM_KEY: &[u8] = b"\"system\":[";
+    const PLACEHOLDER: &[u8] = claude_defaults::CCH_PLACEHOLDER.as_bytes();
+    const PREFIX: &[u8] = claude_defaults::BILLING_HEADER_PREFIX.as_bytes();
+
+    let Some(offset) = find_billing_cch_offset(body, SYSTEM_KEY, PREFIX, PLACEHOLDER) else {
+        return;
+    };
+    let hash = xxhash64(body, claude_defaults::CCH_SEED) & 0xFFFFF;
+    let hex = format!("{hash:05x}");
+    body[offset + 4..offset + 9].copy_from_slice(hex.as_bytes());
+}
+
+fn find_billing_cch_offset(
+    body: &[u8],
+    system_key: &[u8],
+    prefix: &[u8],
+    placeholder: &[u8],
+) -> Option<usize> {
+    let mut cursor = 0;
+    while let Some(rel) = find_subslice(&body[cursor..], system_key) {
+        let block_start = cursor + rel + system_key.len();
+        let block_end = body[block_start..]
+            .iter()
+            .position(|&byte| byte == b'}')
+            .map(|rel| block_start + rel)?;
+        let first_block = &body[block_start..block_end];
+        if let Some(prefix_rel) = find_subslice(first_block, prefix)
+            && let Some(cch_rel) = find_subslice(&first_block[prefix_rel..], placeholder)
+        {
+            return Some(block_start + prefix_rel + cch_rel);
+        }
+        cursor = block_start;
+    }
+    None
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+pub(crate) fn xxhash64(input: &[u8], seed: u64) -> u64 {
+    const PRIME64_1: u64 = 0x9E37_79B1_85EB_CA87;
+    const PRIME64_2: u64 = 0xC2B2_AE3D_27D4_EB4F;
+    const PRIME64_3: u64 = 0x1656_67B1_9E37_79F9;
+    const PRIME64_4: u64 = 0x85EB_CA77_C2B2_AE63;
+    const PRIME64_5: u64 = 0x27D4_EB2F_1656_67C5;
+
+    #[inline]
+    fn round(acc: u64, lane: u64) -> u64 {
+        acc.wrapping_add(lane.wrapping_mul(PRIME64_2))
+            .rotate_left(31)
+            .wrapping_mul(PRIME64_1)
+    }
+
+    #[inline]
+    fn merge_round(acc: u64, val: u64) -> u64 {
+        (acc ^ round(0, val))
+            .wrapping_mul(PRIME64_1)
+            .wrapping_add(PRIME64_4)
+    }
+
+    let mut pos = 0;
+    let mut hash = if input.len() >= 32 {
+        let mut v1 = seed.wrapping_add(PRIME64_1).wrapping_add(PRIME64_2);
+        let mut v2 = seed.wrapping_add(PRIME64_2);
+        let mut v3 = seed;
+        let mut v4 = seed.wrapping_sub(PRIME64_1);
+        while pos + 32 <= input.len() {
+            v1 = round(
+                v1,
+                u64::from_le_bytes(input[pos..pos + 8].try_into().unwrap()),
+            );
+            v2 = round(
+                v2,
+                u64::from_le_bytes(input[pos + 8..pos + 16].try_into().unwrap()),
+            );
+            v3 = round(
+                v3,
+                u64::from_le_bytes(input[pos + 16..pos + 24].try_into().unwrap()),
+            );
+            v4 = round(
+                v4,
+                u64::from_le_bytes(input[pos + 24..pos + 32].try_into().unwrap()),
+            );
+            pos += 32;
+        }
+        let mut h = v1
+            .rotate_left(1)
+            .wrapping_add(v2.rotate_left(7))
+            .wrapping_add(v3.rotate_left(12))
+            .wrapping_add(v4.rotate_left(18));
+        h = merge_round(h, v1);
+        h = merge_round(h, v2);
+        h = merge_round(h, v3);
+        merge_round(h, v4)
+    } else {
+        seed.wrapping_add(PRIME64_5)
+    };
+
+    hash = hash.wrapping_add(input.len() as u64);
+
+    while pos + 8 <= input.len() {
+        let k = u64::from_le_bytes(input[pos..pos + 8].try_into().unwrap());
+        hash ^= round(0, k);
+        hash = hash
+            .rotate_left(27)
+            .wrapping_mul(PRIME64_1)
+            .wrapping_add(PRIME64_4);
+        pos += 8;
+    }
+
+    if pos + 4 <= input.len() {
+        let k = u32::from_le_bytes(input[pos..pos + 4].try_into().unwrap()) as u64;
+        hash ^= k.wrapping_mul(PRIME64_1);
+        hash = hash
+            .rotate_left(23)
+            .wrapping_mul(PRIME64_2)
+            .wrapping_add(PRIME64_3);
+        pos += 4;
+    }
+
+    while pos < input.len() {
+        hash ^= (input[pos] as u64).wrapping_mul(PRIME64_5);
+        hash = hash.rotate_left(11).wrapping_mul(PRIME64_1);
+        pos += 1;
+    }
+
+    hash ^= hash >> 33;
+    hash = hash.wrapping_mul(PRIME64_2);
+    hash ^= hash >> 29;
+    hash = hash.wrapping_mul(PRIME64_3);
+    hash ^ (hash >> 32)
 }
 
 /// Rewrite a serialized OpenAI Responses request into the observed Codex
@@ -462,7 +661,7 @@ pub(crate) fn synthetic_installation_id() -> String {
 mod tests;
 
 pub(crate) mod defaults {
-    pub(crate) const VERSION: &str = "0.167.2";
+    pub(crate) const VERSION: &str = "0.178.0";
     pub(crate) const ORIGINATOR: &str = "codex_exec";
     pub(crate) const TERMINAL: &str = "ghostty/1.3.1";
     pub(crate) const BETA_FEATURES: &[&str] = &["remote_compaction_v2"];
@@ -475,16 +674,20 @@ pub(crate) mod defaults {
 
 pub(crate) mod claude_defaults {
     /// These values describe one published client, so they move together.
-    pub(crate) const VERSION: &str = "2.1.322";
-    pub(crate) const BUILD: &str = "6bf";
+    pub(crate) const VERSION: &str = "2.1.353";
     pub(crate) const PACKAGE_VERSION: &str = "0.128.0";
-    pub(crate) const RUNTIME_VERSION: &str = "v26.12.1";
+    pub(crate) const RUNTIME_VERSION: &str = "v26.15.1";
     pub(crate) const TIMEOUT: &str = "600";
     pub(crate) const ENTRYPOINT: &str = "cli";
     pub(crate) const APP: &str = "cli";
     pub(crate) const LANG: &str = "js";
     pub(crate) const RUNTIME: &str = "node";
     pub(crate) const RETRY_COUNT: &str = "0";
+    pub(crate) const HELPER_METHOD_STREAM: &str = "stream";
+    pub(crate) const BILLING_HEADER_PREFIX: &str = "x-anthropic-billing-header: ";
+    pub(crate) const BILLING_SALT: &str = "59cf53e54c78";
+    pub(crate) const CCH_PLACEHOLDER: &str = "cch=00000;";
+    pub(crate) const CCH_SEED: u64 = 0x6E52_736A_C806_831E;
     /// Some gateways serve only bodies carrying this beta and its body field.
     pub(crate) const CONTEXT_MANAGEMENT: &str = "context-management-2025-06-27";
     pub(crate) const AUTO_MODE_BETAS: &[&str] =
