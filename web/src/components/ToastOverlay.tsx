@@ -131,7 +131,7 @@ export function ToastOverlay() {
 
   return (
     <div
-      class="pointer-events-none fixed right-3.5 z-30 flex max-w-[min(360px,calc(100vw-1.75rem))] flex-col items-end gap-2 sm:right-5"
+      class="pointer-events-none fixed right-3.5 z-[80] flex max-w-[min(360px,calc(100vw-1.75rem))] flex-col items-end gap-2 sm:right-5"
       style={{ top: "calc(58px + env(safe-area-inset-top))" }}
     >
       <For each={retryToasts()}>
