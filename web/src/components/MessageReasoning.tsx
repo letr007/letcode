@@ -1,16 +1,38 @@
-import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { t } from "../i18n";
 import { processMode } from "../preferences";
 import { splitReasoning } from "./reasoning";
 
-export function MessageReasoning(props: { text?: string | null; compactTitle?: string; streaming?: boolean }) {
+const reasoningOpenCache = new Map<string, boolean>();
+
+function rememberReasoningOpen(key: string | undefined, open: boolean) {
+  if (!key) return;
+  reasoningOpenCache.set(key, open);
+  if (reasoningOpenCache.size > 400) {
+    const first = reasoningOpenCache.keys().next().value;
+    if (first !== undefined) reasoningOpenCache.delete(first);
+  }
+}
+
+export function MessageReasoning(props: {
+  text?: string | null;
+  compactTitle?: string;
+  streaming?: boolean;
+  cacheKey?: string;
+}) {
   return (
     <Show when={processMode() !== "result"}>
       <Show
         when={processMode() === "compact"}
         fallback={
           <Show when={props.text}>
-            {(text) => <ReasoningBlock text={text()} streaming={props.streaming} />}
+            {(text) => (
+              <ReasoningBlock
+                text={text()}
+                streaming={props.streaming}
+                cacheKey={props.cacheKey}
+              />
+            )}
           </Show>
         }
       >
@@ -37,15 +59,26 @@ export function MessageReasoning(props: { text?: string | null; compactTitle?: s
   );
 }
 
-function ReasoningBlock(props: { text: string; streaming?: boolean }) {
-  const [open, setOpen] = createSignal(processMode() === "full");
+function ReasoningBlock(props: { text: string; streaming?: boolean; cacheKey?: string }) {
+  const initialOpen = () => {
+    const cached = props.cacheKey ? reasoningOpenCache.get(props.cacheKey) : undefined;
+    return cached !== undefined ? cached : processMode() === "full";
+  };
+  const [open, setOpen] = createSignal(initialOpen());
   const [elapsedSec, setElapsedSec] = createSignal(0);
   let peekRef: HTMLPreElement | undefined;
   const parsed = createMemo(() => splitReasoning(props.text));
 
-  createEffect(() => {
-    setOpen(processMode() === "full");
-  });
+  createEffect(
+    on(
+      processMode,
+      (mode) => {
+        if (props.cacheKey) reasoningOpenCache.delete(props.cacheKey);
+        setOpen(mode === "full");
+      },
+      { defer: true },
+    ),
+  );
 
   createEffect(() => {
     if (!props.streaming) {
@@ -79,7 +112,11 @@ function ReasoningBlock(props: { text: string; streaming?: boolean }) {
     <div class="border-l-2 border-[var(--border-strong)] pl-3">
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          const next = !open();
+          setOpen(next);
+          rememberReasoningOpen(props.cacheKey, next);
+        }}
         class="group flex w-full min-w-0 items-center gap-1.5 py-1 text-left text-xs text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
       >
         <svg

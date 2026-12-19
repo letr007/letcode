@@ -64,11 +64,25 @@ function CopyButton(props: { text: string }) {
   );
 }
 
+const seenStreamKeys = new Set<string>();
+
+function markStreamKeySeen(key?: string | null) {
+  if (!key) return;
+  seenStreamKeys.add(key);
+  if (seenStreamKeys.size > 400) {
+    const first = seenStreamKeys.values().next().value;
+    if (first !== undefined) seenStreamKeys.delete(first);
+  }
+}
+
 function MessageRow(props: {
   message: HistoryMessageView;
   compactTitle?: string;
   onInspectSubagent?: (id: string) => void;
 }) {
+  const alreadyAnimated = Boolean(
+    props.message.stream_key && seenStreamKeys.has(props.message.stream_key),
+  );
   const tools = () => props.message.tools ?? [];
   const attachments = () => props.message.attachments ?? [];
   const [preview, setPreview] = createSignal<string | null>(null);
@@ -106,8 +120,12 @@ function MessageRow(props: {
       <Show
         when={props.message.role === "user"}
         fallback={
-          <div data-tool-flip class="anim-fade-up group space-y-3">
-            <MessageReasoning text={props.message.reasoning} compactTitle={props.compactTitle} />
+          <div data-tool-flip class={`${alreadyAnimated ? "" : "anim-fade-up "}group space-y-3`}>
+            <MessageReasoning
+              text={props.message.reasoning}
+              compactTitle={props.compactTitle}
+              cacheKey={props.message.stream_key ?? props.message.id}
+            />
             <Show when={stream.text().trim().length > 0}>
               <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
                 <MarkdownBlock content={stream.text()} streaming={stream.pending()} />
@@ -227,6 +245,7 @@ function MessageRow(props: {
 }
 
 function ActiveStepRow(props: { step: ActiveTurnStepView; last: boolean; compactTitle?: string }) {
+  markStreamKeySeen(props.step.stream_key);
   const stream = useStreamText(() => props.step.stream_key ?? null, () => props.step.assistant_text);
   const showCaret = () => props.last && props.step.tools.length === 0;
   return (
@@ -235,10 +254,11 @@ function ActiveStepRow(props: { step: ActiveTurnStepView; last: boolean; compact
         text={props.step.reasoning}
         compactTitle={props.compactTitle}
         streaming={!props.step.reasoning_done}
+        cacheKey={props.step.stream_key ?? undefined}
       />
       <Show when={stream.text().length > 0}>
         <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
-          <MarkdownBlock content={stream.text()} streaming={stream.pending() || showCaret()} />
+          <MarkdownBlock content={stream.text()} streaming={stream.pending()} />
           <Show when={showCaret()}>
             <span class="stream-caret" aria-hidden="true" />
           </Show>
@@ -254,8 +274,21 @@ function ActiveStepRow(props: { step: ActiveTurnStepView; last: boolean; compact
 export function MessageList(props: { onInspectSubagent?: (id: string) => void }) {
   let containerRef: HTMLDivElement | undefined;
   let lastSessionId: string | undefined;
+  let lastTailUserId: string | undefined;
+  let scrollingToBottom = false;
+  let scrollUnlockTimer: number | undefined;
   const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
   const [showSkeleton, setShowSkeleton] = createSignal(false);
+
+  function stopProgrammaticScroll() {
+    scrollingToBottom = false;
+    if (scrollUnlockTimer !== undefined) {
+      window.clearTimeout(scrollUnlockTimer);
+      scrollUnlockTimer = undefined;
+    }
+  }
+
+  onCleanup(stopProgrammaticScroll);
 
   createEffect(() => {
     const sessionId = store.snapshot?.session.id;
@@ -263,12 +296,36 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
       return;
     }
     lastSessionId = sessionId;
+    lastTailUserId = undefined;
+    stopProgrammaticScroll();
     setPinnedToBottom(true);
     requestAnimationFrame(() => {
       if (containerRef) {
         containerRef.scrollTop = containerRef.scrollHeight;
       }
     });
+  });
+
+  createEffect(() => {
+    const msgs = store.messages;
+    const tail = msgs[msgs.length - 1];
+    if (!tail) return;
+    if (tail.role === "user" && tail.id !== lastTailUserId) {
+      const hadPrevious = lastTailUserId !== undefined;
+      lastTailUserId = tail.id;
+      if (hadPrevious && !pinnedToBottom()) {
+        stopProgrammaticScroll();
+        setPinnedToBottom(true);
+        requestAnimationFrame(() => {
+          if (containerRef) {
+            containerRef.scrollTop = containerRef.scrollHeight;
+          }
+        });
+      }
+    } else if (lastTailUserId === undefined) {
+      const lastUser = [...msgs].reverse().find((m) => m.role === "user");
+      if (lastUser) lastTailUserId = lastUser.id;
+    }
   });
 
   createEffect(() => {
@@ -290,6 +347,13 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
     }
     const distance =
       containerRef.scrollHeight - containerRef.scrollTop - containerRef.clientHeight;
+    if (scrollingToBottom) {
+      if (distance < 80) {
+        stopProgrammaticScroll();
+        setPinnedToBottom(true);
+      }
+      return;
+    }
     setPinnedToBottom(distance < 80);
   }
 
@@ -297,9 +361,31 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
     if (!containerRef) {
       return;
     }
+    stopProgrammaticScroll();
     setPinnedToBottom(true);
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!reduced) {
+      scrollingToBottom = true;
+      scrollUnlockTimer = window.setTimeout(() => {
+        scrollingToBottom = false;
+        scrollUnlockTimer = undefined;
+      }, 700);
+    }
     containerRef.scrollTo({ top: containerRef.scrollHeight, behavior: reduced ? "auto" : "smooth" });
+  }
+
+  async function handleLoadEarlier() {
+    const el = containerRef;
+    const prevHeight = el?.scrollHeight ?? 0;
+    const prevTop = el?.scrollTop ?? 0;
+    await loadEarlierMessages();
+    if (!el) return;
+    requestAnimationFrame(() => {
+      const delta = el.scrollHeight - prevHeight;
+      if (delta > 0) {
+        el.scrollTop = prevTop + delta;
+      }
+    });
   }
 
   function handleToolLayout() {
@@ -319,7 +405,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
 
   createEffect(() => {
     streamRevision();
-    if (!pinnedToBottom() || !containerRef) return;
+    if (!pinnedToBottom() || scrollingToBottom || !containerRef) return;
     containerRef.scrollTop = containerRef.scrollHeight;
   });
 
@@ -339,9 +425,9 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
     }
     void count;
     void progress;
-    if (pinnedToBottom() && containerRef) {
+    if (pinnedToBottom() && !scrollingToBottom && containerRef) {
       requestAnimationFrame(() => {
-        if (containerRef) {
+        if (containerRef && !scrollingToBottom) {
           containerRef.scrollTop = containerRef.scrollHeight;
         }
       });
@@ -380,6 +466,8 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
       <div
         ref={containerRef}
         onScroll={handleScroll}
+        onWheel={stopProgrammaticScroll}
+        onTouchStart={stopProgrammaticScroll}
         class="h-full overflow-y-auto overscroll-y-contain px-4 py-6 sm:px-6"
       >
         <div class="mx-auto max-w-[780px] space-y-6" data-tool-flip-scope>
@@ -399,7 +487,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
               <button
                 type="button"
                 disabled={store.loadingEarlier}
-                onClick={() => void loadEarlierMessages()}
+                onClick={() => void handleLoadEarlier()}
                 class="press-scale rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
                 {store.loadingEarlier

@@ -236,14 +236,22 @@ function applyTailFade(root: HTMLElement, trail: FadeChunk[], now: number): void
 function MarkdownSegment(props: { block: string; streaming: boolean }) {
   let containerRef: HTMLDivElement | undefined;
   let prevText: string | undefined;
+  let lastRendered: string | undefined;
   let trail: FadeChunk[] = [];
 
   const html = createMemo(() => renderMarkdownBlock(props.block, t("messages.copy")));
 
   createEffect(on(html, (rendered) => {
     const el = containerRef;
-    if (!el) return;
+    if (!el || rendered === lastRendered) return;
+    lastRendered = rendered;
+    const savedScrolls = Array.from(el.querySelectorAll<HTMLElement>(".code-block pre"), (node) => node.scrollLeft);
     el.innerHTML = rendered;
+    if (savedScrolls.length > 0) {
+      el.querySelectorAll<HTMLElement>(".code-block pre").forEach((node, index) => {
+        if (savedScrolls[index]) node.scrollLeft = savedScrolls[index];
+      });
+    }
     scopeLocalUrls(el);
     const nextText = textNodesOf(el).map((node) => node.nodeValue ?? "").join("");
     if (prevText === undefined || !props.streaming) {

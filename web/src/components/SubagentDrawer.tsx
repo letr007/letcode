@@ -525,7 +525,14 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                           />
                           <Show when={step.assistant_text.trim().length > 0}>
                             <div class="text-[13.5px] leading-relaxed text-[var(--text-primary)]">
-                              <MarkdownBlock content={step.assistant_text} streaming />
+                              <MarkdownBlock
+                                content={step.assistant_text}
+                                streaming={
+                                  selectedRunning() &&
+                                  step === filteredActive().rows.at(-1) &&
+                                  step.tools.length === 0
+                                }
+                              />
                             </div>
                           </Show>
                           <Show when={step.tools.length > 0}>

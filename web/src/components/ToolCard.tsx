@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on } from "solid-js";
 import { type I18nKey, t } from "../i18n";
 import { type DiffDisplayMode, diffMode, processMode } from "../preferences";
 import { FieldsList, TodosList, ToolOutput } from "./ToolOutput";
@@ -10,6 +10,16 @@ import {
 } from "./toolFormat";
 
 const FILE_EDIT_PREVIEW_LIMIT = 20 * 1024;
+const toolOpenCache = new Map<string, boolean>();
+
+function rememberToolOpen(key: string | undefined, open: boolean) {
+  if (!key) return;
+  toolOpenCache.set(key, open);
+  if (toolOpenCache.size > 500) {
+    const first = toolOpenCache.keys().next().value;
+    if (first !== undefined) toolOpenCache.delete(first);
+  }
+}
 
 export interface ToolCardItem {
   call_id: string;
@@ -837,21 +847,32 @@ function toggleDetail(
 }
 
 export function ToolCard(props: { tool: ToolCardItem }) {
-  const [expanded, setExpanded] = createSignal(processMode() === "full");
-  const [detailHidden, setDetailHidden] = createSignal(processMode() !== "full");
+  const initialExpanded = () => {
+    const cached = toolOpenCache.get(props.tool.call_id);
+    return cached !== undefined ? cached : processMode() === "full";
+  };
+  const [expanded, setExpanded] = createSignal(initialExpanded());
+  const [detailHidden, setDetailHidden] = createSignal(!initialExpanded());
   const entering = toolEntrance(props.tool);
   const motion: DetailMotion = {};
   let rootRef: HTMLDivElement | undefined;
   let detailRef: HTMLDivElement | undefined;
   let headerRef: HTMLButtonElement | undefined;
 
-  createEffect(() => {
-    const open = processMode() === "full";
-    motion.animation?.cancel();
-    motion.animation = undefined;
-    setExpanded(open);
-    setDetailHidden(!open);
-  });
+  createEffect(
+    on(
+      processMode,
+      (mode) => {
+        toolOpenCache.delete(props.tool.call_id);
+        const open = mode === "full";
+        motion.animation?.cancel();
+        motion.animation = undefined;
+        setExpanded(open);
+        setDetailHidden(!open);
+      },
+      { defer: true },
+    ),
+  );
 
   const category = createMemo(() => classifyTool(props.tool.name));
   const argsObj = createMemo(() => parseArgsObject(props.tool.arguments));
@@ -904,6 +925,8 @@ export function ToolCard(props: { tool: ToolCardItem }) {
   const meta = createMemo(() => statusMeta(props.tool.status));
 
   function toggle(event: MouseEvent) {
+    const next = !expanded();
+    rememberToolOpen(props.tool.call_id, next);
     toggleDetail(
       rootRef,
       detailRef,
@@ -1094,8 +1117,14 @@ export function ToolCard(props: { tool: ToolCardItem }) {
 }
 
 export function ToolGroup(props: { tools: ToolCardItem[] }) {
-  const [open, setOpen] = createSignal(false);
-  const [detailHidden, setDetailHidden] = createSignal(true);
+  const groupKey = () =>
+    props.tools[0]?.call_id ? `group:${props.tools[0].call_id}` : undefined;
+  const initialOpen = () => {
+    const key = groupKey();
+    return key ? (toolOpenCache.get(key) ?? false) : false;
+  };
+  const [open, setOpen] = createSignal(initialOpen());
+  const [detailHidden, setDetailHidden] = createSignal(!initialOpen());
   let enteringGroup = false;
   for (const tool of props.tools) {
     if (toolEntrance(tool)) enteringGroup = true;
@@ -1119,6 +1148,7 @@ export function ToolGroup(props: { tools: ToolCardItem[] }) {
   };
 
   function toggle(event: MouseEvent) {
+    rememberToolOpen(groupKey(), !open());
     toggleDetail(
       rootRef,
       detailRef,
