@@ -124,7 +124,7 @@ function ReasoningBlock(props: { text: string; streaming?: boolean }) {
       <div class="accordion-grid" data-open={open() ? "true" : "false"}>
         <div class="accordion-inner">
           <pre class="max-h-72 overflow-auto pb-1.5 pt-1 whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-            {parsed().body || props.text}
+            {props.text.trim() || props.text}
           </pre>
         </div>
       </div>
