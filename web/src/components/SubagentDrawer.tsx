@@ -18,11 +18,13 @@ import { filterActiveSteps, filterHistoryRows } from "./reasoning";
 import {
   HistorianReportCard,
   ReviewDecisionCard,
+  ReviewExchangeCard,
   ReviewRequestCard,
   parseHistorianReport,
   parseReviewDecision,
   parseReviewRequest,
 } from "./SubagentCards";
+import { groupReviewerTimeline } from "./reviewerCards";
 import { ToolList } from "./ToolCard";
 
 interface SubagentDrawerProps {
@@ -189,6 +191,11 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
   const [content, setContent] = createStore<ChildTimeline>({ messages: [], steps: [] });
   const filteredHistory = createMemo(() => filterHistoryRows(content.messages, processMode()));
   const filteredActive = createMemo(() => filterActiveSteps(content.steps, processMode()));
+  const reviewerEntries = createMemo(() =>
+    selectedChild()?.agent_name.toLowerCase() === "reviewer"
+      ? groupReviewerTimeline(filteredHistory().rows, filteredHistory().titles)
+      : null,
+  );
   const hasContent = () => content.messages.length > 0 || content.steps.length > 0;
   let selectionVersion = 0;
   let requestVersion = 0;
@@ -440,22 +447,74 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                   }
                 >
                   <div class="space-y-4" data-tool-flip-scope>
-                    <For each={filteredHistory().rows}>
-                      {(message) => (
-                        <div data-tool-flip class="anim-fade-up space-y-3">
-                          <ChildMessageItem
-                            message={message}
-                            compactTitle={filteredHistory().titles?.get(message)}
-                            agentName={selectedChild()?.agent_name}
-                            currentSessionId={selectedChild()?.child_session_id}
-                            onInspectSubagent={inspectChild}
-                          />
-                          <Show when={message.tools.length > 0}>
-                            <ToolList tools={message.tools} />
-                          </Show>
-                        </div>
+                    <Show
+                      when={reviewerEntries()}
+                      fallback={
+                        <For each={filteredHistory().rows}>
+                          {(message) => (
+                            <div data-tool-flip class="anim-fade-up space-y-3">
+                              <ChildMessageItem
+                                message={message}
+                                compactTitle={filteredHistory().titles?.get(message)}
+                                agentName={selectedChild()?.agent_name}
+                                currentSessionId={selectedChild()?.child_session_id}
+                                onInspectSubagent={inspectChild}
+                              />
+                              <Show when={message.tools.length > 0}>
+                                <ToolList tools={message.tools} />
+                              </Show>
+                            </div>
+                          )}
+                        </For>
+                      }
+                    >
+                      {(entries) => (
+                        <For each={entries()}>
+                          {(entry, idx) => (
+                            <div data-tool-flip class="anim-fade-up space-y-3">
+                              <Show
+                                when={entry.kind === "review"}
+                                fallback={
+                                  <>
+                                    <ChildMessageItem
+                                      message={entry.message}
+                                      compactTitle={entry.compactTitle}
+                                      agentName={selectedChild()?.agent_name}
+                                      currentSessionId={selectedChild()?.child_session_id}
+                                      onInspectSubagent={inspectChild}
+                                    />
+                                    <Show when={entry.message.tools.length > 0}>
+                                      <ToolList tools={entry.message.tools} />
+                                    </Show>
+                                  </>
+                                }
+                              >
+                                {(() => {
+                                  const review = entry as Extract<
+                                    typeof entry,
+                                    { kind: "review" }
+                                  >;
+                                  const isLastPending = () =>
+                                    !review.decision &&
+                                    selectedRunning() &&
+                                    idx() === entries().length - 1;
+                                  return (
+                                    <ReviewExchangeCard
+                                      index={entries().length > 1 ? review.index : undefined}
+                                      request={review.request}
+                                      decision={review.decision}
+                                      reasoning={review.reasoning}
+                                      compactTitle={review.compactTitle}
+                                      pending={isLastPending()}
+                                    />
+                                  );
+                                })()}
+                              </Show>
+                            </div>
+                          )}
+                        </For>
                       )}
-                    </For>
+                    </Show>
                     <For each={filteredActive().rows}>
                       {(step) => (
                         <div data-tool-flip class="anim-fade-up space-y-3">

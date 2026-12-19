@@ -255,6 +255,12 @@ impl AutoReviewService for StickyAutoReviewer {
                                 .run_resolved_text_oneshot(&prompt)
                                 .await
                                 .map_err(|error| anyhow!("auto-review failed: {error:#}"))?;
+                            {
+                                let mut recorder = transcript
+                                    .lock()
+                                    .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+                                recorder.record_assistant_message(output.clone())?;
+                            }
                             *full_output
                                 .lock()
                                 .map_err(|_| anyhow!("auto-review output capture poisoned"))? =
