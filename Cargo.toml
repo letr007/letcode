@@ -104,11 +104,12 @@ termwiz = { version = "0.23.3", default-features = false }
 debug = 0
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 panic = "abort"
 strip = "symbols"
 
 [profile.local]
 inherits = "release"
+lto = "thin"
 incremental = true
 codegen-units = 16
