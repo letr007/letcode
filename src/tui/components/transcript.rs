@@ -388,23 +388,34 @@ fn cached_transcript_row_count_with_reflow(
     let mut rows = surface::TRANSCRIPT_TOP_SPACER;
     state.transcript_render_cache.row_starts.clear();
     state.transcript_render_cache.row_counts.clear();
+    let mut previous_visible_index = None;
 
     for index in 0..item_count {
-        let separator_rows = if timeline_item_needs_separator_before(
-            index,
-            state.active_timeline().items(),
-            state.thoughts_display,
-            state.tools_display,
-        ) {
-            1
-        } else {
-            0
+        let (visible, separator_rows) = {
+            let items = state.active_timeline().items();
+            let visible =
+                timeline_item_is_visible(index, items, state.thoughts_display, state.tools_display);
+            let separator_rows = if visible
+                && previous_visible_index.is_some_and(|previous| {
+                    !matches!(
+                        (&items[previous], &items[index]),
+                        (TimelineItem::Todo(_), TimelineItem::Todo(_))
+                    )
+                }) {
+                1
+            } else {
+                0
+            };
+            (visible, separator_rows)
         };
         rows = rows.saturating_add(separator_rows);
         state.transcript_render_cache.row_starts.push(rows);
         let line_count = cached_item_line_count(state, index, theme, width);
         state.transcript_render_cache.row_counts.push(line_count);
         rows = rows.saturating_add(line_count);
+        if visible {
+            previous_visible_index = Some(index);
+        }
     }
 
     state.transcript_render_cache.entries.truncate(item_count);
