@@ -278,6 +278,30 @@ export function SettingsModal(props: SettingsModalProps) {
   } | null>(null);
   const [subagentModeBusy, setSubagentModeBusy] = createSignal(false);
   const [submitWhileRunningBusy, setSubmitWhileRunningBusy] = createSignal(false);
+  const [dirtyMap, setDirtyMap] = createSignal<Record<string, boolean>>({});
+  const [pendingDiscard, setPendingDiscard] = createSignal<(() => void) | null>(null);
+  let subviewEscapeHandler: (() => boolean) | null = null;
+
+  const setDirtyFlag = (key: string, dirty: boolean) => {
+    setDirtyMap((prev) => (prev[key] === dirty ? prev : { ...prev, [key]: dirty }));
+  };
+  const hasUnsaved = () => Object.values(dirtyMap()).some(Boolean);
+
+  function guardUnsaved(action: () => void) {
+    if (hasUnsaved()) {
+      setPendingDiscard(() => action);
+      return;
+    }
+    setPendingDiscard(null);
+    action();
+  }
+
+  function confirmDiscard() {
+    const action = pendingDiscard();
+    setPendingDiscard(null);
+    setDirtyMap({});
+    action?.();
+  }
 
   const desktopTabs: (HTMLButtonElement | undefined)[] = [];
   const mobileTabs: (HTMLButtonElement | undefined)[] = [];
@@ -421,6 +445,14 @@ export function SettingsModal(props: SettingsModalProps) {
     } else {
       setModelQuery("");
       setEditModelTarget(null);
+      setPendingDiscard(null);
+      setDirtyMap({});
+    }
+  });
+
+  createEffect(() => {
+    if (!hasUnsaved()) {
+      setPendingDiscard(null);
     }
   });
 
@@ -429,7 +461,14 @@ export function SettingsModal(props: SettingsModalProps) {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) {
         e.preventDefault();
-        props.onClose();
+        if (pendingDiscard()) {
+          setPendingDiscard(null);
+          return;
+        }
+        if (subviewEscapeHandler?.()) {
+          return;
+        }
+        guardUnsaved(props.onClose);
       }
     };
     document.addEventListener("keydown", onKeyDown);
@@ -500,9 +539,12 @@ export function SettingsModal(props: SettingsModalProps) {
 
   function selectTab(tab: SettingsTab, viaKeyboard = false) {
     const changed = tab !== activeTab();
-    pendingKeyboard = changed && viaKeyboard;
-    setActiveTab(tab);
-    props.onTabChange?.(tab);
+    if (!changed) return;
+    guardUnsaved(() => {
+      pendingKeyboard = viaKeyboard;
+      setActiveTab(tab);
+      props.onTabChange?.(tab);
+    });
   }
 
   function onTabKeyDown(event: KeyboardEvent, index: number) {
@@ -599,7 +641,7 @@ export function SettingsModal(props: SettingsModalProps) {
         class={`${closing() ? "anim-backdrop-out" : "anim-backdrop"} fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-[2px] sm:items-center sm:p-5`}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
-            props.onClose();
+            guardUnsaved(props.onClose);
           }
         }}
       >
@@ -681,7 +723,7 @@ export function SettingsModal(props: SettingsModalProps) {
                 </div>
                 <button
                   type="button"
-                  onClick={() => props.onClose()}
+                  onClick={() => guardUnsaved(props.onClose)}
                   aria-label={t("settings.close")}
                   class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                 >
@@ -739,6 +781,30 @@ export function SettingsModal(props: SettingsModalProps) {
               data-settings-scroll
               class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 [scrollbar-gutter:stable] sm:px-6 sm:py-5"
             >
+              <Show when={pendingDiscard()}>
+                <div
+                  role="alert"
+                  class="anim-inline-in mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--warn)]"
+                >
+                  <span>{t("settings.unsavedPrompt")}</span>
+                  <div class="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPendingDiscard(null)}
+                      class="press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                    >
+                      {t("settings.keepEditing")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={confirmDiscard}
+                      class="press-scale rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+                    >
+                      {t("settings.discardChanges")}
+                    </button>
+                  </div>
+                </div>
+              </Show>
               <Show when={configError()}>
                 {(error) => (
                   <div role="alert" class="anim-inline-in mb-4 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3 text-xs text-[var(--danger)]">
@@ -947,6 +1013,10 @@ export function SettingsModal(props: SettingsModalProps) {
                   editTarget={editModelTarget()}
                   onEditTargetConsumed={() => setEditModelTarget(null)}
                   onUpdated={(next) => setConfigData(next)}
+                  onDirtyChange={(dirty) => setDirtyFlag("providers", dirty)}
+                  onRegisterEscape={(handler) => {
+                    subviewEscapeHandler = handler;
+                  }}
                 />
               </Show>
 
@@ -1062,6 +1132,7 @@ export function SettingsModal(props: SettingsModalProps) {
                         fields={SWARM_FIELDS}
                         config={cfg()}
                         onUpdated={setConfigData}
+                        onDirtyChange={(dirty) => setDirtyFlag("swarm", dirty)}
                       />
                     )}
                   </Show>
@@ -1074,6 +1145,7 @@ export function SettingsModal(props: SettingsModalProps) {
                         fields={RETRY_FIELDS}
                         config={cfg()}
                         onUpdated={setConfigData}
+                        onDirtyChange={(dirty) => setDirtyFlag("retry", dirty)}
                       />
                     )}
                   </Show>

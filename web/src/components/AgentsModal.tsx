@@ -28,6 +28,7 @@ export function AgentsModal(props: AgentsModalProps) {
   const [loading, setLoading] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [pendingDiscard, setPendingDiscard] = createSignal<(() => void) | null>(null);
 
   async function loadAgents() {
     setLoading(true);
@@ -54,13 +55,18 @@ export function AgentsModal(props: AgentsModalProps) {
   createEffect(() => {
     if (!props.open) {
       setModelFilter("");
+      setPendingDiscard(null);
       return;
     }
     void loadAgents();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        props.onClose();
+        if (pendingDiscard()) {
+          setPendingDiscard(null);
+          return;
+        }
+        guardUnsaved(props.onClose);
       }
     };
     document.addEventListener("keydown", onKeyDown);
@@ -96,10 +102,28 @@ export function AgentsModal(props: AgentsModalProps) {
 
   onCleanup(() => panelAnimation?.cancel());
 
+  function guardUnsaved(action: () => void) {
+    if (isDirty()) {
+      setPendingDiscard(() => action);
+      return;
+    }
+    setPendingDiscard(null);
+    action();
+  }
+
+  function confirmDiscard() {
+    const action = pendingDiscard();
+    setPendingDiscard(null);
+    action?.();
+  }
+
   function selectExpert(expert: ExpertAgentView) {
-    setSelectedName(expert.agent_name);
-    setDraftModels([...expert.allowed_models]);
-    setError(null);
+    if (expert.agent_name === selectedName()) return;
+    guardUnsaved(() => {
+      setSelectedName(expert.agent_name);
+      setDraftModels([...expert.allowed_models]);
+      setError(null);
+    });
   }
 
   function toggleModel(modelId: string) {
@@ -138,6 +162,12 @@ export function AgentsModal(props: AgentsModalProps) {
       expert.allowed_models.length !== draft.length ||
       expert.allowed_models.some((id, index) => id !== draft[index])
     );
+  });
+
+  createEffect(() => {
+    if (!isDirty()) {
+      setPendingDiscard(null);
+    }
   });
 
   const effortOptions = createMemo(() => {
@@ -204,7 +234,7 @@ export function AgentsModal(props: AgentsModalProps) {
         class={`${closing() ? "anim-backdrop-out" : "anim-backdrop"} fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-[2px] sm:items-center sm:p-4`}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
-            props.onClose();
+            guardUnsaved(props.onClose);
           }
         }}
       >
@@ -226,7 +256,7 @@ export function AgentsModal(props: AgentsModalProps) {
             </div>
             <button
               type="button"
-              onClick={() => props.onClose()}
+              onClick={() => guardUnsaved(props.onClose)}
               aria-label={t("settings.close")}
               class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
             >
@@ -235,6 +265,31 @@ export function AgentsModal(props: AgentsModalProps) {
               </svg>
             </button>
           </div>
+
+          <Show when={pendingDiscard()}>
+            <div
+              role="alert"
+              class="anim-inline-in flex flex-wrap items-center justify-between gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-soft)] px-5 py-2 text-xs text-[var(--warn)]"
+            >
+              <span>{t("settings.unsavedPrompt")}</span>
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPendingDiscard(null)}
+                  class="press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                >
+                  {t("settings.keepEditing")}
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmDiscard}
+                  class="press-scale rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+                >
+                  {t("settings.discardChanges")}
+                </button>
+              </div>
+            </div>
+          </Show>
 
           <Show when={error()}>
             {(err) => (

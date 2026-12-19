@@ -447,6 +447,9 @@ const EN = {
 
   "settings.title": "Settings",
   "settings.close": "Close",
+  "settings.unsavedPrompt": "You have unsaved changes. Discard them?",
+  "settings.keepEditing": "Keep editing",
+  "settings.discardChanges": "Discard",
   "settings.tab.model": "Model",
   "settings.tab.providers": "Providers",
   "settings.tab.agents": "Agents",
@@ -1255,6 +1258,9 @@ const ZH_CN: Record<I18nKey, string> = {
 
   "settings.title": "设置",
   "settings.close": "关闭",
+  "settings.unsavedPrompt": "当前有未保存的改动，确定放弃吗？",
+  "settings.keepEditing": "继续编辑",
+  "settings.discardChanges": "放弃改动",
   "settings.tab.model": "模型与推理",
   "settings.tab.providers": "提供商",
   "settings.tab.agents": "代理与策略",

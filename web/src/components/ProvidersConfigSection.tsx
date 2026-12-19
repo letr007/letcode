@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import * as api from "../api";
 import {
   ModelConfigEditor,
@@ -70,6 +70,8 @@ interface ProvidersConfigSectionProps {
   onUpdated: (next: ConfigSnapshotResponse) => void;
   editTarget?: { provider: string; model: string } | null;
   onEditTargetConsumed?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onRegisterEscape?: (handler: (() => boolean) | null) => void;
 }
 
 export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
@@ -556,15 +558,44 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     }, () => detailTitle, event.detail === 0);
   }
 
-  function backToDirectory(event: MouseEvent) {
+  function backToDirectory(event?: MouseEvent, keyboard = false) {
     const target = inspected();
     motion.move(detailTitle, () => {
       setInspected(null);
       setConfirmDeleteInspect(false);
       scrollTo(directoryScroll);
       focusDirectoryView(target);
-    }, () => directoryRow(target)?.querySelector("[data-model-title]"), event.detail === 0);
+    }, () => directoryRow(target)?.querySelector("[data-model-title]"), keyboard || event?.detail === 0);
   }
+
+  createEffect(() => {
+    props.onDirtyChange?.(
+      creating() || editingProvider() !== null || modelEditor() !== null,
+    );
+  });
+
+  createEffect(() => {
+    props.onRegisterEscape?.(() => {
+      if (modelEditor()) {
+        closeModelEditor(false, true);
+        return true;
+      }
+      if (creating() || editingProvider() !== null) {
+        closeForm(false, true);
+        return true;
+      }
+      if (inspected()) {
+        backToDirectory(undefined, true);
+        return true;
+      }
+      return false;
+    });
+  });
+
+  onCleanup(() => {
+    props.onDirtyChange?.(false);
+    props.onRegisterEscape?.(null);
+  });
 
   function buildModelRequest(
     target: ModelEditorTarget,

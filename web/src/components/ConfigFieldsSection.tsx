@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import * as api from "../api";
 import { t, type I18nKey } from "../i18n";
 import { showNotice } from "../store";
@@ -23,6 +23,7 @@ interface Props {
   fields: ConfigField[];
   config: ConfigSnapshotResponse;
   onUpdated: (next: ConfigSnapshotResponse) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 const keyOf = (path: string[]) => path.join(".");
@@ -45,13 +46,29 @@ export function ConfigFieldsSection(props: Props) {
     return { value: "", fallback: own?.display ?? "" };
   }
 
+  let prevStored: Record<string, string> | null = null;
+
   createEffect(
     on(
       () => props.config,
       () => {
-        setDrafts(
-          Object.fromEntries(props.fields.map((field) => [keyOf(field.path), stored(field).value])),
+        const nextStored = Object.fromEntries(
+          props.fields.map((field) => [keyOf(field.path), stored(field).value]),
         );
+        setDrafts((current) => {
+          const next: Record<string, string> = {};
+          for (const field of props.fields) {
+            const k = keyOf(field.path);
+            const cur = current[k];
+            const wasDirty =
+              prevStored !== null &&
+              cur !== undefined &&
+              cur.trim() !== (prevStored[k] ?? "");
+            next[k] = wasDirty ? cur : nextStored[k];
+          }
+          return next;
+        });
+        prevStored = nextStored;
         setError(null);
       },
     ),
@@ -75,6 +92,11 @@ export function ConfigFieldsSection(props: Props) {
 
   const changed = createMemo(() => props.fields.filter(dirty));
   const hasInvalid = createMemo(() => props.fields.some(invalid));
+
+  createEffect(() => {
+    props.onDirtyChange?.(changed().length > 0);
+  });
+  onCleanup(() => props.onDirtyChange?.(false));
 
   async function save() {
     if (saving() || changed().length === 0 || hasInvalid()) return;
