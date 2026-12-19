@@ -135,7 +135,7 @@ function MessageRow(props: {
               </div>
             </Show>
             <Show when={tools().length > 0}>
-              <ToolList tools={tools()} />
+              <ToolList tools={tools()} onInspectSubagent={props.onInspectSubagent} />
             </Show>
           </div>
         }
@@ -244,7 +244,12 @@ function MessageRow(props: {
   );
 }
 
-function ActiveStepRow(props: { step: ActiveTurnStepView; last: boolean; compactTitle?: string }) {
+function ActiveStepRow(props: {
+  step: ActiveTurnStepView;
+  last: boolean;
+  compactTitle?: string;
+  onInspectSubagent?: (id: string) => void;
+}) {
   markStreamKeySeen(props.step.stream_key);
   const stream = useStreamText(() => props.step.stream_key ?? null, () => props.step.assistant_text);
   const showCaret = () => props.last && props.step.tools.length === 0;
@@ -265,7 +270,7 @@ function ActiveStepRow(props: { step: ActiveTurnStepView; last: boolean; compact
         </div>
       </Show>
       <Show when={props.step.tools.length > 0}>
-        <ToolList tools={props.step.tools} />
+        <ToolList tools={props.step.tools} onInspectSubagent={props.onInspectSubagent} />
       </Show>
     </div>
   );
@@ -514,6 +519,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
                   step={row}
                   last={row === activeSteps().at(-1)}
                   compactTitle={filteredActive().titles?.get(row)}
+                  onInspectSubagent={props.onInspectSubagent}
                 />
               );
             }}

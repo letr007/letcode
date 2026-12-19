@@ -845,7 +845,10 @@ function toggleDetail(
   };
 }
 
-export function ToolCard(props: { tool: ToolCardItem }) {
+export function ToolCard(props: {
+  tool: ToolCardItem;
+  onInspectSubagent?: (id: string) => void;
+}) {
   const initialExpanded = () => {
     const cached = toolOpenCache.get(props.tool.call_id);
     return cached !== undefined
@@ -1105,6 +1108,7 @@ export function ToolCard(props: { tool: ToolCardItem }) {
                       output={rawOutput()}
                       argsObj={argsObj()}
                       diff={(text) => <DiffPreview text={text} />}
+                      onInspectSubagent={props.onInspectSubagent}
                     />
                   </Show>
 
@@ -1130,7 +1134,10 @@ export function ToolCard(props: { tool: ToolCardItem }) {
   );
 }
 
-export function ToolGroup(props: { tools: ToolCardItem[] }) {
+export function ToolGroup(props: {
+  tools: ToolCardItem[];
+  onInspectSubagent?: (id: string) => void;
+}) {
   const groupKey = () =>
     props.tools[0]?.call_id ? `group:${props.tools[0].call_id}` : undefined;
   const initialOpen = () => {
@@ -1230,25 +1237,32 @@ export function ToolGroup(props: { tools: ToolCardItem[] }) {
 
       <div ref={detailRef} hidden={detailHidden()}>
         <div class="space-y-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-          <For each={props.tools}>{(tool) => <ToolCard tool={tool} />}</For>
+          <For each={props.tools}>
+            {(tool) => <ToolCard tool={tool} onInspectSubagent={props.onInspectSubagent} />}
+          </For>
         </div>
       </div>
     </div>
   );
 }
 
-export function ToolList(props: { tools: ToolCardItem[] }) {
+export function ToolList(props: {
+  tools: ToolCardItem[];
+  onInspectSubagent?: (id: string) => void;
+}) {
   return (
     <Show when={processMode() !== "result"}>
       <Show
         when={processMode() === "compact" && props.tools.length > 1}
         fallback={
           <div class="space-y-1.5">
-            <For each={props.tools}>{(tool) => <ToolCard tool={tool} />}</For>
+            <For each={props.tools}>
+              {(tool) => <ToolCard tool={tool} onInspectSubagent={props.onInspectSubagent} />}
+            </For>
           </div>
         }
       >
-        <ToolGroup tools={props.tools} />
+        <ToolGroup tools={props.tools} onInspectSubagent={props.onInspectSubagent} />
       </Show>
     </Show>
   );

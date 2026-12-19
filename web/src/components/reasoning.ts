@@ -1,5 +1,6 @@
 import type { ActiveTurnStepView, HistoryMessageView } from "../types";
 import type { ProcessDisplayMode } from "../preferences";
+import { agentActivityKind } from "./agentActivity";
 
 export type LiveActivityItem =
   | { kind: "idle" }
@@ -70,12 +71,16 @@ export function filterHistoryRows(
 ): { rows: HistoryMessageView[]; titles?: Map<HistoryMessageView, string> } {
   if (mode === "result") {
     return {
-      rows: messages.filter(
-        (message) =>
+      rows: messages.filter((message) => {
+        if (message.role === "user" && agentActivityKind(message) === "message") {
+          return false;
+        }
+        return (
           message.role !== "assistant" ||
           Boolean(message.subagent_result) ||
-          (message.text ?? "").trim().length > 0,
-      ),
+          (message.text ?? "").trim().length > 0
+        );
+      }),
     };
   }
   if (mode === "compact") {

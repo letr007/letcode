@@ -188,6 +188,8 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
   let panelAnimation: Animation | undefined;
   useCommandGrow(() => props.open, () => modalRef);
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
+  const [navStack, setNavStack] = createSignal<string[]>([]);
+  const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
   const [content, setContent] = createStore<ChildTimeline>({ messages: [], steps: [] });
   const filteredHistory = createMemo(() => filterHistoryRows(content.messages, processMode()));
   const filteredActive = createMemo(() => filterActiveSteps(content.steps, processMode()));
@@ -207,7 +209,26 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
 
   function inspectChild(id: string) {
     if (!children().some((child) => child.child_session_id === id)) return;
+    const current = selectedChildId();
+    if (current && current !== id) {
+      setNavStack((stack) => [...stack.slice(-19), current]);
+    }
     setSelectedId(id);
+  }
+
+  function goBackChild() {
+    const stack = navStack();
+    if (stack.length === 0) return;
+    const prev = stack[stack.length - 1];
+    setNavStack(stack.slice(0, -1));
+    setSelectedId(prev);
+  }
+
+  function handleContentScroll() {
+    if (!contentRef) return;
+    const distance =
+      contentRef.scrollHeight - contentRef.scrollTop - contentRef.clientHeight;
+    setPinnedToBottom(distance < 80);
   }
 
   const selectedChild = createMemo<ChildSessionView | null>(() => {
@@ -256,6 +277,13 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
       appliedVersion = request;
       setContent(reconcile(childTimeline(resp.messages ?? [], resp.active_turn ?? null)));
       setError(null);
+      if (selectedRunning() && pinnedToBottom() && contentRef) {
+        requestAnimationFrame(() => {
+          if (contentRef && pinnedToBottom()) {
+            contentRef.scrollTop = contentRef.scrollHeight;
+          }
+        });
+      }
     } catch (err) {
       if (!silent && current()) {
         setError(err instanceof Error ? err.message : t("store.unexpectedError"));
@@ -266,7 +294,10 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
   }
 
   createEffect(() => {
-    if (!props.open) return;
+    if (!props.open) {
+      setNavStack([]);
+      return;
+    }
     void refreshChildSessions();
     if (props.initialChildId) {
       setSelectedId(props.initialChildId);
@@ -289,6 +320,8 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
       setContent({ messages: [], steps: [] });
       setError(null);
       setLoading(false);
+      setPinnedToBottom(true);
+      if (contentRef) contentRef.scrollTop = 0;
       if (childId) void loadChild(childId, false);
     },
   ));
@@ -326,6 +359,19 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
         >
           <div class="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
             <div class="flex min-w-0 items-center gap-2.5">
+              <Show when={navStack().length > 0}>
+                <button
+                  type="button"
+                  onClick={goBackChild}
+                  aria-label={t("subagents.back")}
+                  title={t("subagents.back")}
+                  class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="h-3.5 w-3.5">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M10 3.5 5.5 8 10 12.5" />
+                  </svg>
+                </button>
+              </Show>
               <h2 class="text-[14.5px] font-semibold text-[var(--text-primary)]">
                 {t("subagents.title")}
               </h2>
@@ -393,7 +439,10 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                       <button
                         type="button"
                         data-nav-key={child.child_session_id}
-                        onClick={() => setSelectedId(child.child_session_id)}
+                        onClick={() => {
+                          setNavStack([]);
+                          setSelectedId(child.child_session_id);
+                        }}
                         class={`press-scale relative z-10 shrink-0 rounded-lg border px-2.5 py-2 text-left transition sm:w-full ${
                           active()
                             ? "border-transparent text-[var(--text-primary)]"
@@ -429,7 +478,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                 </For>
               </nav>
 
-              <div ref={contentRef} class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              <div ref={contentRef} onScroll={handleContentScroll} class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
                 <Show when={error()}>
                   {(err) => (
                     <div class="anim-inline-in mb-3 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
@@ -536,7 +585,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                             </div>
                           </Show>
                           <Show when={step.tools.length > 0}>
-                            <ToolList tools={step.tools} />
+                            <ToolList tools={step.tools} onInspectSubagent={inspectChild} />
                           </Show>
                         </div>
                       )}

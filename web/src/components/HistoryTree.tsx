@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createResource, createSignal, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createResource, createSignal, onMount } from "solid-js";
 import { fetchSessionHistory, navigateHistory } from "../api";
 import { t } from "../i18n";
 
@@ -14,9 +14,10 @@ export function HistoryTree(props: HistoryTreeProps) {
   const [error, setError] = createSignal<string | null>(null);
   const [closing, setClosing] = createSignal(false);
   let dialog!: HTMLDialogElement;
+  let scrolledToCurrent = false;
 
   function requestClose() {
-    if (closing()) return;
+    if (closing() || busy()) return;
     setClosing(true);
     void Promise.allSettled(dialog.getAnimations().map(animation => animation.finished)).then(() => {
       if (dialog.isConnected) props.onClose();
@@ -24,6 +25,32 @@ export function HistoryTree(props: HistoryTreeProps) {
   }
 
   onMount(() => dialog.showModal());
+
+  const activePathIds = createMemo(() => {
+    const data = history();
+    const set = new Set<string>();
+    if (!data || !data.current_entry_id) return set;
+    const byId = new Map(data.entries.map((entry) => [entry.id, entry]));
+    let cur: string | null | undefined = data.current_entry_id;
+    while (cur && !set.has(cur)) {
+      set.add(cur);
+      cur = byId.get(cur)?.parent_id;
+    }
+    return set;
+  });
+
+  createEffect(() => {
+    const data = history();
+    if (!data || scrolledToCurrent) return;
+    scrolledToCurrent = true;
+    requestAnimationFrame(() => {
+      dialog
+        .querySelector<HTMLElement>('[data-current-entry="true"]')
+        ?.scrollIntoView({ block: "center" });
+    });
+  });
+
+  const currentSelectionId = () => history()?.current_entry_id ?? "entry-0";
 
   const rows = createMemo(() => {
     const entries = history.error ? [] : history()?.entries ?? [];
@@ -46,10 +73,10 @@ export function HistoryTree(props: HistoryTreeProps) {
     setError(null);
     try {
       await navigateHistory(props.sessionId, target);
+      setBusy(false);
       requestClose();
     } catch (err) {
       setError((err as Error).message);
-    } finally {
       setBusy(false);
     }
   }
@@ -81,9 +108,10 @@ export function HistoryTree(props: HistoryTreeProps) {
           </div>
           <button
             type="button"
+            disabled={busy()}
             onClick={() => requestClose()}
             aria-label={t("history.close")}
-            class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+            class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
             <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
               <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
@@ -106,6 +134,7 @@ export function HistoryTree(props: HistoryTreeProps) {
             <fieldset class="min-w-0 space-y-2" disabled={busy()}>
               <legend class="sr-only">{t("history.title")}</legend>
               <label
+                data-current-entry={data().current_entry_id === null ? "true" : undefined}
                 class={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs transition ${
                   selectedId() === "entry-0"
                     ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
@@ -136,12 +165,16 @@ export function HistoryTree(props: HistoryTreeProps) {
                 {({ entry, depth }) => {
                   const selected = () => selectedId() === entry.id;
                   const isCurrent = () => data().current_entry_id === entry.id;
+                  const onActivePath = () => activePathIds().has(entry.id);
                   return (
                     <label
+                      data-current-entry={isCurrent() ? "true" : undefined}
                       class={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-xs transition ${
                         selected()
                           ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
-                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)]"
+                          : onActivePath()
+                            ? "border-[var(--border-subtle)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] opacity-80 hover:bg-[var(--bg-surface-hover)] hover:opacity-100"
                       }`}
                       style={{ "margin-left": `${Math.min(depth, 6) * 14}px` }}
                     >
@@ -192,14 +225,15 @@ export function HistoryTree(props: HistoryTreeProps) {
       <footer class="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3.5">
         <button
           type="button"
-          onClick={() => props.onClose()}
-          class="press-scale rounded-lg border border-[var(--border-subtle)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+          disabled={busy()}
+          onClick={() => requestClose()}
+          class="press-scale rounded-lg border border-[var(--border-subtle)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
         >
           {t("sidebar.cancel")}
         </button>
         <button
           type="button"
-          disabled={!selectedId() || busy()}
+          disabled={!selectedId() || selectedId() === currentSelectionId() || busy()}
           onClick={() => void navigate()}
           class="press-scale rounded-lg bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-40"
         >

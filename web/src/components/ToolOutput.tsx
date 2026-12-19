@@ -932,7 +932,10 @@ function PeerDiscoverViewBlock(props: { view: PeerDiscoverView }) {
   );
 }
 
-function AgentJobsViewBlock(props: { view: AgentJobsView }) {
+function AgentJobsViewBlock(props: {
+  view: AgentJobsView;
+  onInspectSubagent?: (id: string) => void;
+}) {
   const statusTone = (status: string) => {
     if (status === "completed" || status === "succeeded") return "ok";
     if (status === "failed" || status === "error") return "danger";
@@ -961,6 +964,15 @@ function AgentJobsViewBlock(props: { view: AgentJobsView }) {
                   <span class="font-mono text-[10.5px] text-[var(--text-muted)]">{job.runId}</span>
                   <Show when={job.background}>
                     <Badge>{t("tool.command.background")}</Badge>
+                  </Show>
+                  <Show when={job.childSessionId && props.onInspectSubagent}>
+                    <button
+                      type="button"
+                      onClick={() => job.childSessionId && props.onInspectSubagent?.(job.childSessionId)}
+                      class="press-scale ml-auto rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft)]"
+                    >
+                      {t("activity.openSession")}
+                    </button>
                   </Show>
                 </div>
                 <Show when={job.summary}>
@@ -1027,6 +1039,7 @@ export function ToolOutput(props: {
   output: string;
   argsObj?: Record<string, unknown> | null;
   diff?: (text: string) => JSX.Element;
+  onInspectSubagent?: (id: string) => void;
 }) {
   const [mode, setMode] = createSignal<"formatted" | "raw">("formatted");
   const [showFull, setShowFull] = createSignal(false);
@@ -1197,7 +1210,10 @@ export function ToolOutput(props: {
               <PeerDiscoverViewBlock view={formatted() as PeerDiscoverView} />
             </Match>
             <Match when={formatted().kind === "agent_jobs"}>
-              <AgentJobsViewBlock view={formatted() as AgentJobsView} />
+              <AgentJobsViewBlock
+                view={formatted() as AgentJobsView}
+                onInspectSubagent={props.onInspectSubagent}
+              />
             </Match>
             <Match when={formatted().kind === "mcp"}>
               <McpViewBlock view={formatted() as McpView} />
