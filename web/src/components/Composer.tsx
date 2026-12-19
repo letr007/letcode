@@ -268,6 +268,7 @@ export function Composer(props: ComposerProps) {
   const skillItems = useLeavingList(() => store.attachedSkills, (skill) => skill);
   const [uploading, setUploading] = createSignal(false);
   const [sending, setSending] = createSignal(false);
+  const [stopping, setStopping] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
   const [uploadError, setUploadError] = createSignal<string | null>(null);
   const [openPopover, setOpenPopover] = createSignal<PopoverKind>(null);
@@ -1183,7 +1184,17 @@ export function Composer(props: ComposerProps) {
     !store.sessionTransition &&
     !store.messageActionPending &&
     (shellMode() ? text().trim().length > 0 && !shellBlocked() : hasInput());
-  const showStop = () => isRunning() && !hasInput() && !sending();
+  const showStop = () => isRunning();
+
+  async function handleInterrupt() {
+    if (stopping()) return;
+    setStopping(true);
+    try {
+      await interrupt();
+    } finally {
+      setStopping(false);
+    }
+  }
 
   return (
     <div
@@ -1871,12 +1882,18 @@ export function Composer(props: ComposerProps) {
               >
                 <button
                   type="button"
-                  onClick={() => void interrupt()}
+                  disabled={stopping()}
+                  onClick={() => void handleInterrupt()}
                   title={t("composer.stop")}
                   aria-label={t("composer.stop")}
-                  class="press-scale flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--danger)] text-white hover:opacity-90"
+                  class="press-scale flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--danger)] text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <span class="h-2.5 w-2.5 rounded-[2px] bg-current" />
+                  <Show
+                    when={stopping()}
+                    fallback={<span class="h-2.5 w-2.5 rounded-[2px] bg-current" />}
+                  >
+                    <span class="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+                  </Show>
                 </button>
               </Show>
             </div>
