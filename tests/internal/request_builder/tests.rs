@@ -258,8 +258,9 @@ fn planner_image_projection_preserves_snapshot() {
     let mut snapshot = RuntimeSnapshot::new("image-projection");
     snapshot.push_frame(frame);
     let before = snapshot.clone();
+    let model = metadata(1_024);
     PromptPlanner::plan(PromptPlannerInput {
-        model: metadata(1_024),
+        model: &model,
         model_id: "gpt-test",
         prelude: &[],
         snapshot: &snapshot,
@@ -443,7 +444,7 @@ fn auto_output_with_output_equal_to_context_keeps_input_budget() {
     };
 
     assert_eq!(
-        effective_input_budget_tokens(model.clone(), &[]),
+        effective_input_budget_tokens(&model, &[]),
         8_192 - 8_192 / 4 - 256
     );
     assert_eq!(
@@ -463,7 +464,7 @@ fn official_input_limit_caps_input_budget() {
         ..Default::default()
     };
 
-    assert_eq!(effective_input_budget_tokens(model, &[]), 16_000);
+    assert_eq!(effective_input_budget_tokens(&model, &[]), 16_000);
 }
 
 #[test]
@@ -638,8 +639,9 @@ fn planner_is_pure_deterministic_and_preserves_protected_tool_groups() {
     retired.visibility = FrameVisibility::Retired;
     snapshot.push_frame(retired);
     let before = snapshot.clone();
+    let model = metadata(8192);
     let input = PromptPlannerInput {
-        model: metadata(8192),
+        model: &model,
         model_id: "gpt-test",
         prelude: &[PromptMessage::system("system")],
         snapshot: &snapshot,

@@ -23,7 +23,7 @@ pub(super) fn ensure_protected_context_within_budget(
     Ok(())
 }
 
-pub(super) fn validate_model_metadata(model: ModelRequestMetadata) -> Result<()> {
+pub(super) fn validate_model_metadata(model: &ModelRequestMetadata) -> Result<()> {
     if let Some(input_limit) = model.input_limit
         && input_limit == 0
     {
@@ -65,7 +65,7 @@ pub(super) fn retain_history(
     history: &[ProtocolFrame],
     protected_start_index: usize,
     protected_tokens: u64,
-    model: ModelRequestMetadata,
+    model: &ModelRequestMetadata,
     tools: &[ToolSpec],
     required_fallback_tokens: u64,
 ) -> (Vec<ProtocolFrame>, BudgetReport) {

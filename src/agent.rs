@@ -1310,7 +1310,7 @@ impl Agent {
         let model = self.active_model_metadata();
         let policy = ProtectedContextPolicy::from_configured_reserve(
             None,
-            effective_input_budget_tokens(model.clone(), tools),
+            effective_input_budget_tokens(&model, tools),
         );
         let history = self.active_history_items();
         crate::protocol_frames::validate_history_items_complete(&history, None)?;
@@ -2178,7 +2178,7 @@ impl Agent {
         }
         let policy = ProtectedContextPolicy::from_configured_reserve(
             None,
-            effective_input_budget_tokens(model.clone(), &tools),
+            effective_input_budget_tokens(&model, &tools),
         );
         let fake_protocol = runtime_route.map(|route| &route.protocol_id);
         let runtime_message = runtime_context_message(

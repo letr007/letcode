@@ -75,7 +75,7 @@ fn current_input_usage_and_limit(agent: &Agent) -> (u64, u64) {
         0
     };
     let total_input_limit =
-        effective_input_budget_tokens(model, &tools).saturating_add(tools_tokens);
+        effective_input_budget_tokens(&model, &tools).saturating_add(tools_tokens);
     if let Some(projected) = agent.projected_token_usage()
         && projected.input_tokens > 0
     {
@@ -158,7 +158,7 @@ fn work_for_route(
     let analysis =
         crate::protocol_frames::analyze_history_items(&history, current_turn_start_index)?;
     let budget =
-        effective_input_budget_tokens(agent.active_model_metadata(), &agent.tool_definitions());
+        effective_input_budget_tokens(&agent.active_model_metadata(), &agent.tool_definitions());
     let preserve = if manual {
         0
     } else {
@@ -223,7 +223,7 @@ fn work_for_route(
     }
     let mut end = cut.cut_end;
     let helper_budget =
-        effective_input_budget_tokens(helper.active_model_metadata(), &helper.tool_definitions());
+        effective_input_budget_tokens(&helper.active_model_metadata(), &helper.tool_definitions());
     let chunk_tokens = historian_chunk_tokens(budget, helper_budget, manual);
     let uncovered_tokens: u64 = history[start..cut.cut_end]
         .iter()
@@ -414,7 +414,7 @@ fn pending_application(agent: &Agent, hard: bool) -> Result<Option<HistoryApplic
         .and_then(|f| f.source_provenance.as_ref())
         .and_then(|p| p.source_id.clone());
     let input_budget =
-        effective_input_budget_tokens(agent.active_model_metadata(), &agent.tool_definitions());
+        effective_input_budget_tokens(&agent.active_model_metadata(), &agent.tool_definitions());
     let history_budget = (input_budget / 5)
         .min(agent.history_budget_limit.unwrap_or(u64::MAX))
         .saturating_sub(128);

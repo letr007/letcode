@@ -123,7 +123,7 @@ where
             .preserve_recent_tokens
             .unwrap_or_else(|| {
                 default_preserve_recent_budget(super::effective_input_budget_tokens(
-                    agent.active_model_metadata(),
+                    &agent.active_model_metadata(),
                     &agent.tool_definitions(),
                 ))
             }),

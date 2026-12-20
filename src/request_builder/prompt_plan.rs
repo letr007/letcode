@@ -145,7 +145,7 @@ pub(crate) struct PromptPlanner;
 
 #[derive(Debug, Clone)]
 pub(crate) struct PromptPlannerInput<'a> {
-    pub model: ModelRequestMetadata,
+    pub model: &'a ModelRequestMetadata,
     pub model_id: &'a str,
     pub prelude: &'a [PromptMessage],
     pub snapshot: &'a RuntimeSnapshot,
@@ -176,7 +176,7 @@ impl PromptPlanner {
     ) -> anyhow::Result<PlannedPrompt> {
         input.snapshot.validate_references()?;
         let mut active_history_frames = super::provider_visible_protocol_frames(input.snapshot);
-        super::project_model_images(&mut active_history_frames, &input.model);
+        super::project_model_images(&mut active_history_frames, input.model);
         let active_protected_start_index =
             super::protected_start_index_for_snapshot(input.snapshot, &active_history_frames);
         let effective = effective_runtime_prompt(
@@ -195,7 +195,7 @@ impl PromptPlanner {
                 effective_protected_start_index,
             )?;
 
-        super::validate_model_metadata(input.model.clone())?;
+        super::validate_model_metadata(input.model)?;
         let protected_start = effective_protected_start_index.min(effective_history.len());
         let protected_tokens =
             super::estimate_history_tokens(&effective_history[protected_start..]);
@@ -205,7 +205,7 @@ impl PromptPlanner {
             &effective_history_frames,
             effective_protected_start_index,
             protected_tokens,
-            input.model.clone(),
+            input.model,
             input.tools,
             input.protected_context_policy,
             enforce_budget,
@@ -249,7 +249,7 @@ fn select_history_with_required_fallbacks(
     history_frames: &[ProtocolFrame],
     protected_start_index: usize,
     protected_tokens: u64,
-    model: ModelRequestMetadata,
+    model: &ModelRequestMetadata,
     tools: &[ToolSpec],
     protected_context_policy: ProtectedContextPolicy,
     enforce_budget: bool,
@@ -264,7 +264,7 @@ fn select_history_with_required_fallbacks(
             history_frames,
             protected_start_index,
             protected_tokens,
-            model.clone(),
+            model,
             tools,
             fallback_tokens,
         );

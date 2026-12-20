@@ -623,7 +623,7 @@ const DEFAULT_FALLBACK_OUTPUT_RESERVE_TOKENS: u64 = 1024;
 const MAX_AUTO_OUTPUT_RESERVE_TOKENS: u64 = 32_768;
 const SAFETY_OVERHEAD_TOKENS: u64 = 256;
 
-pub fn effective_input_budget_tokens(model: ModelRequestMetadata, tools: &[ToolSpec]) -> u64 {
+pub fn effective_input_budget_tokens(model: &ModelRequestMetadata, tools: &[ToolSpec]) -> u64 {
     let tools_tokens = if model.supports_tools {
         estimate_tools_tokens(tools)
     } else {
@@ -633,7 +633,7 @@ pub fn effective_input_budget_tokens(model: ModelRequestMetadata, tools: &[ToolS
 }
 
 fn effective_input_budget_tokens_for_tool_tokens(
-    model: ModelRequestMetadata,
+    model: &ModelRequestMetadata,
     tools_tokens: u64,
 ) -> u64 {
     let mut capped_input_budget = model
@@ -677,11 +677,11 @@ fn build_request_with_budget_enforcement(
     let protected_context_policy = policy.unwrap_or_else(|| {
         ProtectedContextPolicy::from_configured_reserve(
             None,
-            effective_input_budget_tokens(input.model.clone(), input.tools),
+            effective_input_budget_tokens(&input.model, input.tools),
         )
     });
     let planner_input = PromptPlannerInput {
-        model: input.model.clone(),
+        model: &input.model,
         model_id: input.model_id,
         prelude: input.prelude,
         snapshot: input.snapshot,
@@ -823,7 +823,7 @@ fn ensure_protected_context_within_budget(
     )
 }
 
-fn validate_model_metadata(model: ModelRequestMetadata) -> Result<()> {
+fn validate_model_metadata(model: &ModelRequestMetadata) -> Result<()> {
     history_budget::validate_model_metadata(model)
 }
 
@@ -832,7 +832,7 @@ fn retain_history(
     history: &[ProtocolFrame],
     protected_start_index: usize,
     protected_tokens: u64,
-    model: ModelRequestMetadata,
+    model: &ModelRequestMetadata,
     tools: &[ToolSpec],
     required_fallback_tokens: u64,
 ) -> (Vec<ProtocolFrame>, BudgetReport) {
