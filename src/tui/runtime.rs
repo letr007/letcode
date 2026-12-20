@@ -106,7 +106,6 @@ const SESSION_ENGINE_UNAVAILABLE_MESSAGE: &str = "Session engine is no longer av
 // ~3 seconds at the 33ms TUI frame interval, long enough for deliberate chords.
 const CHILD_NAVIGATION_PREFIX_TIMEOUT_TICKS: u8 = 90;
 const TUI_FRAME_POLL_INTERVAL: Duration = Duration::from_millis(33);
-const TUI_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_SESSION_EVENTS_PER_FRAME: usize = 256;
 const MAX_SESSION_EVENT_TIME_PER_FRAME: Duration = Duration::from_millis(4);
 const MAX_INPUT_EVENTS_PER_FRAME: usize = 64;
@@ -2559,22 +2558,6 @@ impl TuiRuntime {
                 .is_some()
     }
 
-    fn frame_poll_interval(&self) -> Duration {
-        if self.engine_turn_is_active()
-            || self.state.has_running_child_session()
-            || !self.active_user_shells.is_empty()
-            || !self.assistant_typewriters.is_empty()
-            || !self.deferred_session_events.is_empty()
-            || self.session_resume_pending
-            || self.state.child_navigation_prefix
-            || self.state.toast().is_some()
-        {
-            TUI_FRAME_POLL_INTERVAL
-        } else {
-            TUI_IDLE_POLL_INTERVAL
-        }
-    }
-
     fn has_cancellable_work(&self) -> bool {
         self.engine_turn_is_active() || self.state.has_running_child_session()
     }
@@ -4614,7 +4597,7 @@ pub async fn run_tui(
                 }
                 break;
             }
-            if let Some(event) = input.read(runtime.frame_poll_interval())? {
+            if let Some(event) = input.read(TUI_FRAME_POLL_INTERVAL)? {
                 process_terminal_event(&mut runtime, event, &ingress)?;
             } else {
                 let _ = runtime.handle_input_action(InputAction::Tick)?;

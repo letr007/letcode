@@ -142,9 +142,19 @@ impl AssistantTypewriter {
             self.display_budget = 0.0;
             self.last_frame_at = now;
         }
+        let previous_tail = UnicodeSegmentation::grapheme_indices(self.pending_text(), true)
+            .next_back()
+            .map(|(offset, _)| self.pending_start + offset);
         self.pending.push_str(delta);
         let grapheme_count = UnicodeSegmentation::graphemes(delta, true).count();
-        self.pending_grapheme_count += grapheme_count;
+        self.pending_grapheme_count = match previous_tail {
+            Some(tail_start) => {
+                let merged =
+                    UnicodeSegmentation::graphemes(&self.pending[tail_start..], true).count();
+                self.pending_grapheme_count - 1 + merged
+            }
+            None => grapheme_count,
+        };
         if grapheme_count == 0 {
             return;
         }
@@ -187,10 +197,16 @@ impl AssistantTypewriter {
         let split_at = grapheme_prefix_len(self.pending_text(), count);
         let start = self.pending_start;
         let released = self.pending[start..start + split_at].to_owned();
+        let released_graphemes = UnicodeSegmentation::graphemes(released.as_str(), true).count();
         self.pending_start += split_at;
         self.compact_pending();
-        self.pending_grapheme_count -= count;
-        self.display_budget = (self.display_budget - count as f64).max(0.0);
+        self.pending_grapheme_count = if self.pending_text().is_empty() {
+            0
+        } else {
+            self.pending_grapheme_count
+                .saturating_sub(released_graphemes)
+        };
+        self.display_budget = (self.display_budget - released_graphemes as f64).max(0.0);
         released
     }
 

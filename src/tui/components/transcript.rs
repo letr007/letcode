@@ -217,11 +217,12 @@ pub fn render_transcript(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect
     state.last_transcript_scroll_top = scroll;
 
     let ranges = transcript_viewport_ranges(state, visible_rows, scroll);
-    let visible_lines = visible_cached_transcript_lines_with_ranges(state, theme, &ranges);
+    let visible_lines =
+        visible_cached_transcript_lines_with_ranges(state, theme, &ranges, visible_rows, scroll);
     let paragraph = Paragraph::new(Text::from(visible_lines)).style(theme.app_style());
 
     frame.render_widget(paragraph, content_area);
-    let visible_lines = visible_document_lines_with_ranges(state, &ranges);
+    let visible_lines = visible_document_lines_with_ranges(state, &ranges, visible_rows);
     state.frame_hyperlink_cells = transcript_ratatui::collect_hyperlink_cells(
         frame.buffer_mut(),
         content_area,
@@ -535,18 +536,20 @@ fn visible_cached_transcript_lines(
         cached_transcript_row_count(state, theme, width);
     }
     let ranges = transcript_viewport_ranges(state, visible_rows, top_scroll);
-    visible_cached_transcript_lines_with_ranges(state, theme, &ranges)
+    visible_cached_transcript_lines_with_ranges(state, theme, &ranges, visible_rows, top_scroll)
 }
 
 fn visible_cached_transcript_lines_with_ranges(
     state: &mut TuiState,
     theme: Theme,
     ranges: &[TranscriptViewportRange],
+    visible_rows: u16,
+    top_scroll: usize,
 ) -> Vec<Line<'static>> {
     if ranges.is_empty() || state.active_timeline().items().is_empty() {
         return Vec::new();
     }
-    let mut visible = Vec::with_capacity(ranges.len());
+    let mut visible = Vec::with_capacity(visible_rows as usize);
     for &range in ranges {
         match range {
             TranscriptViewportRange::Spacer { start, end } => {
@@ -575,13 +578,7 @@ fn visible_cached_transcript_lines_with_ranges(
 
     // 应用选择高亮
     if let Some(selection) = &state.text_selection {
-        apply_selection_highlight(
-            &mut visible,
-            selection,
-            state,
-            theme,
-            state.last_transcript_scroll_top,
-        );
+        apply_selection_highlight(&mut visible, selection, state, theme, top_scroll);
     }
 
     visible
@@ -594,14 +591,15 @@ fn visible_document_lines(
     top_scroll: usize,
 ) -> Vec<Option<&RenderLine<Style>>> {
     let ranges = transcript_viewport_ranges(state, visible_rows, top_scroll);
-    visible_document_lines_with_ranges(state, &ranges)
+    visible_document_lines_with_ranges(state, &ranges, visible_rows)
 }
 
 fn visible_document_lines_with_ranges<'a>(
     state: &'a TuiState,
     ranges: &[TranscriptViewportRange],
+    visible_rows: u16,
 ) -> Vec<Option<&'a RenderLine<Style>>> {
-    let mut rows = Vec::with_capacity(ranges.len());
+    let mut rows = Vec::with_capacity(visible_rows as usize);
     for &range in ranges {
         match range {
             TranscriptViewportRange::Spacer { start, end } => {

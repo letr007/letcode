@@ -5225,8 +5225,11 @@ fn assistant_typewriter_reveals_text_across_frames() {
 
 #[test]
 fn assistant_typewriter_preserves_grapheme_clusters_split_across_deltas() {
-    for (first, second, expected) in [("e", "\u{301}x", "e\u{301}"), ("👩", "‍💻x", "👩‍💻")]
-    {
+    for (first, second, expected) in [
+        ("e", "\u{301}x", "e\u{301}"),
+        ("👩", "‍💻x", "👩‍💻"),
+        ("\r", "\nx", "\r\n"),
+    ] {
         let now = Instant::now();
         let stream = AssistantDeltaStream {
             child_session_id: None,
@@ -5236,6 +5239,7 @@ fn assistant_typewriter_preserves_grapheme_clusters_split_across_deltas() {
         let mut typewriter = AssistantTypewriter::new(stream, None, now);
         typewriter.push(first, now);
         typewriter.push(second, now + Duration::from_millis(5));
+        assert_eq!(typewriter.pending_graphemes(), 2, "{first:?} + {second:?}");
 
         assert_eq!(
             typewriter.take_frame(now + Duration::from_millis(10)),
@@ -5243,6 +5247,16 @@ fn assistant_typewriter_preserves_grapheme_clusters_split_across_deltas() {
             "{first:?} + {second:?}"
         );
         assert_eq!(typewriter.pending_text(), "x");
+        assert_eq!(typewriter.pending_graphemes(), 1, "{first:?} + {second:?}");
+
+        assert_eq!(typewriter.take_frame(now + Duration::from_millis(20)), "x");
+        assert!(typewriter.pending_text().is_empty());
+        assert_eq!(typewriter.pending_graphemes(), 0, "{first:?} + {second:?}");
+
+        assert_eq!(typewriter.take_frame(now + Duration::from_millis(600)), "");
+        typewriter.push("cd", now + Duration::from_millis(600));
+        assert_eq!(typewriter.take_frame(now + Duration::from_millis(605)), "");
+        assert_eq!(typewriter.pending_text(), "cd");
     }
 }
 
