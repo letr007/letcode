@@ -216,11 +216,12 @@ pub fn render_transcript(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect
     );
     state.last_transcript_scroll_top = scroll;
 
-    let visible_lines = visible_cached_transcript_lines(state, theme, width, visible_rows, scroll);
+    let ranges = transcript_viewport_ranges(state, visible_rows, scroll);
+    let visible_lines = visible_cached_transcript_lines_with_ranges(state, theme, &ranges);
     let paragraph = Paragraph::new(Text::from(visible_lines)).style(theme.app_style());
 
     frame.render_widget(paragraph, content_area);
-    let visible_lines = visible_document_lines(state, visible_rows, scroll);
+    let visible_lines = visible_document_lines_with_ranges(state, &ranges);
     state.frame_hyperlink_cells = transcript_ratatui::collect_hyperlink_cells(
         frame.buffer_mut(),
         content_area,
@@ -330,6 +331,7 @@ pub(crate) fn transcript_lines(state: &TuiState, theme: Theme, width: usize) -> 
     lines
 }
 
+#[cfg(test)]
 fn cached_transcript_row_count(state: &mut TuiState, theme: Theme, width: usize) -> usize {
     cached_transcript_row_count_with_reflow(state, theme, width).0
 }
@@ -514,6 +516,7 @@ fn transcript_viewport_ranges(
     ranges
 }
 
+#[cfg(test)]
 fn visible_cached_transcript_lines(
     state: &mut TuiState,
     theme: Theme,
@@ -521,10 +524,6 @@ fn visible_cached_transcript_lines(
     visible_rows: u16,
     top_scroll: usize,
 ) -> Vec<Line<'static>> {
-    if visible_rows == 0 || state.active_timeline().items().is_empty() {
-        return Vec::new();
-    }
-
     let width_changed =
         state
             .transcript_render_cache
@@ -535,10 +534,20 @@ fn visible_cached_transcript_lines(
     if !transcript_row_metadata_is_current(state) {
         cached_transcript_row_count(state, theme, width);
     }
-
     let ranges = transcript_viewport_ranges(state, visible_rows, top_scroll);
-    let mut visible = Vec::with_capacity(visible_rows as usize);
-    for range in ranges {
+    visible_cached_transcript_lines_with_ranges(state, theme, &ranges)
+}
+
+fn visible_cached_transcript_lines_with_ranges(
+    state: &mut TuiState,
+    theme: Theme,
+    ranges: &[TranscriptViewportRange],
+) -> Vec<Line<'static>> {
+    if ranges.is_empty() || state.active_timeline().items().is_empty() {
+        return Vec::new();
+    }
+    let mut visible = Vec::with_capacity(ranges.len());
+    for &range in ranges {
         match range {
             TranscriptViewportRange::Spacer { start, end } => {
                 visible.extend((start..end).map(|_| Line::from("")));
@@ -566,20 +575,34 @@ fn visible_cached_transcript_lines(
 
     // 应用选择高亮
     if let Some(selection) = &state.text_selection {
-        apply_selection_highlight(&mut visible, selection, state, theme, top_scroll);
+        apply_selection_highlight(
+            &mut visible,
+            selection,
+            state,
+            theme,
+            state.last_transcript_scroll_top,
+        );
     }
 
     visible
 }
 
+#[cfg(test)]
 fn visible_document_lines(
     state: &TuiState,
     visible_rows: u16,
     top_scroll: usize,
 ) -> Vec<Option<&RenderLine<Style>>> {
     let ranges = transcript_viewport_ranges(state, visible_rows, top_scroll);
-    let mut rows = Vec::with_capacity(visible_rows as usize);
-    for range in ranges {
+    visible_document_lines_with_ranges(state, &ranges)
+}
+
+fn visible_document_lines_with_ranges<'a>(
+    state: &'a TuiState,
+    ranges: &[TranscriptViewportRange],
+) -> Vec<Option<&'a RenderLine<Style>>> {
+    let mut rows = Vec::with_capacity(ranges.len());
+    for &range in ranges {
         match range {
             TranscriptViewportRange::Spacer { start, end } => {
                 rows.extend((start..end).map(|_| None));
@@ -596,7 +619,6 @@ fn visible_document_lines(
             ),
         }
     }
-    rows.truncate(visible_rows as usize);
     rows
 }
 
