@@ -353,6 +353,15 @@ pub(crate) enum SessionTransportEvent {
 }
 
 impl SessionTransportEvent {
+    pub fn into_session_event(self) -> Option<SessionEvent> {
+        match self {
+            Self::ReasoningDelta(event) => Some(SessionEvent::ReasoningDelta(event)),
+            Self::AssistantDelta(event) => Some(SessionEvent::AssistantDelta(event)),
+            Self::ToolOutputDelta(event) => Some(SessionEvent::ToolOutputDelta(event)),
+            event => event.session_event(),
+        }
+    }
+
     pub fn session_event(&self) -> Option<SessionEvent> {
         match self {
             Self::TurnStarted => Some(SessionEvent::TurnStarted),

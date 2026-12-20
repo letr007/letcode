@@ -3822,10 +3822,6 @@ impl TuiState {
             child.timeline.tick_reasoning_elapsed(now);
             child.timeline.finish_reasoning_transitions(now);
         }
-        for child in self.child_timeline_cache.values_mut() {
-            child.timeline.tick_reasoning_elapsed(now);
-            child.timeline.finish_reasoning_transitions(now);
-        }
         if crate::redact::active().is_some()
             && let Some(preparing) = crate::redact::preparing()
         {

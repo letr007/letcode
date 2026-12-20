@@ -1621,7 +1621,7 @@ impl TuiRuntime {
 
         self.reproject_pending_permission();
 
-        if !suppress_session_event && let Some(session_event) = event.session_event() {
+        if !suppress_session_event && let Some(session_event) = event.into_session_event() {
             self.state.apply_event(session_event);
             self.reproject_pending_permission();
         }
