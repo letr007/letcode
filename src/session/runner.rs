@@ -442,7 +442,7 @@ where {
                                 let mut state = reconciliation.lock().await;
                                 state.reconcile(&event, journal_effect)
                             };
-                            let event = restore_for_display(&transcript, &event);
+                            let event = restore_for_display(&transcript, event);
                             match event {
                                 AgentEvent::ToolCallStarted { call_id, name, args } => {
                                     send_optional_event(
@@ -805,7 +805,7 @@ where {
                                 let mut state = tool_batch_state.lock().await;
                                 state.reconcile(&event, journal_effect)
                             };
-                            let event = restore_for_display(&transcript, &event);
+                            let event = restore_for_display(&transcript, event);
                             match event {
                                 AgentEvent::ContextCompactionStarted { .. } => send_scoped_event(
                                     &sender,
@@ -1660,23 +1660,22 @@ fn build_subagent_event_sender(
 
 fn restore_for_display(
     transcript: &Option<Arc<std::sync::Mutex<TranscriptRecorder>>>,
-    event: &AgentEvent,
+    mut event: AgentEvent,
 ) -> AgentEvent {
     let Some(transcript) = transcript else {
-        return event.clone();
+        return event;
     };
     let Some(redactor) = crate::redact::installed() else {
-        return event.clone();
+        return event;
     };
     let Ok(recorder) = transcript.lock() else {
-        return event.clone();
+        return event;
     };
     let Some(values) = crate::redact::session_restore_map(&redactor, Some(recorder.session_id()))
     else {
-        return event.clone();
+        return event;
     };
-    let mut restored = event.clone();
-    match &mut restored {
+    match &mut event {
         AgentEvent::ReasoningDone { text, .. } => {
             *text = crate::redact::restore_text(&values, text);
         }
@@ -1693,7 +1692,7 @@ fn restore_for_display(
         }
         _ => {}
     }
-    restored
+    event
 }
 
 async fn mask_session_title(
