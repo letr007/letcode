@@ -214,11 +214,11 @@ fn spawn_prepared_parallel_tool_call(
     let timeout_secs = agent.tool_timeout_secs;
     let turn_id = agent.turn.turn_id;
     let call = prepared.call.clone();
-    let args = prepared.args.clone();
+    let task_args = prepared.args;
+    let args = task_args.clone();
     let permission_class = prepared.permission_class;
     let context = prepared.context;
     let task_call = call.clone();
-    let task_args = args.clone();
     let completion = ToolSpanCompletion::new(langfuse_trace::tool_span(
         turn_id,
         &call.name,
