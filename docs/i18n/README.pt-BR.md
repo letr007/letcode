@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/letr007/letcode/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/letr007/letcode/test.yml?branch=main&style=flat-square" alt="Test"></a>
   <a href="../../CHANGELOG.md"><img src="https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fletr007%2Fletcode%2Fmain%2FCHANGELOG.md&amp;search=%5E%23%23%20%5C%5B%28%5B0-9%5D%2B%5C.%5B0-9%5D%2B%5C.%5B0-9%5D%2B%29%5C%5D&amp;replace=%241&amp;flags=m&amp;label=changelog&amp;color=informational&amp;style=flat-square" alt="Changelog"></a>
-  <a href="../../LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue?style=flat-square" alt="MIT License | Apache-2.0 License"></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-blue?style=flat-square" alt="MIT + NO CLAUDE License (MITNC-1.0)"></a>
 </p>
 
 <p align="center">
@@ -134,7 +134,6 @@ Compilar a partir do código-fonte exige o toolchain Rust, e empacotar o fronten
 
 ## Licença
 
-Licenciamento duplo sob MIT e Apache-2.0. Você pode usar, modificar ou distribuir este projeto sob qualquer uma das duas licenças:
+Este projeto é distribuído sob a MIT + NO CLAUDE License (MITNC-1.0). Qualquer pessoa, exceto a Anthropic, PBC e suas afiliadas, pode usá-lo, modificá-lo e redistribuí-lo.
 
-- Licença MIT: veja [LICENSE-MIT](../../LICENSE-MIT)
-- Licença Apache 2.0: veja [LICENSE-APACHE](../../LICENSE-APACHE)
+Consulte [LICENSE](../../LICENSE) para os termos completos.

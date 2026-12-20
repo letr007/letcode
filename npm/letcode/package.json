@@ -2,7 +2,7 @@
   "name": "@letr/letcode",
   "version": "0.37.0",
   "description": "A terminal coding agent with a Ratatui TUI and REPL CLI",
-  "license": "MIT OR Apache-2.0",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/letr007/letcode.git"

@@ -4,7 +4,7 @@ letcode is a terminal coding Agent written in Rust. Powered by Ratatui, it offer
 
 [![Test](https://img.shields.io/github/actions/workflow/status/letr007/letcode/test.yml?branch=main&style=flat-square)](https://github.com/letr007/letcode/actions/workflows/test.yml)
 [![Changelog](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fletr007%2Fletcode%2Fmain%2FCHANGELOG.md&search=%5E%23%23%20%5C%5B%28%5B0-9%5D%2B%5C.%5B0-9%5D%2B%5C.%5B0-9%5D%2B%29%5C%5D&replace=%241&flags=m&label=changelog&color=informational&style=flat-square)](https://github.com/letr007/letcode/blob/main/CHANGELOG.md)
-[![MIT License | Apache-2.0 License](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue?style=flat-square)](https://github.com/letr007/letcode/blob/main/LICENSE-MIT)
+[![MIT + NO CLAUDE License (MITNC-1.0)](https://img.shields.io/badge/license-MITNC--1.0-blue?style=flat-square)](https://github.com/letr007/letcode/blob/main/LICENSE)
 
 [中文文档](https://github.com/letr007/letcode/blob/main/README.md) | [GitHub](https://github.com/letr007/letcode)
 
@@ -104,7 +104,6 @@ Some built-in tools invoke external programs when available on `PATH`:
 
 ## License
 
-Dual-licensed under MIT and Apache-2.0:
+Licensed under the MIT + NO CLAUDE License (MITNC-1.0). Anyone except Anthropic, PBC and its affiliates may use, modify, and redistribute this project.
 
-- MIT License: [LICENSE-MIT](https://github.com/letr007/letcode/blob/main/LICENSE-MIT)
-- Apache License 2.0: [LICENSE-APACHE](https://github.com/letr007/letcode/blob/main/LICENSE-APACHE)
+See [LICENSE](https://github.com/letr007/letcode/blob/main/LICENSE) for the full terms.

@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/letr007/letcode/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/letr007/letcode/test.yml?branch=main&style=flat-square" alt="Test"></a>
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fletr007%2Fletcode%2Fmain%2FCHANGELOG.md&amp;search=%5E%23%23%20%5C%5B%28%5B0-9%5D%2B%5C.%5B0-9%5D%2B%5C.%5B0-9%5D%2B%29%5C%5D&amp;replace=%241&amp;flags=m&amp;label=changelog&amp;color=informational&amp;style=flat-square" alt="Changelog"></a>
-  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue?style=flat-square" alt="MIT License | Apache-2.0 License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-blue?style=flat-square" alt="MIT + NO CLAUDE License (MITNC-1.0)"></a>
 </p>
 
 <p align="center">
@@ -133,9 +133,8 @@ TUI 界面支持 English（`en`）与简体中文（`zh-CN`）。进入界面后
 
 `shell__exec` 与本地 MCP 依赖实际调用的系统命令；`web__fetch` 与远程 MCP 需要可用的网络连接。
 
-## 开源协议
+## 许可协议
 
-本项目采用 MIT License 与 Apache License 2.0 双协议授权。使用、修改或再分发本项目时，你可以任选其中一种协议：
+本项目采用 MIT + NO CLAUDE License（MITNC-1.0）。除 Anthropic, PBC 及其关联方外，任何个人或组织均可使用、修改和再分发本项目。
 
-- MIT License：见 [LICENSE-MIT](LICENSE-MIT)
-- Apache License 2.0：见 [LICENSE-APACHE](LICENSE-APACHE)
+完整条款见 [LICENSE](LICENSE)。

@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/letr007/letcode/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/letr007/letcode/test.yml?branch=main&style=flat-square" alt="Test"></a>
   <a href="../../CHANGELOG.md"><img src="https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fletr007%2Fletcode%2Fmain%2FCHANGELOG.md&amp;search=%5E%23%23%20%5C%5B%28%5B0-9%5D%2B%5C.%5B0-9%5D%2B%5C.%5B0-9%5D%2B%29%5C%5D&amp;replace=%241&amp;flags=m&amp;label=changelog&amp;color=informational&amp;style=flat-square" alt="Changelog"></a>
-  <a href="../../LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue?style=flat-square" alt="MIT License | Apache-2.0 License"></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-blue?style=flat-square" alt="MIT + NO CLAUDE License (MITNC-1.0)"></a>
 </p>
 
 <p align="center">
@@ -134,7 +134,6 @@ TUI, REPL, Web 입력란에 `!git status`를 입력하면 셸 명령을 직접 �
 
 ## 라이선스
 
-MIT 및 Apache-2.0 듀얼 라이선스입니다. 두 라이선스 중 하나를 선택해 사용, 수정 및 배포할 수 있습니다.
+이 프로젝트는 MIT + NO CLAUDE License(MITNC-1.0)로 배포됩니다. Anthropic, PBC 및 그 계열사를 제외한 누구나 자유롭게 사용, 수정, 재배포할 수 있습니다.
 
-- MIT License: [LICENSE-MIT](../../LICENSE-MIT)
-- Apache License 2.0: [LICENSE-APACHE](../../LICENSE-APACHE)
+전문은 [LICENSE](../../LICENSE)를 참조하세요.

@@ -79,6 +79,7 @@ jobs:
           bin_dir="target/${{ matrix.target }}/release"
           staging="dist/letcode-${version}-${{ matrix.target }}"
           mkdir -p "$staging"
+          cp LICENSE "$staging/"
           if [[ "${{ runner.os }}" == "Windows" ]]; then
             cp "$bin_dir/letcode.exe" "$staging/"
             asset="${staging}.zip"
