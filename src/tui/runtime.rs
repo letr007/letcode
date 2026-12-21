@@ -241,7 +241,7 @@ pub struct TuiRuntime {
     /// reaches the UI for sessions that exhausted their archive attempts.
     archive_pass_rx: Option<mpsc::UnboundedReceiver<anyhow::Result<ArchiveRunReport>>>,
     usage_stats_rx: Option<
-        mpsc::UnboundedReceiver<anyhow::Result<super::components::usage_stats::UsageStatsView>>,
+        mpsc::UnboundedReceiver<anyhow::Result<crate::transcript::usage_stats::UsageReport>>,
     >,
     current_turn_output_tokens: u64,
     output_rate_samples: Vec<OutputRateSample>,

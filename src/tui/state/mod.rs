@@ -693,7 +693,7 @@ impl ChildTranscriptState {
 pub struct DialogState {
     pub kind: DialogKind,
     pub help: Option<HelpState>,
-    pub usage_stats: Option<Box<crate::tui::components::usage_stats::UsageStatsView>>,
+    pub usage_stats: Option<Box<crate::transcript::usage_stats::UsageReport>>,
     pub title: String,
     pub description: Option<String>,
     pub items: Vec<DialogItem>,

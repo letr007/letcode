@@ -268,6 +268,41 @@ export interface SessionListResponse {
   sessions: SessionSummaryView[];
 }
 
+export interface TokenUsage {
+  requests: number;
+  unreported_requests: number;
+  input_tokens: number;
+  cached_input_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+}
+
+export interface DailyUsage {
+  /** Local days since 1970-01-01. */
+  day: number;
+  usage: TokenUsage;
+  turns: number;
+}
+
+export interface UsageStats {
+  total: TokenUsage;
+  turns: number;
+  sessions: number;
+  active_days: number;
+  current_streak_days: number;
+  longest_streak_days: number;
+  days: DailyUsage[];
+  models: { model: string; usage: TokenUsage }[];
+  workspaces: { workspace: string | null; usage: TokenUsage }[];
+  tools: { name: string; calls: number; failed: number }[];
+}
+
+export interface UsageReport {
+  all: UsageStats;
+  workspace: UsageStats | null;
+  today: number;
+}
+
 export interface HistoryEntryView {
   id: string;
   parent_id: string | null;

@@ -468,6 +468,52 @@ pub struct ToolUsage {
     pub failed: u64,
 }
 
+/// Number of Monday-first weeks a report covers, ending with the current week.
+pub const REPORT_WEEKS: i64 = 53;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UsageReport {
+    pub all: UsageStats,
+    /// Present when the report was requested for a workspace.
+    pub workspace: Option<UsageStats>,
+    /// Local days since 1970-01-01.
+    pub today: i64,
+}
+
+pub fn usage_report(
+    base_dir: &Path,
+    workspace: Option<String>,
+    utc_offset_minutes: i32,
+    now_ms: u128,
+) -> Result<UsageReport> {
+    let offset_ms = i128::from(utc_offset_minutes) * 60_000;
+    let today = (now_ms as i128 + offset_ms).div_euclid(DAY_MS) as i64;
+    let first_day = today - (today + 3).rem_euclid(7) - 7 * (REPORT_WEEKS - 1);
+    let query = UsageStatsQuery {
+        since_ms: Some((i128::from(first_day) * DAY_MS - offset_ms).max(0) as u128),
+        until_ms: now_ms + 1,
+        utc_offset_minutes,
+        workspace: None,
+    };
+    let all = usage_stats(base_dir, &query)?;
+    let workspace = workspace
+        .map(|workspace| {
+            usage_stats(
+                base_dir,
+                &UsageStatsQuery {
+                    workspace: Some(workspace),
+                    ..query
+                },
+            )
+        })
+        .transpose()?;
+    Ok(UsageReport {
+        all,
+        workspace,
+        today,
+    })
+}
+
 pub fn usage_stats(base_dir: &Path, query: &UsageStatsQuery) -> Result<UsageStats> {
     if !base_dir.exists() {
         return Ok(UsageStats::default());

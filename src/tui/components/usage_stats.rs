@@ -11,25 +11,15 @@ use ratatui::{
 use super::{
     composer::mix_color, picker, semantic_spans::truncate_display_width, sidebar::compact_count,
 };
-use crate::transcript::usage_stats::UsageStats;
+use crate::transcript::usage_stats::{REPORT_WEEKS, UsageReport, UsageStats};
 use crate::tui::{
     measure::display_width,
     state::{SessionPickerScope, TuiState},
     theme::Theme,
 };
 
-const HEATMAP_MAX_WEEKS: usize = 53;
 const HEATMAP_LEVELS: [u8; 4] = [40, 60, 80, 100];
 const RANKED_ROWS: usize = 5;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UsageStatsView {
-    pub all: UsageStats,
-    /// Absent when the TUI has no workspace.
-    pub workspace: Option<UsageStats>,
-    /// Local days since 1970-01-01.
-    pub today: i64,
-}
 
 pub fn render_usage_stats(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme: Theme) {
     let Some(dialog) = state.dialog() else {
@@ -175,7 +165,7 @@ fn render_heatmap(
     today: i64,
     theme: Theme,
 ) {
-    let weeks = usize::from(area.width).min(HEATMAP_MAX_WEEKS);
+    let weeks = usize::from(area.width).min(REPORT_WEEKS as usize);
     if weeks == 0 {
         return;
     }
@@ -420,7 +410,7 @@ fn render_footer(
     area: Rect,
     state: &TuiState,
     scope: SessionPickerScope,
-    view: &UsageStatsView,
+    view: &UsageReport,
     theme: Theme,
 ) {
     let mut spans = Vec::new();

@@ -1,11 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::*;
-use crate::transcript::usage_stats::{UsageStatsQuery, usage_stats};
-use crate::tui::components::usage_stats::UsageStatsView;
-
-const DAY_MS: i64 = 86_400_000;
-const HEATMAP_WEEKS: i64 = 53;
+use crate::transcript::usage_stats::{UsageReport, usage_report};
 
 impl TuiRuntime {
     pub(super) fn show_usage_stats_dialog(&mut self) -> Result<Option<SubmittedCommand>> {
@@ -17,7 +13,7 @@ impl TuiRuntime {
         let sessions_dir = self.sessions_dir.clone();
         let workspace = self.workspace_key.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(load_usage_stats_view(&sessions_dir, workspace));
+            let _ = tx.send(load_usage_report(&sessions_dir, workspace));
         });
         self.state
             .show_toast(self.state.t("usage.loading"), ToastKind::Info);
@@ -69,38 +65,17 @@ impl TuiRuntime {
     }
 }
 
-fn load_usage_stats_view(sessions_dir: &Path, workspace: Option<String>) -> Result<UsageStatsView> {
+fn load_usage_report(sessions_dir: &Path, workspace: Option<String>) -> Result<UsageReport> {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let offset_minutes = local_utc_offset_minutes(now_ms)?;
-    let offset_ms = i64::from(offset_minutes) * 60_000;
-    let today = (now_ms as i64 + offset_ms).div_euclid(DAY_MS);
-    let first_day = today - (today + 3).rem_euclid(7) - 7 * (HEATMAP_WEEKS - 1);
-    let query = UsageStatsQuery {
-        since_ms: Some((first_day * DAY_MS - offset_ms).max(0) as u128),
-        until_ms: now_ms + 1,
-        utc_offset_minutes: offset_minutes,
-        workspace: None,
-    };
-    let all = usage_stats(sessions_dir, &query)?;
-    let workspace = workspace
-        .map(|workspace| {
-            usage_stats(
-                sessions_dir,
-                &UsageStatsQuery {
-                    workspace: Some(workspace),
-                    ..query
-                },
-            )
-        })
-        .transpose()?;
-    Ok(UsageStatsView {
-        all,
+    usage_report(
+        sessions_dir,
         workspace,
-        today,
-    })
+        local_utc_offset_minutes(now_ms)?,
+        now_ms,
+    )
 }
 
 #[cfg(unix)]

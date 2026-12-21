@@ -4,6 +4,7 @@ import { useModalExit } from "./components/useModalExit";
 import { AgentsModal } from "./components/AgentsModal";
 import { Composer } from "./components/Composer";
 import { HelpModal } from "./components/HelpModal";
+import { UsageModal } from "./components/UsageModal";
 import { HistoryTree } from "./components/HistoryTree";
 import { InteractionCards, QuestionPanels } from "./components/InteractionCards";
 import { LetcodeLogo } from "./components/LetcodeLogo";
@@ -62,6 +63,7 @@ export function App() {
   const [subagentsOpen, setSubagentsOpen] = createSignal(false);
   const [subagentInitialId, setSubagentInitialId] = createSignal<string | null>(null);
   const [helpOpen, setHelpOpen] = createSignal(false);
+  const [usageOpen, setUsageOpen] = createSignal(false);
 
   function openSubagents(childSessionId?: string | null) {
     setSubagentInitialId(childSessionId ?? null);
@@ -562,6 +564,7 @@ export function App() {
                     onOpenSubagents={() => openSubagents(null)}
                     onToggleTodos={handleToggleTodos}
                     onOpenHelp={() => setHelpOpen(true)}
+                    onOpenUsage={() => setUsageOpen(true)}
                   />
                 </div>
               </div>
@@ -605,6 +608,7 @@ export function App() {
           onClose={() => setSubagentsOpen(false)}
         />
         <HelpModal open={helpOpen()} onClose={() => setHelpOpen(false)} />
+        <UsageModal open={usageOpen()} onClose={() => setUsageOpen(false)} />
       </div>
     </Show>
   );

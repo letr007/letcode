@@ -73,6 +73,7 @@ flowchart LR
 | 会话管理 | `GET/POST /v1/sessions`、`POST /v1/sessions/{id}/resume`、`PATCH/DELETE /v1/sessions/{id}`、`GET /v1/sessions/{id}/messages` | 列举、新建、恢复、重命名、删除会话与分页拉取消息（默认 50 条，上限 200 条） |
 | 子会话与历史 | `GET /v1/sessions/{id}/children`、`GET /v1/sessions/{id}/children/{child_id}/messages`、`GET /v1/sessions/{id}/history`、`POST /v1/sessions/{id}/navigate\|undo\|redo\|compact` | 查看子代理成员与对话、浏览历史树、分支导航、撤销、重做与上下文压缩 |
 | 设置与配置 | `PATCH /v1/settings`、`GET /v1/agents`、`PATCH /v1/agents/{name}/models`、`GET/PATCH /v1/config`、`POST /v1/config/provider-models` | 调整当前会话设置、编辑专家可用模型列表、读写 `letcode.toml` 配置、按未保存的提供商表单请求上游 `/models` |
+| 用量统计 | `GET /v1/usage?utc_offset_minutes=` | 返回近 53 周的 token 用量统计，包含全部工作区和当前工作区两份，按请求方的 UTC 偏移划分日期（范围 ±14 小时） |
 | Web Push | `GET /v1/push/vapid-public-key`、`POST/DELETE /v1/push/subscriptions` | 获取 VAPID 公钥、注册与注销浏览器推送订阅 |
 
 `POST /v1/shells` 接收 `id`、`command` 和可选的 `session_id`。
@@ -85,7 +86,7 @@ flowchart LR
 
 - **对话与富文本渲染**。支持流式 Markdown、`highlight.js` 代码高亮、`KaTeX` 数学公式、`Mermaid` 矢量图表、Diff 视图与图片附件预览，支持粘贴或拖拽上传多模态附件。
 - **多会话与子代理视图**。侧边栏（移动端为会话抽屉）展示当前工作区所有会话的运行状态、未决审批提醒与空白草稿复用；提供任务托盘、待办清单、排队提示词管理、子代理活动卡片与子会话抽屉。
-- **历史导航与快捷命令**。提供可视化历史树、撤销、重做与上下文压缩。输入框支持 `/new`、`/compact`、`/undo`、`/redo`、`/tree`、`/todo`、`/fake`、`/redact`、`/skills`、`/agents`、`/subagents`、`/display`、`/diff`、`/help` 与 `/settings` 斜杠命令。
+- **历史导航与快捷命令**。提供可视化历史树、撤销、重做与上下文压缩。输入框支持 `/new`、`/compact`、`/undo`、`/redo`、`/tree`、`/todo`、`/fake`、`/redact`、`/skills`、`/agents`、`/subagents`、`/display`、`/diff`、`/help`、`/settings` 与 `/status` 斜杠命令。`/status` 打开用量统计，展示热力图、近 30 天柱状图和模型、工具排行。
 - **在线设置与配置管理**。设置弹窗包含六个分页（模型与推理、提供商、代理与策略、安全与隐私、工具与 MCP、外观与通用）。运行时支持切换当前会话路由、权限模式、快速模式、请求伪装、本地脱敏、MCP 开关、深浅色主题、中英文界面与 Web Push 通知，并可直接编辑 `letcode.toml` 中的服务商、模型与全局策略配置。
 
 在空输入框输入 `!` 进入 shell 模式，按 `Enter` 执行命令。

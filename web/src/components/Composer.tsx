@@ -54,6 +54,7 @@ interface ComposerProps {
   onToggleTodos?: () => void;
   onOpenHistory: () => void;
   onOpenHelp?: () => void;
+  onOpenUsage?: () => void;
   onRegisterRecall?: (fn: ((text: string) => void) | null) => void;
   dockedTop?: boolean;
 }
@@ -564,9 +565,15 @@ export function Composer(props: ComposerProps) {
       requiresIdle: false,
       run: () => props.onOpenSettings?.(),
     },
+    {
+      name: "/status",
+      descKey: "composer.slash.status",
+      requiresIdle: false,
+      run: () => props.onOpenUsage?.(),
+    },
   ];
 
-  const panelCommands = new Set(["/skills", "/agents", "/subagents", "/display", "/diff", "/help", "/settings"]);
+  const panelCommands = new Set(["/skills", "/agents", "/subagents", "/display", "/diff", "/help", "/settings", "/status"]);
 
   const matchingSlashCommands = createMemo(() => {
     const raw = text();
