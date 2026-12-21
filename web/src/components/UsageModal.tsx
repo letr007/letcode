@@ -1,5 +1,6 @@
 import {
   For,
+  Index,
   type JSX,
   Match,
   Show,
@@ -7,13 +8,17 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  on,
   onCleanup,
 } from "solid-js";
 import { fetchUsageReport } from "../api";
-import { locale, t } from "../i18n";
+import { type I18nKey, locale, t } from "../i18n";
 import type { TokenUsage, UsageReport, UsageStats } from "../types";
+import { createTabIndicator, prefersReducedMotion } from "./createTabIndicator";
 import { useCommandGrow } from "./useCommandGrow";
 import { useModalExit } from "./useModalExit";
+import "./SettingsTabs.css";
+import "./UsageModal.css";
 
 interface UsageModalProps {
   open: boolean;
@@ -22,6 +27,7 @@ interface UsageModalProps {
 
 type Scope = "all" | "workspace";
 
+const SCOPES: Scope[] = ["all", "workspace"];
 const DAY_MS = 86_400_000;
 const WEEKS = 53;
 const CELL = 11;
@@ -30,9 +36,10 @@ const MONTH_ROW = 16;
 const HEAT_LEVELS = [40, 60, 80, 100];
 const DAILY_BARS = 30;
 const DAILY_HEIGHT = 96;
+const DAILY_SLOT = 20;
+const DAILY_BAR = 14;
 const RANKED_ROWS = 6;
-
-const totalTokens = (usage: TokenUsage) => usage.input_tokens + usage.output_tokens;
+const COUNT_UP_MS = 700;
 
 /** K/M/B in every locale, matching the TUI. */
 const COMPACT = new Intl.NumberFormat("en-US", {
@@ -40,6 +47,8 @@ const COMPACT = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 1,
 });
 const GROUPED = new Intl.NumberFormat("en-US");
+
+const totalTokens = (usage: TokenUsage) => usage.input_tokens + usage.output_tokens;
 
 function compact(value: number): string {
   return COMPACT.format(value);
@@ -66,6 +75,77 @@ function accentMix(percent: number): string {
   return `color-mix(in srgb, var(--accent) ${percent}%, var(--bg-surface))`;
 }
 
+/** Eases from the shown value to each new target; reduced motion jumps. */
+function createCountUp(target: () => number) {
+  const [value, setValue] = createSignal(0);
+  let raf = 0;
+  createEffect(
+    on(target, (to) => {
+      cancelAnimationFrame(raf);
+      if (prefersReducedMotion()) {
+        setValue(to);
+        return;
+      }
+      const from = value();
+      const start = performance.now();
+      const step = (now: number) => {
+        const progress = Math.min(1, (now - start) / COUNT_UP_MS);
+        setValue(from + (to - from) * (1 - Math.pow(1 - progress, 3)));
+        if (progress < 1) raf = requestAnimationFrame(step);
+      };
+      raf = requestAnimationFrame(step);
+    }),
+  );
+  onCleanup(() => cancelAnimationFrame(raf));
+  return value;
+}
+
+interface Tip {
+  x: number;
+  y: number;
+  /** Container width; the bubble stays inside it. */
+  bound: number;
+  text: string;
+}
+
+/** Places a tooltip above `target`, relative to `container`. */
+function tipAbove(container: HTMLElement, target: Element, text: string): Tip {
+  const outer = container.getBoundingClientRect();
+  const inner = target.getBoundingClientRect();
+  return {
+    x: inner.left + inner.width / 2 - outer.left,
+    y: inner.top - outer.top,
+    bound: outer.width,
+    text,
+  };
+}
+
+function TipBubble(props: { tip: Tip | null }) {
+  let bubble: HTMLDivElement | undefined;
+  const [width, setWidth] = createSignal(0);
+  createEffect(
+    on(
+      () => props.tip?.text,
+      () => queueMicrotask(() => setWidth(bubble?.offsetWidth ?? 0)),
+    ),
+  );
+  const left = (tip: Tip) =>
+    Math.min(Math.max(tip.x, width() / 2), Math.max(width() / 2, tip.bound - width() / 2));
+  return (
+    <Show when={props.tip}>
+      {(tip) => (
+        <div
+          ref={bubble}
+          class="usage-tip rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] text-[var(--text-primary)] shadow-[var(--shadow-elevated)]"
+          style={{ left: `${left(tip())}px`, top: `${tip().y}px` }}
+        >
+          {tip().text}
+        </div>
+      )}
+    </Show>
+  );
+}
+
 export function UsageModal(props: UsageModalProps) {
   const { mounted, closing } = useModalExit(() => props.open);
   let modalRef: HTMLDivElement | undefined;
@@ -73,6 +153,18 @@ export function UsageModal(props: UsageModalProps) {
   const [report, setReport] = createSignal<UsageReport | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [scope, setScope] = createSignal<Scope>("all");
+
+  let scopeGroup: HTMLDivElement | undefined;
+  const scopeButtons: HTMLElement[] = [];
+  const scopeIndicator = createTabIndicator({
+    variant: "segment",
+    activeIndex: () => SCOPES.indexOf(scope()),
+    button: (index) => scopeButtons[index],
+    container: () => scopeGroup,
+  });
+  createEffect(
+    on(scope, () => queueMicrotask(() => scopeIndicator.sync()), { defer: true }),
+  );
 
   createEffect(() => {
     if (!props.open) return;
@@ -108,6 +200,7 @@ export function UsageModal(props: UsageModalProps) {
     if (!current) return null;
     return scope() === "workspace" && current.workspace ? current.workspace : current.all;
   });
+  const isEmpty = () => stats()?.total.requests === 0 && stats()?.turns === 0;
 
   return (
     <Show when={mounted()}>
@@ -131,16 +224,32 @@ export function UsageModal(props: UsageModalProps) {
             </div>
             <div class="flex shrink-0 items-center gap-2">
               <Show when={report()?.workspace}>
-                <div class="flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-xs">
-                  <For each={["all", "workspace"] as const}>
-                    {(value) => (
+                <div
+                  ref={(el) => {
+                    scopeGroup = el;
+                    queueMicrotask(() => {
+                      if (el.isConnected) scopeIndicator.sync({ instant: true });
+                    });
+                  }}
+                  class="anim-inline-in relative flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-xs"
+                >
+                  <div
+                    class="settings-tab-indicator"
+                    data-variant="segment"
+                    style={scopeIndicator.style()}
+                  />
+                  <For each={SCOPES}>
+                    {(value, index) => (
                       <button
                         type="button"
+                        ref={(el) => {
+                          scopeButtons[index()] = el;
+                        }}
                         onClick={() => setScope(value)}
                         aria-pressed={scope() === value}
-                        class={`rounded-md px-2.5 py-1 transition ${
+                        class={`press-scale relative z-10 rounded-md px-2.5 py-1 ${
                           scope() === value
-                            ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
+                            ? "text-[var(--text-primary)]"
                             : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         }`}
                       >
@@ -167,14 +276,16 @@ export function UsageModal(props: UsageModalProps) {
             <Switch>
               <Match when={error()}>
                 {(message) => (
-                  <p class="text-[var(--danger)]">{t("usage.failed", { error: message() })}</p>
+                  <p class="anim-fade-up text-[var(--danger)]">
+                    {t("usage.failed", { error: message() })}
+                  </p>
                 )}
               </Match>
               <Match when={!stats()}>
-                <p class="text-[var(--text-muted)]">{t("usage.loading")}</p>
+                <UsageSkeleton />
               </Match>
-              <Match when={stats()?.total.requests === 0 && stats()?.turns === 0}>
-                <p class="text-[var(--text-muted)]">{t("usage.empty")}</p>
+              <Match when={isEmpty()}>
+                <p class="anim-fade-up text-[var(--text-muted)]">{t("usage.empty")}</p>
               </Match>
               <Match when={stats()}>
                 {(current) => <UsageBody stats={current()} today={report()!.today} />}
@@ -187,35 +298,100 @@ export function UsageModal(props: UsageModalProps) {
   );
 }
 
-function UsageBody(props: { stats: UsageStats; today: number }) {
-  const summary = () => {
-    const total = props.stats.total;
-    return [
-      { label: t("usage.tokens"), value: compact(totalTokens(total)) },
-      { label: t("usage.input"), value: compact(total.input_tokens) },
-      { label: t("usage.cached"), value: compact(total.cached_input_tokens) },
-      { label: t("usage.output"), value: compact(total.output_tokens) },
-      { label: t("usage.requests"), value: GROUPED.format(total.requests) },
-      { label: t("usage.turns"), value: GROUPED.format(props.stats.turns) },
-      { label: t("usage.sessions"), value: GROUPED.format(props.stats.sessions) },
-      { label: t("usage.activeDays"), value: GROUPED.format(props.stats.active_days) },
-    ];
-  };
-
+/** Mirrors the final layout so the modal keeps its size when data arrives. */
+function UsageSkeleton() {
+  const bar = "rounded bg-[var(--bg-surface-hover)]";
   return (
-    <div class="space-y-5">
-      <div class="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-4">
-        <For each={summary()}>
-          {(item) => (
-            <div class="bg-[var(--bg-surface)] px-3.5 py-2.5">
-              <div class="text-[11px] text-[var(--text-muted)]">{item.label}</div>
-              <div class="mt-0.5 text-[15px] font-semibold tabular-nums">{item.value}</div>
+    <div class="space-y-5" aria-busy="true">
+      <p class="shimmer-text w-fit">{t("usage.loading")}</p>
+      <div class="usage-skeleton grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-4">
+        <For each={Array.from({ length: 8 })}>
+          {() => (
+            <div class="space-y-2 bg-[var(--bg-surface)] px-3.5 py-3">
+              <div class={`${bar} h-2.5 w-10`} />
+              <div class={`${bar} h-4 w-16`} />
             </div>
           )}
         </For>
       </div>
+      <div class="usage-skeleton overflow-x-auto">
+        <svg
+          viewBox={`0 0 ${WEEKS * STEP - (STEP - CELL)} ${MONTH_ROW + 7 * STEP - (STEP - CELL)}`}
+          class="block h-auto w-full min-w-[560px]"
+          aria-hidden="true"
+        >
+          <For each={Array.from({ length: WEEKS * 7 })}>
+            {(_, index) => (
+              <rect
+                x={Math.floor(index() / 7) * STEP}
+                y={MONTH_ROW + (index() % 7) * STEP}
+                width={CELL}
+                height={CELL}
+                rx={2}
+                style={{ fill: "var(--border-subtle)" }}
+              />
+            )}
+          </For>
+        </svg>
+      </div>
+      <div class={`usage-skeleton ${bar} h-24`} />
+      <div class="usage-skeleton grid gap-5 sm:grid-cols-2">
+        <For each={[0, 1]}>
+          {() => (
+            <div class="space-y-3">
+              <For each={Array.from({ length: RANKED_ROWS })}>
+                {(_, index) => (
+                  <div class="space-y-1.5">
+                    <div class={`${bar} h-2.5`} style={{ width: `${70 - index() * 9}%` }} />
+                    <div class={`${bar} h-1.5`} />
+                  </div>
+                )}
+              </For>
+            </div>
+          )}
+        </For>
+      </div>
+    </div>
+  );
+}
+
+const SUMMARY: { label: I18nKey; value: (stats: UsageStats) => number; grouped?: boolean }[] = [
+  { label: "usage.tokens", value: (stats) => totalTokens(stats.total) },
+  { label: "usage.input", value: (stats) => stats.total.input_tokens },
+  { label: "usage.cached", value: (stats) => stats.total.cached_input_tokens },
+  { label: "usage.output", value: (stats) => stats.total.output_tokens },
+  { label: "usage.requests", value: (stats) => stats.total.requests, grouped: true },
+  { label: "usage.turns", value: (stats) => stats.turns, grouped: true },
+  { label: "usage.sessions", value: (stats) => stats.sessions, grouped: true },
+  { label: "usage.activeDays", value: (stats) => stats.active_days, grouped: true },
+];
+
+function UsageBody(props: { stats: UsageStats; today: number }) {
+  return (
+    <div class="space-y-5">
+      <div
+        class="usage-reveal grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-4"
+        style={{ "--i": 0 }}
+      >
+        <For each={SUMMARY}>
+          {(item) => {
+            const shown = createCountUp(() => item.value(props.stats));
+            return (
+              <div class="bg-[var(--bg-surface)] px-3.5 py-2.5">
+                <div class="text-[11px] text-[var(--text-muted)]">{t(item.label)}</div>
+                <div class="mt-0.5 text-[15px] font-semibold tabular-nums">
+                  {item.grouped
+                    ? GROUPED.format(Math.round(shown()))
+                    : compact(Math.round(shown()))}
+                </div>
+              </div>
+            );
+          }}
+        </For>
+      </div>
 
       <Section
+        index={1}
         title={t("usage.heatmap")}
         aside={`${t("usage.streak")} ${t("usage.streakValue", {
           current: props.stats.current_streak_days,
@@ -226,7 +402,9 @@ function UsageBody(props: { stats: UsageStats; today: number }) {
         <div class="mt-2 flex items-center justify-between gap-3 text-[11px] text-[var(--text-muted)]">
           <span>
             <Show when={props.stats.total.unreported_requests > 0}>
-              {t("usage.unreported", { count: props.stats.total.unreported_requests })}
+              {t("usage.unreported", {
+                count: GROUPED.format(props.stats.total.unreported_requests),
+              })}
             </Show>
           </span>
           <span class="flex items-center gap-1">
@@ -246,12 +424,12 @@ function UsageBody(props: { stats: UsageStats; today: number }) {
         </div>
       </Section>
 
-      <Section title={t("usage.daily")}>
+      <Section index={2} title={t("usage.daily")}>
         <DailyBars stats={props.stats} today={props.today} />
       </Section>
 
       <div class="grid gap-5 sm:grid-cols-2">
-        <Section title={t("usage.models")}>
+        <Section index={3} title={t("usage.models")}>
           <RankedList
             rows={props.stats.models.map((model) => ({
               name: model.model,
@@ -260,7 +438,7 @@ function UsageBody(props: { stats: UsageStats; today: number }) {
             }))}
           />
         </Section>
-        <Section title={t("usage.tools")}>
+        <Section index={4} title={t("usage.tools")}>
           <RankedList
             rows={props.stats.tools.map((tool) => ({
               name: tool.name,
@@ -274,9 +452,14 @@ function UsageBody(props: { stats: UsageStats; today: number }) {
   );
 }
 
-function Section(props: { title: string; aside?: string; children: JSX.Element }) {
+function Section(props: {
+  index: number;
+  title: string;
+  aside?: string;
+  children: JSX.Element;
+}) {
   return (
-    <section>
+    <section class="usage-reveal" style={{ "--i": props.index }}>
       <div class="mb-2 flex items-baseline justify-between gap-3">
         <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
           {props.title}
@@ -290,10 +473,17 @@ function Section(props: { title: string; aside?: string; children: JSX.Element }
   );
 }
 
-/** Columns are Monday-first weeks; the last column is the current week. */
+/**
+ * Columns are Monday-first weeks; the last column is the current week.
+ * Cells are index-keyed so a scope switch recolors them in place.
+ */
 function Heatmap(props: { stats: UsageStats; today: number }) {
+  let container: HTMLDivElement | undefined;
+  const [tip, setTip] = createSignal<Tip | null>(null);
+  const [active, setActive] = createSignal(-1);
+
   const grid = createMemo(() => {
-    const lastMonday = props.today - (((props.today + 3) % 7) + 7) % 7;
+    const lastMonday = props.today - ((((props.today + 3) % 7) + 7) % 7);
     const firstMonday = lastMonday - 7 * (WEEKS - 1);
     const byDay = new Map(props.stats.days.map((daily) => [daily.day, daily]));
     const max = Math.max(
@@ -310,7 +500,8 @@ function Heatmap(props: { stats: UsageStats; today: number }) {
       const monday = firstMonday + week * 7;
       const date = new Date(monday * DAY_MS);
       const month = date.getUTCMonth();
-      const startsMonth = (previousMonth !== -1 && month !== previousMonth) || date.getUTCDate() <= 7;
+      const startsMonth =
+        (previousMonth !== -1 && month !== previousMonth) || date.getUTCDate() <= 7;
       if (startsMonth && week >= nextFree) {
         months.push({ x: week * STEP, label: formatDay(monday, { month: "short" }) });
         nextFree = week + 3;
@@ -322,6 +513,7 @@ function Heatmap(props: { stats: UsageStats; today: number }) {
         const daily = byDay.get(day);
         const tokens = daily ? totalTokens(daily.usage) : 0;
         cells.push({
+          week,
           x: week * STEP,
           y: MONTH_ROW + weekday * STEP,
           color: heatColor(tokens, max),
@@ -339,111 +531,151 @@ function Heatmap(props: { stats: UsageStats; today: number }) {
   const width = WEEKS * STEP - (STEP - CELL);
   const height = MONTH_ROW + 7 * STEP - (STEP - CELL);
   return (
-    <div class="overflow-x-auto">
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        class="block h-auto w-full min-w-[560px]"
-        role="img"
-        aria-label={t("usage.heatmap")}
-      >
-        <For each={grid().months}>
-          {(month) => (
-            <text x={month.x} y={10} font-size="10" style={{ fill: "var(--text-muted)" }}>
-              {month.label}
-            </text>
-          )}
-        </For>
-        <For each={grid().cells}>
-          {(cell) => (
-            <rect
-              x={cell.x}
-              y={cell.y}
-              width={CELL}
-              height={CELL}
-              rx={2}
-              style={{ fill: cell.color }}
-            >
-              <title>{cell.title}</title>
-            </rect>
-          )}
-        </For>
-      </svg>
+    <div ref={container} class="relative">
+      <div class="overflow-x-auto">
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          class="block h-auto w-full min-w-[560px]"
+          role="img"
+          aria-label={t("usage.heatmap")}
+          onPointerLeave={() => {
+            setTip(null);
+            setActive(-1);
+          }}
+        >
+          <Index each={grid().months}>
+            {(month) => (
+              <text x={month().x} y={10} font-size="10" style={{ fill: "var(--text-muted)" }}>
+                {month().label}
+              </text>
+            )}
+          </Index>
+          <Index each={grid().cells}>
+            {(cell, index) => (
+              <rect
+                class="usage-cell"
+                data-active={active() === index ? "" : undefined}
+                x={cell().x}
+                y={cell().y}
+                width={CELL}
+                height={CELL}
+                rx={2}
+                aria-label={cell().title}
+                style={{ fill: cell().color, "--w": cell().week }}
+                onPointerEnter={(e) => {
+                  setActive(index);
+                  if (container) setTip(tipAbove(container, e.currentTarget, cell().title));
+                }}
+              />
+            )}
+          </Index>
+        </svg>
+      </div>
+      <TipBubble tip={tip()} />
     </div>
   );
 }
 
-/** Stacked daily bars: cache reads, uncached input, then output on top. */
+/**
+ * Stacked daily bars: cache reads, uncached input, then output on top.
+ * Segments are full-height rects scaled in place, so value changes animate.
+ */
 function DailyBars(props: { stats: UsageStats; today: number }) {
-  const bars = createMemo(() => {
-    const byDay = new Map(props.stats.days.map((daily) => [daily.day, daily]));
-    const days = Array.from({ length: DAILY_BARS }, (_, index) => {
-      const day = props.today - (DAILY_BARS - 1 - index);
-      const usage = byDay.get(day)?.usage;
-      const cached = usage?.cached_input_tokens ?? 0;
-      const uncached = (usage?.input_tokens ?? 0) - cached;
-      const output = usage?.output_tokens ?? 0;
-      return { day, cached, uncached, output, total: cached + uncached + output };
-    });
-    const max = Math.max(1, ...days.map((entry) => entry.total));
-    return { days, max };
-  });
-  const slot = 20;
-  const barWidth = 14;
-  const scale = (value: number) => (value / bars().max) * DAILY_HEIGHT;
+  let container: HTMLDivElement | undefined;
+  const [tip, setTip] = createSignal<Tip | null>(null);
+  const [active, setActive] = createSignal(-1);
   const segments = [
     { key: "cached", label: () => t("usage.cached"), color: accentMix(30) },
     { key: "uncached", label: () => t("usage.uncached"), color: accentMix(60) },
     { key: "output", label: () => t("usage.output"), color: accentMix(100) },
   ] as const;
 
+  const days = createMemo(() => {
+    const byDay = new Map(props.stats.days.map((daily) => [daily.day, daily]));
+    const entries = Array.from({ length: DAILY_BARS }, (_, index) => {
+      const day = props.today - (DAILY_BARS - 1 - index);
+      const usage = byDay.get(day)?.usage;
+      const cached = usage?.cached_input_tokens ?? 0;
+      const values = {
+        cached,
+        uncached: (usage?.input_tokens ?? 0) - cached,
+        output: usage?.output_tokens ?? 0,
+      };
+      return { day, values, total: values.cached + values.uncached + values.output };
+    });
+    const max = Math.max(1, ...entries.map((entry) => entry.total));
+    return entries.map((entry) => {
+      let top = DAILY_HEIGHT;
+      const stack = segments.map((segment) => {
+        const scale = entry.values[segment.key] / max;
+        top -= scale * DAILY_HEIGHT;
+        return { top, scale };
+      });
+      return {
+        ...entry,
+        stack,
+        title: `${formatDay(entry.day, { month: "short", day: "numeric" })} · ${segments
+          .map((segment) => `${segment.label()} ${compact(entry.values[segment.key])}`)
+          .join(" · ")}`,
+      };
+    });
+  });
+
   return (
-    <div>
+    <div ref={container} class="relative">
       <svg
-        viewBox={`0 0 ${DAILY_BARS * slot} ${DAILY_HEIGHT}`}
-        class="block h-24 w-full"
+        viewBox={`0 0 ${DAILY_BARS * DAILY_SLOT} ${DAILY_HEIGHT}`}
+        class="usage-daily block h-24 w-full"
+        data-hovering={active() >= 0 ? "" : undefined}
         preserveAspectRatio="none"
         role="img"
         aria-label={t("usage.daily")}
+        onPointerLeave={() => {
+          setTip(null);
+          setActive(-1);
+        }}
       >
-        <For each={bars().days}>
-          {(entry, index) => {
-            let offset = DAILY_HEIGHT;
-            return (
-              <g>
-                <title>
-                  {`${formatDay(entry.day, { month: "short", day: "numeric" })} · ${segments
-                    .map((segment) => `${segment.label()} ${compact(entry[segment.key])}`)
-                    .join(" · ")}`}
-                </title>
-                <rect
-                  x={index() * slot}
-                  y={0}
-                  width={slot}
-                  height={DAILY_HEIGHT}
-                  style={{ fill: "transparent" }}
-                />
-                <For each={segments}>
-                  {(segment) => {
-                    const height = scale(entry[segment.key]);
-                    offset -= height;
-                    return (
-                      <rect
-                        x={index() * slot + (slot - barWidth) / 2}
-                        y={offset}
-                        width={barWidth}
-                        height={height}
-                        style={{ fill: segment.color }}
-                      />
-                    );
-                  }}
-                </For>
-              </g>
-            );
-          }}
-        </For>
+        <Index each={days()}>
+          {(entry, index) => (
+            <g
+              class="usage-day"
+              data-active={active() === index ? "" : undefined}
+              style={{ "--i": index }}
+              aria-label={entry().title}
+              onPointerEnter={(e) => {
+                setActive(index);
+                if (container) setTip(tipAbove(container, e.currentTarget, entry().title));
+              }}
+            >
+              <rect
+                x={index * DAILY_SLOT}
+                y={0}
+                width={DAILY_SLOT}
+                height={DAILY_HEIGHT}
+                style={{ fill: "transparent" }}
+              />
+              <Index each={segments}>
+                {(segment, segmentIndex) => (
+                  <rect
+                    class="usage-segment"
+                    x={index * DAILY_SLOT + (DAILY_SLOT - DAILY_BAR) / 2}
+                    y={0}
+                    width={DAILY_BAR}
+                    height={DAILY_HEIGHT}
+                    style={{
+                      fill: segment().color,
+                      transform: `translate(0px, ${entry().stack[segmentIndex].top}px) scale(1, ${entry().stack[segmentIndex].scale})`,
+                    }}
+                  />
+                )}
+              </Index>
+            </g>
+          )}
+        </Index>
       </svg>
+      <TipBubble tip={tip()} />
       <div class="mt-1.5 flex items-center justify-between gap-3 text-[11px] text-[var(--text-muted)]">
-        <span>{formatDay(bars().days[0].day, { month: "short", day: "numeric" })}</span>
+        <span>{formatDay(days()[0].day, { month: "short", day: "numeric" })}</span>
         <span class="flex flex-wrap items-center gap-3">
           <For each={segments}>
             {(segment) => (
@@ -463,45 +695,48 @@ function DailyBars(props: { stats: UsageStats; today: number }) {
   );
 }
 
+/** Index-keyed rows, so a scope switch slides bar widths instead of remounting. */
 function RankedList(props: { rows: { name: string; value: number; failed: number }[] }) {
   const max = () => Math.max(1, ...props.rows.map((row) => row.value));
   return (
     <div class="space-y-2">
-      <For each={props.rows.slice(0, RANKED_ROWS)}>
-        {(row) => (
+      <Index each={props.rows.slice(0, RANKED_ROWS)}>
+        {(row, index) => (
           <div>
             <div class="flex items-baseline justify-between gap-3">
-              <span class="truncate font-mono text-[11.5px]" title={row.name}>
-                {row.name}
+              <span class="truncate font-mono text-[11.5px]" title={row().name}>
+                {row().name}
               </span>
               <span class="shrink-0 tabular-nums text-[var(--text-secondary)]">
-                {compact(row.value)}
-                <Show when={row.failed > 0}>
+                {compact(row().value)}
+                <Show when={row().failed > 0}>
                   <span class="ml-1.5 text-[var(--danger)]">
-                    {t("usage.failedCalls", { count: compact(row.failed) })}
+                    {t("usage.failedCalls", { count: compact(row().failed) })}
                   </span>
                 </Show>
               </span>
             </div>
-            <div class="mt-1 flex h-1.5 overflow-hidden rounded-full bg-[var(--bg-surface)]">
-              <div
-                class="h-full"
-                style={{
-                  width: `${((row.value - row.failed) / max()) * 100}%`,
-                  background: accentMix(80),
-                }}
-              />
-              <div
-                class="h-full"
-                style={{
-                  width: `${(row.failed / max()) * 100}%`,
-                  background: "var(--danger)",
-                }}
-              />
+            <div class="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--bg-surface)]">
+              <div class="usage-rank-fill flex h-full" style={{ "--i": index }}>
+                <div
+                  class="h-full"
+                  style={{
+                    width: `${((row().value - row().failed) / max()) * 100}%`,
+                    background: accentMix(80),
+                  }}
+                />
+                <div
+                  class="h-full"
+                  style={{
+                    width: `${(row().failed / max()) * 100}%`,
+                    background: "var(--danger)",
+                  }}
+                />
+              </div>
             </div>
           </div>
         )}
-      </For>
+      </Index>
     </div>
   );
 }
