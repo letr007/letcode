@@ -22,6 +22,7 @@ const PANEL_MAX_WIDTH: u16 = 116;
 const PANEL_MAX_HEIGHT: u16 = 34;
 const HEATMAP_LEVELS: [u8; 4] = [40, 60, 80, 100];
 const DAILY_SLOT: i64 = 3;
+const SUMMARY_GAP: usize = 3;
 const DAILY_BAR_ROWS: u16 = 3;
 const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 const RANKED_MAX_ROWS: u16 = 8;
@@ -78,7 +79,7 @@ pub fn render_usage_stats(frame: &mut Frame<'_>, state: &TuiState, area: Rect, t
             );
         }
     } else {
-        for line in summary_lines(state, stats, theme) {
+        for line in summary_lines(state, stats, theme, inner.width) {
             let paragraph = Paragraph::new(line)
                 .style(theme.elevated_style())
                 .wrap(Wrap { trim: true });
@@ -148,47 +149,81 @@ fn panel_area(area: Rect) -> Rect {
     )
 }
 
-fn summary_lines(state: &TuiState, stats: &UsageStats, theme: Theme) -> [Line<'static>; 2] {
-    let pair = |label: String, value: String| {
-        [
-            Span::styled(format!("{label} "), picker::muted_style(theme)),
-            Span::styled(value, picker::item_style(theme)),
-            Span::styled("   ", picker::muted_style(theme)),
-        ]
-    };
+/// Two rows of four columns. Labels pad to their column and values align
+/// right, so both rows line up; the streak trails the second row when it fits
+/// and takes its own line otherwise.
+fn summary_lines(
+    state: &TuiState,
+    stats: &UsageStats,
+    theme: Theme,
+    width: u16,
+) -> Vec<Line<'static>> {
     let total = &stats.total;
-    let first = [
-        pair(state.t("usage.tokens"), compact_count(total.total_tokens())),
-        pair(state.t("usage.input"), compact_count(total.input_tokens)),
-        pair(
-            state.t("usage.cached"),
-            compact_count(total.cached_input_tokens),
-        ),
-        pair(state.t("usage.output"), compact_count(total.output_tokens)),
+    let rows = [
+        [
+            ("usage.tokens", compact_count(total.total_tokens())),
+            ("usage.input", compact_count(total.input_tokens)),
+            ("usage.cached", compact_count(total.cached_input_tokens)),
+            ("usage.output", compact_count(total.output_tokens)),
+        ],
+        [
+            ("usage.requests", grouped(total.requests)),
+            ("usage.turns", grouped(stats.turns)),
+            ("usage.sessions", grouped(stats.sessions)),
+            ("usage.active_days", grouped(stats.active_days)),
+        ],
     ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
-    let mut second = [
-        pair(state.t("usage.requests"), grouped(total.requests)),
-        pair(state.t("usage.turns"), grouped(stats.turns)),
-        pair(state.t("usage.sessions"), grouped(stats.sessions)),
-        pair(state.t("usage.active_days"), grouped(stats.active_days)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
-    second.push(Span::styled(
-        state.t_fmt(
-            "usage.streak",
-            &[
-                ("current", &stats.current_streak_days.to_string()),
-                ("longest", &stats.longest_streak_days.to_string()),
-            ],
-        ),
-        picker::muted_style(theme),
-    ));
-    [Line::from(first), Line::from(second)]
+    .map(|row| row.map(|(key, value)| (state.t(key), value)));
+    let column_width = |column: usize, part: fn(&(String, String)) -> &str| {
+        rows.iter()
+            .map(|row| display_width(part(&row[column])))
+            .max()
+            .unwrap_or(0)
+    };
+    let label_widths: [usize; 4] =
+        std::array::from_fn(|column| column_width(column, |cell| &cell.0));
+    let value_widths: [usize; 4] =
+        std::array::from_fn(|column| column_width(column, |cell| &cell.1));
+    let gap = " ".repeat(SUMMARY_GAP);
+
+    let mut lines = rows
+        .iter()
+        .map(|row| {
+            let mut spans = Vec::new();
+            for (column, (label, value)) in row.iter().enumerate() {
+                if column > 0 {
+                    spans.push(Span::styled(gap.clone(), picker::muted_style(theme)));
+                }
+                let label_padding = label_widths[column] - display_width(label) + 1;
+                let value_padding = value_widths[column] - display_width(value);
+                spans.push(Span::styled(
+                    format!("{label}{}", " ".repeat(label_padding + value_padding)),
+                    picker::muted_style(theme),
+                ));
+                spans.push(Span::styled(value.clone(), picker::item_style(theme)));
+            }
+            spans
+        })
+        .collect::<Vec<_>>();
+
+    let row_width = label_widths.iter().sum::<usize>()
+        + value_widths.iter().sum::<usize>()
+        + label_widths.len()
+        + SUMMARY_GAP * (label_widths.len() - 1);
+    let streak = state.t_fmt(
+        "usage.streak",
+        &[
+            ("current", &stats.current_streak_days.to_string()),
+            ("longest", &stats.longest_streak_days.to_string()),
+        ],
+    );
+    if row_width + SUMMARY_GAP + display_width(&streak) <= usize::from(width) {
+        lines[1].push(Span::styled(gap, picker::muted_style(theme)));
+        lines[1].push(Span::styled(streak, picker::muted_style(theme)));
+    } else {
+        lines.push(vec![Span::styled(streak, picker::muted_style(theme))]);
+    }
+    lines.into_iter().map(Line::from).collect()
 }
 
 /// Weekday label width and week count; the daily bars align to the same grid.
