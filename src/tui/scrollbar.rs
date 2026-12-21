@@ -1,6 +1,6 @@
 use ratatui::style::{Color, Style};
 
-use crate::tui::theme::Theme;
+use crate::tui::theme::{MeterStyle, Theme};
 
 const EIGHTHS: usize = 8;
 const FULL_BLOCK: char = '█';
@@ -72,6 +72,15 @@ impl ScrollbarGeometry {
         let cell_end = cell_start + EIGHTHS;
         let start = self.thumb_start_eighths().clamp(cell_start, cell_end) - cell_start;
         let end = self.thumb_end_eighths().clamp(cell_start, cell_end) - cell_start;
+        if theme.meter_style == MeterStyle::Hairline {
+            if end <= start {
+                return (
+                    TRACK_SYMBOL,
+                    Style::default().fg(theme.dim_text).bg(theme.root_bg),
+                );
+            }
+            return ('┃', Style::default().fg(theme.muted_text).bg(theme.root_bg));
+        }
         if end <= start {
             return (
                 TRACK_SYMBOL,

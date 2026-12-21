@@ -113,3 +113,79 @@ fn ensure_bundled_themes_seeds_missing_only() {
         ]
     );
 }
+
+#[test]
+fn theme_file_parses_optional_visual_capabilities_orthogonally() {
+    let prefs = temp_prefs_dir("capabilities");
+    fs::write(
+        theme_file_path(&prefs, "rounded-standard"),
+        r##"
+            label = "Rounded Standard"
+            frame_style = "rounded"
+            separator_style = "space"
+            meter_style = "hairline"
+            spinner_style = "ripple"
+        "##,
+    )
+    .expect("write theme");
+    fs::write(
+        theme_file_path(&prefs, "square-compact"),
+        r##"
+            frame_style = "square"
+            composer_layout = "compact"
+        "##,
+    )
+    .expect("write theme");
+
+    let rounded = load_custom_theme(&prefs, "rounded-standard").expect("load rounded-standard");
+    assert_eq!(rounded.frame_style, FrameStyle::Rounded);
+    assert_eq!(rounded.separator_style, SeparatorStyle::Space);
+    assert_eq!(rounded.meter_style, MeterStyle::Hairline);
+    assert_eq!(rounded.composer_layout, ComposerLayout::Standard);
+    assert_eq!(rounded.spinner_style, SpinnerStyle::Ripple);
+
+    let compact = load_custom_theme(&prefs, "square-compact").expect("load square-compact");
+    assert_eq!(compact.frame_style, FrameStyle::Square);
+    assert_eq!(compact.separator_style, SeparatorStyle::Dot);
+    assert_eq!(compact.meter_style, MeterStyle::Block);
+    assert_eq!(compact.composer_layout, ComposerLayout::Compact);
+    assert_eq!(compact.spinner_style, SpinnerStyle::Scanner);
+}
+
+#[test]
+fn theme_file_defaults_preserve_v038_capabilities_when_omitted() {
+    let prefs = temp_prefs_dir("defaults");
+    fs::write(
+        theme_file_path(&prefs, "minimal"),
+        r##"accent = "#112233""##,
+    )
+    .expect("write theme");
+
+    let theme = load_custom_theme(&prefs, "minimal").expect("load theme");
+    assert_eq!(theme.frame_style, FrameStyle::None);
+    assert_eq!(theme.separator_style, SeparatorStyle::Dot);
+    assert_eq!(theme.meter_style, MeterStyle::Block);
+    assert_eq!(theme.composer_layout, ComposerLayout::Standard);
+    assert_eq!(theme.spinner_style, SpinnerStyle::Scanner);
+}
+
+#[test]
+fn invalid_capability_values_name_their_field() {
+    let prefs = temp_prefs_dir("bad-capabilities");
+    for (field, value) in [
+        ("frame_style", "double"),
+        ("separator_style", "pipe"),
+        ("meter_style", "dotted"),
+        ("composer_layout", "floating"),
+        ("spinner_style", "orbit"),
+    ] {
+        let id = format!("bad-{field}");
+        fs::write(
+            theme_file_path(&prefs, &id),
+            format!(r##"{field} = "{value}""##),
+        )
+        .expect("write invalid theme");
+        let error = load_custom_theme(&prefs, &id).expect_err("reject invalid capability");
+        assert!(format!("{error:#}").contains(field), "{error:#}");
+    }
+}

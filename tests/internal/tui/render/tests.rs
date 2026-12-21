@@ -254,7 +254,17 @@ fn child_read_only_status_centers_in_the_cap_excluded_surface() {
 
     let rows = draw_rows(&mut state, 100, 24);
     let workspace = layout::workspace_area(Rect::new(0, 0, 100, 24));
-    let metrics = layout::workspace_metrics(workspace, "", &[], false, false, true, 0, false);
+    let metrics = layout::workspace_metrics(
+        workspace,
+        "",
+        &[],
+        false,
+        false,
+        true,
+        0,
+        crate::tui::theme::FrameStyle::None,
+        crate::tui::theme::ComposerLayout::Standard,
+    );
     let [_transcript, _gap, _slash, composer, footer] =
         layout::split_workspace_layout(workspace, metrics);
     let surface_center = composer.y + composer.height.saturating_sub(1) / 2;

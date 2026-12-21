@@ -8,7 +8,12 @@ use ratatui::{
 
 use crate::agent::TodoStatus;
 
-use super::super::{measure::display_width, state::TuiState, surface, theme::Theme};
+use super::super::{
+    measure::display_width,
+    state::TuiState,
+    surface,
+    theme::{MeterStyle, Theme},
+};
 
 pub fn render_sidebar(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
     if area.is_empty() {
@@ -317,9 +322,10 @@ fn render_context_usage_details(
         ),
         Span::styled(
             format!(
-                "  {} / {} · {percent}%",
+                "  {} / {}{}{percent}%",
                 compact_count(display_used_tokens),
-                compact_count(usage.context_window_tokens)
+                compact_count(usage.context_window_tokens),
+                theme.separator_style.inline(),
             ),
             Style::default().fg(theme.muted_text).bg(theme.element_bg),
         ),
@@ -460,6 +466,9 @@ fn context_bar_spans(
 
 fn context_bar_cell(cell: &[Option<Color>], theme: Theme) -> Span<'static> {
     debug_assert_eq!(cell.len(), 8);
+    if theme.meter_style == MeterStyle::Hairline {
+        return hairline_context_bar_cell(cell, theme);
+    }
     if cell.iter().all(|color| *color == cell[0]) {
         return match cell[0] {
             Some(color) => Span::styled("█", Style::default().fg(color).bg(theme.element_bg)),
@@ -513,6 +522,28 @@ fn context_bar_cell(cell: &[Option<Color>], theme: Theme) -> Span<'static> {
         partial_context_block(split),
         Style::default().fg(foreground).bg(background),
     )
+}
+
+/// Hairline meter cell: draws a continuous thin track (`─`) for remaining
+/// capacity and a thicker hairline (`━`) for the dominant occupied segment.
+fn hairline_context_bar_cell(cell: &[Option<Color>], theme: Theme) -> Span<'static> {
+    let mut counts: Vec<(Color, usize)> = Vec::new();
+    for color in cell.iter().flatten().copied() {
+        if let Some((_, count)) = counts.iter_mut().find(|(candidate, _)| *candidate == color) {
+            *count += 1;
+        } else {
+            counts.push((color, 1));
+        }
+    }
+    let dominant = counts
+        .into_iter()
+        .enumerate()
+        .max_by_key(|(index, (_, count))| (*count, *index))
+        .map(|(_, (color, _))| color);
+    match dominant {
+        Some(color) => Span::styled("━", Style::default().fg(color).bg(theme.element_bg)),
+        None => Span::styled("─", Style::default().fg(theme.border).bg(theme.element_bg)),
+    }
 }
 
 /// 没有面板时用空格：亮块会把剩余容量读成已占用。

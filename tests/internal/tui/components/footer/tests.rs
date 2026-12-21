@@ -492,3 +492,71 @@ fn projected_token_usage_marks_percent_as_estimated() {
 
     assert!(rendered.contains("~50%"), "{rendered}");
 }
+
+#[test]
+fn hairline_meter_and_space_separator_render_without_middle_dots() {
+    let mut theme = crate::tui::Theme::dark();
+    theme.meter_style = crate::tui::theme::MeterStyle::Hairline;
+    theme.separator_style = crate::tui::theme::SeparatorStyle::Space;
+
+    let mut state = TuiState::default();
+    state.set_git_branch(Some("main".into()));
+    state.set_current_context_branch("root");
+    state.set_token_usage(crate::tui::state::ModelTokenUsage {
+        used_tokens: 40_000,
+        context_window_tokens: 200_000,
+        input_tokens: 39_000,
+        output_tokens: 1_000,
+        cached_tokens: 20_000,
+        cache_report: None,
+        prompt_composition: Vec::new(),
+    });
+
+    let rendered = super::footer_hint_spans(&state, theme, 120)
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect::<String>();
+
+    assert!(
+        rendered.contains('━'),
+        "filled hairline cell expected: {rendered}"
+    );
+    assert!(
+        rendered.contains('─'),
+        "empty hairline track expected: {rendered}"
+    );
+    assert!(
+        !rendered.contains('█'),
+        "no solid block in hairline meter: {rendered}"
+    );
+    assert!(
+        !rendered.contains('·'),
+        "no middle dot under SeparatorStyle::Space: {rendered}"
+    );
+    assert!(rendered.contains("↑39.0K"), "{rendered}");
+    assert!(rendered.contains("↓1.0K"), "{rendered}");
+}
+
+#[test]
+fn ripple_spinner_is_symmetric_and_driven_solely_by_frame() {
+    let mut theme = crate::tui::Theme::glass();
+    theme.spinner_style = crate::tui::theme::SpinnerStyle::Ripple;
+
+    let frame0 = super::footer_spinner_cells(0, theme);
+    let frame4 = super::footer_spinner_cells(4, theme);
+    assert_eq!(frame0.len(), 7);
+    assert_eq!(frame4.len(), 7);
+    for idx in 0..3 {
+        assert_eq!(
+            frame4[idx],
+            frame4[6 - idx],
+            "ripple should stay center-symmetric at frame 4: {frame4:?}"
+        );
+    }
+    assert_eq!(frame0[3].0, '■');
+    assert_ne!(frame0, frame4);
+
+    // Existing Scanner default stays 8 cells wide.
+    let scanner = super::footer_spinner_cells(0, crate::tui::Theme::dark());
+    assert_eq!(scanner.len(), 8);
+}

@@ -69,7 +69,9 @@ pub use state::{AppPhase, RetryNoticeState, SelectionAnchor, TextSelection, TuiS
 #[allow(unused_imports)]
 pub use terminal::{OwnedTerminal, TerminalGuard, TuiTerminal};
 #[allow(unused_imports)]
-pub use theme::{Theme, ThemeName};
+pub use theme::{
+    ComposerLayout, FrameStyle, MeterStyle, SeparatorStyle, SpinnerStyle, Theme, ThemeName,
+};
 #[allow(unused_imports)]
 pub use timeline::{
     AutoReviewDecisionView, ErrorView, MessageRole, MessageView, PermissionPromptStatus,

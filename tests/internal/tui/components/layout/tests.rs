@@ -35,7 +35,17 @@ fn inline_attachment_row_count_keeps_tokens_atomic_at_narrow_widths() {
 #[test]
 fn pending_permission_uses_composer_takeover_height() {
     let area = Rect::new(0, 0, 100, 24);
-    let metrics = workspace_metrics(area, "", &[], true, false, false, 0, false);
+    let metrics = workspace_metrics(
+        area,
+        "",
+        &[],
+        true,
+        false,
+        false,
+        0,
+        FrameStyle::None,
+        ComposerLayout::Standard,
+    );
 
     let [transcript, gap, slash, composer, footer] = split_workspace_layout(area, metrics);
 
@@ -51,7 +61,17 @@ fn pending_permission_uses_composer_takeover_height() {
 #[test]
 fn pending_question_uses_bottom_panel_height_and_hides_slash_panel() {
     let area = Rect::new(0, 0, 100, 24);
-    let metrics = workspace_metrics(area, "/per", &[], false, true, false, 4, false);
+    let metrics = workspace_metrics(
+        area,
+        "/per",
+        &[],
+        false,
+        true,
+        false,
+        4,
+        FrameStyle::None,
+        ComposerLayout::Standard,
+    );
 
     let [_transcript, gap, slash, composer, footer] = split_workspace_layout(area, metrics);
 
@@ -69,7 +89,17 @@ fn pending_question_uses_bottom_panel_height_and_hides_slash_panel() {
 fn question_layout_never_overflows_short_workspaces() {
     for height in 7..=10 {
         let area = Rect::new(0, 0, 80, height);
-        let metrics = workspace_metrics(area, "", &[], false, true, false, 0, false);
+        let metrics = workspace_metrics(
+            area,
+            "",
+            &[],
+            false,
+            true,
+            false,
+            0,
+            FrameStyle::None,
+            ComposerLayout::Standard,
+        );
         let [transcript, gap, slash, composer, footer] = split_workspace_layout(area, metrics);
 
         assert!(composer.height + gap.height + footer.height <= area.height);
@@ -97,7 +127,17 @@ fn question_composer_grows_with_content_without_taking_unused_workspace() {
 fn height_seven_terminal_keeps_question_composer_above_the_global_footer() {
     let terminal = Rect::new(0, 0, 80, 7);
     let workspace = workspace_area(terminal);
-    let metrics = workspace_metrics(workspace, "", &[], false, true, false, 0, false);
+    let metrics = workspace_metrics(
+        workspace,
+        "",
+        &[],
+        false,
+        true,
+        false,
+        0,
+        FrameStyle::None,
+        ComposerLayout::Standard,
+    );
     let [_transcript, _gap, _slash, composer, footer] = split_workspace_layout(workspace, metrics);
 
     assert_eq!(workspace.height, 6);
@@ -108,14 +148,118 @@ fn height_seven_terminal_keeps_question_composer_above_the_global_footer() {
 #[test]
 fn wireframe_composer_reserves_an_extra_row_for_card_spacing() {
     let area = Rect::new(0, 0, 80, 12);
-    let plain = workspace_metrics(area, "", &[], false, false, false, 0, false);
-    let wireframe = workspace_metrics(area, "", &[], false, false, false, 0, true);
+    let plain = workspace_metrics(
+        area,
+        "",
+        &[],
+        false,
+        false,
+        false,
+        0,
+        FrameStyle::None,
+        ComposerLayout::Standard,
+    );
+    let wireframe = workspace_metrics(
+        area,
+        "",
+        &[],
+        false,
+        false,
+        false,
+        0,
+        FrameStyle::Square,
+        ComposerLayout::Standard,
+    );
+    let rounded_standard = workspace_metrics(
+        area,
+        "",
+        &[],
+        false,
+        false,
+        false,
+        0,
+        FrameStyle::Rounded,
+        ComposerLayout::Standard,
+    );
 
     assert_eq!(wireframe.composer_height, plain.composer_height + 1);
+    assert_eq!(rounded_standard.composer_height, wireframe.composer_height);
     assert_eq!(
         wireframe.transcript_viewport_height,
         plain.transcript_viewport_height - 1
     );
+}
+
+#[test]
+fn compact_composer_stays_frameless_even_with_rounded_cards_while_prompts_keep_frames() {
+    let area = Rect::new(0, 0, 80, 16);
+    let unframed_compact = workspace_metrics(
+        area,
+        "",
+        &[],
+        false,
+        false,
+        false,
+        0,
+        FrameStyle::None,
+        ComposerLayout::Compact,
+    );
+    let rounded_compact = workspace_metrics(
+        area,
+        "",
+        &[],
+        false,
+        false,
+        false,
+        0,
+        FrameStyle::Rounded,
+        ComposerLayout::Compact,
+    );
+    assert_eq!(unframed_compact.composer_height, 3);
+    assert_eq!(
+        rounded_compact.composer_height,
+        unframed_compact.composer_height
+    );
+
+    let unframed_approval = workspace_metrics(
+        area,
+        "",
+        &[],
+        true,
+        false,
+        false,
+        0,
+        FrameStyle::None,
+        ComposerLayout::Compact,
+    );
+    let rounded_approval = workspace_metrics(
+        area,
+        "",
+        &[],
+        true,
+        false,
+        false,
+        0,
+        FrameStyle::Rounded,
+        ComposerLayout::Compact,
+    );
+    assert_eq!(
+        rounded_approval.composer_height,
+        unframed_approval.composer_height + 1
+    );
+
+    let multiline = workspace_metrics(
+        area,
+        "line 1\nline 2\nline 3",
+        &[],
+        false,
+        false,
+        false,
+        0,
+        FrameStyle::Rounded,
+        ComposerLayout::Compact,
+    );
+    assert_eq!(multiline.composer_height, 5);
 }
 
 #[test]
@@ -128,7 +272,8 @@ fn child_read_only_composer_grows_only_when_a_transcript_row_remains() {
         false,
         true,
         0,
-        false,
+        FrameStyle::None,
+        ComposerLayout::Standard,
     );
     let centered = workspace_metrics(
         Rect::new(0, 0, 80, 8),
@@ -138,7 +283,8 @@ fn child_read_only_composer_grows_only_when_a_transcript_row_remains() {
         false,
         true,
         0,
-        false,
+        FrameStyle::None,
+        ComposerLayout::Standard,
     );
 
     assert_eq!(compact.composer_height, 4);

@@ -28,7 +28,7 @@ pub fn render_help_reader(frame: &mut Frame<'_>, state: &mut TuiState, area: Rec
     frame.render_widget(Clear, panel);
     frame.render_widget(Block::default().style(theme.elevated_style()), panel);
     picker::render_three_sided_frame(frame, panel, theme);
-    let inner = panel.inner(if theme.card_frame {
+    let inner = panel.inner(if theme.frame_style.is_framed() {
         Margin::new(2, 1)
     } else {
         Margin::new(3, 2)

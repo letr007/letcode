@@ -7,13 +7,22 @@ use ratatui::{
 };
 
 use crate::tui::{
+    measure::display_width,
     state::{AppPhase, OUTPUT_RATE_GRAPH_COLUMNS, OutputRateGraph, TuiState},
     surface,
-    theme::Theme,
+    theme::{MeterStyle, SpinnerStyle, Theme},
 };
 
+#[cfg(test)]
 pub fn footer_scanner_cells(frame: usize, theme: Theme) -> Vec<(char, Color)> {
     scanner_cells(frame, theme)
+}
+
+pub fn footer_spinner_cells(frame: usize, theme: Theme) -> Vec<(char, Color)> {
+    match theme.spinner_style {
+        SpinnerStyle::Scanner => scanner_cells(frame, theme),
+        SpinnerStyle::Ripple => ripple_cells(frame, theme),
+    }
 }
 
 pub fn render_footer(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme: Theme) {
@@ -64,6 +73,8 @@ fn footer_hint_spans(state: &TuiState, theme: Theme, max_width: usize) -> Vec<Sp
         return Vec::new();
     }
 
+    let sep = theme.separator_style.inline();
+    let sep_width = display_width(sep);
     let mut status = if let Some(start_frame) = state.active_compaction_animation_start_frame() {
         // 压缩中：指示条转为开火车式往返扫描，隐藏过期的 token 数字。
         let animation_frame = state.status_spinner_frame.wrapping_sub(start_frame);
@@ -84,7 +95,7 @@ fn footer_hint_spans(state: &TuiState, theme: Theme, max_width: usize) -> Vec<Sp
         let graph = state.output_rate_graph();
         if graph.has_rate() {
             if !spans.is_empty() {
-                spans.push(Span::styled(" · ", footer_dim_style(theme)));
+                spans.push(Span::styled(sep, footer_dim_style(theme)));
             }
             spans.push(Span::styled("󰓅 ", footer_dim_style(theme)));
             spans.extend(output_rate_graph_spans(graph, theme));
@@ -119,7 +130,7 @@ fn footer_hint_spans(state: &TuiState, theme: Theme, max_width: usize) -> Vec<Sp
 
     let metadata_max_width =
         max_width.saturating_sub(status_width.saturating_add(if status_width > 0 {
-            3
+            sep_width
         } else {
             Default::default()
         }));
@@ -128,7 +139,7 @@ fn footer_hint_spans(state: &TuiState, theme: Theme, max_width: usize) -> Vec<Sp
     let mut spans = metadata;
     if !status.is_empty() {
         if !spans.is_empty() {
-            spans.push(Span::styled(" · ", footer_dim_style(theme)));
+            spans.push(Span::styled(sep, footer_dim_style(theme)));
         }
         spans.extend(status);
     }
@@ -144,6 +155,8 @@ fn footer_metadata_spans(state: &TuiState, theme: Theme, max_width: usize) -> Ve
         return Vec::new();
     }
 
+    let sep = theme.separator_style.inline();
+    let sep_width = display_width(sep);
     let git = state
         .git_branch
         .as_deref()
@@ -156,9 +169,13 @@ fn footer_metadata_spans(state: &TuiState, theme: Theme, max_width: usize) -> Ve
         (Some(git), Some(context)) => {
             let git_width = spans_width(&git);
             let context_width = spans_width(&context);
-            if git_width.saturating_add(3).saturating_add(context_width) <= max_width {
+            if git_width
+                .saturating_add(sep_width)
+                .saturating_add(context_width)
+                <= max_width
+            {
                 let mut spans = git;
-                spans.push(Span::styled(" · ", footer_dim_style(theme)));
+                spans.push(Span::styled(sep, footer_dim_style(theme)));
                 spans.extend(context);
                 return spans;
             }
@@ -166,13 +183,15 @@ fn footer_metadata_spans(state: &TuiState, theme: Theme, max_width: usize) -> Ve
                 return truncate_spans_display_width(context, max_width);
             }
 
-            let git_max_width = max_width.saturating_sub(context_width).saturating_sub(3);
+            let git_max_width = max_width
+                .saturating_sub(context_width)
+                .saturating_sub(sep_width);
             let git = truncate_spans_display_width(git, git_max_width);
             if git.is_empty() {
                 return context;
             }
             let mut spans = git;
-            spans.push(Span::styled(" · ", footer_dim_style(theme)));
+            spans.push(Span::styled(sep, footer_dim_style(theme)));
             spans.extend(context);
             spans
         }
@@ -198,8 +217,9 @@ fn labeled_footer_value_spans(
 }
 
 fn append_help_hint(spans: &mut Vec<Span<'static>>, theme: Theme, max_width: usize) {
+    let sep = theme.separator_style.inline();
     let current_width = spans_width(spans);
-    let separator_width = usize::from(!spans.is_empty()) * 3;
+    let separator_width = usize::from(!spans.is_empty()) * display_width(sep);
     let remaining = max_width
         .saturating_sub(current_width)
         .saturating_sub(separator_width);
@@ -217,7 +237,7 @@ fn append_help_hint(spans: &mut Vec<Span<'static>>, theme: Theme, max_width: usi
     };
 
     if !spans.is_empty() {
-        spans.push(Span::styled(" · ", footer_dim_style(theme)));
+        spans.push(Span::styled(sep, footer_dim_style(theme)));
     }
     spans.extend(help);
 }
@@ -475,6 +495,33 @@ fn token_budget_bar_spans(
     cells.resize(total_units, TokenBudgetSegment::Empty);
 
     let mut spans = Vec::with_capacity(width);
+    if theme.meter_style == MeterStyle::Hairline {
+        for cell in cells.chunks(8) {
+            let empty = cell
+                .iter()
+                .all(|segment| *segment == TokenBudgetSegment::Empty);
+            if empty {
+                spans.push(Span::styled(
+                    "─",
+                    Style::default().fg(theme.border).bg(theme.root_bg),
+                ));
+            } else {
+                let used_count = cell
+                    .iter()
+                    .filter(|segment| **segment != TokenBudgetSegment::Empty)
+                    .count();
+                let segment = dominant_used_segment(&cell[..used_count]);
+                spans.push(Span::styled(
+                    "━",
+                    Style::default()
+                        .fg(token_budget_segment_color(segment, theme))
+                        .bg(theme.root_bg),
+                ));
+            }
+        }
+        return spans;
+    }
+
     for cell in cells.chunks(8) {
         let (glyph, foreground, background) = token_budget_cell(cell, theme);
         spans.push(Span::styled(
@@ -720,6 +767,73 @@ fn dimmed_compaction_color(theme: Theme) -> Color {
     }
 }
 
+/// Center-outward ↔ inward 6-level ripple animation driven solely by the
+/// existing spinner frame index without extra runtime state or timers.
+fn ripple_cells(frame: usize, theme: Theme) -> Vec<(char, Color)> {
+    const WIDTH: usize = 7;
+    const CENTER: usize = 3;
+    const HALF: usize = 4;
+    const OUT_FRAMES: usize = HALF * 2;
+    const HOLD_END: usize = 9;
+    const IN_FRAMES: usize = (HALF - 1) * 2;
+    const HOLD_START: usize = 30;
+    const TRAIL: usize = 6;
+
+    let cycle = OUT_FRAMES + HOLD_END + IN_FRAMES + HOLD_START;
+    let position = frame % cycle;
+    let out_end = OUT_FRAMES;
+    let hold_end = out_end + HOLD_END;
+    let in_end = hold_end + IN_FRAMES;
+
+    let (head_pos, outward, hold_progress) = if position < out_end {
+        (position, true, 0usize)
+    } else if position < hold_end {
+        (out_end - 1, true, position - out_end)
+    } else if position < in_end {
+        (in_end - 1 - position, false, 0usize)
+    } else {
+        (0, false, position - in_end)
+    };
+
+    let head_color = theme.accent;
+    let background = theme.canvas();
+    let gradient = [
+        blend_toward_background(head_color, background, 0.00),
+        blend_toward_background(head_color, background, 0.20),
+        blend_toward_background(head_color, background, 0.40),
+        blend_toward_background(head_color, background, 0.55),
+        blend_toward_background(head_color, background, 0.70),
+        blend_toward_background(head_color, background, 0.82),
+    ];
+    let trail_color = blend_toward_background(head_color, background, 0.88);
+
+    (0..WIDTH)
+        .map(|index| {
+            let r_pos = index.abs_diff(CENTER) * 2;
+            let distance = if outward {
+                if r_pos <= head_pos {
+                    head_pos - r_pos
+                } else {
+                    TRAIL
+                }
+            } else if r_pos >= head_pos {
+                r_pos - head_pos
+            } else {
+                TRAIL
+            };
+            let distance = distance.saturating_add(hold_progress);
+            let active = distance < TRAIL;
+            let glyph = if active { '■' } else { '⬝' };
+            let color = if active {
+                gradient[distance.min(gradient.len() - 1)]
+            } else {
+                trail_color
+            };
+            (glyph, color)
+        })
+        .collect()
+}
+
 fn scanner_cells(frame: usize, theme: Theme) -> Vec<(char, Color)> {
     const WIDTH: usize = 8;
     const HOLD_END: usize = 9;
@@ -845,7 +959,7 @@ fn footer_status_spans(state: &TuiState, theme: Theme) -> Vec<Span<'static>> {
 }
 
 fn scanner_frame_spans(frame: usize, theme: Theme) -> Vec<Span<'static>> {
-    footer_scanner_cells(frame, theme)
+    footer_spinner_cells(frame, theme)
         .into_iter()
         .map(|(glyph, color)| {
             Span::styled(
