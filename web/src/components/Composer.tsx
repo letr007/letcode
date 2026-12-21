@@ -232,7 +232,7 @@ interface SlashCommand {
 function formatCtx(tokens?: number | null): string {
   if (!tokens) return "";
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  return `${Math.round(tokens / 1000)}k`;
+  return `${Math.round(tokens / 1000)}K`;
 }
 
 export function Composer(props: ComposerProps) {

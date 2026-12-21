@@ -606,9 +606,9 @@ fn format_compact_count(value: u64) -> String {
     const M: f64 = 1_000_000.0;
 
     if value >= 1_000_000 {
-        format!("{:.1}m", value as f64 / M)
+        format!("{:.1}M", value as f64 / M)
     } else if value >= 1_000 {
-        format!("{:.1}k", value as f64 / K)
+        format!("{:.1}K", value as f64 / K)
     } else {
         value.to_string()
     }

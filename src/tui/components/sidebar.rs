@@ -941,11 +941,11 @@ fn padded_label(label: &str, width: usize) -> String {
 
 pub(super) fn compact_count(value: u64) -> String {
     if value >= 1_000_000_000 {
-        format!("{:.1}b", value as f64 / 1_000_000_000.0)
+        format!("{:.1}B", value as f64 / 1_000_000_000.0)
     } else if value >= 1_000_000 {
-        format!("{:.1}m", value as f64 / 1_000_000.0)
+        format!("{:.1}M", value as f64 / 1_000_000.0)
     } else if value >= 1_000 {
-        format!("{:.1}k", value as f64 / 1_000.0)
+        format!("{:.1}K", value as f64 / 1_000.0)
     } else {
         value.to_string()
     }

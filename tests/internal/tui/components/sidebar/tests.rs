@@ -118,17 +118,17 @@ fn sidebar_renders_detailed_context_usage_breakdown() {
     for expected in [
         "Node",
         "Context",
-        "64.0k / 128.0k · 50%",
+        "64.0K / 128.0K · 50%",
         "System prompt",
-        "16.5k",
+        "16.5K",
         "Skills",
-        "11.0k",
+        "11.0K",
         "Tools",
-        "18.3k",
+        "18.3K",
         "Messages",
-        "18.3k",
+        "18.3K",
         "Remaining",
-        "64.0k",
+        "64.0K",
     ] {
         assert!(
             rendered.contains(expected),
@@ -168,9 +168,9 @@ fn context_breakdown_excludes_current_output_tokens() {
         .map(|cell| cell.symbol())
         .collect::<String>();
 
-    assert!(rendered.contains("Messages        10.0k"), "{rendered}");
+    assert!(rendered.contains("Messages        10.0K"), "{rendered}");
     assert!(!rendered.contains("Output"), "{rendered}");
-    assert!(rendered.contains("10.0k / 20.0k · 50%"), "{rendered}");
+    assert!(rendered.contains("10.0K / 20.0K · 50%"), "{rendered}");
     let bar_cells = terminal
         .backend()
         .buffer()
@@ -190,7 +190,7 @@ fn context_breakdown_excludes_current_output_tokens() {
             .count(),
         19
     );
-    assert!(rendered.contains("Remaining       10.0k"), "{rendered}");
+    assert!(rendered.contains("Remaining       10.0K"), "{rendered}");
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn sidebar_wraps_long_context_summary_and_todo_content() {
         .expect("context branch row");
     assert!(rows[context_row].contains("Node"), "{rows:?}");
     assert!(
-        rows.iter().any(|row| row.contains("84.1k / 1.0m")),
+        rows.iter().any(|row| row.contains("84.1K / 1.0M")),
         "{rows:?}"
     );
     let todo_start = rows

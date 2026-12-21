@@ -25,7 +25,7 @@ function formatContextWindow(tokens?: number | null): string | null {
     return `${Number.isInteger(value) ? value : value.toFixed(1)}M`;
   }
   if (tokens >= 1_000) {
-    return `${Math.round(tokens / 1_000)}k`;
+    return `${Math.round(tokens / 1_000)}K`;
   }
   return String(tokens);
 }
