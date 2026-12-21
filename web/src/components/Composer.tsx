@@ -41,6 +41,12 @@ import {
   composerDraftKey,
   composerDrafts,
 } from "../composerDrafts";
+import {
+  type PromptLibraryEntry,
+  insertPromptAtSelection,
+  isPromptLibraryStorageKey,
+  promptLibrary,
+} from "../promptLibrary";
 import type { ModelOptionView } from "../types";
 import type { SettingsTab } from "./SettingsModal";
 
@@ -208,7 +214,8 @@ function mediaBadgeLabel(mime: string): string {
   return "FILE";
 }
 
-type PopoverKind = "model" | "reasoning" | "permission" | null;
+type PopoverKind = "model" | "reasoning" | "permission" | "prompt" | null;
+type PromptScope = "global" | "workspace";
 
 const PERMISSION_OPTIONS: {
   value: string;
@@ -288,6 +295,19 @@ export function Composer(props: ComposerProps) {
   const [historyCursor, setHistoryCursor] = createSignal<number | null>(null);
   const [historyDraft, setHistoryDraft] = createSignal("");
   const [shellHistory, setShellHistory] = createSignal<string[]>([]);
+  const [promptQuery, setPromptQuery] = createSignal("");
+  const [promptTitle, setPromptTitle] = createSignal("");
+  const [promptScope, setPromptScope] = createSignal<PromptScope>("workspace");
+  const [promptRevision, setPromptRevision] = createSignal(0);
+  if (typeof window !== "undefined") {
+    const refreshPrompts = (event: StorageEvent) => {
+      if (isPromptLibraryStorageKey(event.key)) {
+        setPromptRevision((value) => value + 1);
+      }
+    };
+    window.addEventListener("storage", refreshPrompts);
+    onCleanup(() => window.removeEventListener("storage", refreshPrompts));
+  }
   const undoHistory = new ComposerUndoHistory();
   let pendingBeforeInput: { snapshot: ComposerSnapshot; group: ComposerUndoGroup } | null = null;
   let composing = false;
@@ -300,12 +320,18 @@ export function Composer(props: ComposerProps) {
   let modelSearch: HTMLInputElement | undefined;
   let modelList: HTMLDivElement | undefined;
   let modelHighlight: HTMLDivElement | undefined;
+  let promptSearch: HTMLInputElement | undefined;
   let popoverChange = 0;
   let resetModelFilter = false;
 
   function finishPopoverClose() {
+    const closing = mountedPopover();
     setMountedPopover(null);
     if (resetModelFilter) setModelFilter("");
+    if (closing === "prompt") {
+      setPromptQuery("");
+      setPromptTitle("");
+    }
     resetModelFilter = false;
   }
 
@@ -397,6 +423,9 @@ export function Composer(props: ComposerProps) {
     if (open && kind === "model" && (keyboard || !touch)) {
       modelSearch?.focus({ preventScroll: true });
     }
+    if (open && kind === "prompt" && (keyboard || !touch)) {
+      promptSearch?.focus({ preventScroll: true });
+    }
     applyPickerGeometry(kind, trigger, open, keyboard, touch, change);
     if (open && !rootRef?.querySelector(`[data-picker="${kind}"]`)) {
       requestAnimationFrame(() => {
@@ -440,6 +469,21 @@ export function Composer(props: ComposerProps) {
     const s = settings();
     if (!s) return undefined;
     return s.models.find((m) => m.id === s.model_id);
+  });
+
+  const promptWorkspaceId = createMemo(
+    () => store.activeWorkspaceId ?? store.snapshot?.workspace_dir ?? null,
+  );
+  const promptEntries = createMemo(() => {
+    promptRevision();
+    return promptLibrary.list({
+      workspaceId: promptWorkspaceId(),
+      query: promptQuery(),
+    });
+  });
+
+  createEffect(() => {
+    if (!promptWorkspaceId()) setPromptScope("global");
   });
 
   const reasoningChoices = createMemo(
@@ -529,6 +573,12 @@ export function Composer(props: ComposerProps) {
       run: () => props.onOpenSkills?.(),
     },
     {
+      name: "/prompts",
+      descKey: "composer.slash.prompts",
+      requiresIdle: false,
+      run: () => setPickerOpen("prompt", true),
+    },
+    {
       name: "/agents",
       descKey: "composer.slash.agents",
       requiresIdle: false,
@@ -566,7 +616,16 @@ export function Composer(props: ComposerProps) {
     },
   ];
 
-  const panelCommands = new Set(["/skills", "/agents", "/subagents", "/display", "/diff", "/help", "/settings"]);
+  const panelCommands = new Set([
+    "/skills",
+    "/prompts",
+    "/agents",
+    "/subagents",
+    "/display",
+    "/diff",
+    "/help",
+    "/settings",
+  ]);
 
   const matchingSlashCommands = createMemo(() => {
     const raw = text();
@@ -589,6 +648,11 @@ export function Composer(props: ComposerProps) {
     const rows = slashRows();
     if (!slashMounted() || rows.length === 0) return;
     requestAnimationFrame(() => highlightSlashRow(index % rows.length));
+  });
+
+  createEffect(() => {
+    if (mountedPopover() !== "prompt" || openPopover() !== "prompt") return;
+    requestAnimationFrame(() => promptSearch?.focus({ preventScroll: true }));
   });
 
   createEffect(
@@ -757,6 +821,51 @@ export function Composer(props: ComposerProps) {
       textareaRef.setSelectionRange(snapshot.selectionStart, snapshot.selectionEnd);
       resizeTextarea();
     }
+  }
+
+  function insertSavedPrompt(entry: PromptLibraryEntry) {
+    const snapshot = currentComposerSnapshot();
+    const insertion = insertPromptAtSelection(
+      snapshot.text,
+      snapshot.selectionStart,
+      snapshot.selectionEnd,
+      entry.prompt,
+    );
+    undoHistory.record(snapshot, "discrete", insertion.selectionStart);
+    setShellMode(false);
+    setText(insertion.text);
+    setHistoryCursor(null);
+    setHistoryDraft("");
+    promptLibrary.markUsed(entry.id);
+    setPromptRevision((value) => value + 1);
+    setPickerOpen("prompt", false);
+    requestAnimationFrame(() => {
+      resizeTextarea();
+      textareaRef?.focus({ preventScroll: true });
+      textareaRef?.setSelectionRange(insertion.selectionStart, insertion.selectionEnd);
+    });
+  }
+
+  function saveCurrentPrompt() {
+    const prompt = text().trim();
+    if (!prompt) return;
+    const workspaceId =
+      promptScope() === "workspace" ? promptWorkspaceId() : null;
+    const title =
+      promptTitle().trim() || prompt.split("\n", 1)[0].slice(0, 80);
+    const visibleEntries = promptLibrary.list({ workspaceId });
+    if (visibleEntries.some((entry) => entry.title.toLocaleLowerCase() === title.toLocaleLowerCase())) {
+      showNotice(t("composer.promptsDuplicate"));
+      return;
+    }
+    const saved = promptLibrary.save({ title, prompt, workspaceId });
+    if (!saved) {
+      showNotice(t("composer.promptsStorageUnavailable"));
+      return;
+    }
+    setPromptRevision((value) => value + 1);
+    setPromptTitle("");
+    showNotice(t("composer.promptsSaved"));
   }
 
   function executeSlashCommand(cmd: SlashCommand) {
@@ -1302,6 +1411,145 @@ export function Composer(props: ComposerProps) {
           </div>
         </Show>
 
+        <Show when={mountedPopover() === "prompt"}>
+          <div
+            role="dialog"
+            aria-label={t("composer.promptsTitle")}
+            inert={openPopover() !== "prompt"}
+            data-picker="prompt"
+            data-expanded="false"
+            data-instant=""
+            class="model-picker absolute bottom-[52px] z-30 w-[360px] max-w-[calc(100vw-2rem)] rounded-2xl border border-transparent"
+          >
+            <div class="model-picker-surface" aria-hidden="true" />
+            <div class="model-picker-detail border-b border-[var(--border-subtle)] p-2">
+              <div class="mb-1 flex items-center justify-between gap-2 px-1">
+                <span class="text-xs font-semibold text-[var(--text-primary)]">
+                  {t("composer.promptsTitle")}
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => setPickerOpen("prompt", false, e, true)}
+                  aria-label={t("settings.close")}
+                  class="rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <svg viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5">
+                    <path d="M4.22 3.16a.75.75 0 0 1 1.06 0L8 5.88l2.72-2.72a.75.75 0 1 1 1.06 1.06L9.06 6.94l2.72 2.72a.75.75 0 1 1-1.06 1.06L8 8l-2.72 2.72a.75.75 0 0 1-1.06-1.06l2.72-2.72-2.72-2.72a.75.75 0 0 1 0-1.06Z" />
+                  </svg>
+                </button>
+              </div>
+              <input
+                ref={promptSearch}
+                type="search"
+                value={promptQuery()}
+                onInput={(e) => setPromptQuery(e.currentTarget.value)}
+                placeholder={t("composer.promptsSearch")}
+                class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
+              />
+            </div>
+
+            <div class="model-picker-detail max-h-64 overflow-y-auto p-1.5">
+              <Show
+                when={promptEntries().length > 0}
+                fallback={
+                  <div class="px-3 py-5 text-center text-xs text-[var(--text-muted)]">
+                    {promptQuery().trim()
+                      ? t("composer.promptsNoMatches")
+                      : t("composer.promptsEmpty")}
+                  </div>
+                }
+              >
+                <For each={promptEntries()}>
+                  {(entry) => (
+                    <div class="group flex items-start gap-1 rounded-xl px-1 py-0.5 hover:bg-[var(--bg-surface-hover)]">
+                      <button
+                        type="button"
+                        onClick={() => insertSavedPrompt(entry)}
+                        title={t("composer.promptsInsert")}
+                        class="min-w-0 flex-1 rounded-lg px-2 py-1.5 text-left"
+                      >
+                        <div class="flex items-center gap-2">
+                          <span class="min-w-0 flex-1 truncate text-xs font-medium text-[var(--text-primary)]">
+                            {entry.title}
+                          </span>
+                          <span class="shrink-0 font-mono text-[9px] uppercase tracking-wide text-[var(--text-muted)]">
+                            {entry.workspaceId === null
+                              ? t("composer.promptsGlobal")
+                              : t("composer.promptsWorkspace")}
+                          </span>
+                        </div>
+                        <div class="mt-0.5 max-h-9 overflow-hidden whitespace-pre-wrap text-[11px] leading-snug text-[var(--text-muted)]">
+                          {entry.prompt}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (promptLibrary.remove(entry.id)) {
+                            setPromptRevision((value) => value + 1);
+                          } else if (promptLibrary.get(entry.id)) {
+                            showNotice(t("composer.promptsDeleteUnavailable"));
+                          }
+                        }}
+                        aria-label={t("composer.promptsDelete")}
+                        class="mt-1 rounded p-1 text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] group-hover:opacity-100 focus:opacity-100"
+                      >
+                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" class="h-3.5 w-3.5">
+                          <path stroke-linecap="round" d="M3.5 4.5h9M6 4.5V3.2h4v1.3M5 6.2v5.6m3-5.6v5.6m3-5.6v5.6M4.5 4.5l.6 9h5.8l.6-9" />
+                        </svg>
+                      </button>
+                    </div>
+                  )}
+                </For>
+              </Show>
+            </div>
+
+            <div class="model-picker-detail border-t border-[var(--border-subtle)] p-2">
+              <div class="mb-1 text-[10.5px] text-[var(--text-muted)]">
+                {t("composer.promptsCurrentDraft")}
+              </div>
+              <div class="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={promptTitle()}
+                  onInput={(e) => setPromptTitle(e.currentTarget.value)}
+                  placeholder={t("composer.promptsSavePlaceholder")}
+                  class="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!text().trim()}
+                  onClick={saveCurrentPrompt}
+                  title={t("composer.promptsSaveTitle")}
+                  class="shrink-0 rounded-lg bg-[var(--btn-primary-bg)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--btn-primary-fg)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {t("composer.promptsSave")}
+                </button>
+              </div>
+              <div class="mt-1.5 flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                <span>{t("composer.promptsGlobal")} / {t("composer.promptsWorkspace")}</span>
+                <button
+                  type="button"
+                  disabled={!promptWorkspaceId()}
+                  aria-pressed={promptScope() === "workspace"}
+                  onClick={() => setPromptScope("workspace")}
+                  class={`rounded px-1.5 py-0.5 transition ${promptScope() === "workspace" ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "hover:bg-[var(--bg-surface-hover)]"}`}
+                >
+                  {t("composer.promptsWorkspace")}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={promptScope() === "global"}
+                  onClick={() => setPromptScope("global")}
+                  class={`rounded px-1.5 py-0.5 transition ${promptScope() === "global" ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "hover:bg-[var(--bg-surface-hover)]"}`}
+                >
+                  {t("composer.promptsGlobal")}
+                </button>
+              </div>
+            </div>
+          </div>
+        </Show>
+
         <Show when={mountedPopover() === "model" && settings()}>
           {(s) => (
             <div
@@ -1778,6 +2026,36 @@ export function Composer(props: ComposerProps) {
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4">
                   <path stroke-linecap="round" d="M10 4.5v11M4.5 10h11" />
                 </svg>
+              </button>
+
+              <button
+                type="button"
+                data-picker-trigger="prompt"
+                data-picker-active={mountedPopover() === "prompt" ? "" : undefined}
+                aria-haspopup="dialog"
+                aria-expanded={openPopover() === "prompt"}
+                onClick={(e) => {
+                  const current = openPopover();
+                  if (current === "prompt") {
+                    setPickerOpen("prompt", false, e, true);
+                  } else {
+                    if (current) setPickerOpen(current, false, e);
+                    setPickerOpen("prompt", true, e);
+                  }
+                }}
+                title={t("composer.promptsButton")}
+                aria-label={t("composer.promptsButton")}
+                class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 font-mono text-[11px] font-medium transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] ${
+                  openPopover() === "prompt"
+                    ? "border-[var(--border-strong)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" class="h-3.5 w-3.5 shrink-0">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M8 2.3 9.2 6l3.7 1.2-3.7 1.2L8 12.1 6.8 8.4 3.1 7.2 6.8 6 8 2.3Z" />
+                  <path stroke-linecap="round" d="m12.8 10.2.4 1.2 1.2.4-1.2.4-.4 1.2-.4-1.2-1.2-.4 1.2-.4.4-1.2Z" />
+                </svg>
+                <span class="hidden sm:inline">{t("composer.promptsButton")}</span>
               </button>
 
               <button
