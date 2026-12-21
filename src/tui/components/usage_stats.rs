@@ -18,8 +18,13 @@ use crate::tui::{
     theme::Theme,
 };
 
+const PANEL_MAX_WIDTH: u16 = 116;
+const PANEL_MAX_HEIGHT: u16 = 34;
 const HEATMAP_LEVELS: [u8; 4] = [40, 60, 80, 100];
-const RANKED_ROWS: usize = 5;
+const DAILY_DAYS: i64 = 30;
+const DAILY_BAR_ROWS: u16 = 3;
+const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+const RANKED_MAX_ROWS: u16 = 8;
 
 pub fn render_usage_stats(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme: Theme) {
     let Some(dialog) = state.dialog() else {
@@ -33,7 +38,7 @@ pub fn render_usage_stats(frame: &mut Frame<'_>, state: &TuiState, area: Rect, t
         _ => (&view.all, SessionPickerScope::All),
     };
 
-    let panel = picker::centered_picker_area(area);
+    let panel = panel_area(area);
     frame.render_widget(Clear, panel);
     frame.render_widget(Block::default().style(theme.elevated_style()), panel);
     let inner = panel.inner(if theme.card_frame {
@@ -82,7 +87,7 @@ pub fn render_usage_stats(frame: &mut Frame<'_>, state: &TuiState, area: Rect, t
             y += rows;
         }
         y += 1;
-        let heatmap_rows = 6;
+        let heatmap_rows = 9;
         if y + heatmap_rows <= footer_y {
             render_heatmap(
                 frame,
@@ -94,8 +99,21 @@ pub fn render_usage_stats(frame: &mut Frame<'_>, state: &TuiState, area: Rect, t
             );
             y += heatmap_rows + 1;
         }
+        let daily_rows = DAILY_BAR_ROWS + 1;
+        // Rankings below keep at least their title and two rows.
+        if y + daily_rows + 4 < footer_y {
+            render_daily_bars(
+                frame,
+                Rect::new(inner.x, y, inner.width, daily_rows),
+                state,
+                stats,
+                view.today,
+                theme,
+            );
+            y += daily_rows + 1;
+        }
         if y + 1 < footer_y {
-            let height = footer_y.saturating_sub(y + 1).min(RANKED_ROWS as u16 + 1);
+            let height = footer_y.saturating_sub(y + 1).min(RANKED_MAX_ROWS + 1);
             render_rankings(
                 frame,
                 Rect::new(inner.x, y, inner.width, height),
@@ -110,6 +128,18 @@ pub fn render_usage_stats(frame: &mut Frame<'_>, state: &TuiState, area: Rect, t
         render_footer(frame, row(footer_y), state, scope, view, theme);
     }
     picker::render_three_sided_frame(frame, panel, theme);
+}
+
+/// Wider and taller than a picker so a full year of spaced heatmap squares fits.
+fn panel_area(area: Rect) -> Rect {
+    let width = area.width.saturating_sub(2).clamp(1, PANEL_MAX_WIDTH);
+    let height = area.height.saturating_sub(2).clamp(1, PANEL_MAX_HEIGHT);
+    Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    )
 }
 
 fn summary_lines(state: &TuiState, stats: &UsageStats, theme: Theme) -> [Line<'static>; 2] {
@@ -134,10 +164,10 @@ fn summary_lines(state: &TuiState, stats: &UsageStats, theme: Theme) -> [Line<'s
     .flatten()
     .collect::<Vec<_>>();
     let mut second = [
-        pair(state.t("usage.requests"), total.requests.to_string()),
-        pair(state.t("usage.turns"), stats.turns.to_string()),
-        pair(state.t("usage.sessions"), stats.sessions.to_string()),
-        pair(state.t("usage.active_days"), stats.active_days.to_string()),
+        pair(state.t("usage.requests"), grouped(total.requests)),
+        pair(state.t("usage.turns"), grouped(stats.turns)),
+        pair(state.t("usage.sessions"), grouped(stats.sessions)),
+        pair(state.t("usage.active_days"), grouped(stats.active_days)),
     ]
     .into_iter()
     .flatten()
@@ -155,8 +185,9 @@ fn summary_lines(state: &TuiState, stats: &UsageStats, theme: Theme) -> [Line<'s
     [Line::from(first), Line::from(second)]
 }
 
-/// One text row covers two days: `▀` paints the upper day as foreground and
-/// the lower day as background. Weeks start on Monday.
+/// Each day is one `▀`, roughly square in a terminal cell. The empty lower
+/// half and a blank column between weeks keep the squares apart. Weeks start
+/// on Monday.
 fn render_heatmap(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -165,10 +196,24 @@ fn render_heatmap(
     today: i64,
     theme: Theme,
 ) {
-    let weeks = usize::from(area.width).min(REPORT_WEEKS as usize);
+    let weekdays = state.t("usage.weekdays");
+    let weekdays = weekdays.split(',').collect::<Vec<_>>();
+    let label_width = weekdays
+        .iter()
+        .map(|label| display_width(label))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let weeks = (usize::from(area.width)
+        .saturating_sub(label_width)
+        .div_ceil(2))
+    .min(REPORT_WEEKS as usize);
     if weeks == 0 {
         return;
     }
+    let grid_x = area.x + label_width as u16;
+    let grid_width = weeks * 2 - 1;
+    let label_room = usize::from(area.width) - label_width;
     let last_monday = today - (today + 3).rem_euclid(7);
     let first_monday = last_monday - 7 * (weeks as i64 - 1);
     let tokens: HashMap<i64, u64> = stats
@@ -178,15 +223,9 @@ fn render_heatmap(
         .map(|daily| (daily.day, daily.usage.total_tokens()))
         .collect();
     let max = tokens.values().copied().max().unwrap_or(0);
+    let colors = heat_colors(theme);
     let color = |day: i64| -> Option<Color> {
-        if day > today {
-            return None;
-        }
-        let value = tokens.get(&day).copied().unwrap_or(0);
-        Some(match heat_level(value, max) {
-            0 => theme.border,
-            level => mix_color(theme.border, theme.accent, HEATMAP_LEVELS[level - 1]),
-        })
+        (day <= today).then(|| colors[heat_level(tokens.get(&day).copied().unwrap_or(0), max)])
     };
 
     let months = state.t("usage.months");
@@ -201,41 +240,41 @@ fn render_heatmap(
         let Some(label) = months.get(month as usize - 1) else {
             continue;
         };
-        if starts_month
-            && week >= next_free
-            && week + display_width(label) <= usize::from(area.width)
-        {
+        let column = week * 2;
+        if starts_month && column >= next_free && column + display_width(label) <= label_room {
             labels.push(Span::styled(
-                " ".repeat(week - labels_width(&labels)),
+                " ".repeat(column - labels_width(&labels)),
                 picker::muted_style(theme),
             ));
             labels.push(Span::styled(
                 (*label).to_string(),
                 picker::muted_style(theme),
             ));
-            next_free = week + display_width(label) + 1;
+            next_free = column + display_width(label) + 1;
         }
     }
     frame.render_widget(
         Paragraph::new(Line::from(labels)).style(theme.elevated_style()),
-        Rect::new(area.x, area.y, area.width, 1),
+        Rect::new(grid_x, area.y, label_room as u16, 1),
     );
 
+    for weekday in [0, 2, 4] {
+        if let Some(label) = weekdays.get(weekday) {
+            frame.render_widget(
+                Paragraph::new(*label).style(picker::muted_style(theme)),
+                Rect::new(area.x, area.y + 1 + weekday as u16, label_width as u16, 1),
+            );
+        }
+    }
     let buffer = frame.buffer_mut();
-    for pair in 0..4u16 {
-        let y = area.y + 1 + pair;
+    for weekday in 0..7u16 {
         for week in 0..weeks {
-            let monday = first_monday + 7 * week as i64;
-            let upper = color(monday + i64::from(pair) * 2);
-            let lower = (pair < 3)
-                .then(|| color(monday + i64::from(pair) * 2 + 1))
-                .flatten();
-            let style = Style::default()
-                .fg(upper.unwrap_or(theme.elevated_bg))
-                .bg(lower.unwrap_or(theme.elevated_bg));
-            if let Some(cell) = buffer.cell_mut((area.x + week as u16, y)) {
-                cell.set_char(if upper.is_some() { '▀' } else { ' ' })
-                    .set_style(style);
+            let Some(color) = color(first_monday + 7 * week as i64 + i64::from(weekday)) else {
+                continue;
+            };
+            if let Some(cell) = buffer.cell_mut((grid_x + week as u16 * 2, area.y + 1 + weekday)) {
+                cell.set_char('▀')
+                    .set_style(Style::default().fg(color).bg(theme.elevated_bg));
             }
         }
     }
@@ -244,39 +283,128 @@ fn render_heatmap(
         format!("{} ", state.t("usage.less")),
         picker::muted_style(theme),
     )];
-    legend.push(Span::styled(
-        "█",
-        Style::default().fg(theme.border).bg(theme.elevated_bg),
-    ));
-    for percent in HEATMAP_LEVELS {
+    for color in colors {
         legend.push(Span::styled(
-            "█",
-            Style::default()
-                .fg(mix_color(theme.border, theme.accent, percent))
-                .bg(theme.elevated_bg),
+            "▀ ",
+            Style::default().fg(color).bg(theme.elevated_bg),
         ));
     }
     legend.push(Span::styled(
-        format!(" {}", state.t("usage.more")),
+        state.t("usage.more"),
         picker::muted_style(theme),
     ));
-    let legend_area = Rect::new(area.x, area.y + 5, weeks as u16, 1);
+    let legend_width = (labels_width(&legend)).min(grid_width) as u16;
+    let legend_x = grid_x + grid_width as u16 - legend_width;
+    let legend_y = area.y + 8;
     frame.render_widget(
-        Paragraph::new(Line::from(legend))
-            .alignment(Alignment::Right)
-            .style(theme.elevated_style()),
-        legend_area,
+        Paragraph::new(Line::from(legend)).style(theme.elevated_style()),
+        Rect::new(legend_x, legend_y, legend_width, 1),
     );
     if stats.total.unreported_requests > 0 {
         frame.render_widget(
             Paragraph::new(state.t_fmt(
                 "usage.unreported",
-                &[("count", &stats.total.unreported_requests.to_string())],
+                &[("count", &grouped(stats.total.unreported_requests))],
             ))
             .style(picker::muted_style(theme)),
-            legend_area,
+            Rect::new(grid_x, legend_y, legend_x.saturating_sub(grid_x + 1), 1),
         );
     }
+}
+
+/// Empty days sit just above the panel so the active days carry the contrast.
+fn heat_colors(theme: Theme) -> [Color; 5] {
+    let mut colors = [mix_color(theme.elevated_bg, theme.border, 50); 5];
+    for (color, percent) in colors[1..].iter_mut().zip(HEATMAP_LEVELS) {
+        *color = mix_color(theme.border, theme.accent, percent);
+    }
+    colors
+}
+
+/// One column per day with a gap between bars; heights use eighth blocks and
+/// days without usage keep a dim baseline.
+fn render_daily_bars(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &TuiState,
+    stats: &UsageStats,
+    today: i64,
+    theme: Theme,
+) {
+    let days = (i64::from(area.width) + 1).div_euclid(2).min(DAILY_DAYS);
+    if days == 0 {
+        return;
+    }
+    let first = today - (days - 1);
+    let tokens: HashMap<i64, u64> = stats
+        .days
+        .iter()
+        .filter(|daily| daily.day >= first)
+        .map(|daily| (daily.day, daily.usage.total_tokens()))
+        .collect();
+    let max = tokens.values().copied().max().unwrap_or(0).max(1);
+    let levels = u64::from(DAILY_BAR_ROWS) * 8;
+    let bar_style = Style::default().fg(theme.accent).bg(theme.elevated_bg);
+    let baseline_style = Style::default().fg(theme.border).bg(theme.elevated_bg);
+    let buffer = frame.buffer_mut();
+    for index in 0..days {
+        let value = tokens.get(&(first + index)).copied().unwrap_or(0);
+        let height = (value * levels).div_ceil(max);
+        let x = area.x + index as u16 * 2;
+        for row in 0..DAILY_BAR_ROWS {
+            let fill = height.saturating_sub(u64::from(row) * 8).min(8) as usize;
+            let (symbol, style) = if value == 0 && row == 0 {
+                (EIGHTHS[1], baseline_style)
+            } else {
+                (EIGHTHS[fill], bar_style)
+            };
+            if let Some(cell) = buffer.cell_mut((x, area.y + DAILY_BAR_ROWS - 1 - row)) {
+                cell.set_char(symbol).set_style(style);
+            }
+        }
+    }
+
+    let width = (days * 2 - 1) as usize;
+    let start = short_date(state, first);
+    let end = short_date(state, today);
+    let title = state.t_fmt("usage.daily", &[("days", &days.to_string())]);
+    let fixed = display_width(&start) + display_width(&end);
+    let label = if fixed + display_width(&title) + 2 <= width {
+        let gap = width - fixed - display_width(&title);
+        format!(
+            "{start}{}{title}{}{end}",
+            " ".repeat(gap / 2),
+            " ".repeat(gap - gap / 2)
+        )
+    } else {
+        format!("{start}{}{end}", " ".repeat(width.saturating_sub(fixed)))
+    };
+    frame.render_widget(
+        Paragraph::new(label).style(picker::muted_style(theme)),
+        Rect::new(area.x, area.y + DAILY_BAR_ROWS, width as u16, 1),
+    );
+}
+
+fn short_date(state: &TuiState, day: i64) -> String {
+    let (_, month, day) = civil_date(day);
+    let months = state.t("usage.months");
+    let month = months
+        .split(',')
+        .nth(month as usize - 1)
+        .unwrap_or_default();
+    state.t_fmt("usage.date", &[("month", month), ("day", &day.to_string())])
+}
+
+fn grouped(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 fn labels_width(spans: &[Span<'_>]) -> usize {
@@ -376,17 +504,18 @@ fn render_ranked_column(
             Span::styled(fit_width(&row.name, name_width), picker::item_style(theme)),
             Span::styled(" ", picker::muted_style(theme)),
             Span::styled(
-                "█".repeat(filled - failed),
+                "▆".repeat(filled - failed),
                 Style::default().fg(theme.accent).bg(theme.elevated_bg),
             ),
             Span::styled(
-                "█".repeat(failed),
+                "▆".repeat(failed),
                 Style::default().fg(theme.error).bg(theme.elevated_bg),
             ),
             Span::styled(
-                " ".repeat(bar_width - filled + 1),
-                picker::muted_style(theme),
+                "▁".repeat(bar_width - filled),
+                Style::default().fg(theme.border).bg(theme.elevated_bg),
             ),
+            Span::styled(" ", picker::muted_style(theme)),
             Span::styled(
                 format!("{:>value_width$}", compact_count(row.value)),
                 picker::muted_style(theme),

@@ -1614,7 +1614,7 @@ fn mcp_status_color(
     }
 }
 
-pub(super) fn centered_picker_area(area: Rect) -> Rect {
+fn centered_picker_area(area: Rect) -> Rect {
     let target_width = area.width.saturating_mul(3) / 4;
     let width = target_width
         .clamp(PICKER_MIN_WIDTH, PICKER_MAX_WIDTH)

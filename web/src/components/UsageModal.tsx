@@ -34,11 +34,15 @@ const RANKED_ROWS = 6;
 
 const totalTokens = (usage: TokenUsage) => usage.input_tokens + usage.output_tokens;
 
+/** K/M/B in every locale, matching the TUI. */
+const COMPACT = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+const GROUPED = new Intl.NumberFormat("en-US");
+
 function compact(value: number): string {
-  return new Intl.NumberFormat(locale(), {
-    notation: "compact",
-    maximumFractionDigits: 1,
-  }).format(value);
+  return COMPACT.format(value);
 }
 
 /** Report days are local calendar days, so they format as UTC dates. */
@@ -191,10 +195,10 @@ function UsageBody(props: { stats: UsageStats; today: number }) {
       { label: t("usage.input"), value: compact(total.input_tokens) },
       { label: t("usage.cached"), value: compact(total.cached_input_tokens) },
       { label: t("usage.output"), value: compact(total.output_tokens) },
-      { label: t("usage.requests"), value: compact(total.requests) },
-      { label: t("usage.turns"), value: compact(props.stats.turns) },
-      { label: t("usage.sessions"), value: compact(props.stats.sessions) },
-      { label: t("usage.activeDays"), value: String(props.stats.active_days) },
+      { label: t("usage.requests"), value: GROUPED.format(total.requests) },
+      { label: t("usage.turns"), value: GROUPED.format(props.stats.turns) },
+      { label: t("usage.sessions"), value: GROUPED.format(props.stats.sessions) },
+      { label: t("usage.activeDays"), value: GROUPED.format(props.stats.active_days) },
     ];
   };
 
