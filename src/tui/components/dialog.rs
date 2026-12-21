@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use crate::tui::{
-    components::{help_reader, picker},
+    components::{help_reader, picker, usage_stats},
     measure::{display_width, wrapped_row_count},
     state::{DialogItem, DialogKind, DialogState, TuiState},
     theme::Theme,
@@ -22,6 +22,13 @@ pub fn render_dialog(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, th
         .is_some_and(|dialog| dialog.kind == DialogKind::Help)
     {
         help_reader::render_help_reader(frame, state, area, theme);
+        return;
+    }
+    if state
+        .dialog()
+        .is_some_and(|dialog| dialog.kind == DialogKind::UsageStats)
+    {
+        usage_stats::render_usage_stats(frame, state, area, theme);
         return;
     }
     let Some(dialog) = state.dialog().cloned() else {

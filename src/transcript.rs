@@ -27,6 +27,7 @@ use std::io::{self, Write};
 pub(crate) mod archive_index;
 mod model;
 mod session_index;
+pub(crate) mod usage_stats;
 
 pub use crate::runtime_context::{HistoryArchive, HistoryPublication};
 #[cfg(test)]

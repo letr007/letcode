@@ -518,6 +518,9 @@ fn render_picker_body(
                         item.id == state.display_mode.as_str(),
                     ),
                     DialogKind::Help => unreachable!("help uses the document reader"),
+                    DialogKind::UsageStats => {
+                        unreachable!("usage statistics use their own panel")
+                    }
                     DialogKind::SessionDeleteConfirm => {
                         unreachable!("session delete confirmation uses the plain dialog")
                     }
@@ -1611,7 +1614,7 @@ fn mcp_status_color(
     }
 }
 
-fn centered_picker_area(area: Rect) -> Rect {
+pub(super) fn centered_picker_area(area: Rect) -> Rect {
     let target_width = area.width.saturating_mul(3) / 4;
     let width = target_width
         .clamp(PICKER_MIN_WIDTH, PICKER_MAX_WIDTH)

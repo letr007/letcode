@@ -93,6 +93,8 @@ mod session_command_adapter;
 mod session_dialog;
 #[path = "runtime/session_picker.rs"]
 mod session_picker;
+#[path = "runtime/usage_stats.rs"]
+mod usage_stats;
 use history_tree_dialog::history_tree_dialog_items;
 use permission_lifecycle::PermissionLifecycleController;
 use queued_prompt::QueuedPromptLifecycle;
@@ -238,6 +240,9 @@ pub struct TuiRuntime {
     /// One-shot background archive pass started at TUI startup. Its report only
     /// reaches the UI for sessions that exhausted their archive attempts.
     archive_pass_rx: Option<mpsc::UnboundedReceiver<anyhow::Result<ArchiveRunReport>>>,
+    usage_stats_rx: Option<
+        mpsc::UnboundedReceiver<anyhow::Result<super::components::usage_stats::UsageStatsView>>,
+    >,
     current_turn_output_tokens: u64,
     output_rate_samples: Vec<OutputRateSample>,
     history_selection: Option<usize>,
@@ -291,6 +296,7 @@ impl TuiRuntime {
             session_delete_rx: None,
             update_check_rx: None,
             archive_pass_rx: None,
+            usage_stats_rx: None,
             current_turn_output_tokens: 0,
             output_rate_samples: Vec::new(),
             history_selection: None,
@@ -557,6 +563,7 @@ impl TuiRuntime {
         self.advance_assistant_typewriters_with_budget(Instant::now(), &mut budget);
         self.poll_session_list();
         self.poll_session_delete();
+        self.poll_usage_stats();
         self.poll_update_check();
         self.poll_session_archive_pass();
         self.poll_git_branch();
@@ -2053,6 +2060,7 @@ impl TuiRuntime {
             }
             InputAction::DialogToggleSessionScope => {
                 self.toggle_session_scope();
+                self.toggle_usage_stats_scope();
                 Ok(None)
             }
             InputAction::DialogAccept => self.handle_dialog_accept(),
@@ -2677,6 +2685,7 @@ impl TuiRuntime {
                 | CommandIntent::ContextBrowse
                 | CommandIntent::McpBrowse
                 | CommandIntent::SkillBrowse
+                | CommandIntent::UsageStats
                 | CommandIntent::TranscriptScrollbarSet(_)
                 | CommandIntent::PanelSet(_)
                 | CommandIntent::Theme(_)
@@ -2996,6 +3005,7 @@ impl TuiRuntime {
             CommandIntent::McpBrowse => self.show_mcp_dialog(),
             CommandIntent::SkillBrowse => self.show_skill_dialog(),
             CommandIntent::ConfigShow => self.show_config_dialog(),
+            CommandIntent::UsageStats => self.show_usage_stats_dialog(),
             CommandIntent::PermissionSet(_)
             | CommandIntent::ModelSet(_)
             | CommandIntent::FastSet(_)
@@ -3798,7 +3808,7 @@ impl TuiRuntime {
                 self.show_mcp_tools_dialog(selected.id);
                 Ok(None)
             }
-            DialogKind::Help | DialogKind::McpToolsPicker => Ok(None),
+            DialogKind::Help | DialogKind::McpToolsPicker | DialogKind::UsageStats => Ok(None),
         }
     }
 

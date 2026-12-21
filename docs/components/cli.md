@@ -62,7 +62,7 @@ REPL 支持与 TUI 相同的会话命令：`/model`、`/permission`、`/reasonin
 
 语言切换立即生效，并与 TUI 共用已保存的语言偏好。未设置时跟随系统语言，其他语言使用英文。模型回复、工具输出和原始诊断保留原文。
 
-仍只在 TUI 中提供：`/thoughts`、`/scrollbar`、`/panel`、`/theme`、`/context`，以及 `/child first|next|prev|<id>`。
+仍只在 TUI 中提供：`/thoughts`、`/scrollbar`、`/panel`、`/theme`、`/context`、`/status`，以及 `/child first|next|prev|<id>`。
 
 输入 `!git status` 执行单条命令。
 单独输入 `!` 进入 `shell>` 模式，之后每行执行一条命令。

@@ -211,6 +211,7 @@ pub enum CommandIntent {
     McpBrowse,
     SkillBrowse,
     ConfigShow,
+    UsageStats,
     Child(ChildNavigation),
 }
 
@@ -563,6 +564,15 @@ const COMMANDS: &[CommandMetadata] = &[
         visible_in_summary: true,
     },
     CommandMetadata {
+        name: "/status",
+        insert_text: "/status",
+        description_key: "command.status",
+        usage: "/status",
+        visible_in_slash: true,
+        visible_in_help: true,
+        visible_in_summary: true,
+    },
+    CommandMetadata {
         name: "/child",
         insert_text: "/child",
         description_key: "command.child",
@@ -633,6 +643,7 @@ pub fn parse_command(input: &str) -> Result<CommandIntent, CommandParseError> {
         "/mcp" => expect_no_extra_args(&parts, "/mcp", CommandIntent::McpBrowse),
         "/skill" => expect_no_extra_args(&parts, "/skill", CommandIntent::SkillBrowse),
         "/config" => expect_no_extra_args(&parts, "/config", CommandIntent::ConfigShow),
+        "/status" => expect_no_extra_args(&parts, "/status", CommandIntent::UsageStats),
         "/child" => parse_child_navigation(&parts),
         _ => Err(CommandParseError::unknown_command(parts[0])),
     }

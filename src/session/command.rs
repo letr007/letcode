@@ -171,7 +171,8 @@ impl SessionCommand {
             | CommandIntent::ContextBrowse
             | CommandIntent::McpBrowse
             | CommandIntent::SkillBrowse
-            | CommandIntent::ConfigShow => None,
+            | CommandIntent::ConfigShow
+            | CommandIntent::UsageStats => None,
         }
     }
 }

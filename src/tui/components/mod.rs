@@ -19,3 +19,4 @@ pub mod subagent_card;
 pub mod todo_card;
 pub mod tool_card;
 pub mod transcript;
+pub mod usage_stats;

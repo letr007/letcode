@@ -522,6 +522,7 @@ pub enum DialogKind {
     McpToolsPicker,
     SkillPicker,
     ConfigEditor,
+    UsageStats,
 }
 
 impl DialogKind {
@@ -692,6 +693,7 @@ impl ChildTranscriptState {
 pub struct DialogState {
     pub kind: DialogKind,
     pub help: Option<HelpState>,
+    pub usage_stats: Option<Box<crate::tui::components::usage_stats::UsageStatsView>>,
     pub title: String,
     pub description: Option<String>,
     pub items: Vec<DialogItem>,
@@ -1262,6 +1264,7 @@ impl DialogState {
         Self {
             kind,
             help: None,
+            usage_stats: None,
             title: title.into(),
             description,
             items,

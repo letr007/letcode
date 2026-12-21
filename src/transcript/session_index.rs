@@ -66,7 +66,7 @@ fn index_path(base_dir: &Path) -> PathBuf {
     base_dir.join(INDEX_FILE)
 }
 
-fn file_stamp(path: &Path) -> Result<(u64, u128)> {
+pub(super) fn file_stamp(path: &Path) -> Result<(u64, u128)> {
     let meta = fs::metadata(path)
         .with_context(|| format!("failed to stat transcript {}", path.display()))?;
     let mtime_ms = meta
@@ -96,28 +96,31 @@ fn load_index(base_dir: &Path) -> SessionsIndexFile {
 }
 
 fn save_index(base_dir: &Path, index: &SessionsIndexFile) -> Result<()> {
+    write_sidecar(base_dir, INDEX_FILE, &serde_json::to_vec_pretty(index)?)
+}
+
+pub(super) fn write_sidecar(base_dir: &Path, file_name: &str, bytes: &[u8]) -> Result<()> {
     fs::create_dir_all(base_dir)?;
-    let path = index_path(base_dir);
-    let bytes = serde_json::to_vec_pretty(index)?;
-    let prefix = format!(".{INDEX_FILE}.");
+    let path = base_dir.join(file_name);
+    let prefix = format!(".{file_name}.");
     let mut builder = tempfile::Builder::new();
     builder.prefix(&prefix).suffix(".tmp");
     #[cfg(unix)]
     builder.permissions(fs::Permissions::from_mode(0o666));
     let mut temp = builder.tempfile_in(base_dir).with_context(|| {
         format!(
-            "failed to create session index temporary file in {}",
+            "failed to create {file_name} temporary file in {}",
             base_dir.display()
         )
     })?;
-    temp.write_all(&bytes)
-        .with_context(|| format!("failed to write session index {}", temp.path().display()))?;
+    temp.write_all(bytes)
+        .with_context(|| format!("failed to write {}", temp.path().display()))?;
     temp.as_file()
         .sync_all()
-        .with_context(|| format!("failed to sync session index {}", temp.path().display()))?;
+        .with_context(|| format!("failed to sync {}", temp.path().display()))?;
     let tmp = temp.into_temp_path().keep()?;
     crate::config::replace_file(&tmp, &path)
-        .with_context(|| format!("failed to replace session index {}", path.display()))?;
+        .with_context(|| format!("failed to replace {}", path.display()))?;
     Ok(())
 }
 

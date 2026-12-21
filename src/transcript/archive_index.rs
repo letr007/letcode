@@ -33,7 +33,7 @@ pub(crate) const TRANSCRIPT_SUFFIX: &str = ".jsonl.zst";
 pub(crate) const ARTIFACTS_SUFFIX: &str = ".tar.zst";
 /// Mirrors `sessions/children`: child transcripts are archived below the top
 /// level so listing the archive directory never reports a child as a session.
-const CHILDREN_DIR: &str = "children";
+pub(crate) const CHILDREN_DIR: &str = "children";
 /// Mirrors `sessions/artifacts`.
 const ARTIFACTS_DIR: &str = "artifacts";
 
