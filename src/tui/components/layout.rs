@@ -2,9 +2,13 @@ use ratatui::layout::Rect;
 
 use crate::tui::measure::display_width;
 use crate::tui::state::{ComposerToken, ComposerTokenLabeler, TuiState};
+use crate::tui::theme::{ComposerLayout, FrameStyle};
 
 use super::super::surface;
-use super::{composer::composer_textarea_width, slash_panel};
+use super::{
+    composer::{composer_textarea_width, composer_textarea_width_for},
+    slash_panel,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WorkspaceLayoutMetrics {
@@ -71,27 +75,46 @@ pub fn workspace_area(area: Rect) -> Rect {
     )
 }
 
-pub fn composer_height(
+pub fn composer_height_for_layout(
     total_height: u16,
     input: &str,
     tokens: &[ComposerToken],
     width: usize,
+    layout: ComposerLayout,
 ) -> u16 {
-    match total_height {
-        0..=2 => 0,
-        3..=5 => 1,
-        6..=8 => 3,
-        _ => {
-            let text_width = composer_textarea_width(u16::try_from(width).unwrap_or(u16::MAX));
-            let rows = composer_inline_row_count(tokens, input, text_width.max(1)) as u16;
-            let clamped = rows.clamp(surface::TEXTAREA_MIN_ROWS, surface::TEXTAREA_MAX_ROWS);
-            (surface::PROMPT_INNER_PAD_TOP
-                + clamped
-                + surface::PROMPT_METADATA_PAD_TOP
-                + 1
-                + surface::PROMPT_INNER_PAD_BOTTOM)
-                .min(total_height.saturating_sub(2))
-        }
+    match layout {
+        ComposerLayout::Standard => match total_height {
+            0..=2 => 0,
+            3..=5 => 1,
+            6..=8 => 3,
+            _ => {
+                let text_width = composer_textarea_width(u16::try_from(width).unwrap_or(u16::MAX));
+                let rows = composer_inline_row_count(tokens, input, text_width.max(1)) as u16;
+                let clamped = rows.clamp(surface::TEXTAREA_MIN_ROWS, surface::TEXTAREA_MAX_ROWS);
+                (surface::PROMPT_INNER_PAD_TOP
+                    + clamped
+                    + surface::PROMPT_METADATA_PAD_TOP
+                    + 1
+                    + surface::PROMPT_INNER_PAD_BOTTOM)
+                    .min(total_height.saturating_sub(2))
+            }
+        },
+        ComposerLayout::Compact => match total_height {
+            0..=2 => 0,
+            3..=4 => 1,
+            5 => 2,
+            _ => {
+                let text_width = composer_textarea_width_for(
+                    u16::try_from(width).unwrap_or(u16::MAX),
+                    ComposerLayout::Compact,
+                );
+                let rows = composer_inline_row_count(tokens, input, text_width.max(1)) as u16;
+                let clamped = rows.clamp(surface::TEXTAREA_MIN_ROWS, surface::TEXTAREA_MAX_ROWS);
+                clamped
+                    .saturating_add(2)
+                    .min(total_height.saturating_sub(2))
+            }
+        },
     }
 }
 
@@ -161,8 +184,8 @@ pub fn approval_composer_height(total_height: u16) -> u16 {
 const QUESTION_SHELL_ROWS: u16 = 4;
 const QUESTION_MIN_COMPOSER_ROWS: u16 = 6;
 
-pub fn question_composer_height(total_height: u16, card_frame: bool) -> u16 {
-    question_composer_height_for_content(total_height, 2, card_frame)
+pub fn question_composer_height(total_height: u16, framed: bool) -> u16 {
+    question_composer_height_for_content(total_height, 2, framed)
 }
 
 /// Height for the connected question surface: content, its padding/cap, and its action row.
@@ -170,13 +193,13 @@ pub fn question_composer_height(total_height: u16, card_frame: bool) -> u16 {
 pub fn question_composer_height_for_content(
     total_height: u16,
     content_rows: usize,
-    card_frame: bool,
+    framed: bool,
 ) -> u16 {
     let requested = u16::try_from(content_rows)
         .unwrap_or(u16::MAX)
         .saturating_add(QUESTION_SHELL_ROWS)
-        .saturating_add(u16::from(card_frame))
-        .max(QUESTION_MIN_COMPOSER_ROWS + u16::from(card_frame));
+        .saturating_add(u16::from(framed))
+        .max(QUESTION_MIN_COMPOSER_ROWS + u16::from(framed));
     // The connected prompt shares the workspace with the content gap and global footer.
     // Never request more rows than that stack can physically contain.
     requested.min(total_height.saturating_sub(question_workspace_overhead(total_height)))
@@ -235,6 +258,7 @@ pub fn split_workspace_layout(area: Rect, metrics: WorkspaceLayoutMetrics) -> [R
     [transcript, gap, slash, composer, footer]
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn workspace_metrics(
     area: Rect,
     input: &str,
@@ -243,24 +267,35 @@ pub fn workspace_metrics(
     has_question: bool,
     is_read_only_child_view: bool,
     slash_panel_height: u16,
-    card_frame: bool,
+    frame_style: FrameStyle,
+    composer_layout: ComposerLayout,
 ) -> WorkspaceLayoutMetrics {
+    let framed = frame_style.is_framed();
     let slash_panel_height = if has_permission || has_question {
         0
     } else {
         slash_panel_height
     };
-    let composer_height = if has_permission {
-        approval_composer_height(area.height)
+    let (composer_height, add_frame_row) = if has_permission {
+        (approval_composer_height(area.height), framed)
     } else if has_question {
-        question_composer_height(area.height, card_frame)
+        (question_composer_height(area.height, framed), framed)
     } else if is_read_only_child_view && input.is_empty() {
-        child_read_only_composer_height(area.height)
+        (child_read_only_composer_height(area.height), framed)
     } else {
-        composer_height(area.height, input, tokens, area.width as usize)
-            .min(area.height.saturating_sub(1))
+        (
+            composer_height_for_layout(
+                area.height,
+                input,
+                tokens,
+                area.width as usize,
+                composer_layout,
+            )
+            .min(area.height.saturating_sub(1)),
+            framed && composer_layout == ComposerLayout::Standard,
+        )
     };
-    let composer_height = if card_frame && composer_height > 0 {
+    let composer_height = if add_frame_row && composer_height > 0 {
         composer_height
             .saturating_add(1)
             .min(area.height.saturating_sub(1))

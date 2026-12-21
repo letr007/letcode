@@ -1420,11 +1420,11 @@ fn build_compaction_block_lines(
 fn card_content_width(width: usize, theme: Theme) -> usize {
     width
         .saturating_sub(surface::CARD_PAD_RIGHT as usize)
-        .saturating_sub(usize::from(theme.card_frame))
+        .saturating_sub(usize::from(theme.frame_style.is_framed()))
 }
 
 fn pad_card_document(mut document: Document<Style>, width: usize, theme: Theme) -> Document<Style> {
-    if theme.card_frame {
+    if theme.frame_style.is_framed() {
         frame_card_document(&mut document, width, theme);
     } else {
         pad_card_lines(&mut document, 0, width);
@@ -1486,11 +1486,13 @@ fn frame_card_document(document: &mut Document<Style>, width: usize, theme: Them
     if let Some(boundary) = document.breaks.last_mut() {
         *boundary = Break::BlockBreak;
     }
+    let (tl, tr, bl, br) = theme.frame_style.corners();
+    let horizontal = "─".repeat(width.saturating_sub(2));
     document.lines.insert(
         0,
         RenderLine {
             spans: vec![RenderSpan::decoration(
-                format!("┌{}┐", "─".repeat(width.saturating_sub(2))),
+                format!("{tl}{horizontal}{tr}"),
                 border_style,
             )],
         },
@@ -1498,7 +1500,7 @@ fn frame_card_document(document: &mut Document<Style>, width: usize, theme: Them
     document.breaks.insert(0, Break::HardBreak);
     document.lines.push(RenderLine {
         spans: vec![RenderSpan::decoration(
-            format!("└{}┘", "─".repeat(width.saturating_sub(2))),
+            format!("{bl}{horizontal}{br}"),
             border_style,
         )],
     });
@@ -1506,7 +1508,7 @@ fn frame_card_document(document: &mut Document<Style>, width: usize, theme: Them
 }
 
 fn frame_user_card_lines(document: &mut Document<Style>, start: usize, width: usize, theme: Theme) {
-    if !theme.card_frame || width < 3 {
+    if !theme.frame_style.is_framed() || width < 3 {
         return;
     }
 
@@ -1517,17 +1519,18 @@ fn frame_user_card_lines(document: &mut Document<Style>, start: usize, width: us
         return;
     }
 
+    let (tl, tr, bl, br) = theme.frame_style.corners();
     let border_style = Style::default().fg(theme.border).bg(theme.root_bg);
     let horizontal = "─".repeat(width.saturating_sub(2));
     let top = RenderLine {
         spans: vec![RenderSpan::decoration(
-            format!("┌{horizontal}┐"),
+            format!("{tl}{horizontal}{tr}"),
             border_style,
         )],
     };
     let bottom = RenderLine {
         spans: vec![RenderSpan::decoration(
-            format!("└{horizontal}┘"),
+            format!("{bl}{horizontal}{br}"),
             border_style,
         )],
     };
@@ -2086,7 +2089,7 @@ fn build_user_message(
 
     // 顶部空 card 行（decoration）
     push_user_card_line_into(out, "", None, width, theme, None);
-    if theme.card_frame {
+    if theme.frame_style.is_framed() {
         push_user_card_line_into(out, "", None, width, theme, None);
     }
     // 内容行：每个 chunk 一行
@@ -2182,7 +2185,7 @@ fn build_user_message(
 
     // 底部空 card 行（decoration）
     push_user_card_line_into(out, "", None, width, theme, None);
-    if theme.card_frame {
+    if theme.frame_style.is_framed() {
         push_user_card_line_into(out, "", None, width, theme, None);
     }
     frame_user_card_lines(&mut out.document, card_start, width, theme);
@@ -2238,7 +2241,7 @@ fn push_user_card_content_line_into(
     theme: Theme,
     boundary: Break,
 ) {
-    let framed = theme.card_frame && width >= 3;
+    let framed = theme.frame_style.is_framed() && width >= 3;
     let bar_style = if framed {
         Style::default().fg(theme.border).bg(theme.root_bg)
     } else {
@@ -2359,7 +2362,7 @@ fn append_tool_document(
     width: usize,
     theme: Theme,
 ) {
-    if theme.card_frame && document.lines.len() <= 1 {
+    if theme.frame_style.is_framed() && document.lines.len() <= 1 {
         pad_card_lines(&mut document, 0, width);
         out.document.append(document);
     } else {

@@ -149,12 +149,17 @@ pub fn render(frame: &mut Frame<'_>, state: &mut TuiState) {
         state.pending_question.is_some(),
         state.is_read_only_child_view(),
         layout::slash_panel_height(state),
-        theme.card_frame,
+        theme.frame_style,
+        theme.composer_layout,
     );
     if let Some(question) = state.pending_question.as_ref() {
         let confirm_label = state.t("question.confirm");
-        metrics.composer_height =
-            question_composer_height(question, workspace, theme.card_frame, &confirm_label);
+        metrics.composer_height = question_composer_height(
+            question,
+            workspace,
+            theme.frame_style.is_framed(),
+            &confirm_label,
+        );
         metrics.transcript_viewport_height = workspace
             .height
             .saturating_sub(metrics.composer_height)
@@ -614,29 +619,29 @@ fn confirm_body_row_count(
     rows
 }
 
-fn question_content_width(area_width: u16, card_frame: bool) -> usize {
+fn question_content_width(area_width: u16, framed: bool) -> usize {
     area_width
         .saturating_sub(surface::ACCENT_BAR_WIDTH)
         .saturating_sub(surface::PROMPT_INNER_PAD_X)
         .saturating_sub(surface::CARD_PAD_RIGHT)
-        .saturating_sub(u16::from(card_frame))
+        .saturating_sub(u16::from(framed))
         .max(1) as usize
 }
 
 fn question_composer_height(
     question: &crate::tui::state::PendingQuestionState,
     workspace: Rect,
-    card_frame: bool,
+    framed: bool,
     confirm_label: &str,
 ) -> u16 {
     layout::question_composer_height_for_content(
         workspace.height,
         question_full_row_count(
             question,
-            question_content_width(workspace.width, card_frame),
+            question_content_width(workspace.width, framed),
             confirm_label,
         ),
-        card_frame,
+        framed,
     )
 }
 
@@ -1121,13 +1126,17 @@ fn render_dashboard(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, the
     let prompt_width = content_area
         .width
         .clamp(1, surface::WELCOME_PROMPT_MAX_WIDTH);
-    let prompt_height = layout::composer_height(
+    let prompt_height = layout::composer_height_for_layout(
         content_area.height,
         &state.input_buffer,
         &state.composer_tokens,
         prompt_width as usize,
+        theme.composer_layout,
     )
-    .saturating_add(u16::from(theme.card_frame))
+    .saturating_add(u16::from(
+        theme.frame_style.is_framed()
+            && theme.composer_layout == crate::tui::theme::ComposerLayout::Standard,
+    ))
     .clamp(1, content_area.height);
     let slash_height =
         layout::slash_panel_height(state).min(content_area.height.saturating_sub(prompt_height));

@@ -84,7 +84,13 @@ TUI 内置英文和简体中文。
 
 内置主题包括 `dark`、`plain`、`glass`、`wireframe`、`rainbow` 和 `light`。
 `/theme` 打开主题选择器。
-外部主题使用 `themes/*.toml` 配置前景色、背景色和强调色。
+外部主题使用 `themes/*.toml` 配置前景色、背景色和强调色，并可选配置以下声明式视觉能力字段（省略时默认与 `dark` 一致）：
+
+- `frame_style`：`none`（默认）、`square`、`rounded`，控制消息卡、弹窗与选择器的框线样式。
+- `separator_style`：`dot`（默认）、`space`，控制页脚、输入区元信息与弹窗提示项之间的分隔符。
+- `meter_style`：`block`（默认）、`hairline`，控制上下文进度条与滚动条的绘制样式。
+- `composer_layout`：`standard`（默认）、`compact`，控制文本输入区的标准面板或紧凑无框布局。
+- `spinner_style`：`scanner`（默认）、`ripple`，控制页脚运行中指示器的纯帧动画样式。
 
 ## 源码索引
 

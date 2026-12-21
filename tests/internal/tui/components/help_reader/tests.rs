@@ -49,25 +49,34 @@ fn draw(state: &mut TuiState, width: u16, height: u16) -> String {
 #[test]
 fn reader_shell_follows_picker_theme_and_header_styles() {
     let area = Rect::new(0, 0, 120, 30);
+    let mut rounded = Theme::wireframe();
+    rounded.frame_style = crate::tui::theme::FrameStyle::Rounded;
     for theme in [
         Theme::dark(),
         Theme::plain_for(None),
         Theme::glass(),
         Theme::wireframe(),
+        rounded,
     ] {
         let mut state = state(Language::En);
         let buffer = draw_buffer(&mut state, area.width, area.height, theme);
         let panel = reader_area(area);
-        let inner = panel.inner(if theme.card_frame {
+        let framed = theme.frame_style.is_framed();
+        let inner = panel.inner(if framed {
             Margin::new(2, 1)
         } else {
             Margin::new(3, 2)
         });
         let corner = &buffer[(panel.x, panel.y)];
-        assert_eq!(corner.symbol(), if theme.card_frame { "┌" } else { " " });
+        let expected_corner = if framed {
+            theme.frame_style.corners().0
+        } else {
+            " "
+        };
+        assert_eq!(corner.symbol(), expected_corner);
         assert_eq!(
             corner.bg,
-            if theme.card_frame {
+            if framed {
                 theme.root_bg
             } else {
                 theme.elevated_bg

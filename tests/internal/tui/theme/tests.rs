@@ -94,7 +94,8 @@ fn glass_theme_leaves_every_surface_to_the_terminal() {
     ] {
         assert_eq!(surface, Color::Reset);
     }
-    assert!(!glass.card_frame);
+    assert_eq!(glass.frame_style, FrameStyle::None);
+    assert!(!glass.frame_style.is_framed());
     assert!(!glass.paints_panels());
     assert!(Theme::plain_for(None).paints_panels());
 }
@@ -103,13 +104,52 @@ fn glass_theme_leaves_every_surface_to_the_terminal() {
 fn wireframe_theme_keeps_transparent_surfaces_and_enables_card_frames() {
     let wireframe = Theme::for_name(ThemeName::Wireframe, 0, None);
 
-    assert!(wireframe.card_frame);
+    assert_eq!(wireframe.frame_style, FrameStyle::Square);
+    assert!(wireframe.frame_style.is_framed());
+    assert_eq!(wireframe.frame_style.corners(), ("┌", "┐", "└", "┘"));
+    assert_eq!(wireframe.separator_style, SeparatorStyle::Dot);
+    assert_eq!(wireframe.meter_style, MeterStyle::Block);
+    assert_eq!(wireframe.composer_layout, ComposerLayout::Standard);
+    assert_eq!(wireframe.spinner_style, SpinnerStyle::Scanner);
     assert_eq!(wireframe.root_bg, Color::Reset);
     assert_eq!(wireframe.element_bg, Color::Reset);
     assert_eq!(wireframe.border, Color::Rgb(0x70, 0x80, 0x9a));
     assert_eq!(wireframe.diff_add_bg, Theme::dark().diff_add_bg);
     assert_eq!(wireframe.diff_delete_bg, Theme::dark().diff_delete_bg);
     assert_eq!(wireframe.diff_hunk_bg, Theme::dark().diff_hunk_bg);
+}
+
+#[test]
+fn theme_capability_enums_parse_and_expose_orthogonal_defaults() {
+    assert_eq!(FrameStyle::default(), FrameStyle::None);
+    assert_eq!(FrameStyle::parse("rounded"), Some(FrameStyle::Rounded));
+    assert_eq!(FrameStyle::parse(" SQUARE "), Some(FrameStyle::Square));
+    assert_eq!(FrameStyle::parse("invalid"), None);
+    assert_eq!(FrameStyle::Rounded.corners(), ("╭", "╮", "╰", "╯"));
+
+    assert_eq!(SeparatorStyle::default(), SeparatorStyle::Dot);
+    assert_eq!(SeparatorStyle::parse("space"), Some(SeparatorStyle::Space));
+    assert_eq!(SeparatorStyle::Dot.inline(), " · ");
+    assert_eq!(SeparatorStyle::Space.inline(), "  ");
+    assert_eq!(SeparatorStyle::Dot.wide(), "  ·  ");
+    assert_eq!(SeparatorStyle::Space.wide(), "   ");
+    assert_eq!(SeparatorStyle::Dot.bullet(), "  •  ");
+    assert_eq!(SeparatorStyle::Space.bullet(), "   ");
+
+    assert_eq!(MeterStyle::default(), MeterStyle::Block);
+    assert_eq!(MeterStyle::parse("hairline"), Some(MeterStyle::Hairline));
+    assert_eq!(MeterStyle::parse("thin"), None);
+
+    assert_eq!(ComposerLayout::default(), ComposerLayout::Standard);
+    assert_eq!(
+        ComposerLayout::parse("compact"),
+        Some(ComposerLayout::Compact)
+    );
+    assert_eq!(ComposerLayout::parse("minimal"), None);
+
+    assert_eq!(SpinnerStyle::default(), SpinnerStyle::Scanner);
+    assert_eq!(SpinnerStyle::parse("ripple"), Some(SpinnerStyle::Ripple));
+    assert_eq!(SpinnerStyle::parse("pulse"), None);
 }
 
 #[test]

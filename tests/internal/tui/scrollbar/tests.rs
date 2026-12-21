@@ -104,3 +104,20 @@ fn every_cell_of_a_tall_track_stays_within_the_thumb_bounds() {
     assert!(geometry.contains_row(start / EIGHTHS));
     assert!(geometry.contains_row((end - 1) / EIGHTHS));
 }
+
+#[test]
+fn hairline_meter_renders_vertical_bar_thumb_and_dim_track() {
+    let mut theme = Theme::dark();
+    theme.meter_style = MeterStyle::Hairline;
+
+    let top = geometry(0);
+    let (thumb_sym, thumb_style) = top.cell(0, theme, backdrop());
+    assert_eq!(thumb_sym, '┃');
+    assert_eq!(thumb_style.fg, Some(theme.muted_text));
+    assert_eq!(thumb_style.bg, Some(theme.root_bg));
+
+    let (track_sym, track_style) = top.cell(1, theme, backdrop());
+    assert_eq!(track_sym, '│');
+    assert_eq!(track_style.fg, Some(theme.dim_text));
+    assert_eq!(track_style.bg, Some(theme.root_bg));
+}

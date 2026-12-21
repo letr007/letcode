@@ -42,7 +42,7 @@ pub fn render_usage_stats(frame: &mut Frame<'_>, state: &TuiState, area: Rect, t
     let panel = panel_area(area);
     frame.render_widget(Clear, panel);
     frame.render_widget(Block::default().style(theme.elevated_style()), panel);
-    let inner = panel.inner(if theme.card_frame {
+    let inner = panel.inner(if theme.frame_style.is_framed() {
         Margin::new(2, 1)
     } else {
         Margin::new(3, 2)

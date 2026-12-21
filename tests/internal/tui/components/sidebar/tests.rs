@@ -780,3 +780,19 @@ fn sidebar_renders_builtin_and_mcp_tool_buckets_in_en_and_zh_with_distinct_color
         assert_ne!(builtin_color, mcp_color);
     }
 }
+
+#[test]
+fn hairline_context_bar_keeps_remaining_track_visible_on_transparent_panels() {
+    let mut theme = Theme::glass();
+    theme.meter_style = crate::tui::theme::MeterStyle::Hairline;
+
+    let line = context_bar_spans(10, 3, &[(30, theme.accent)], theme);
+    let glyphs = line
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect::<String>();
+    assert_eq!(glyphs, "━━━───────");
+    assert_eq!(line.spans[0].style.fg, Some(theme.accent));
+    assert_eq!(line.spans[9].style.fg, Some(theme.border));
+}

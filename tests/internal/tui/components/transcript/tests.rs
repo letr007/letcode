@@ -2879,3 +2879,54 @@ fn reasoning_toggle_preserves_scroll_anchor_when_reading_history() {
         "{collapsed_back}"
     );
 }
+
+#[test]
+fn rounded_frame_style_uses_rounded_corners_on_user_and_tool_cards() {
+    let mut state = TuiState::default();
+    state
+        .timeline
+        .push_restored_message(MessageRole::User, "hello rounded".into());
+    state.apply_event(SessionEvent::ToolStarted(ToolStartedEvent::new(
+        "call-1",
+        "shell__exec",
+        "cargo test",
+    )));
+    let mut finished =
+        ToolFinishedEvent::new("call-1", "shell__exec", "cargo test", ToolOutcome::Failure);
+    finished.output = Some("line 1\nline 2".into());
+    state.apply_event(SessionEvent::ToolFinished(finished));
+
+    let mut rounded = Theme::wireframe();
+    rounded.frame_style = crate::tui::theme::FrameStyle::Rounded;
+
+    let square_out = transcript_lines(&state, Theme::wireframe(), 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        square_out.contains('┌') && square_out.contains('└'),
+        "{square_out}"
+    );
+    assert!(
+        !square_out.contains('╭') && !square_out.contains('╰'),
+        "{square_out}"
+    );
+
+    let rounded_out = transcript_lines(&state, rounded, 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rounded_out.contains('╭')
+            && rounded_out.contains('╮')
+            && rounded_out.contains('╰')
+            && rounded_out.contains('╯'),
+        "{rounded_out}"
+    );
+    assert!(
+        !rounded_out.contains('┌') && !rounded_out.contains('└'),
+        "{rounded_out}"
+    );
+}

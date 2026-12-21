@@ -10,14 +10,142 @@ const ELEVATED_LIFT: f32 = 0.20;
 
 const ASSUMED_BACKGROUND: Rgb = (24, 25, 34);
 
-/// Shared TUI color tokens.
+/// Box border style for framed cards, pickers, dialogs, and connected prompts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FrameStyle {
+    #[default]
+    None,
+    Square,
+    Rounded,
+}
+
+impl FrameStyle {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "none" => Some(Self::None),
+            "square" => Some(Self::Square),
+            "rounded" => Some(Self::Rounded),
+            _ => None,
+        }
+    }
+
+    pub const fn is_framed(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub const fn corners(self) -> (&'static str, &'static str, &'static str, &'static str) {
+        match self {
+            Self::Rounded => ("╭", "╮", "╰", "╯"),
+            Self::None | Self::Square => ("┌", "┐", "└", "┘"),
+        }
+    }
+}
+
+/// Delimiter style between adjacent metadata items and hint entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SeparatorStyle {
+    #[default]
+    Dot,
+    Space,
+}
+
+impl SeparatorStyle {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "dot" => Some(Self::Dot),
+            "space" => Some(Self::Space),
+            _ => None,
+        }
+    }
+
+    pub const fn inline(self) -> &'static str {
+        match self {
+            Self::Dot => " · ",
+            Self::Space => "  ",
+        }
+    }
+
+    pub const fn wide(self) -> &'static str {
+        match self {
+            Self::Dot => "  ·  ",
+            Self::Space => "   ",
+        }
+    }
+
+    pub const fn bullet(self) -> &'static str {
+        match self {
+            Self::Dot => "  •  ",
+            Self::Space => "   ",
+        }
+    }
+}
+
+/// Visual style for progress meters, context bars, and scrollbars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MeterStyle {
+    #[default]
+    Block,
+    Hairline,
+}
+
+impl MeterStyle {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "block" => Some(Self::Block),
+            "hairline" => Some(Self::Hairline),
+            _ => None,
+        }
+    }
+}
+
+/// Layout variant for the interactive text composer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ComposerLayout {
+    #[default]
+    Standard,
+    Compact,
+}
+
+impl ComposerLayout {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "standard" => Some(Self::Standard),
+            "compact" => Some(Self::Compact),
+            _ => None,
+        }
+    }
+}
+
+/// Pure-frame running indicator animation style in the footer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpinnerStyle {
+    #[default]
+    Scanner,
+    Ripple,
+}
+
+impl SpinnerStyle {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "scanner" => Some(Self::Scanner),
+            "ripple" => Some(Self::Ripple),
+            _ => None,
+        }
+    }
+}
+
+/// Shared TUI color tokens and declarative visual capabilities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
     pub root_bg: Color,
     pub surface_bg: Color,
     pub element_bg: Color,
     pub elevated_bg: Color,
-    pub card_frame: bool,
+    pub frame_style: FrameStyle,
+    pub separator_style: SeparatorStyle,
+    pub meter_style: MeterStyle,
+    pub composer_layout: ComposerLayout,
+    pub spinner_style: SpinnerStyle,
     pub light: bool,
     pub border: Color,
     pub text: Color,
@@ -45,7 +173,11 @@ impl Theme {
             surface_bg: Color::Rgb(24, 24, 26),
             element_bg: Color::Rgb(30, 30, 32),
             elevated_bg: Color::Rgb(38, 38, 40),
-            card_frame: false,
+            frame_style: FrameStyle::None,
+            separator_style: SeparatorStyle::Dot,
+            meter_style: MeterStyle::Block,
+            composer_layout: ComposerLayout::Standard,
+            spinner_style: SpinnerStyle::Scanner,
             light: false,
             border: Color::Rgb(50, 50, 54),
             text: Color::Rgb(220, 220, 220),
@@ -107,7 +239,7 @@ impl Theme {
 
     pub const fn wireframe() -> Self {
         let mut theme = Self::glass();
-        theme.card_frame = true;
+        theme.frame_style = FrameStyle::Square;
         theme.border = Color::Rgb(0x70, 0x80, 0x9a);
         theme.text = Color::Rgb(0xde, 0xe7, 0xf2);
         theme.muted_text = Color::Rgb(0x9b, 0xa8, 0xbb);

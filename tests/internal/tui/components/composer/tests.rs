@@ -565,3 +565,93 @@ fn slash_panel_is_hidden_while_permission_prompt_is_pending() {
         "{rendered}"
     );
 }
+
+#[test]
+fn compact_composer_renders_frameless_prompt_localized_placeholder_and_aligned_cursor() {
+    let mut theme = Theme::dark();
+    theme.composer_layout = crate::tui::theme::ComposerLayout::Compact;
+    theme.separator_style = crate::tui::theme::SeparatorStyle::Space;
+    theme.frame_style = crate::tui::theme::FrameStyle::Rounded;
+
+    let mut state = TuiState::new("gpt-5.5", "GPT-5.5", "safe");
+    state.set_language(Some(crate::tui::i18n::Language::En));
+    state.set_provider_label("openai");
+    state.set_reasoning_effort_label(Some("high".into()));
+
+    let area = Rect::new(0, 0, 80, 3);
+    let backend = TestBackend::new(area.width, area.height);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| render_composer(frame, &mut state, area, theme))
+        .expect("draw");
+    let rows = (0..area.height)
+        .map(|y| {
+            (0..area.width)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    assert!(rows[0].starts_with("❯ "), "{rows:?}");
+    assert!(
+        rows[0].contains(&state.t("ui.message_placeholder")),
+        "{rows:?}"
+    );
+    assert!(
+        !rows[0].contains("╭") && !rows[2].contains("╰"),
+        "compact composer stays frameless even with FrameStyle::Rounded: {rows:?}"
+    );
+    assert!(rows[2].contains("GPT-5.5  openai  high  safe"), "{rows:?}");
+    assert!(!rows[2].contains('·'), "{rows:?}");
+    assert_eq!(state.composer_cursor_position, Some((2, 0)));
+
+    // Multiline input wraps and keeps cursor inside shared textarea geometry.
+    state.set_input("first line\nsecond");
+    let multi_area = Rect::new(0, 0, 80, 4);
+    let backend = TestBackend::new(multi_area.width, multi_area.height);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| render_composer(frame, &mut state, multi_area, theme))
+        .expect("draw");
+    let geom = compact_composer_geometry(multi_area, false);
+    assert_eq!(geom.textarea_area, Rect::new(2, 0, 78, 2));
+    assert_eq!(state.composer_cursor_position, Some((2 + 6, 1)));
+
+    // Narrow fallback (width < 16) still uses compact arrow and stays within bounds.
+    let tiny_area = Rect::new(0, 0, 12, 1);
+    let backend = TestBackend::new(tiny_area.width, tiny_area.height);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| render_composer(frame, &mut state, tiny_area, theme))
+        .expect("draw");
+    let (cx, cy) = state.composer_cursor_position.expect("tiny cursor");
+    assert!(cx >= 2 && cx < tiny_area.width && cy == 0);
+}
+
+#[test]
+fn rounded_standard_composer_draws_rounded_corners_orthogonally() {
+    let mut theme = Theme::wireframe();
+    theme.frame_style = crate::tui::theme::FrameStyle::Rounded;
+    let mut state = TuiState::new("gpt-5.5", "GPT-5.5", "default");
+    state.set_language(Some(crate::tui::i18n::Language::En));
+
+    let backend = TestBackend::new(60, 6);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| render_composer(frame, &mut state, Rect::new(0, 0, 60, 6), theme))
+        .expect("draw");
+    let rows = (0..6)
+        .map(|y| {
+            (0..60)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        rows[0].starts_with('╭') && rows[0].ends_with('╮'),
+        "{rows:?}"
+    );
+    assert!(
+        rows[5].starts_with('╰') && rows[5].ends_with('╯'),
+        "{rows:?}"
+    );
+}

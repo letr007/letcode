@@ -97,21 +97,22 @@ pub fn render_dialog(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, th
         lines.push(Line::default());
     }
 
+    let sep = theme.separator_style.bullet();
     let footer = match &dialog.kind {
         DialogKind::SessionDeleteConfirm => Line::from(vec![
             Span::styled("Enter", accent_style(theme)),
             Span::styled(format!(" {}", state.t("ui.confirm")), muted_style(theme)),
-            Span::styled("  •  ", muted_style(theme)),
+            Span::styled(sep, muted_style(theme)),
             Span::styled("Esc", accent_style(theme)),
             Span::styled(format!(" {}", state.t("ui.cancel")), muted_style(theme)),
         ]),
         _ => Line::from(vec![
             Span::styled("↑/↓", accent_style(theme)),
             Span::styled(format!(" {}", state.t("ui.navigate")), muted_style(theme)),
-            Span::styled("  •  ", muted_style(theme)),
+            Span::styled(sep, muted_style(theme)),
             Span::styled("Enter", accent_style(theme)),
             Span::styled(format!(" {}", state.t("ui.confirm")), muted_style(theme)),
-            Span::styled("  •  ", muted_style(theme)),
+            Span::styled(sep, muted_style(theme)),
             Span::styled("Esc", accent_style(theme)),
             Span::styled(format!(" {}", state.t("ui.cancel")), muted_style(theme)),
         ]),
@@ -173,7 +174,7 @@ fn render_rename_dialog(
         Line::from(vec![
             Span::styled("Enter", accent_style(theme)),
             Span::styled(format!(" {}", state.t("ui.confirm")), muted_style(theme)),
-            Span::styled("  ·  ", muted_style(theme)),
+            Span::styled(theme.separator_style.wide(), muted_style(theme)),
             Span::styled("Esc", accent_style(theme)),
             Span::styled(format!(" {}", state.t("ui.cancel")), muted_style(theme)),
         ]),
@@ -260,7 +261,7 @@ fn render_item_line(item: &DialogItem, selected: bool, theme: Theme) -> Line<'st
         } else {
             muted_style(theme)
         };
-        spans.push(Span::styled(" · ", detail_style));
+        spans.push(Span::styled(theme.separator_style.inline(), detail_style));
         spans.push(Span::styled(detail.clone(), detail_style));
     }
 

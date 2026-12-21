@@ -5,7 +5,9 @@ use anyhow::{Context, Result, bail};
 use ratatui::style::Color;
 use serde::Deserialize;
 
-use super::theme::{Theme, ThemeName};
+use super::theme::{
+    ComposerLayout, FrameStyle, MeterStyle, SeparatorStyle, SpinnerStyle, Theme, ThemeName,
+};
 
 const THEMES_DIR: &str = "themes";
 
@@ -73,6 +75,16 @@ struct ThemeFile {
     element_bg: Option<String>,
     #[serde(default)]
     elevated_bg: Option<String>,
+    #[serde(default)]
+    frame_style: Option<String>,
+    #[serde(default)]
+    separator_style: Option<String>,
+    #[serde(default)]
+    meter_style: Option<String>,
+    #[serde(default)]
+    composer_layout: Option<String>,
+    #[serde(default)]
+    spinner_style: Option<String>,
     #[serde(default)]
     light: Option<bool>,
     #[serde(default)]
@@ -233,7 +245,41 @@ impl ThemeFile {
                 .unwrap_or(base.element_bg),
             elevated_bg: parse_optional_color(self.elevated_bg.as_deref(), "elevated_bg")?
                 .unwrap_or(base.elevated_bg),
-            card_frame: base.card_frame,
+            frame_style: parse_optional_enum(
+                self.frame_style.as_deref(),
+                "frame_style",
+                "none, square, or rounded",
+                FrameStyle::parse,
+            )?
+            .unwrap_or(base.frame_style),
+            separator_style: parse_optional_enum(
+                self.separator_style.as_deref(),
+                "separator_style",
+                "dot or space",
+                SeparatorStyle::parse,
+            )?
+            .unwrap_or(base.separator_style),
+            meter_style: parse_optional_enum(
+                self.meter_style.as_deref(),
+                "meter_style",
+                "block or hairline",
+                MeterStyle::parse,
+            )?
+            .unwrap_or(base.meter_style),
+            composer_layout: parse_optional_enum(
+                self.composer_layout.as_deref(),
+                "composer_layout",
+                "standard or compact",
+                ComposerLayout::parse,
+            )?
+            .unwrap_or(base.composer_layout),
+            spinner_style: parse_optional_enum(
+                self.spinner_style.as_deref(),
+                "spinner_style",
+                "scanner or ripple",
+                SpinnerStyle::parse,
+            )?
+            .unwrap_or(base.spinner_style),
             light: self.light.unwrap_or(base.light),
             border: parse_optional_color(self.border.as_deref(), "border")?.unwrap_or(base.border),
             text: parse_optional_color(self.text.as_deref(), "text")?.unwrap_or(base.text),
@@ -267,6 +313,20 @@ impl ThemeFile {
 }
 
 const COLOR_SYNTAX: &str = "expected #RRGGBB, #RGB, or \"default\"";
+
+fn parse_optional_enum<T>(
+    value: Option<&str>,
+    field: &str,
+    expected: &str,
+    parse: fn(&str) -> Option<T>,
+) -> Result<Option<T>> {
+    match value {
+        None => Ok(None),
+        Some(raw) => parse(raw)
+            .map(Some)
+            .ok_or_else(|| anyhow::anyhow!("invalid {field}: {raw} (expected {expected})")),
+    }
+}
 
 fn parse_optional_color(value: Option<&str>, field: &str) -> Result<Option<Color>> {
     match value {

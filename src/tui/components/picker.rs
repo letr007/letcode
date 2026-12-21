@@ -40,7 +40,7 @@ pub fn render_picker(
     frame.render_widget(Clear, picker_area);
     frame.render_widget(Block::default().style(theme.elevated_style()), picker_area);
 
-    let inner = if theme.card_frame {
+    let inner = if theme.frame_style.is_framed() {
         picker_area.inner(Margin::new(2, 1))
     } else {
         let vertical_margin = if dialog.kind == DialogKind::ConfigEditor && picker_area.height < 9 {
@@ -283,14 +283,18 @@ fn render_config_editor(
 }
 
 pub(super) fn render_three_sided_frame(frame: &mut Frame<'_>, area: Rect, theme: Theme) {
-    if !theme.card_frame || area.width < 3 || area.height < 3 {
+    if !theme.frame_style.is_framed() || area.width < 3 || area.height < 3 {
         return;
     }
 
+    let (tl, tr, bl, br) = theme.frame_style.corners();
     let style = Style::default().fg(theme.border).bg(theme.root_bg);
     let horizontal = "─".repeat(area.width.saturating_sub(2) as usize);
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(format!("┌{horizontal}┐"), style))),
+        Paragraph::new(Line::from(Span::styled(
+            format!("{tl}{horizontal}{tr}"),
+            style,
+        ))),
         Rect::new(area.x, area.y, area.width, 1),
     );
 
@@ -312,7 +316,10 @@ pub(super) fn render_three_sided_frame(frame: &mut Frame<'_>, area: Rect, theme:
     );
 
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(format!("└{horizontal}┘"), style))),
+        Paragraph::new(Line::from(Span::styled(
+            format!("{bl}{horizontal}{br}"),
+            style,
+        ))),
         Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
     );
 }
@@ -587,16 +594,17 @@ fn render_session_picker_footer(
         SessionPickerScope::Workspace => state.t("ui.session_scope_all"),
         SessionPickerScope::All => state.t("ui.session_scope_this"),
     };
+    let sep = theme.separator_style.wide();
     let spans = vec![
         Span::styled("←/→", accent_style(theme)),
         Span::styled(format!(" {target}"), muted_style(theme)),
-        Span::styled("  ·  ", muted_style(theme)),
+        Span::styled(sep, muted_style(theme)),
         Span::styled("Enter", accent_style(theme)),
         Span::styled(format!(" {}", state.t("ui.select")), muted_style(theme)),
-        Span::styled("  ·  ", muted_style(theme)),
+        Span::styled(sep, muted_style(theme)),
         Span::styled("Ctrl-D", accent_style(theme)),
         Span::styled(format!(" {}", state.t("ui.delete")), muted_style(theme)),
-        Span::styled("  ·  ", muted_style(theme)),
+        Span::styled(sep, muted_style(theme)),
         Span::styled("Esc", accent_style(theme)),
         Span::styled(format!(" {}", state.t("ui.close")), muted_style(theme)),
     ];
@@ -612,13 +620,14 @@ fn render_expert_model_picker_footer(
     theme: Theme,
     state: &TuiState,
 ) {
+    let sep = theme.separator_style.wide();
     let spans = vec![
         Span::styled("Space", accent_style(theme)),
         Span::styled(format!(" {}", state.t("ui.toggle")), muted_style(theme)),
-        Span::styled("  ·  ", muted_style(theme)),
+        Span::styled(sep, muted_style(theme)),
         Span::styled("Enter", accent_style(theme)),
         Span::styled(format!(" {}", state.t("ui.confirm")), muted_style(theme)),
-        Span::styled("  ·  ", muted_style(theme)),
+        Span::styled(sep, muted_style(theme)),
         Span::styled("Esc", accent_style(theme)),
         Span::styled(format!(" {}", state.t("ui.back")), muted_style(theme)),
     ];
@@ -695,7 +704,7 @@ fn render_config_footer(frame: &mut Frame<'_>, area: Rect, theme: Theme, state: 
             hints.push(("←", state.t("ui.collapse")));
         }
     }
-    let separator = "  ·  ";
+    let separator = theme.separator_style.wide();
     let core_width = hints
         .iter()
         .take(2)
@@ -745,14 +754,15 @@ fn render_mcp_picker_footer(
     state: &TuiState,
     kind: DialogKind,
 ) {
+    let sep = theme.separator_style.wide();
     let spans = match kind {
         DialogKind::McpPicker => vec![
             Span::styled("Space", accent_style(theme)),
             Span::styled(format!(" {}", state.t("ui.toggle")), muted_style(theme)),
-            Span::styled("  ·  ", muted_style(theme)),
+            Span::styled(sep, muted_style(theme)),
             Span::styled("Enter", accent_style(theme)),
             Span::styled(format!(" {}", state.t("ui.tools")), muted_style(theme)),
-            Span::styled("  ·  ", muted_style(theme)),
+            Span::styled(sep, muted_style(theme)),
             Span::styled("Esc", accent_style(theme)),
             Span::styled(format!(" {}", state.t("ui.close")), muted_style(theme)),
         ],
@@ -847,7 +857,7 @@ fn render_context_preview(
         )));
         if !detail.badges.is_empty() {
             lines.push(Line::from(Span::styled(
-                detail.badges.join(" · "),
+                detail.badges.join(theme.separator_style.inline()),
                 muted_style(theme),
             )));
         }
@@ -882,6 +892,7 @@ fn render_context_picker_footer(
     theme: Theme,
     dialog: &DialogState,
 ) {
+    let sep = theme.separator_style.bullet();
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled("↑/↓", accent_style(theme)),
@@ -893,7 +904,7 @@ fn render_context_picker_footer(
                 },
                 muted_style(theme),
             ),
-            Span::styled("  •  ", muted_style(theme)),
+            Span::styled(sep, muted_style(theme)),
             if dialog.detail_focused {
                 Span::styled("Esc", accent_style(theme))
             } else {
@@ -910,7 +921,7 @@ fn render_context_picker_footer(
             if dialog.detail_focused {
                 Span::styled("", muted_style(theme))
             } else {
-                Span::styled("  •  ", muted_style(theme))
+                Span::styled(sep, muted_style(theme))
             },
             if dialog.detail_focused {
                 Span::styled("", muted_style(theme))
