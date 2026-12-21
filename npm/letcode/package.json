@@ -1,6 +1,6 @@
 {
   "name": "@letr/letcode",
-  "version": "0.37.0",
+  "version": "0.38.0",
   "description": "A terminal coding agent with a Ratatui TUI and REPL CLI",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
@@ -23,11 +23,11 @@
     "bin"
   ],
   "optionalDependencies": {
-    "@letr/letcode-darwin-arm64": "0.37.0",
-    "@letr/letcode-darwin-x64": "0.37.0",
-    "@letr/letcode-linux-arm64": "0.37.0",
-    "@letr/letcode-linux-x64": "0.37.0",
-    "@letr/letcode-win32-arm64": "0.37.0",
-    "@letr/letcode-win32-x64": "0.37.0"
+    "@letr/letcode-darwin-arm64": "0.38.0",
+    "@letr/letcode-darwin-x64": "0.38.0",
+    "@letr/letcode-linux-arm64": "0.38.0",
+    "@letr/letcode-linux-x64": "0.38.0",
+    "@letr/letcode-win32-arm64": "0.38.0",
+    "@letr/letcode-win32-x64": "0.38.0"
   }
 }
