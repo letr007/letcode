@@ -21,7 +21,7 @@ use crate::tui::{
 const PANEL_MAX_WIDTH: u16 = 116;
 const PANEL_MAX_HEIGHT: u16 = 34;
 const HEATMAP_LEVELS: [u8; 4] = [40, 60, 80, 100];
-const DAILY_DAYS: i64 = 30;
+const DAILY_SLOT: i64 = 3;
 const DAILY_BAR_ROWS: u16 = 3;
 const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 const RANKED_MAX_ROWS: u16 = 8;
@@ -102,9 +102,15 @@ pub fn render_usage_stats(frame: &mut Frame<'_>, state: &TuiState, area: Rect, t
         let daily_rows = DAILY_BAR_ROWS + 1;
         // Rankings below keep at least their title and two rows.
         if y + daily_rows + 4 < footer_y {
+            let (label_width, weeks) = heatmap_columns(state, inner.width);
             render_daily_bars(
                 frame,
-                Rect::new(inner.x, y, inner.width, daily_rows),
+                Rect::new(
+                    inner.x + label_width,
+                    y,
+                    (weeks * 2).saturating_sub(1) as u16,
+                    daily_rows,
+                ),
                 state,
                 stats,
                 view.today,
@@ -185,6 +191,21 @@ fn summary_lines(state: &TuiState, stats: &UsageStats, theme: Theme) -> [Line<'s
     [Line::from(first), Line::from(second)]
 }
 
+/// Weekday label width and week count; the daily bars align to the same grid.
+fn heatmap_columns(state: &TuiState, width: u16) -> (u16, usize) {
+    let label_width = state
+        .t("usage.weekdays")
+        .split(',')
+        .map(display_width)
+        .max()
+        .unwrap_or(0) as u16
+        + 1;
+    let weeks = usize::from(width.saturating_sub(label_width))
+        .div_ceil(2)
+        .min(REPORT_WEEKS as usize);
+    (label_width, weeks)
+}
+
 /// Each day is one `▀`, roughly square in a terminal cell. The empty lower
 /// half and a blank column between weeks keep the squares apart. Weeks start
 /// on Monday.
@@ -198,22 +219,13 @@ fn render_heatmap(
 ) {
     let weekdays = state.t("usage.weekdays");
     let weekdays = weekdays.split(',').collect::<Vec<_>>();
-    let label_width = weekdays
-        .iter()
-        .map(|label| display_width(label))
-        .max()
-        .unwrap_or(0)
-        + 1;
-    let weeks = (usize::from(area.width)
-        .saturating_sub(label_width)
-        .div_ceil(2))
-    .min(REPORT_WEEKS as usize);
+    let (label_width, weeks) = heatmap_columns(state, area.width);
     if weeks == 0 {
         return;
     }
-    let grid_x = area.x + label_width as u16;
+    let grid_x = area.x + label_width;
     let grid_width = weeks * 2 - 1;
-    let label_room = usize::from(area.width) - label_width;
+    let label_room = usize::from(area.width.saturating_sub(label_width));
     let last_monday = today - (today + 3).rem_euclid(7);
     let first_monday = last_monday - 7 * (weeks as i64 - 1);
     let tokens: HashMap<i64, u64> = stats
@@ -262,7 +274,7 @@ fn render_heatmap(
         if let Some(label) = weekdays.get(weekday) {
             frame.render_widget(
                 Paragraph::new(*label).style(picker::muted_style(theme)),
-                Rect::new(area.x, area.y + 1 + weekday as u16, label_width as u16, 1),
+                Rect::new(area.x, area.y + 1 + weekday as u16, label_width, 1),
             );
         }
     }
@@ -321,8 +333,9 @@ fn heat_colors(theme: Theme) -> [Color; 5] {
     colors
 }
 
-/// One column per day with a gap between bars; heights use eighth blocks and
-/// days without usage keep a dim baseline.
+/// Bars two columns wide with a one-column gap, as many days as the heatmap
+/// grid width holds. Heights use eighth blocks and days without usage keep a
+/// dim baseline.
 fn render_daily_bars(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -331,7 +344,7 @@ fn render_daily_bars(
     today: i64,
     theme: Theme,
 ) {
-    let days = (i64::from(area.width) + 1).div_euclid(2).min(DAILY_DAYS);
+    let days = (i64::from(area.width) + 1).div_euclid(DAILY_SLOT);
     if days == 0 {
         return;
     }
@@ -350,7 +363,7 @@ fn render_daily_bars(
     for index in 0..days {
         let value = tokens.get(&(first + index)).copied().unwrap_or(0);
         let height = (value * levels).div_ceil(max);
-        let x = area.x + index as u16 * 2;
+        let x = area.x + (index * DAILY_SLOT) as u16;
         for row in 0..DAILY_BAR_ROWS {
             let fill = height.saturating_sub(u64::from(row) * 8).min(8) as usize;
             let (symbol, style) = if value == 0 && row == 0 {
@@ -358,13 +371,16 @@ fn render_daily_bars(
             } else {
                 (EIGHTHS[fill], bar_style)
             };
-            if let Some(cell) = buffer.cell_mut((x, area.y + DAILY_BAR_ROWS - 1 - row)) {
-                cell.set_char(symbol).set_style(style);
+            for column in 0..DAILY_SLOT as u16 - 1 {
+                if let Some(cell) = buffer.cell_mut((x + column, area.y + DAILY_BAR_ROWS - 1 - row))
+                {
+                    cell.set_char(symbol).set_style(style);
+                }
             }
         }
     }
 
-    let width = (days * 2 - 1) as usize;
+    let width = (days * DAILY_SLOT - 1) as usize;
     let start = short_date(state, first);
     let end = short_date(state, today);
     let title = state.t_fmt("usage.daily", &[("days", &days.to_string())]);
