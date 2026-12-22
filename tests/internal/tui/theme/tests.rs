@@ -107,6 +107,7 @@ fn wireframe_theme_keeps_transparent_surfaces_and_enables_card_frames() {
     assert_eq!(wireframe.frame_style, FrameStyle::Square);
     assert!(wireframe.frame_style.is_framed());
     assert_eq!(wireframe.frame_style.corners(), ("┌", "┐", "└", "┘"));
+    assert_eq!(wireframe.transcript_style, TranscriptStyle::Classic);
     assert_eq!(wireframe.separator_style, SeparatorStyle::Dot);
     assert_eq!(wireframe.meter_style, MeterStyle::Block);
     assert_eq!(wireframe.composer_layout, ComposerLayout::Standard);
@@ -126,6 +127,19 @@ fn theme_capability_enums_parse_and_expose_orthogonal_defaults() {
     assert_eq!(FrameStyle::parse(" SQUARE "), Some(FrameStyle::Square));
     assert_eq!(FrameStyle::parse("invalid"), None);
     assert_eq!(FrameStyle::Rounded.corners(), ("╭", "╮", "╰", "╯"));
+
+    assert_eq!(TranscriptStyle::default(), TranscriptStyle::Classic);
+    assert_eq!(
+        TranscriptStyle::parse("cards"),
+        Some(TranscriptStyle::Cards)
+    );
+    assert_eq!(
+        TranscriptStyle::parse(" CLASSIC "),
+        Some(TranscriptStyle::Classic)
+    );
+    assert_eq!(TranscriptStyle::parse("bubbles"), None);
+    assert!(TranscriptStyle::Cards.is_cards());
+    assert!(!TranscriptStyle::Classic.is_cards());
 
     assert_eq!(SeparatorStyle::default(), SeparatorStyle::Dot);
     assert_eq!(SeparatorStyle::parse("space"), Some(SeparatorStyle::Space));

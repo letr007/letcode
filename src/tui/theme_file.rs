@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use super::theme::{
     ComposerLayout, FrameStyle, MeterStyle, SeparatorStyle, SpinnerStyle, Theme, ThemeName,
+    TranscriptStyle,
 };
 
 const THEMES_DIR: &str = "themes";
@@ -77,6 +78,8 @@ struct ThemeFile {
     elevated_bg: Option<String>,
     #[serde(default)]
     frame_style: Option<String>,
+    #[serde(default)]
+    transcript_style: Option<String>,
     #[serde(default)]
     separator_style: Option<String>,
     #[serde(default)]
@@ -252,6 +255,13 @@ impl ThemeFile {
                 FrameStyle::parse,
             )?
             .unwrap_or(base.frame_style),
+            transcript_style: parse_optional_enum(
+                self.transcript_style.as_deref(),
+                "transcript_style",
+                "classic or cards",
+                TranscriptStyle::parse,
+            )?
+            .unwrap_or(base.transcript_style),
             separator_style: parse_optional_enum(
                 self.separator_style.as_deref(),
                 "separator_style",

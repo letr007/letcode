@@ -122,6 +122,7 @@ fn theme_file_parses_optional_visual_capabilities_orthogonally() {
         r##"
             label = "Rounded Standard"
             frame_style = "rounded"
+            transcript_style = "cards"
             separator_style = "space"
             meter_style = "hairline"
             spinner_style = "ripple"
@@ -139,6 +140,7 @@ fn theme_file_parses_optional_visual_capabilities_orthogonally() {
 
     let rounded = load_custom_theme(&prefs, "rounded-standard").expect("load rounded-standard");
     assert_eq!(rounded.frame_style, FrameStyle::Rounded);
+    assert_eq!(rounded.transcript_style, TranscriptStyle::Cards);
     assert_eq!(rounded.separator_style, SeparatorStyle::Space);
     assert_eq!(rounded.meter_style, MeterStyle::Hairline);
     assert_eq!(rounded.composer_layout, ComposerLayout::Standard);
@@ -146,6 +148,7 @@ fn theme_file_parses_optional_visual_capabilities_orthogonally() {
 
     let compact = load_custom_theme(&prefs, "square-compact").expect("load square-compact");
     assert_eq!(compact.frame_style, FrameStyle::Square);
+    assert_eq!(compact.transcript_style, TranscriptStyle::Classic);
     assert_eq!(compact.separator_style, SeparatorStyle::Dot);
     assert_eq!(compact.meter_style, MeterStyle::Block);
     assert_eq!(compact.composer_layout, ComposerLayout::Compact);
@@ -163,6 +166,7 @@ fn theme_file_defaults_preserve_v038_capabilities_when_omitted() {
 
     let theme = load_custom_theme(&prefs, "minimal").expect("load theme");
     assert_eq!(theme.frame_style, FrameStyle::None);
+    assert_eq!(theme.transcript_style, TranscriptStyle::Classic);
     assert_eq!(theme.separator_style, SeparatorStyle::Dot);
     assert_eq!(theme.meter_style, MeterStyle::Block);
     assert_eq!(theme.composer_layout, ComposerLayout::Standard);
@@ -174,6 +178,7 @@ fn invalid_capability_values_name_their_field() {
     let prefs = temp_prefs_dir("bad-capabilities");
     for (field, value) in [
         ("frame_style", "double"),
+        ("transcript_style", "bubbles"),
         ("separator_style", "pipe"),
         ("meter_style", "dotted"),
         ("composer_layout", "floating"),

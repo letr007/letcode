@@ -2930,3 +2930,258 @@ fn rounded_frame_style_uses_rounded_corners_on_user_and_tool_cards() {
         "{rounded_out}"
     );
 }
+
+#[test]
+fn transcript_cards_render_adaptive_user_bubble_and_assistant_model_card() {
+    use crate::tui::theme::{FrameStyle, TranscriptStyle};
+
+    let mut state = TuiState::default();
+    state.set_model("anthropic/claude-sonnet-4", "claude-sonnet-4");
+    let mut content = UserMessageContent::new("hi", Vec::new());
+    content.selected_skills = vec!["rust-review".into()];
+    state.apply_event(SessionEvent::UserMessage(
+        UserMessageEvent::from_submission(UserMessageSubmission::new("u-1", content)),
+    ));
+    state
+        .timeline
+        .push_restored_message(MessageRole::User, "word ".repeat(30));
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "Streaming assistant answer with enough text to wrap inside the card frame cleanly.",
+    )));
+
+    let mut rounded_cards = Theme::light();
+    rounded_cards.frame_style = FrameStyle::Rounded;
+    rounded_cards.transcript_style = TranscriptStyle::Cards;
+
+    let lines = transcript_lines(&state, rounded_cards, 80);
+    let rendered = lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("╭─ ❯ You "), "{rendered}");
+    assert!(rendered.contains("╭─ ✦ claude-sonnet-4 "), "{rendered}");
+
+    // Short user bubble shrinks to content rather than spanning the full 80-col viewport.
+    let short_top = lines
+        .iter()
+        .find(|line| line.to_string().contains("╭─ ❯ You "))
+        .expect("short user bubble top");
+    assert!(
+        display_width(&short_top.to_string()) < 40,
+        "short bubble should stay compact: {}",
+        short_top
+    );
+
+    // Skills inside a card bubble paint with root_bg rather than element_bg on light themes.
+    let skill_line = lines
+        .iter()
+        .find(|line| line.to_string().contains("skill 1"))
+        .expect("skill line");
+    assert!(
+        skill_line
+            .spans
+            .iter()
+            .all(|span| span.style.bg == Some(rounded_cards.root_bg)),
+        "expected root_bg on light card skill line: {:?}",
+        skill_line.spans
+    );
+
+    // Long user bubble caps at 80% viewport width (64 cols at width 80).
+    let bubble_tops: Vec<_> = lines
+        .iter()
+        .filter(|line| line.to_string().contains("╭─ ❯ You "))
+        .collect();
+    assert_eq!(bubble_tops.len(), 2);
+    assert_eq!(display_width(&bubble_tops[1].to_string()), 64);
+
+    // Streaming assistant card uses inner markdown width so every row stays within 80 cols.
+    let _ = cached_transcript_row_count(&mut state, rounded_cards, 80);
+    let user_doc = &state.transcript_render_cache.entries()[0].document;
+    for line in &user_doc.lines {
+        for span in &line.spans {
+            if span.source.is_some() {
+                assert!(
+                    !span.text.contains('╭')
+                        && !span.text.contains('│')
+                        && !span.text.contains('╰'),
+                    "card chrome must stay decoration-only: {:?}",
+                    span.text
+                );
+            }
+        }
+    }
+    let assistant_doc = &state.transcript_render_cache.entries()[2].document;
+    for line in &assistant_doc.lines {
+        let row_width: usize = line
+            .spans
+            .iter()
+            .map(|span| display_width(&span.text))
+            .sum();
+        assert_eq!(row_width, 80, "assistant card row width mismatch");
+    }
+
+    // FrameStyle::Square switches card corners to square while keeping embedded labels.
+    let mut square_cards = Theme::dark();
+    square_cards.frame_style = FrameStyle::Square;
+    square_cards.transcript_style = TranscriptStyle::Cards;
+    let square_out = transcript_lines(&state, square_cards, 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(square_out.contains("┌─ ❯ You "), "{square_out}");
+    assert!(square_out.contains("┌─ ✦ claude-sonnet-4 "), "{square_out}");
+    assert!(!square_out.contains('╭'), "{square_out}");
+
+    // Pending default model falls back to "Assistant".
+    let mut default_model_state = TuiState::default();
+    default_model_state
+        .timeline
+        .push_restored_message(MessageRole::Assistant, "ready".into());
+    let fallback_out = transcript_lines(&default_model_state, rounded_cards, 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(fallback_out.contains("╭─ ✦ Assistant "), "{fallback_out}");
+}
+
+#[test]
+fn transcript_cards_render_italic_reasoning_cards_and_preserve_toggle() {
+    use crate::command::ThoughtsDisplayMode;
+    use crate::tui::theme::{FrameStyle, SeparatorStyle, TranscriptStyle};
+    use ratatui::style::Modifier;
+
+    let mut state = TuiState::default();
+    state.set_thoughts_display(ThoughtsDisplayMode::Full);
+    let start = std::time::Instant::now() - std::time::Duration::from_secs(2);
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "r-1",
+        "Check cache\n\nline 1\nline 2\nline 3\nline 4",
+        start,
+    )));
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "r-1",
+        "Check cache\n\nline 1\nline 2\nline 3\nline 4",
+        start + std::time::Duration::from_secs(2),
+    )));
+    let uid = match &state.timeline.items()[0] {
+        TimelineItem::Reasoning(reasoning) => reasoning.uid,
+        other => panic!("expected reasoning item, got {other:?}"),
+    };
+
+    let mut cards_space = Theme::glass();
+    cards_space.frame_style = FrameStyle::Rounded;
+    cards_space.transcript_style = TranscriptStyle::Cards;
+    cards_space.separator_style = SeparatorStyle::Space;
+
+    let expanded_lines = transcript_lines(&state, cards_space, 70);
+    let expanded_text = expanded_lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        expanded_text.contains("╭─ ▾ Thought  2s  Check cache "),
+        "{expanded_text}"
+    );
+    let body_line = expanded_lines
+        .iter()
+        .find(|line| line.to_string().contains("line 1"))
+        .expect("reasoning body line");
+    assert!(
+        body_line.spans.iter().any(|span| {
+            span.content.contains("line 1") && span.style.add_modifier.contains(Modifier::ITALIC)
+        }),
+        "expected italic reasoning body: {:?}",
+        body_line.spans
+    );
+
+    // SeparatorStyle::Dot composes with card thought headers.
+    let mut cards_dot = cards_space;
+    cards_dot.separator_style = SeparatorStyle::Dot;
+    let dot_text = transcript_lines(&state, cards_dot, 70)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        dot_text.contains("╭─ ▾ Thought · 2s · Check cache "),
+        "{dot_text}"
+    );
+
+    // Toggling collapses the card to a single toggleable summary line and expands back.
+    let _ = draw_transcript_for_test(&mut state, cards_space, 70, 12);
+    assert!(state.transcript_render_cache.is_reasoning_toggleable(0));
+    state.toggle_reasoning_display(uid);
+    let collapsed = draw_transcript_for_test(&mut state, cards_space, 70, 12);
+    assert!(
+        collapsed.contains("▸ Thought  2s  Check cache (+4 lines)"),
+        "{collapsed}"
+    );
+    assert!(!collapsed.contains("line 1"), "{collapsed}");
+    assert!(state.transcript_render_cache.is_reasoning_toggleable(0));
+    state.toggle_reasoning_display(uid);
+    let reexpanded = draw_transcript_for_test(&mut state, cards_space, 70, 12);
+    assert!(reexpanded.contains("line 1"), "{reexpanded}");
+
+    // Scroll mode keeps the last 3 lines and marks overflow toggleable.
+    state.set_thoughts_display(ThoughtsDisplayMode::Scroll);
+    let scrolled = draw_transcript_for_test(&mut state, cards_space, 70, 12);
+    assert!(
+        scrolled.contains("╭─ ▸ Thought  2s  Check cache "),
+        "{scrolled}"
+    );
+    assert!(!scrolled.contains("line 1"), "{scrolled}");
+    assert!(scrolled.contains("line 4"), "{scrolled}");
+    assert!(state.transcript_render_cache.is_reasoning_toggleable(0));
+}
+
+#[test]
+fn transcript_cards_render_error_shell_compaction_and_degrade_at_narrow_width() {
+    use crate::tui::theme::{FrameStyle, TranscriptStyle};
+
+    let mut state = TuiState::default();
+    let mut err = ErrorEvent::new("request failed");
+    err.details = Some("timeout after 30s".into());
+    state.apply_event(SessionEvent::Error(err));
+    state
+        .timeline
+        .push_user_shell_started("sh-1".into(), "cargo test".into());
+    state.apply_event(SessionEvent::CompactionStarted);
+    state.apply_event(SessionEvent::CompactionCommitted {
+        summary: Some("kept recent turns".into()),
+    });
+
+    let mut cards = Theme::glass();
+    cards.frame_style = FrameStyle::Rounded;
+    cards.transcript_style = TranscriptStyle::Cards;
+
+    let rendered = transcript_lines(&state, cards, 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("╭─ ✕ Error "), "{rendered}");
+    assert!(rendered.contains("request failed"), "{rendered}");
+    assert!(rendered.contains("timeout after 30s"), "{rendered}");
+    assert!(rendered.contains("╭─ ! cargo test "), "{rendered}");
+    assert!(rendered.contains("running"), "{rendered}");
+    assert!(rendered.contains("╭─ Compaction "), "{rendered}");
+    assert!(rendered.contains("kept recent turns"), "{rendered}");
+
+    // Narrow viewports fall back cleanly without underflow, panic, or hiding the shell command.
+    for narrow_width in [6, 8, 10] {
+        let narrow_out = transcript_lines(&state, cards, narrow_width)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!narrow_out.is_empty());
+        assert!(
+            narrow_out.contains('!'),
+            "shell command prefix should stay visible at width {narrow_width}: {narrow_out}"
+        );
+    }
+}
