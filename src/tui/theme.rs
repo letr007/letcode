@@ -288,6 +288,15 @@ impl Theme {
         !matches!(self.element_bg, Color::Reset)
     }
 
+    pub fn permission_color(self, permission: &str) -> Color {
+        match permission.trim().to_ascii_lowercase().as_str() {
+            "safe" => self.success,
+            "auto" => self.fake,
+            "yolo" | "solo" => self.error,
+            _ => self.user,
+        }
+    }
+
     pub fn for_name(name: ThemeName, frame: usize, terminal_bg: Option<Rgb>) -> Self {
         match name {
             ThemeName::Dark => Self::dark(),

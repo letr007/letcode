@@ -604,17 +604,17 @@ fn compact_composer_renders_frameless_prompt_localized_placeholder_and_aligned_c
     assert!(!rows[2].contains('·'), "{rows:?}");
     assert_eq!(state.composer_cursor_position, Some((2, 0)));
 
-    // Compact layout keeps the same semantic foreground colors as standard (no sidebar conflict).
+    // Compact layout shares the exact same metadata semantic foreground colors as standard
+    // and sidebar (no layout-specific palette divergence).
     let buf = terminal.backend().buffer();
     assert_eq!(buf[(0, 0)].fg, theme.user);
-    for token in ["openai", "high", "safe"] {
-        let col = rows[2].find(token).expect("metadata token") as u16;
-        assert_eq!(
-            buf[(col, 2)].fg,
-            theme.text,
-            "compact layout should not override foreground color of `{token}`"
-        );
-    }
+    let openai_col = rows[2].find("openai").expect("provider") as u16;
+    assert_eq!(buf[(openai_col, 2)].fg, theme.text);
+    let high_col = rows[2].find("high").expect("reasoning") as u16;
+    assert_eq!(buf[(high_col, 2)].fg, theme.warning);
+    let safe_col = rows[2].find("safe").expect("permission") as u16;
+    assert_eq!(buf[(safe_col, 2)].fg, theme.permission_color("safe"));
+    assert!(buf[(safe_col, 2)].modifier.contains(Modifier::BOLD));
 
     // Multiline input wraps and keeps cursor inside shared textarea geometry.
     state.set_input("first line\nsecond");
@@ -666,4 +666,82 @@ fn rounded_standard_composer_draws_rounded_corners_orthogonally() {
         rows[5].starts_with('╰') && rows[5].ends_with('╯'),
         "{rows:?}"
     );
+}
+
+#[test]
+fn composer_and_theme_share_permission_and_reasoning_semantic_colors() {
+    for base_theme in [Theme::dark(), Theme::wireframe(), Theme::light()] {
+        assert_eq!(base_theme.permission_color("safe"), base_theme.success);
+        assert_eq!(base_theme.permission_color("default"), base_theme.user);
+        assert_eq!(base_theme.permission_color("auto"), base_theme.fake);
+        assert_eq!(base_theme.permission_color("yolo"), base_theme.error);
+        assert_eq!(base_theme.permission_color("solo"), base_theme.error);
+
+        let expected_efforts = [
+            ("off", base_theme.dim_text, false),
+            ("minimal", base_theme.muted_text, false),
+            ("low", base_theme.user, false),
+            ("medium", base_theme.accent, false),
+            ("high", base_theme.warning, false),
+            (
+                "xhigh",
+                mix_color(base_theme.warning, base_theme.error, 50),
+                false,
+            ),
+            ("max", base_theme.error, true),
+        ];
+
+        for layout in [
+            crate::tui::theme::ComposerLayout::Standard,
+            crate::tui::theme::ComposerLayout::Compact,
+        ] {
+            let mut theme = base_theme;
+            theme.composer_layout = layout;
+            let (area, metadata_row) = match layout {
+                crate::tui::theme::ComposerLayout::Standard => (Rect::new(0, 0, 90, 6), 4u16),
+                crate::tui::theme::ComposerLayout::Compact => (Rect::new(0, 0, 90, 3), 2u16),
+            };
+            for (effort, expected_fg, expected_bold) in expected_efforts {
+                let mut state = TuiState::new("gpt-5.5", "GPT-5.5", "yolo");
+                state.set_language(Some(crate::tui::i18n::Language::En));
+                state.set_provider_label("openai");
+                state.set_reasoning_effort_label(Some(effort.into()));
+
+                let mut terminal =
+                    Terminal::new(TestBackend::new(area.width, area.height)).expect("terminal");
+                terminal
+                    .draw(|frame| render_composer(frame, &mut state, area, theme))
+                    .expect("draw");
+                let buf = terminal.backend().buffer();
+                let row: String = (0..area.width)
+                    .map(|x| buf[(x, metadata_row)].symbol())
+                    .collect();
+
+                let effort_col = row[..row.find(effort).expect("effort label")]
+                    .chars()
+                    .count() as u16;
+                assert_eq!(buf[(effort_col, metadata_row)].fg, expected_fg, "{effort}");
+                assert_eq!(
+                    buf[(effort_col, metadata_row)]
+                        .modifier
+                        .contains(Modifier::BOLD),
+                    expected_bold,
+                    "{effort}"
+                );
+
+                let perm_col = row[..row.find("yolo").expect("permission label")]
+                    .chars()
+                    .count() as u16;
+                assert_eq!(
+                    buf[(perm_col, metadata_row)].fg,
+                    theme.permission_color("yolo")
+                );
+                assert!(
+                    buf[(perm_col, metadata_row)]
+                        .modifier
+                        .contains(Modifier::BOLD)
+                );
+            }
+        }
+    }
 }

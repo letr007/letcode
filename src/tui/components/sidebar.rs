@@ -78,7 +78,7 @@ pub fn render_sidebar(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, t
         state.t("sidebar.permission"),
         &state.permission_mode_label,
         inner.width as usize,
-        permission_color(&state.permission_mode_label, theme),
+        theme.permission_color(&state.permission_mode_label),
         theme,
     );
     if let Some(branch) = state.git_branch.as_deref() {
@@ -943,15 +943,6 @@ fn mcp_server_line(
                 .add_modifier(Modifier::BOLD),
         ),
     ])
-}
-
-fn permission_color(permission: &str, theme: Theme) -> Color {
-    match permission.to_ascii_lowercase().as_str() {
-        "safe" => theme.success,
-        "auto" => theme.accent,
-        "yolo" | "solo" => theme.warning,
-        _ => theme.approval,
-    }
 }
 
 fn context_usage_color(percent: u64, theme: Theme) -> Color {
