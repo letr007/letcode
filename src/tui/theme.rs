@@ -134,6 +134,28 @@ impl SpinnerStyle {
     }
 }
 
+/// Presentation style for transcript messages, reasoning blocks, and status cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TranscriptStyle {
+    #[default]
+    Classic,
+    Cards,
+}
+
+impl TranscriptStyle {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "classic" => Some(Self::Classic),
+            "cards" => Some(Self::Cards),
+            _ => None,
+        }
+    }
+
+    pub const fn is_cards(self) -> bool {
+        matches!(self, Self::Cards)
+    }
+}
+
 /// Shared TUI color tokens and declarative visual capabilities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
@@ -142,6 +164,7 @@ pub struct Theme {
     pub element_bg: Color,
     pub elevated_bg: Color,
     pub frame_style: FrameStyle,
+    pub transcript_style: TranscriptStyle,
     pub separator_style: SeparatorStyle,
     pub meter_style: MeterStyle,
     pub composer_layout: ComposerLayout,
@@ -174,6 +197,7 @@ impl Theme {
             element_bg: Color::Rgb(30, 30, 32),
             elevated_bg: Color::Rgb(38, 38, 40),
             frame_style: FrameStyle::None,
+            transcript_style: TranscriptStyle::Classic,
             separator_style: SeparatorStyle::Dot,
             meter_style: MeterStyle::Block,
             composer_layout: ComposerLayout::Standard,

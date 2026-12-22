@@ -321,6 +321,7 @@ diff_hunk_bg = "#1f283c"
 
 # 布局与样式（均为可选；省略时沿用默认样式，非法值报错）
 frame_style = "none"             # none | square | rounded（消息卡、弹窗与选择器框线）
+transcript_style = "classic"     # classic | cards（传统对话流或带内嵌标题的卡片、自适应用户气泡与斜体思考块）
 separator_style = "dot"          # dot | space（页脚、输入区元信息与弹窗提示分隔符）
 meter_style = "block"            # block | hairline（上下文用量条、页脚预算条与滚动条）
 composer_layout = "standard"     # standard | compact（标准面板或紧凑无框输入区）

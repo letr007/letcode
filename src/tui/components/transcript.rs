@@ -298,13 +298,21 @@ pub(crate) fn transcript_lines(state: &TuiState, theme: Theme, width: usize) -> 
             TimelineItem::Reasoning(reasoning) => state.is_reasoning_toggled(reasoning.uid),
             _ => false,
         };
+        let child_meta = state.child_view_metadata();
+        let reviewer_view = child_meta
+            .as_ref()
+            .is_some_and(|meta| meta.agent_name == "reviewer");
+        let model_label = child_meta
+            .as_ref()
+            .and_then(|meta| meta.model.as_deref())
+            .unwrap_or(state.model_label.as_str());
         let (document, _) = render_timeline_item(
             item,
             theme,
             width,
             state.status_spinner_frame,
             tool_output_expanded_for_item(state, item),
-            is_reviewer_child_view(state),
+            reviewer_view,
             state
                 .is_historian_child_view()
                 .then_some(state.historian_report_options),
@@ -325,6 +333,7 @@ pub(crate) fn transcript_lines(state: &TuiState, theme: Theme, width: usize) -> 
             theme.canvas(),
             &state.translator(),
             None,
+            Some(model_label),
         );
         lines.extend(transcript_ratatui::document_to_ratatui(&document));
     }
@@ -885,23 +894,19 @@ fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme
     );
     let mut streaming_slot = state.transcript_render_cache.streaming_markdown.take();
     if streaming {
+        let md_width = assistant_markdown_content_width(width, theme);
         let slot = streaming_slot.get_or_insert_with(|| StreamingMarkdownSlot {
             item_index: index,
             width,
             theme,
-            renderer: StreamingMarkdownRenderer::new(
-                theme,
-                MarkdownRenderOptions::new(width.saturating_sub(2).max(1)),
-            ),
+            renderer: StreamingMarkdownRenderer::new(theme, MarkdownRenderOptions::new(md_width)),
         });
         if slot.item_index != index || slot.width != width || slot.theme != theme {
             slot.item_index = index;
             slot.width = width;
             slot.theme = theme;
-            slot.renderer = StreamingMarkdownRenderer::new(
-                theme,
-                MarkdownRenderOptions::new(width.saturating_sub(2).max(1)),
-            );
+            slot.renderer =
+                StreamingMarkdownRenderer::new(theme, MarkdownRenderOptions::new(md_width));
         }
     }
 
@@ -971,13 +976,21 @@ fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme
         TimelineItem::Reasoning(reasoning) => state.is_reasoning_toggled(reasoning.uid),
         _ => false,
     };
+    let child_meta = state.child_view_metadata();
+    let reviewer_view = child_meta
+        .as_ref()
+        .is_some_and(|meta| meta.agent_name == "reviewer");
+    let model_label = child_meta
+        .as_ref()
+        .and_then(|meta| meta.model.as_deref())
+        .unwrap_or(state.model_label.as_str());
     let (document, reasoning_toggleable) = render_timeline_item(
         item,
         theme,
         width,
         state.status_spinner_frame,
         tool_output_expanded_for_item(state, item),
-        is_reviewer_child_view(state),
+        reviewer_view,
         state
             .is_historian_child_view()
             .then_some(state.historian_report_options),
@@ -997,6 +1010,7 @@ fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme
         fade_backdrop,
         &state.translator(),
         streaming_slot.as_mut().map(|slot| &mut slot.renderer),
+        Some(model_label),
     );
     #[cfg(test)]
     let assistant_markdown_chars = match item {
@@ -1096,6 +1110,7 @@ struct TimelineItemComponent<'a> {
     fade_backdrop: Color,
     translator: &'a Translator,
     streaming_markdown: Option<&'a mut StreamingMarkdownRenderer>,
+    model_label: Option<&'a str>,
 }
 
 impl Component<Style> for TimelineItemComponent<'_> {
@@ -1158,6 +1173,7 @@ impl Component<Style> for TimelineItemComponent<'_> {
                     self.width,
                     self.streaming_markdown.as_deref_mut(),
                     fade,
+                    self.model_label,
                 )
             }
             TimelineItem::Tool(tool) => match self.tools_display {
@@ -1258,12 +1274,6 @@ impl Component<Style> for TimelineItemComponent<'_> {
     }
 }
 
-fn is_reviewer_child_view(state: &TuiState) -> bool {
-    state
-        .child_view_metadata()
-        .is_some_and(|meta| meta.agent_name == "reviewer")
-}
-
 fn try_render_reviewer_view_item(
     item: &TimelineItem,
     theme: Theme,
@@ -1311,6 +1321,7 @@ fn render_timeline_item(
     fade_backdrop: Color,
     translator: &Translator,
     streaming_markdown: Option<&mut StreamingMarkdownRenderer>,
+    model_label: Option<&str>,
 ) -> (Document<Style>, bool) {
     let mut document = Document::default();
     let mut component = TimelineItemComponent {
@@ -1333,6 +1344,7 @@ fn render_timeline_item(
         fade_backdrop,
         translator,
         streaming_markdown,
+        model_label,
     };
     component.render(&mut document);
     document.finish();
@@ -1380,6 +1392,7 @@ fn render_timeline_item_document(
         fade_backdrop,
         translator,
         streaming_markdown,
+        None,
     )
     .0
 }
@@ -1396,6 +1409,35 @@ fn build_compaction_block_lines(
     if width == 0 {
         return;
     }
+    if theme.transcript_style.is_cards() && width >= 8 {
+        let inner_width = width.saturating_sub(4).max(1);
+        let mut doc = if summary.is_empty() {
+            let mut empty = Document::default();
+            empty.push_line(
+                RenderLine {
+                    spans: vec![RenderSpan::decoration("…", root_muted_style(theme))],
+                },
+                Break::End,
+            );
+            empty
+        } else {
+            render_markdown_document(summary, theme, MarkdownRenderOptions::new(inner_width))
+        };
+        let label = vec![RenderSpan::decoration(
+            if streaming {
+                "Compacting…"
+            } else {
+                "Compaction"
+            },
+            Style::default()
+                .fg(theme.notice)
+                .bg(theme.root_bg)
+                .add_modifier(Modifier::BOLD),
+        )];
+        wrap_document_in_labeled_frame(&mut doc, width, theme.notice, Some(label), theme);
+        out.document.append(doc);
+        return;
+    }
     push_drawn_horizontal_rule(out, theme, width);
 
     if !summary.is_empty() {
@@ -1406,6 +1448,7 @@ fn build_compaction_block_lines(
             streaming,
             theme,
             card_content_width(width, theme),
+            None,
             None,
             None,
         );
@@ -1507,6 +1550,101 @@ fn frame_card_document(document: &mut Document<Style>, width: usize, theme: Them
     document.breaks.push(previous_final_break);
 }
 
+fn labeled_top_line(
+    width: usize,
+    border_color: Color,
+    label: Option<Vec<RenderSpan<Style>>>,
+    theme: Theme,
+) -> RenderLine<Style> {
+    let (tl, tr, _, _) = theme.frame_style.corners();
+    let border_style = Style::default().fg(border_color).bg(theme.root_bg);
+    let inner = width.saturating_sub(2);
+    let Some(label_spans) = label else {
+        return RenderLine {
+            spans: vec![RenderSpan::decoration(
+                format!("{tl}{}{tr}", "─".repeat(inner)),
+                border_style,
+            )],
+        };
+    };
+    let label_width: usize = label_spans
+        .iter()
+        .map(|span| display_width(&span.text))
+        .sum();
+    // `{tl}─ ` (3) + label + ` ` (1) + at least 1 `─` + `{tr}` (1) = label_width + 6
+    if label_width == 0 || width < label_width + 6 {
+        return RenderLine {
+            spans: vec![RenderSpan::decoration(
+                format!("{tl}{}{tr}", "─".repeat(inner)),
+                border_style,
+            )],
+        };
+    }
+    let tail_dashes = width - label_width - 5;
+    let mut spans = Vec::with_capacity(label_spans.len() + 2);
+    spans.push(RenderSpan::decoration(format!("{tl}─ "), border_style));
+    spans.extend(label_spans);
+    spans.push(RenderSpan::decoration(
+        format!(" {}{tr}", "─".repeat(tail_dashes)),
+        border_style,
+    ));
+    RenderLine { spans }
+}
+
+fn labeled_bottom_line(width: usize, border_color: Color, theme: Theme) -> RenderLine<Style> {
+    let (_, _, bl, br) = theme.frame_style.corners();
+    let border_style = Style::default().fg(border_color).bg(theme.root_bg);
+    RenderLine {
+        spans: vec![RenderSpan::decoration(
+            format!("{bl}{}{br}", "─".repeat(width.saturating_sub(2))),
+            border_style,
+        )],
+    }
+}
+
+fn wrap_document_in_labeled_frame(
+    document: &mut Document<Style>,
+    width: usize,
+    border_color: Color,
+    label: Option<Vec<RenderSpan<Style>>>,
+    theme: Theme,
+) {
+    if document.lines.is_empty() || width < 4 {
+        return;
+    }
+    let border_style = Style::default().fg(border_color).bg(theme.root_bg);
+    let inner_width = width.saturating_sub(4);
+    for line in &mut document.lines {
+        let used: usize = line
+            .spans
+            .iter()
+            .map(|span| display_width(&span.text))
+            .sum();
+        line.spans
+            .insert(0, RenderSpan::decoration("│ ", border_style));
+        if inner_width > used {
+            line.spans.push(RenderSpan::decoration(
+                " ".repeat(inner_width - used),
+                theme.app_style(),
+            ));
+        }
+        line.spans.push(RenderSpan::decoration(" │", border_style));
+    }
+
+    let previous_final_break = document.breaks.last().copied().unwrap_or(Break::End);
+    if let Some(boundary) = document.breaks.last_mut() {
+        *boundary = Break::BlockBreak;
+    }
+    document
+        .lines
+        .insert(0, labeled_top_line(width, border_color, label, theme));
+    document.breaks.insert(0, Break::HardBreak);
+    document
+        .lines
+        .push(labeled_bottom_line(width, border_color, theme));
+    document.breaks.push(previous_final_break);
+}
+
 fn frame_user_card_lines(document: &mut Document<Style>, start: usize, width: usize, theme: Theme) {
     if !theme.frame_style.is_framed() || width < 3 {
         return;
@@ -1593,6 +1731,183 @@ fn build_reasoning_lines(
         return false;
     }
 
+    let collapsed = display == crate::command::ThoughtsDisplayMode::Full && toggled;
+    let effective_display = if toggled
+        && matches!(
+            display,
+            crate::command::ThoughtsDisplayMode::Titles
+                | crate::command::ThoughtsDisplayMode::Scroll
+        ) {
+        crate::command::ThoughtsDisplayMode::Full
+    } else {
+        display
+    };
+
+    if theme.transcript_style.is_cards() {
+        if effective_display == crate::command::ThoughtsDisplayMode::Compact && next_reasoning {
+            return false;
+        }
+        let sep = theme.separator_style.inline();
+        let sep_width = display_width(sep);
+        let marker_style = Style::default().fg(theme.warning).bg(theme.root_bg);
+        let dim_style = Style::default().fg(theme.dim_text).bg(theme.root_bg);
+        let title_style = Style::default()
+            .fg(theme.muted_text)
+            .bg(theme.root_bg)
+            .add_modifier(Modifier::ITALIC);
+        let label_prefix = if reasoning.streaming {
+            "Thinking"
+        } else {
+            "Thought"
+        };
+        let status_label = if elapsed == "—" {
+            label_prefix.to_string()
+        } else {
+            format!("{label_prefix}{sep}{elapsed}")
+        };
+
+        let max_inline = width.saturating_sub(display_width(&status_label) + 5 + sep_width);
+        let max_header = width.saturating_sub(display_width(&status_label) + 9 + sep_width);
+        let (header_title, frame_body) = match (parsed.title, parsed.body.trim().is_empty()) {
+            (Some(title), true) if display_width(title) <= max_inline => {
+                (Some(title), String::new())
+            }
+            (Some(title), true) => (None, title.to_string()),
+            (Some(title), false) if display_width(title) <= max_header => {
+                (Some(title), parsed.body.as_ref().to_string())
+            }
+            (Some(title), false) => (None, format!("{title}\n{}", parsed.body)),
+            (None, _) => (None, parsed.body.as_ref().to_string()),
+        };
+        let has_frame_body = !frame_body.trim().is_empty();
+
+        if collapsed
+            || matches!(
+                effective_display,
+                crate::command::ThoughtsDisplayMode::Compact
+                    | crate::command::ThoughtsDisplayMode::Titles
+            )
+            || !has_frame_body
+        {
+            let toggleable = collapsed
+                || (effective_display == crate::command::ThoughtsDisplayMode::Titles
+                    && has_frame_body);
+            let marker = if toggleable { " ▸ " } else { " • " };
+            let badge = if collapsed && has_frame_body {
+                let inner_width = width.saturating_sub(4).max(1);
+                let count = wrapped_non_empty_line_count(&frame_body, inner_width).max(1);
+                format_hidden_lines_badge(count)
+            } else {
+                String::new()
+            };
+            let mut spans = vec![
+                RenderSpan::decoration(marker, marker_style),
+                RenderSpan::decoration(status_label.clone(), dim_style),
+            ];
+            let preview_source = if !has_frame_body {
+                header_title.map(str::to_string)
+            } else if !parsed.preview.is_empty() {
+                let source = if effective_display == crate::command::ThoughtsDisplayMode::Compact {
+                    animated_compact_reasoning_title(reasoning, preview_title, content_width)
+                } else {
+                    collapse_inline_whitespace(preview_title)
+                };
+                Some(source)
+            } else {
+                None
+            };
+            if let Some(preview_text) = preview_source {
+                let reserved = 3 + display_width(&status_label) + sep_width + display_width(&badge);
+                if width > reserved {
+                    let max_title = width - reserved;
+                    let shown = if !has_frame_body && !collapsed {
+                        preview_text
+                    } else {
+                        tool_card::truncate_display_width(&preview_text, max_title)
+                    };
+                    let title_block = out.add_source(shown.clone());
+                    let title_len = shown.chars().count();
+                    spans.push(RenderSpan::decoration(sep, dim_style));
+                    spans.push(RenderSpan::source(
+                        shown,
+                        title_style,
+                        SourceRange::new(title_block, 0, title_len),
+                    ));
+                }
+            } else if reasoning.streaming {
+                spans.push(RenderSpan::decoration(" …", dim_style));
+            }
+            if !badge.is_empty() {
+                spans.push(RenderSpan::decoration(badge, dim_style));
+            }
+            out.push_line(RenderLine { spans }, Break::End);
+            return toggleable;
+        }
+        if width >= 8 {
+            let inner_width = width.saturating_sub(4).max(1);
+            let mut inner = TimelineDocument {
+                document: Document::default(),
+            };
+            let body_block = inner.add_source(frame_body.clone());
+            let chunks = wrap_text_to_width_with_offsets(&frame_body, inner_width);
+            let visible = chunks
+                .iter()
+                .enumerate()
+                .filter(|(_, chunk)| chunk.source_start_char != chunk.source_end_char)
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>();
+            let first = if effective_display == crate::command::ThoughtsDisplayMode::Scroll {
+                visible.len().saturating_sub(REASONING_SCROLL_LINES)
+            } else {
+                0
+            };
+            for &index in &visible[first..] {
+                let chunk = &chunks[index];
+                inner.push_line(
+                    RenderLine {
+                        spans: vec![RenderSpan::source(
+                            chunk.text.clone(),
+                            reasoning_text_style(theme),
+                            SourceRange::new(
+                                body_block,
+                                chunk.source_start_char,
+                                chunk.source_end_char,
+                            ),
+                        )],
+                    },
+                    chunk_boundary(&chunks, index),
+                );
+            }
+            if !inner.document.lines.is_empty() {
+                let (toggleable, chevron) =
+                    if effective_display == crate::command::ThoughtsDisplayMode::Scroll {
+                        let has_hidden = visible.len() > REASONING_SCROLL_LINES;
+                        (has_hidden, if has_hidden { "▸ " } else { "" })
+                    } else {
+                        (true, "▾ ")
+                    };
+                let mut label = Vec::new();
+                if !chevron.is_empty() {
+                    label.push(RenderSpan::decoration(chevron, marker_style));
+                }
+                label.push(RenderSpan::decoration(status_label, marker_style));
+                if let Some(title) = header_title {
+                    label.push(RenderSpan::decoration(sep, dim_style));
+                    label.push(RenderSpan::decoration(title.to_string(), title_style));
+                }
+                wrap_document_in_labeled_frame(
+                    &mut inner.document,
+                    width,
+                    theme.border,
+                    Some(label),
+                    theme,
+                );
+                out.document.append(inner.document);
+                return toggleable;
+            }
+        }
+    }
+
     if display == crate::command::ThoughtsDisplayMode::Compact {
         if next_reasoning {
             return false;
@@ -1606,17 +1921,6 @@ fn build_reasoning_lines(
 
     let suffix = format!(" · {elapsed}");
     let has_body = !parsed.body.trim().is_empty();
-    let collapsed = display == crate::command::ThoughtsDisplayMode::Full && toggled;
-    let effective_display = if toggled
-        && matches!(
-            display,
-            crate::command::ThoughtsDisplayMode::Titles
-                | crate::command::ThoughtsDisplayMode::Scroll
-        ) {
-        crate::command::ThoughtsDisplayMode::Full
-    } else {
-        display
-    };
 
     if collapsed {
         let hidden_lines = wrapped_non_empty_line_count(&parsed.body, content_width).max(1);
@@ -2079,6 +2383,10 @@ fn build_user_message(
     theme: Theme,
     width: usize,
 ) {
+    if theme.transcript_style.is_cards() && width >= 12 {
+        build_card_user_message(out, message, theme, width);
+        return;
+    }
     let text = message_text(message);
     let card_start = out.document.lines.len();
     let content_width = width.saturating_sub(5).max(1);
@@ -2147,7 +2455,13 @@ fn build_user_message(
         let skill_block = out.add_source(skill_text.clone());
         push_user_card_content_line_into(
             out,
-            transcript_skill_item_render_spans(index, &skill_text, skill_block, theme),
+            transcript_skill_item_render_spans(
+                index,
+                &skill_text,
+                skill_block,
+                theme,
+                theme.element_bg,
+            ),
             None,
             width,
             theme,
@@ -2171,6 +2485,7 @@ fn build_user_message(
                 &attachment_text,
                 attachment_block,
                 theme,
+                theme.element_bg,
             ),
             None,
             width,
@@ -2301,6 +2616,173 @@ fn push_user_card_content_line_into(
     );
 }
 
+fn build_card_user_message(
+    out: &mut TimelineDocument,
+    message: &MessageView,
+    theme: Theme,
+    width: usize,
+) {
+    let text = message_text(message);
+    let max_box_width = ((width * 4) / 5).max(32).min(width);
+    let max_content_width = max_box_width.saturating_sub(4).max(1);
+
+    let chunks = wrap_text_to_width_with_offsets(text, max_content_width);
+    let mut inner = TimelineDocument {
+        document: Document::default(),
+    };
+    let block_index = inner.add_source(text.to_string());
+    let text_style = Style::default().fg(theme.text).bg(theme.root_bg);
+    let badge_style = Style::default()
+        .fg(theme.user)
+        .bg(theme.root_bg)
+        .add_modifier(Modifier::BOLD);
+
+    let mut pushed = false;
+    for (index, chunk) in chunks.iter().enumerate() {
+        pushed = true;
+        let boundary = chunk_boundary(&chunks, index);
+        if chunk.source_start_char < chunk.source_end_char {
+            inner.push_line(
+                RenderLine {
+                    spans: vec![RenderSpan::source(
+                        chunk.text.clone(),
+                        text_style,
+                        SourceRange::new(
+                            block_index,
+                            chunk.source_start_char,
+                            chunk.source_end_char,
+                        ),
+                    )],
+                },
+                boundary,
+            );
+        } else {
+            inner.push_line(
+                RenderLine {
+                    spans: vec![RenderSpan::decoration("", text_style)],
+                },
+                Break::SoftWrap,
+            );
+        }
+    }
+    if !pushed && message.attachments.is_empty() && message.selected_skills.is_empty() {
+        inner.push_line(
+            RenderLine {
+                spans: vec![RenderSpan::decoration("", text_style)],
+            },
+            Break::SoftWrap,
+        );
+    }
+
+    if !message.selected_skills.is_empty() {
+        inner.push_line(
+            RenderLine {
+                spans: vec![RenderSpan::decoration("SKILLS", badge_style)],
+            },
+            Break::HardBreak,
+        );
+        for (index, name) in message.selected_skills.iter().enumerate() {
+            let skill_text = transcript_skill_text(index, name, max_content_width);
+            let skill_block = inner.add_source(skill_text.clone());
+            let spans = transcript_skill_item_render_spans(
+                index,
+                &skill_text,
+                skill_block,
+                theme,
+                theme.root_bg,
+            )
+            .into_iter()
+            .map(|(span, _)| span)
+            .collect();
+            inner.push_line(RenderLine { spans }, Break::SoftWrap);
+        }
+    }
+
+    if !message.attachments.is_empty() {
+        inner.push_line(
+            RenderLine {
+                spans: vec![RenderSpan::decoration("ATTACHMENTS", badge_style)],
+            },
+            Break::HardBreak,
+        );
+        let mut numbering = AttachmentNumbering::default();
+        for attachment in &message.attachments {
+            let title = transcript_attachment_title(numbering.next(attachment));
+            let attachment_text = transcript_attachment_text(&title, attachment, max_content_width);
+            let attachment_block = inner.add_source(attachment_text.clone());
+            let spans = transcript_attachment_item_render_spans(
+                title,
+                &attachment_text,
+                attachment_block,
+                theme,
+                theme.root_bg,
+            )
+            .into_iter()
+            .map(|(span, _)| span)
+            .collect();
+            inner.push_line(RenderLine { spans }, Break::SoftWrap);
+        }
+    }
+
+    if message.queued {
+        inner.push_line(
+            RenderLine {
+                spans: vec![RenderSpan::decoration("QUEUED", queued_badge_style(theme))],
+            },
+            Break::HardBreak,
+        );
+    }
+
+    let max_line_width = inner
+        .document
+        .lines
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| display_width(&span.text))
+                .sum::<usize>()
+        })
+        .max()
+        .unwrap_or(0);
+    let label = vec![
+        RenderSpan::decoration(
+            "❯ ",
+            Style::default()
+                .fg(theme.user)
+                .bg(theme.root_bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        RenderSpan::decoration(
+            "You",
+            Style::default()
+                .fg(theme.muted_text)
+                .bg(theme.root_bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    let label_width: usize = label.iter().map(|span| display_width(&span.text)).sum();
+    let min_box_width = (label_width + 6).max(12);
+    let box_width = (max_line_width + 4).max(min_box_width).min(max_box_width);
+    wrap_document_in_labeled_frame(
+        &mut inner.document,
+        box_width,
+        theme.border,
+        Some(label),
+        theme,
+    );
+    out.document.append(inner.document);
+}
+
+fn assistant_markdown_content_width(width: usize, theme: Theme) -> usize {
+    if theme.transcript_style.is_cards() && width >= 8 {
+        width.saturating_sub(4).max(1)
+    } else {
+        width.saturating_sub(2).max(1)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_assistant_message_lines(
     out: &mut TimelineDocument,
     text: &str,
@@ -2309,6 +2791,7 @@ fn build_assistant_message_lines(
     width: usize,
     streaming_markdown: Option<&mut StreamingMarkdownRenderer>,
     fade: Option<AssistantFade<'_>>,
+    model_label: Option<&str>,
 ) {
     if text.is_empty() {
         out.push_decoration(
@@ -2331,13 +2814,32 @@ fn build_assistant_message_lines(
         return;
     }
 
-    let content_width = width.saturating_sub(2).max(1);
+    let content_width = assistant_markdown_content_width(width, theme);
     let mut document = match streaming_markdown {
         Some(renderer) if streaming => renderer.render(text),
         _ => render_markdown_document(text, theme, MarkdownRenderOptions::new(content_width)),
     };
     if let Some(fade) = fade {
         assistant_fade::apply_fade(&mut document, fade);
+    }
+    if theme.transcript_style.is_cards() && width >= 8 {
+        let name = model_label
+            .map(str::trim)
+            .filter(|label| !label.is_empty() && *label != "pending runtime model")
+            .unwrap_or("Assistant");
+        let max_label = width.saturating_sub(9).max(1);
+        let clipped_name = one_line_snippet(name, max_label);
+        let accent_style = Style::default()
+            .fg(theme.accent)
+            .bg(theme.root_bg)
+            .add_modifier(Modifier::BOLD);
+        let label = vec![
+            RenderSpan::decoration("✦ ", accent_style),
+            RenderSpan::decoration(clipped_name, accent_style),
+        ];
+        wrap_document_in_labeled_frame(&mut document, width, theme.border, Some(label), theme);
+        out.document.append(document);
+        return;
     }
     for line in &mut document.lines {
         line.spans
@@ -2525,6 +3027,38 @@ fn push_auto_review_text(
 }
 
 fn build_error_lines(out: &mut TimelineDocument, error: &ErrorView, theme: Theme, width: usize) {
+    if theme.transcript_style.is_cards() && width >= 8 {
+        let inner_width = width.saturating_sub(4).max(1);
+        let mut inner = TimelineDocument {
+            document: Document::default(),
+        };
+        let msg_style = Style::default()
+            .fg(theme.error)
+            .bg(theme.root_bg)
+            .add_modifier(Modifier::BOLD);
+        let detail_style = Style::default().fg(theme.muted_text).bg(theme.root_bg);
+        push_card_text(&mut inner, &error.message, msg_style, inner_width);
+        if let Some(details) = error
+            .details
+            .as_deref()
+            .filter(|details| !details.is_empty())
+        {
+            inner.push_line(
+                RenderLine {
+                    spans: vec![RenderSpan::decoration("", theme.app_style())],
+                },
+                Break::HardBreak,
+            );
+            push_card_text(&mut inner, details, detail_style, inner_width);
+        }
+        let label = vec![
+            RenderSpan::decoration("✕ ", msg_style),
+            RenderSpan::decoration("Error", msg_style),
+        ];
+        wrap_document_in_labeled_frame(&mut inner.document, width, theme.error, Some(label), theme);
+        out.document.append(inner.document);
+        return;
+    }
     let card_width = width;
     let width = card_content_width(width, theme);
     if width == 0 {
@@ -2559,6 +3093,74 @@ fn build_user_shell_lines(
     theme: Theme,
     width: usize,
 ) {
+    if theme.transcript_style.is_cards() && width >= 10 {
+        let inner_width = width.saturating_sub(4).max(1);
+        let mut inner = TimelineDocument {
+            document: Document::default(),
+        };
+        let body_style = Style::default().fg(theme.text).bg(theme.root_bg);
+        let stderr_style = Style::default().fg(theme.error).bg(theme.root_bg);
+        let muted_style = Style::default().fg(theme.muted_text).bg(theme.root_bg);
+        let mut has_body = false;
+        for (text, style) in [
+            (shell.stdout.as_str(), body_style),
+            (shell.stderr.as_str(), stderr_style),
+        ] {
+            let text = text.trim_end_matches('\n');
+            if text.is_empty() {
+                continue;
+            }
+            if has_body {
+                inner.push_line(
+                    RenderLine {
+                        spans: vec![RenderSpan::decoration("", theme.app_style())],
+                    },
+                    Break::HardBreak,
+                );
+            }
+            has_body = true;
+            push_card_text(&mut inner, text, style, inner_width);
+        }
+        let status = match &shell.result {
+            None => Some(("running".to_string(), muted_style)),
+            Some(Ok(result)) if result.cancelled => Some(("cancelled".to_string(), muted_style)),
+            Some(Ok(result)) => {
+                let mut status = result.exit_code.map_or_else(
+                    || format!("{} finished", result.shell),
+                    |code| format!("exit {code}"),
+                );
+                if result.stdout.truncated || result.stderr.truncated {
+                    status.push_str(theme.separator_style.inline());
+                    status.push_str("output truncated");
+                }
+                Some((status, muted_style))
+            }
+            Some(Err(error)) => Some((format!("failed: {error}"), stderr_style)),
+        };
+        if let Some((status, style)) = status {
+            if has_body {
+                inner.push_line(
+                    RenderLine {
+                        spans: vec![RenderSpan::decoration("", theme.app_style())],
+                    },
+                    Break::HardBreak,
+                );
+            }
+            push_card_text(&mut inner, &status, style, inner_width);
+        }
+        let cmd_style = Style::default()
+            .fg(theme.user)
+            .bg(theme.root_bg)
+            .add_modifier(Modifier::BOLD);
+        let max_cmd = width.saturating_sub(9).max(1);
+        let label = vec![
+            RenderSpan::decoration("! ", cmd_style),
+            RenderSpan::decoration(one_line_snippet(&shell.command, max_cmd), cmd_style),
+        ];
+        wrap_document_in_labeled_frame(&mut inner.document, width, theme.user, Some(label), theme);
+        out.document.append(inner.document);
+        return;
+    }
     let card_width = width;
     let width = card_content_width(width, theme);
     if width == 0 {
@@ -2623,6 +3225,33 @@ fn build_user_shell_lines(
     }
     push_error_decoration(out, width, bar, fill);
     pad_card_lines(&mut out.document, start, card_width);
+}
+
+fn push_card_text(out: &mut TimelineDocument, content: &str, style: Style, width: usize) {
+    let block = out.add_source(content);
+    let chunks = wrap_text_to_width_with_offsets(content, width.max(1));
+    for (index, chunk) in chunks.iter().enumerate() {
+        let boundary = chunk_boundary(&chunks, index);
+        if chunk.source_start_char < chunk.source_end_char {
+            out.push_line(
+                RenderLine {
+                    spans: vec![RenderSpan::source(
+                        chunk.text.clone(),
+                        style,
+                        SourceRange::new(block, chunk.source_start_char, chunk.source_end_char),
+                    )],
+                },
+                boundary,
+            );
+        } else {
+            out.push_line(
+                RenderLine {
+                    spans: vec![RenderSpan::decoration("", style)],
+                },
+                Break::SoftWrap,
+            );
+        }
+    }
 }
 
 fn push_error_decoration(
@@ -2708,6 +3337,7 @@ fn transcript_skill_item_render_spans(
     skill_text: &str,
     block_index: usize,
     theme: Theme,
+    bg: Color,
 ) -> Vec<(RenderSpan<ratatui::style::Style>, bool)> {
     let title = format!("skill {}", index + 1);
     let detail = skill_text
@@ -2719,15 +3349,18 @@ fn transcript_skill_item_render_spans(
         .to_string();
 
     let title_len = title.chars().count();
+    let pad_style = Style::default().fg(theme.muted_text).bg(bg);
+    let title_style = Style::default()
+        .fg(theme.user)
+        .bg(bg)
+        .add_modifier(Modifier::BOLD);
+    let item_style = Style::default().fg(theme.text).bg(bg);
     let mut spans = vec![
-        (
-            RenderSpan::decoration("↳ ", user_prompt_padding_style(theme)),
-            false,
-        ),
+        (RenderSpan::decoration("↳ ", pad_style), false),
         (
             RenderSpan::source(
                 title,
-                attachment_block_title_style(theme),
+                title_style,
                 SourceRange::new(block_index, 0, title_len),
             ),
             true,
@@ -2738,14 +3371,11 @@ fn transcript_skill_item_render_spans(
             .chars()
             .count()
             .saturating_sub(detail.chars().count());
-        spans.push((
-            RenderSpan::decoration(" · ", user_prompt_padding_style(theme)),
-            false,
-        ));
+        spans.push((RenderSpan::decoration(" · ", pad_style), false));
         spans.push((
             RenderSpan::source_with_join(
                 detail.clone(),
-                attachment_block_item_style(theme),
+                item_style,
                 SourceRange::new(
                     block_index,
                     detail_start,
@@ -2789,6 +3419,7 @@ fn transcript_attachment_item_render_spans(
     attachment_text: &str,
     block_index: usize,
     theme: Theme,
+    bg: Color,
 ) -> Vec<(RenderSpan<ratatui::style::Style>, bool)> {
     let detail = attachment_text
         .strip_prefix(&title)
@@ -2799,15 +3430,18 @@ fn transcript_attachment_item_render_spans(
         .to_string();
 
     let title_len = title.chars().count();
+    let pad_style = Style::default().fg(theme.muted_text).bg(bg);
+    let title_style = Style::default()
+        .fg(theme.user)
+        .bg(bg)
+        .add_modifier(Modifier::BOLD);
+    let item_style = Style::default().fg(theme.text).bg(bg);
     let mut spans = vec![
-        (
-            RenderSpan::decoration("↳ ", user_prompt_padding_style(theme)),
-            false,
-        ),
+        (RenderSpan::decoration("↳ ", pad_style), false),
         (
             RenderSpan::source(
                 title,
-                attachment_block_title_style(theme),
+                title_style,
                 SourceRange::new(block_index, 0, title_len),
             ),
             true,
@@ -2818,14 +3452,11 @@ fn transcript_attachment_item_render_spans(
             .chars()
             .count()
             .saturating_sub(detail.chars().count());
-        spans.push((
-            RenderSpan::decoration(" · ", user_prompt_padding_style(theme)),
-            false,
-        ));
+        spans.push((RenderSpan::decoration(" · ", pad_style), false));
         spans.push((
             RenderSpan::source_with_join(
                 detail.clone(),
-                attachment_block_item_style(theme),
+                item_style,
                 SourceRange::new(
                     block_index,
                     detail_start,
@@ -2854,19 +3485,6 @@ fn attachment_source_label(attachment: &UserAttachment) -> String {
 }
 
 fn user_prompt_panel_style(theme: Theme) -> ratatui::style::Style {
-    ratatui::style::Style::default()
-        .fg(theme.text)
-        .bg(theme.element_bg)
-}
-
-fn attachment_block_title_style(theme: Theme) -> ratatui::style::Style {
-    ratatui::style::Style::default()
-        .fg(theme.user)
-        .bg(theme.element_bg)
-        .add_modifier(Modifier::BOLD)
-}
-
-fn attachment_block_item_style(theme: Theme) -> ratatui::style::Style {
     ratatui::style::Style::default()
         .fg(theme.text)
         .bg(theme.element_bg)
@@ -2917,9 +3535,14 @@ fn reasoning_label_style(theme: Theme) -> ratatui::style::Style {
 }
 
 fn reasoning_text_style(theme: Theme) -> ratatui::style::Style {
-    ratatui::style::Style::default()
+    let style = ratatui::style::Style::default()
         .fg(theme.muted_text)
-        .bg(theme.root_bg)
+        .bg(theme.root_bg);
+    if theme.transcript_style.is_cards() {
+        style.add_modifier(Modifier::ITALIC)
+    } else {
+        style
+    }
 }
 
 /// 应用选择高亮到可见行
