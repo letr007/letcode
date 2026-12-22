@@ -1294,7 +1294,10 @@ base_url = "http://127.0.0.1:1"
                     SessionTransportEvent::CompactionFailed => {
                         panic!("interrupted manual compaction must report cancellation")
                     }
-                    SessionTransportEvent::TurnFinished { .. } => break,
+                    SessionTransportEvent::TurnFinished { outcome } => {
+                        assert_eq!(outcome, TurnOutcome::Interrupted);
+                        break;
+                    }
                     _ => {}
                 }
             }

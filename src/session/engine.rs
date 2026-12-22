@@ -933,6 +933,14 @@ where
     };
 
     let shutdown = matches!(compaction_result, ManualCompactionOperation::Shutdown);
+    let outcome = match &compaction_result {
+        ManualCompactionOperation::Interrupted => TurnOutcome::Interrupted,
+        ManualCompactionOperation::Shutdown => TurnOutcome::Aborted,
+        ManualCompactionOperation::Completed(Err(_)) => TurnOutcome::Failed,
+        ManualCompactionOperation::Completed(Ok(_)) | ManualCompactionOperation::Navigation(_) => {
+            TurnOutcome::Completed
+        }
+    };
     match compaction_result {
         ManualCompactionOperation::Navigation(_) => {
             unreachable!("navigation is serviced while compaction stays pinned")
@@ -1035,9 +1043,7 @@ where
         }
     }
 
-    let _ = session_transport_tx.send(SessionTransportEvent::TurnFinished {
-        outcome: TurnOutcome::Completed,
-    });
+    let _ = session_transport_tx.send(SessionTransportEvent::TurnFinished { outcome });
     shutdown
 }
 
