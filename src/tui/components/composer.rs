@@ -244,27 +244,12 @@ pub fn render_composer(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, 
     }
 }
 
-fn compact_composer_arrow_style(state: &TuiState, theme: Theme) -> Style {
+fn composer_prompt_emphasis(state: &TuiState) -> surface::SurfaceEmphasis {
     if state.child_navigation_prefix || state.shell_mode {
-        return surface::accent_style(
-            theme,
-            surface::SurfaceEmphasis::Notice,
-            surface::SurfaceKind::Root,
-        )
-        .add_modifier(Modifier::BOLD);
+        surface::SurfaceEmphasis::Notice
+    } else {
+        surface::SurfaceEmphasis::User
     }
-    if state.input_buffer.is_empty() && state.composer_tokens.is_empty() {
-        return Style::default()
-            .fg(theme.muted_text)
-            .bg(theme.root_bg)
-            .add_modifier(Modifier::BOLD);
-    }
-    surface::accent_style(
-        theme,
-        surface::SurfaceEmphasis::User,
-        surface::SurfaceKind::Root,
-    )
-    .add_modifier(Modifier::BOLD)
 }
 
 fn render_compact_composer(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
@@ -272,7 +257,12 @@ fn render_compact_composer(frame: &mut Frame<'_>, state: &mut TuiState, area: Re
     let root_style = theme.app_style();
     frame.render_widget(Block::new().style(root_style), area);
 
-    let arrow_style = compact_composer_arrow_style(state, theme);
+    let arrow_style = surface::accent_style(
+        theme,
+        composer_prompt_emphasis(state),
+        surface::SurfaceKind::Root,
+    )
+    .add_modifier(Modifier::BOLD);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled("❯ ", arrow_style))).style(root_style),
         Rect::new(area.x, area.y, 2.min(area.width), 1),
@@ -319,13 +309,10 @@ fn render_composer_tiny(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect,
     } else {
         surface::SurfaceKind::Element
     };
-    let prompt_emphasis = if state.child_navigation_prefix || state.shell_mode {
-        surface::SurfaceEmphasis::Notice
-    } else {
-        surface::SurfaceEmphasis::User
-    };
+    let prompt_emphasis = composer_prompt_emphasis(state);
     let bar_style = if compact {
-        compact_composer_arrow_style(state, theme)
+        surface::accent_style(theme, prompt_emphasis, surface::SurfaceKind::Root)
+            .add_modifier(Modifier::BOLD)
     } else {
         surface::accent_style(theme, prompt_emphasis, surface::SurfaceKind::Root)
     };
@@ -1082,40 +1069,11 @@ fn mix_channel_f32(from: u8, to: u8, mix: f32) -> u8 {
     (from + ((to - from) * mix)).round() as u8
 }
 
-fn compact_reasoning_effort_style(effort: &str, theme: Theme, bg: Color) -> Style {
-    let (color, bold) = match effort.trim().to_ascii_lowercase().as_str() {
-        "off" | "none" | "minimal" => (theme.dim_text, false),
-        "low" => (theme.user, false),
-        "medium" => (theme.accent, false),
-        "high" | "xhigh" => (theme.warning, false),
-        "max" | "ultra" => (theme.error, true),
-        _ => (theme.text, false),
-    };
-    let style = Style::default().fg(color).bg(bg);
-    if bold {
-        style.add_modifier(Modifier::BOLD)
-    } else {
-        style
-    }
-}
-
-fn compact_permission_style(permission: &str, theme: Theme, bg: Color) -> Style {
-    let color = match permission.trim().to_ascii_lowercase().as_str() {
-        "safe" => theme.success,
-        "default" => theme.user,
-        "auto" => theme.fake,
-        "yolo" | "solo" => theme.error,
-        _ => theme.text,
-    };
-    Style::default().fg(color).bg(bg)
-}
-
 fn build_prompt_metadata_line(
     state: &TuiState,
     theme: Theme,
     surface_kind: surface::SurfaceKind,
 ) -> Line<'_> {
-    let compact = theme.composer_layout == ComposerLayout::Compact;
     let bg = surface::surface_bg(theme, surface_kind);
     let base_style = surface::surface_style(theme, surface_kind);
     let pending_style = Style::default()
@@ -1143,42 +1101,30 @@ fn build_prompt_metadata_line(
         .as_ref()
         .map(|(_, label)| (label.clone(), pending_style))
         .unwrap_or_else(|| (state.model_label.clone(), base_style));
-    let provider_style = if compact { dim } else { base_style };
     let reasoning = state
         .pending_composer_settings
         .reasoning_effort
         .as_ref()
         .map(|label| (label.clone(), pending_style))
         .or_else(|| {
-            state.reasoning_effort_label.as_ref().map(|label| {
-                let style = if compact {
-                    compact_reasoning_effort_style(label, theme, bg)
-                } else {
-                    base_style
-                };
-                (label.clone(), style)
-            })
+            state
+                .reasoning_effort_label
+                .as_ref()
+                .map(|label| (label.clone(), base_style))
         });
     let (permission_mode, permission_style) = state
         .pending_composer_settings
         .permission_mode
         .as_ref()
         .map(|label| (label.clone(), pending_style))
-        .unwrap_or_else(|| {
-            let style = if compact {
-                compact_permission_style(&state.permission_mode_label, theme, bg)
-            } else {
-                base_style
-            };
-            (state.permission_mode_label.clone(), style)
-        });
+        .unwrap_or_else(|| (state.permission_mode_label.clone(), base_style));
 
     let mut spans = vec![
         Span::styled(mode, accent),
         Span::styled(sep, dim),
         Span::styled(model_label, model_style),
         Span::styled(sep, dim),
-        Span::styled(state.provider_label.clone(), provider_style),
+        Span::styled(state.provider_label.clone(), base_style),
     ];
     if let Some((reasoning, reasoning_style)) = reasoning {
         spans.push(Span::styled(sep, dim));

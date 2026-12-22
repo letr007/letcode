@@ -190,3 +190,19 @@ fn reader_handles_small_terminals_and_chinese_content() {
     assert!(rendered.contains("快速开始"));
     assert!(rendered.contains("关闭"));
 }
+
+#[test]
+fn reader_footer_respects_separator_style() {
+    let mut state = state(Language::En);
+    let mut theme = Theme::dark();
+    theme.separator_style = crate::tui::theme::SeparatorStyle::Space;
+    let area = Rect::new(0, 0, 120, 30);
+    let buffer = draw_buffer(&mut state, area.width, area.height, theme);
+    let panel = reader_area(area);
+    let inner = panel.inner(Margin::new(3, 2));
+    let footer_y = inner.bottom() - 1;
+    let footer_row: String = (inner.x..inner.right())
+        .map(|x| buffer[(x, footer_y)].symbol())
+        .collect();
+    assert!(!footer_row.contains('·'), "{footer_row}");
+}
