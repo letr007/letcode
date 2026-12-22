@@ -1,4 +1,4 @@
-use std::io::{self, Stdout};
+use std::io::{self, IsTerminal, Stdout, Write};
 
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
@@ -12,9 +12,71 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, SetTitle, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
-use std::io::Write;
 
 pub type TuiTerminal = Terminal<CrosstermBackend<Stdout>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalStatus {
+    Idle,
+    Working,
+    BlockedQuestion,
+    BlockedPermission,
+    Done,
+    Error,
+}
+
+impl TerminalStatus {
+    pub const fn osc7501_sequence(self) -> &'static str {
+        match self {
+            Self::Idle => "\x1b]7501;state=idle:app=letcode\x1b\\",
+            Self::Working => "\x1b]7501;state=working:app=letcode\x1b\\",
+            Self::BlockedQuestion => "\x1b]7501;state=blocked:kind=question:app=letcode\x1b\\",
+            Self::BlockedPermission => "\x1b]7501;state=blocked:kind=permission:app=letcode\x1b\\",
+            Self::Done => "\x1b]7501;state=done:app=letcode\x1b\\",
+            Self::Error => "\x1b]7501;state=error:app=letcode\x1b\\",
+        }
+    }
+
+    const fn is_transient(self) -> bool {
+        matches!(
+            self,
+            Self::Working | Self::BlockedQuestion | Self::BlockedPermission
+        )
+    }
+}
+
+#[derive(Debug)]
+struct TerminalStatusReporter {
+    enabled: bool,
+    last_status: Option<TerminalStatus>,
+}
+
+impl TerminalStatusReporter {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            last_status: None,
+        }
+    }
+
+    fn report(&mut self, writer: &mut impl Write, status: TerminalStatus) -> io::Result<()> {
+        if !self.enabled || self.last_status == Some(status) {
+            return Ok(());
+        }
+
+        writer.write_all(status.osc7501_sequence().as_bytes())?;
+        writer.flush()?;
+        self.last_status = Some(status);
+        Ok(())
+    }
+
+    fn settle_on_exit(&mut self, writer: &mut impl Write) -> io::Result<()> {
+        if self.last_status.is_some_and(TerminalStatus::is_transient) {
+            self.report(writer, TerminalStatus::Idle)?;
+        }
+        Ok(())
+    }
+}
 
 const RAW_MODE_BIT: u8 = 0b001;
 const ALT_SCREEN_BIT: u8 = 0b010;
@@ -106,12 +168,14 @@ impl Drop for TerminalGuard {
 pub struct OwnedTerminal {
     terminal: TuiTerminal,
     last_title: Option<String>,
+    status_reporter: TerminalStatusReporter,
     _guard: TerminalGuard,
 }
 
 impl OwnedTerminal {
     pub fn new() -> io::Result<Self> {
         let guard = TerminalGuard::enter()?;
+        let stdout_is_tty = io::stdout().is_terminal();
         let backend = CrosstermBackend::new(io::stdout());
         let mut terminal = Terminal::new(backend)?;
         terminal.clear()?;
@@ -119,6 +183,7 @@ impl OwnedTerminal {
         Ok(Self {
             terminal,
             last_title: None,
+            status_reporter: TerminalStatusReporter::new(stdout_is_tty),
             _guard: guard,
         })
     }
@@ -138,6 +203,19 @@ impl OwnedTerminal {
         self.last_title = Some(title);
         Ok(())
     }
+
+    pub fn set_status(&mut self, status: TerminalStatus) -> io::Result<()> {
+        self.status_reporter
+            .report(self.terminal.backend_mut(), status)
+    }
+}
+
+impl Drop for OwnedTerminal {
+    fn drop(&mut self) {
+        let _ = self
+            .status_reporter
+            .settle_on_exit(self.terminal.backend_mut());
+    }
 }
 
 fn sanitize_title(title: &str) -> String {
@@ -151,4 +229,110 @@ fn sanitize_title(title: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn osc7501_sequences_follow_protocol_format() {
+        assert_eq!(
+            TerminalStatus::Idle.osc7501_sequence(),
+            "\x1b]7501;state=idle:app=letcode\x1b\\"
+        );
+        assert_eq!(
+            TerminalStatus::Working.osc7501_sequence(),
+            "\x1b]7501;state=working:app=letcode\x1b\\"
+        );
+        assert_eq!(
+            TerminalStatus::BlockedQuestion.osc7501_sequence(),
+            "\x1b]7501;state=blocked:kind=question:app=letcode\x1b\\"
+        );
+        assert_eq!(
+            TerminalStatus::BlockedPermission.osc7501_sequence(),
+            "\x1b]7501;state=blocked:kind=permission:app=letcode\x1b\\"
+        );
+        assert_eq!(
+            TerminalStatus::Done.osc7501_sequence(),
+            "\x1b]7501;state=done:app=letcode\x1b\\"
+        );
+        assert_eq!(
+            TerminalStatus::Error.osc7501_sequence(),
+            "\x1b]7501;state=error:app=letcode\x1b\\"
+        );
+    }
+
+    #[test]
+    fn status_reporter_deduplicates_and_respects_tty_gate() {
+        let mut disabled_out = Vec::new();
+        let mut disabled = TerminalStatusReporter::new(false);
+        disabled
+            .report(&mut disabled_out, TerminalStatus::Working)
+            .expect("disabled write");
+        disabled
+            .settle_on_exit(&mut disabled_out)
+            .expect("disabled settle");
+        assert!(disabled_out.is_empty());
+
+        let mut out = Vec::new();
+        let mut reporter = TerminalStatusReporter::new(true);
+        reporter
+            .report(&mut out, TerminalStatus::Idle)
+            .expect("initial idle");
+        reporter
+            .report(&mut out, TerminalStatus::Idle)
+            .expect("duplicate idle");
+        reporter
+            .report(&mut out, TerminalStatus::BlockedQuestion)
+            .expect("blocked question");
+        reporter
+            .report(&mut out, TerminalStatus::BlockedPermission)
+            .expect("blocked permission");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            concat!(
+                "\x1b]7501;state=idle:app=letcode\x1b\\",
+                "\x1b]7501;state=blocked:kind=question:app=letcode\x1b\\",
+                "\x1b]7501;state=blocked:kind=permission:app=letcode\x1b\\",
+            )
+        );
+    }
+
+    #[test]
+    fn status_reporter_settles_transient_to_idle_and_retains_final_states_on_drop() {
+        for retained in [
+            TerminalStatus::Idle,
+            TerminalStatus::Done,
+            TerminalStatus::Error,
+        ] {
+            let mut out = Vec::new();
+            let mut reporter = TerminalStatusReporter::new(true);
+            reporter.report(&mut out, retained).expect("report");
+            out.clear();
+            reporter
+                .settle_on_exit(&mut out)
+                .expect("retain final state");
+            assert!(out.is_empty(), "{retained:?} should stay untouched on exit");
+        }
+
+        for transient in [
+            TerminalStatus::Working,
+            TerminalStatus::BlockedQuestion,
+            TerminalStatus::BlockedPermission,
+        ] {
+            let mut out = Vec::new();
+            let mut reporter = TerminalStatusReporter::new(true);
+            reporter.report(&mut out, transient).expect("report");
+            out.clear();
+            reporter
+                .settle_on_exit(&mut out)
+                .expect("settle transient state");
+            assert_eq!(
+                String::from_utf8(out).expect("utf8"),
+                TerminalStatus::Idle.osc7501_sequence(),
+                "{transient:?} should settle to idle on exit"
+            );
+        }
+    }
 }

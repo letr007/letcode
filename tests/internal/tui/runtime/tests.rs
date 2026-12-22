@@ -10686,3 +10686,117 @@ fn model_changed_preserves_context_usage_without_zeroing_and_session_transitions
         assert!(usage.prompt_composition.is_empty());
     }
 }
+
+#[test]
+fn terminal_status_follows_turn_outcomes_blocking_precedence_and_session_resets() {
+    let (_tx, rx) = mpsc::unbounded_channel();
+    let mut runtime = TuiRuntime::new(
+        TuiState::new("primary/gpt-6", "GPT-6", "default"),
+        rx,
+        Vec::new(),
+        Vec::new(),
+        std::env::temp_dir(),
+        std::env::temp_dir(),
+    );
+
+    assert_eq!(runtime.terminal_status(), TerminalStatus::Idle);
+
+    // Ordinary Error events do not fabricate a finished turn error.
+    runtime.apply_session_transport_event(SessionTransportEvent::Error(ErrorEvent::new(
+        "transient notice",
+    )));
+    assert_eq!(runtime.terminal_status(), TerminalStatus::Idle);
+
+    // Active turn reports working, even if quitting mid-turn before TurnFinished arrives
+    // (OwnedTerminal::drop settles transient Working/Blocked states to idle).
+    runtime.apply_session_transport_event(SessionTransportEvent::TurnStarted);
+    assert_eq!(runtime.terminal_status(), TerminalStatus::Working);
+    runtime.state_mut().phase = AppPhase::Quitting;
+    runtime.state_mut().quit_requested = true;
+    assert_eq!(runtime.terminal_status(), TerminalStatus::Working);
+    runtime.state_mut().phase = AppPhase::Running;
+    runtime.state_mut().quit_requested = false;
+
+    // Permission request reports blocked:permission; resolving it while active returns to working.
+    let (perm_tx, _perm_rx) = oneshot::channel();
+    runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
+        event: PermissionRequestEvent::new("call-1", "shell__exec", "Run command"),
+        handle: RunnerPermissionRequest::new(perm_tx),
+    });
+    assert_eq!(runtime.terminal_status(), TerminalStatus::BlockedPermission);
+
+    runtime.apply_session_transport_event(SessionTransportEvent::PermissionResolved(
+        PermissionResolutionEvent::approved("call-1"),
+    ));
+    assert_eq!(runtime.terminal_status(), TerminalStatus::Working);
+
+    // Question request reports blocked:question; cancelling it while active returns to working.
+    let (q_tx, _q_rx) = oneshot::channel();
+    runtime.apply_session_transport_event(SessionTransportEvent::QuestionRequested {
+        request: sample_question_request(false),
+        handle: RunnerQuestionRequest::new(q_tx),
+    });
+    assert_eq!(runtime.terminal_status(), TerminalStatus::BlockedQuestion);
+
+    // If both pending markers exist in state simultaneously, question takes precedence
+    // over permission just like `terminal_title()`.
+    runtime.state_mut().pending_permission = Some(crate::tui::PermissionView::from_request(
+        PermissionRequestEvent::new("call-2", "shell__exec", "Run command"),
+    ));
+    assert_eq!(runtime.terminal_status(), TerminalStatus::BlockedQuestion);
+    runtime.state_mut().pending_question = None;
+    assert_eq!(runtime.terminal_status(), TerminalStatus::BlockedPermission);
+    runtime.state_mut().pending_permission = None;
+    assert_eq!(runtime.terminal_status(), TerminalStatus::Working);
+
+    // Interrupted turns project to AppPhase::Completed in state, but OSC 7501 must stay idle.
+    runtime.apply_session_transport_event(SessionTransportEvent::TurnFinished {
+        outcome: TurnOutcome::Interrupted,
+    });
+    assert_eq!(runtime.state().phase, AppPhase::Completed);
+    assert_eq!(runtime.terminal_status(), TerminalStatus::Idle);
+
+    // Completed turns report done and keep done even when quitting.
+    runtime.apply_session_transport_event(SessionTransportEvent::TurnStarted);
+    runtime.apply_session_transport_event(SessionTransportEvent::TurnFinished {
+        outcome: TurnOutcome::Completed,
+    });
+    assert_eq!(runtime.terminal_status(), TerminalStatus::Done);
+    runtime.state_mut().phase = AppPhase::Quitting;
+    runtime.state_mut().quit_requested = true;
+    assert_eq!(runtime.terminal_status(), TerminalStatus::Done);
+
+    // Failed and Aborted turns both report error.
+    for outcome in [TurnOutcome::Failed, TurnOutcome::Aborted] {
+        runtime.apply_session_transport_event(SessionTransportEvent::TurnStarted);
+        runtime.apply_session_transport_event(SessionTransportEvent::TurnFinished { outcome });
+        assert_eq!(runtime.terminal_status(), TerminalStatus::Error);
+    }
+
+    // Starting or resuming a session clears stale outcome back to idle.
+    runtime.apply_session_transport_event(SessionTransportEvent::SessionStarted {
+        session_id: "fresh-session".into(),
+        records: Vec::new(),
+        runtime_context: event_context("fresh-session", 0),
+        expert_models: indexmap::IndexMap::new(),
+    });
+    assert_eq!(runtime.terminal_status(), TerminalStatus::Idle);
+
+    runtime.apply_session_transport_event(SessionTransportEvent::TurnStarted);
+    runtime.apply_session_transport_event(SessionTransportEvent::TurnFinished {
+        outcome: TurnOutcome::Completed,
+    });
+    assert_eq!(runtime.terminal_status(), TerminalStatus::Done);
+
+    runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
+        session_id: "resumed-session".into(),
+        branch_id: ROOT_CONTEXT_BRANCH_ID.into(),
+        messages: Vec::new(),
+        records: Vec::new(),
+        model_id: None,
+        token_usage: None,
+        runtime_context: event_context("resumed-session", 0),
+        expert_models: indexmap::IndexMap::new(),
+    });
+    assert_eq!(runtime.terminal_status(), TerminalStatus::Idle);
+}

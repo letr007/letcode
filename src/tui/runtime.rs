@@ -38,7 +38,7 @@ use super::state::{
     PendingQuestionState, PermissionChoice, QuestionAdvance, SessionPickerScope, ToastKind,
     TranscriptClickTarget, TuiState,
 };
-use super::terminal::OwnedTerminal;
+use super::terminal::{OwnedTerminal, TerminalStatus};
 use super::theme::{Theme, ThemeName};
 use super::theme_file::{
     discover_custom_themes, ensure_bundled_themes, load_custom_theme, normalize_theme_id,
@@ -229,6 +229,7 @@ pub struct TuiRuntime {
     queued_prompts: VecDeque<UserMessageSubmission>,
     queued_prompt_lifecycle: QueuedPromptLifecycle,
     session_turn_active: bool,
+    last_turn_outcome: Option<crate::session::TurnOutcome>,
     last_output_rate_graph_sample_at: Option<Instant>,
     session_resume_pending: bool,
     /// Background `/resume` directory scan; polled each frame so the UI never blocks.
@@ -290,6 +291,7 @@ impl TuiRuntime {
             queued_prompts: VecDeque::new(),
             queued_prompt_lifecycle: QueuedPromptLifecycle::default(),
             session_turn_active: false,
+            last_turn_outcome: None,
             last_output_rate_graph_sample_at: None,
             session_resume_pending: false,
             session_list_rx: None,
@@ -406,6 +408,24 @@ impl TuiRuntime {
 
     fn update_terminal_title(&self, terminal: &mut OwnedTerminal) -> io::Result<()> {
         terminal.set_title(&self.terminal_title())
+    }
+
+    fn terminal_status(&self) -> TerminalStatus {
+        if self.state.pending_question.is_some() {
+            TerminalStatus::BlockedQuestion
+        } else if self.state.pending_permission.is_some() {
+            TerminalStatus::BlockedPermission
+        } else if self.engine_turn_is_active() {
+            TerminalStatus::Working
+        } else {
+            match self.last_turn_outcome {
+                Some(crate::session::TurnOutcome::Completed) => TerminalStatus::Done,
+                Some(
+                    crate::session::TurnOutcome::Failed | crate::session::TurnOutcome::Aborted,
+                ) => TerminalStatus::Error,
+                Some(crate::session::TurnOutcome::Interrupted) | None => TerminalStatus::Idle,
+            }
+        }
     }
 
     fn show_toast(&mut self, message: impl Into<String>, kind: ToastKind) {
@@ -971,6 +991,7 @@ impl TuiRuntime {
         match &event {
             SessionTransportEvent::TurnStarted => {
                 self.session_turn_active = true;
+                self.last_turn_outcome = None;
                 self.current_turn_output_tokens = 0;
             }
             SessionTransportEvent::QuestionRequested { request, handle }
@@ -1100,6 +1121,7 @@ impl TuiRuntime {
                         .remove_first_queued_user_message_preview(&prompt.id);
                 }
                 self.session_turn_active = false;
+                self.last_turn_outcome = Some(*outcome);
             }
             SessionTransportEvent::Error(_) => {
                 self.interrupt_confirmation_pending = false;
@@ -1385,6 +1407,7 @@ impl TuiRuntime {
                 self.queued_prompts.clear();
                 self.queued_prompt_lifecycle.reset();
                 self.session_turn_active = false;
+                self.last_turn_outcome = None;
                 self.current_turn_output_tokens = 0;
                 self.state.timeline.remove_queued_user_message_previews();
                 if let Some(model_id) = model_id {
@@ -1558,6 +1581,7 @@ impl TuiRuntime {
                 self.queued_prompts.clear();
                 self.queued_prompt_lifecycle.reset();
                 self.session_turn_active = false;
+                self.last_turn_outcome = None;
                 self.current_turn_output_tokens = 0;
                 self.state.timeline.remove_queued_user_message_previews();
                 for expert in &mut self.available_experts {
@@ -4573,6 +4597,7 @@ pub async fn run_tui(
         // Restore platform input modes before OwnedTerminal restores raw mode.
         let mut input = super::terminal_input::TerminalInput::new()?;
         runtime.update_terminal_title(&mut terminal)?;
+        terminal.set_status(runtime.terminal_status())?;
         let mut drawer = TerminalDrawer::new(&mut terminal);
 
         if let Some(session_id) = resume_session_id {
@@ -4596,6 +4621,7 @@ pub async fn run_tui(
             }
             runtime.try_drain_session_events();
             drawer.set_title(&runtime.terminal_title())?;
+            drawer.set_status(runtime.terminal_status())?;
             runtime.draw(&mut drawer)?;
 
             if runtime.state().quit_requested {
@@ -4643,6 +4669,10 @@ impl<'a> TerminalDrawer<'a> {
 
     fn set_title(&mut self, title: &str) -> io::Result<()> {
         self.terminal.set_title(title)
+    }
+
+    fn set_status(&mut self, status: TerminalStatus) -> io::Result<()> {
+        self.terminal.set_status(status)
     }
 }
 
