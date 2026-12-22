@@ -56,11 +56,12 @@ pub fn render_usage_stats(frame: &mut Frame<'_>, state: &TuiState, area: Rect, t
     let footer_y = inner.bottom().saturating_sub(1);
     picker::render_header(frame, row(inner.y), theme, &dialog.title);
     let scope_label = format!(
-        "{} · {}",
+        "{}{}{}",
         state.t(match scope {
             SessionPickerScope::All => "ui.session_scope_all",
             SessionPickerScope::Workspace => "ui.session_scope_this",
         }),
+        theme.separator_style.inline(),
         state.t("usage.range_year")
     );
     frame.render_widget(
@@ -604,7 +605,10 @@ fn render_footer(
             format!(" {target}"),
             picker::muted_style(theme),
         ));
-        spans.push(Span::styled("  ·  ", picker::muted_style(theme)));
+        spans.push(Span::styled(
+            theme.separator_style.wide(),
+            picker::muted_style(theme),
+        ));
     }
     spans.push(Span::styled("Esc", picker::accent_style(theme)));
     spans.push(Span::styled(
@@ -628,4 +632,57 @@ fn civil_date(days: i64) -> (i64, u32, u32) {
     let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (yoe + era * 400 + i64::from(month <= 2), month, day)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcript::usage_stats::UsageStats;
+    use crate::tui::i18n::Language;
+    use crate::tui::state::{DialogKind, DialogState};
+    use crate::tui::theme::{FrameStyle, SeparatorStyle};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn usage_stats_respects_frame_style_and_separator_style() {
+        let mut state = TuiState::default();
+        state.set_language(Some(Language::En));
+        let mut dialog = DialogState::new(DialogKind::UsageStats, "Usage", None, Vec::new());
+        dialog.usage_stats = Some(Box::new(UsageReport {
+            all: UsageStats::default(),
+            workspace: Some(UsageStats::default()),
+            today: 20_000,
+        }));
+        dialog.session_scope = SessionPickerScope::All;
+        state.open_dialog(dialog);
+
+        let mut theme = Theme::wireframe();
+        theme.frame_style = FrameStyle::Rounded;
+        theme.separator_style = SeparatorStyle::Space;
+
+        let area = Rect::new(0, 0, 100, 28);
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).expect("term");
+        terminal
+            .draw(|frame| render_usage_stats(frame, &state, area, theme))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let panel = panel_area(area);
+        assert_eq!(buffer[(panel.x, panel.y)].symbol(), "╭");
+        assert_eq!(buffer[(panel.right() - 1, panel.y)].symbol(), "╮");
+
+        let rendered: String = (0..area.height)
+            .map(|y| {
+                (0..area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("←/→"), "{rendered}");
+        assert!(rendered.contains("Esc"), "{rendered}");
+        assert!(
+            !rendered.contains('·'),
+            "SeparatorStyle::Space should remove dot separators from header and footer: {rendered}"
+        );
+    }
 }

@@ -604,6 +604,18 @@ fn compact_composer_renders_frameless_prompt_localized_placeholder_and_aligned_c
     assert!(!rows[2].contains('·'), "{rows:?}");
     assert_eq!(state.composer_cursor_position, Some((2, 0)));
 
+    // Compact layout keeps the same semantic foreground colors as standard (no sidebar conflict).
+    let buf = terminal.backend().buffer();
+    assert_eq!(buf[(0, 0)].fg, theme.user);
+    for token in ["openai", "high", "safe"] {
+        let col = rows[2].find(token).expect("metadata token") as u16;
+        assert_eq!(
+            buf[(col, 2)].fg,
+            theme.text,
+            "compact layout should not override foreground color of `{token}`"
+        );
+    }
+
     // Multiline input wraps and keeps cursor inside shared textarea geometry.
     state.set_input("first line\nsecond");
     let multi_area = Rect::new(0, 0, 80, 4);

@@ -116,9 +116,10 @@ pub fn render_help_reader(frame: &mut Frame<'_>, state: &mut TuiState, area: Rec
     }
 
     let progress = format!(
-        "{}/{} · {}%",
+        "{}/{}{}{}%",
         help.selected + 1,
         help.chapters.len(),
+        theme.separator_style.inline(),
         help.scroll
             .saturating_add(help.viewport_rows)
             .min(help.line_count())
@@ -138,7 +139,10 @@ pub fn render_help_reader(frame: &mut Frame<'_>, state: &mut TuiState, area: Rec
     let mut spans = Vec::new();
     for (index, shortcut) in hint.split(" · ").enumerate() {
         if index > 0 {
-            spans.push(Span::styled("  ·  ", picker::muted_style(theme)));
+            spans.push(Span::styled(
+                theme.separator_style.wide(),
+                picker::muted_style(theme),
+            ));
         }
         let (key, label) = shortcut.split_once(' ').unwrap_or((shortcut, ""));
         spans.push(Span::styled(key.to_string(), picker::accent_style(theme)));

@@ -317,6 +317,13 @@ fake = "#e879f9"
 diff_add_bg = "#162d20"
 diff_delete_bg = "#36202a"
 diff_hunk_bg = "#1f283c"
+
+# 布局与样式（均为可选；省略时沿用默认样式，非法值报错）
+frame_style = "none"             # none | square | rounded（消息卡、弹窗与选择器框线）
+separator_style = "dot"          # dot | space（页脚、输入区元信息与弹窗提示分隔符）
+meter_style = "block"            # block | hairline（上下文用量条、页脚预算条与滚动条）
+composer_layout = "standard"     # standard | compact（标准面板或紧凑无框输入区）
+spinner_style = "scanner"        # scanner | ripple（页脚运行中指示器动画）
 ```
 
 只写需要覆盖的键即可，例如：
