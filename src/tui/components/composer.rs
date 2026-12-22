@@ -1069,6 +1069,25 @@ fn mix_channel_f32(from: u8, to: u8, mix: f32) -> u8 {
     (from + ((to - from) * mix)).round() as u8
 }
 
+fn reasoning_effort_style(effort: &str, theme: Theme, bg: Color) -> Style {
+    let (fg, bold) = match effort.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" => (theme.dim_text, false),
+        "minimal" => (theme.muted_text, false),
+        "low" => (theme.user, false),
+        "medium" => (theme.accent, false),
+        "high" => (theme.warning, false),
+        "xhigh" => (mix_color(theme.warning, theme.error, 50), false),
+        "max" | "ultra" => (theme.error, true),
+        _ => (theme.muted_text, false),
+    };
+    let style = Style::default().fg(fg).bg(bg);
+    if bold {
+        style.add_modifier(Modifier::BOLD)
+    } else {
+        style
+    }
+}
+
 fn build_prompt_metadata_line(
     state: &TuiState,
     theme: Theme,
@@ -1110,14 +1129,22 @@ fn build_prompt_metadata_line(
             state
                 .reasoning_effort_label
                 .as_ref()
-                .map(|label| (label.clone(), base_style))
+                .map(|label| (label.clone(), reasoning_effort_style(label, theme, bg)))
         });
     let (permission_mode, permission_style) = state
         .pending_composer_settings
         .permission_mode
         .as_ref()
         .map(|label| (label.clone(), pending_style))
-        .unwrap_or_else(|| (state.permission_mode_label.clone(), base_style));
+        .unwrap_or_else(|| {
+            (
+                state.permission_mode_label.clone(),
+                Style::default()
+                    .fg(theme.permission_color(&state.permission_mode_label))
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            )
+        });
 
     let mut spans = vec![
         Span::styled(mode, accent),
