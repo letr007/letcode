@@ -7,6 +7,30 @@
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-21
+
+### Added
+
+- TUI 和 Web 端新增 `/status` 用量统计，包含每日热力图、柱状图，以及模型和工具排行。服务端同时提供 `GET /v1/usage`。
+- Web 端权限审批卡片显示改动预览和申请理由。
+- Web 端提问面板停靠在输入框上方，排队中的提示可以召回编辑。
+- Web 端新增上传进度、手动重连和堆叠通知，Mermaid 图表可以放大查看。
+- Web 端设置和专家弹窗关闭前会确认未保存的改动。
+
+### Changed
+
+- 许可协议改为 MIT + NO CLAUDE License（MITNC-1.0）。
+- 调整自动压缩的触发和应用时机，优先采用服务商回报的输入用量。
+- 更新请求伪装中 Codex 和 Claude Code 的客户端版本。
+- Web 端权限审批卡片改为停靠在输入框上方的紧凑面板。
+- 减小发布版二进制体积，降低 TUI 空闲轮询和流式渲染开销。
+
+### Fixed
+
+- 修复压缩前 token 估算偏差的问题。
+- 修复 Web 端通知被弹窗遮挡、停止按钮消失、展开内容显示不全的问题。
+- 修复 Web 端流式输出时丢失展开状态和滚动位置的问题。
+
 ## [0.37.0] - 2026-12-17
 
 ### Added
@@ -936,7 +960,15 @@
 - 运行时配置热重载；可选 Langfuse / OpenTelemetry 追踪
 - TUI 主题、工具输出展开、滚动条与 `/` 本地命令补全
 
-[Unreleased]: https://github.com/letr007/letcode/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/letr007/letcode/compare/v0.38.0...HEAD
+[0.38.0]: https://github.com/letr007/letcode/compare/v0.37.0...v0.38.0
+[0.37.0]: https://github.com/letr007/letcode/compare/v0.36.0...v0.37.0
+[0.36.0]: https://github.com/letr007/letcode/compare/v0.35.0...v0.36.0
+[0.35.0]: https://github.com/letr007/letcode/compare/v0.34.0...v0.35.0
+[0.34.0]: https://github.com/letr007/letcode/compare/v0.33.1...v0.34.0
+[0.33.1]: https://github.com/letr007/letcode/compare/v0.33.0...v0.33.1
+[0.33.0]: https://github.com/letr007/letcode/compare/v0.32.0...v0.33.0
+[0.32.0]: https://github.com/letr007/letcode/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/letr007/letcode/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/letr007/letcode/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/letr007/letcode/compare/v0.29.0...v0.29.1

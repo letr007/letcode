@@ -867,7 +867,7 @@ fn ease_in_out_sine(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn mix_color(from: Color, to: Color, mix_percent: u8) -> Color {
+pub(super) fn mix_color(from: Color, to: Color, mix_percent: u8) -> Color {
     mix_color_f32(from, to, f32::from(mix_percent.min(100)) / 100.0)
 }
 

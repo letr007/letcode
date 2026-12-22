@@ -1893,6 +1893,7 @@ fn parse_repl_command(input: &str) -> ReplCommand {
         CommandIntent::McpBrowse => ReplCommand::McpShow,
         CommandIntent::SkillBrowse => ReplCommand::SkillsShow,
         CommandIntent::ConfigShow => ReplCommand::ConfigShow,
+        CommandIntent::UsageStats => ReplCommand::Unsupported("cli.unsupported_status".into()),
         CommandIntent::Rename(None) => ReplCommand::RenamePrompt,
         CommandIntent::Language(value) => ReplCommand::Language(value),
         CommandIntent::Prompt(_)

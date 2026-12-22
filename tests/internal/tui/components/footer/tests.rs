@@ -358,7 +358,7 @@ fn token_budget_uses_snapshot_usage_for_percent_and_output_bar() {
         .map(|span| span.content.as_ref())
         .collect::<String>();
 
-    assert!(rendered.contains("↓1.3m"), "{rendered}");
+    assert!(rendered.contains("↓1.3M"), "{rendered}");
     assert!(rendered.contains("~23%"), "{rendered}");
     assert!(!rendered.contains("100%"), "{rendered}");
     assert_eq!(

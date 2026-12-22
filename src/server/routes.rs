@@ -242,6 +242,7 @@ fn worker_routes(settings: MethodRouter<AppState>) -> Router<AppState> {
         .route("/v1/sessions/{id}/compact", post(compact_session))
         .route("/v1/settings", settings)
         .route("/v1/agents", get(get_agents))
+        .route("/v1/usage", get(get_usage_report))
 }
 
 pub(crate) fn build_worker_router(state: AppState) -> Router {
@@ -971,6 +972,40 @@ async fn respond_question(
         }
     }
     Ok(StatusCode::OK)
+}
+
+#[derive(Debug, Deserialize)]
+struct UsageReportQuery {
+    utc_offset_minutes: i32,
+}
+
+async fn get_usage_report(
+    State(state): State<AppState>,
+    Query(query): Query<UsageReportQuery>,
+) -> Result<Json<crate::transcript::usage_stats::UsageReport>, ApiError> {
+    if !(-14 * 60..=14 * 60).contains(&query.utc_offset_minutes) {
+        return Err(ApiError::bad_request(
+            "utc_offset_minutes must be within ±14 hours",
+        ));
+    }
+    let sessions_dir = state.sessions_dir.clone();
+    let workspace = crate::transcript::workspace_root(&state.workspace_dir);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let report = tokio::task::spawn_blocking(move || {
+        crate::transcript::usage_stats::usage_report(
+            &sessions_dir,
+            Some(workspace),
+            query.utc_offset_minutes,
+            now_ms,
+        )
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("usage report join failed: {error}")))?
+    .map_err(|error| ApiError::internal(format!("{error:#}")))?;
+    Ok(Json(report))
 }
 
 async fn list_sessions(

@@ -1,0 +1,107 @@
+.usage-reveal {
+  animation: fade-slide-up 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(var(--i, 0) * 60ms);
+}
+
+@keyframes usage-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.usage-skeleton {
+  animation: usage-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes usage-cell-in {
+  from {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+}
+
+.usage-cell {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: fill 360ms ease;
+  animation: usage-cell-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(120ms + var(--w, 0) * 9ms);
+}
+
+.usage-cell[data-active] {
+  stroke: var(--text-primary);
+  stroke-width: 1.5px;
+}
+
+@keyframes usage-grow-y {
+  from {
+    transform: scaleY(0);
+  }
+}
+
+.usage-day {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: usage-grow-y 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(180ms + var(--i, 0) * 14ms);
+  transition: opacity 160ms ease;
+}
+
+.usage-daily[data-hovering] .usage-day:not([data-active]) {
+  opacity: 0.4;
+}
+
+.usage-segment {
+  transform-box: view-box;
+  transform-origin: 0 0;
+  transition: transform 420ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes usage-grow-x {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+.usage-rank-fill {
+  transform-origin: 0 50%;
+  animation: usage-grow-x 560ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(240ms + var(--i, 0) * 45ms);
+}
+
+.usage-rank-fill > div {
+  transition: width 420ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.usage-tip {
+  position: absolute;
+  z-index: 10;
+  pointer-events: none;
+  white-space: nowrap;
+  /* `translate` stays separate from the transform the entry animation drives. */
+  translate: -50% calc(-100% - 6px);
+  transition: left 90ms ease-out, top 90ms ease-out;
+  animation: popover-in 140ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .usage-reveal,
+  .usage-skeleton,
+  .usage-cell,
+  .usage-day,
+  .usage-rank-fill,
+  .usage-tip {
+    animation: none;
+  }
+  .usage-cell,
+  .usage-day,
+  .usage-segment,
+  .usage-rank-fill > div,
+  .usage-tip {
+    transition: none;
+  }
+}

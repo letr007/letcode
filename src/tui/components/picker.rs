@@ -518,6 +518,9 @@ fn render_picker_body(
                         item.id == state.display_mode.as_str(),
                     ),
                     DialogKind::Help => unreachable!("help uses the document reader"),
+                    DialogKind::UsageStats => {
+                        unreachable!("usage statistics use their own panel")
+                    }
                     DialogKind::SessionDeleteConfirm => {
                         unreachable!("session delete confirmation uses the plain dialog")
                     }

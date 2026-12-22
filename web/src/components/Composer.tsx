@@ -60,6 +60,7 @@ interface ComposerProps {
   onToggleTodos?: () => void;
   onOpenHistory: () => void;
   onOpenHelp?: () => void;
+  onOpenUsage?: () => void;
   onRegisterRecall?: (fn: ((text: string) => void) | null) => void;
   dockedTop?: boolean;
 }
@@ -238,7 +239,7 @@ interface SlashCommand {
 function formatCtx(tokens?: number | null): string {
   if (!tokens) return "";
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  return `${Math.round(tokens / 1000)}k`;
+  return `${Math.round(tokens / 1000)}K`;
 }
 
 export function Composer(props: ComposerProps) {
@@ -614,6 +615,12 @@ export function Composer(props: ComposerProps) {
       requiresIdle: false,
       run: () => props.onOpenSettings?.(),
     },
+    {
+      name: "/status",
+      descKey: "composer.slash.status",
+      requiresIdle: false,
+      run: () => props.onOpenUsage?.(),
+    },
   ];
 
   const panelCommands = new Set([
@@ -625,6 +632,7 @@ export function Composer(props: ComposerProps) {
     "/diff",
     "/help",
     "/settings",
+    "/status",
   ]);
 
   const matchingSlashCommands = createMemo(() => {

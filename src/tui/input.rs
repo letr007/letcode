@@ -470,6 +470,17 @@ pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
                 }
                 _ => InputAction::NoOp,
             }
+        } else if state
+            .dialog()
+            .is_some_and(|dialog| dialog.kind == DialogKind::UsageStats)
+        {
+            match key.code {
+                KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {
+                    InputAction::DialogToggleSessionScope
+                }
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => InputAction::DialogCancel,
+                _ => InputAction::NoOp,
+            }
         } else {
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('K') => InputAction::DialogPrev,

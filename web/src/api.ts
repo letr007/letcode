@@ -12,6 +12,7 @@ import type {
   SessionListResponse,
   SessionHistoryResponse,
   SessionMessagesResponse,
+  UsageReport,
   ConnectRemoteWorkspaceRequest,
   RemoteServerProbe,
   UpdateConfigRequest,
@@ -143,6 +144,15 @@ export async function fetchState(sessionId?: string): Promise<ServerSnapshot> {
 
 export async function fetchSessions(sessionId?: string): Promise<SessionListResponse> {
   return request<SessionListResponse>(withSessionQuery("/v1/sessions", sessionId));
+}
+
+/** The first scan of an unindexed transcript history can take a while. */
+export async function fetchUsageReport(utcOffsetMinutes: number): Promise<UsageReport> {
+  return request<UsageReport>(
+    `/v1/usage?utc_offset_minutes=${utcOffsetMinutes}`,
+    {},
+    300_000,
+  );
 }
 
 export async function fetchSessionMessages(

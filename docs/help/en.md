@@ -157,6 +157,7 @@ Changing the mode clears those grants. A new session does not inherit them.
 - `/language en` and `/language zh-CN` change the interface language.
 - `/mcp` browses MCP services and tools. `/skill` browses local skills.
 - `/config` opens the configuration editor. Field edits remain a draft until saved.
+- `/status` opens usage statistics. Press `←` / `→` to switch between all workspaces and this workspace.
 
 Model, permission and reasoning changes made during a turn take effect after it ends.
 `Ctrl+S` in the configuration editor saves only configuration.
