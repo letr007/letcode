@@ -105,6 +105,18 @@ impl CodexRequestContext {
             GitFacts::default()
         };
 
+        let version = config
+            .codex
+            .version
+            .clone()
+            .unwrap_or_else(|| defaults::VERSION.to_string());
+        let originator = config
+            .codex
+            .originator
+            .clone()
+            .unwrap_or_else(|| defaults::ORIGINATOR.to_string());
+        let desktop = originator == defaults::DESKTOP_ORIGINATOR;
+
         Self {
             installation_id: identity.installation_id.clone(),
             session_id: identity.session_id.clone(),
@@ -112,24 +124,24 @@ impl CodexRequestContext {
             turn_id: synthetic_uuid(),
             root_turn_id: synthetic_uuid(),
             started_at_unix_ms: unix_timestamp_ms(),
-            version: config
-                .codex
-                .version
-                .clone()
-                .unwrap_or_else(|| defaults::VERSION.to_string()),
-            originator: config
-                .codex
-                .originator
-                .clone()
-                .unwrap_or_else(|| defaults::ORIGINATOR.to_string()),
+            app_version: config.codex.app_version.clone().unwrap_or_else(|| {
+                if desktop {
+                    defaults::DESKTOP_APP_VERSION.to_string()
+                } else {
+                    version.clone()
+                }
+            }),
+            version,
+            originator,
             os: config.codex.os.clone().unwrap_or_else(host_os),
             arch: config.codex.arch.clone().unwrap_or_else(host_arch),
-            terminal: config
-                .codex
-                .terminal
-                .clone()
-                .or_else(host_terminal)
-                .unwrap_or_else(|| defaults::TERMINAL.to_string()),
+            terminal: config.codex.terminal.clone().unwrap_or_else(|| {
+                if desktop {
+                    defaults::TERMINAL_UNKNOWN.to_string()
+                } else {
+                    host_terminal()
+                }
+            }),
             beta_features: config.codex.beta_features.clone().unwrap_or_else(|| {
                 defaults::BETA_FEATURES
                     .iter()
@@ -190,7 +202,7 @@ impl CodexRequestContext {
                     self.arch,
                     self.terminal,
                     self.originator,
-                    self.version
+                    self.app_version
                 ),
             ),
             ("session-id".into(), self.session_id.clone()),

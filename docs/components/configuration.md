@@ -375,16 +375,17 @@ reasoning_effort = "medium"
 timezone = "Asia/Shanghai"
 
 [fake.codex]
-version = "0.178.0"
+version = "0.179.0"
+app_version = "26.1215.61830"
 originator = "Codex Desktop"
 sandbox = "none"
 sandbox_mode = "danger-full-access"
 shell = "zsh"
 
 [fake.claude]
-version = "2.1.353"
+version = "2.1.355"
 package_version = "0.128.0"
-runtime_version = "v26.15.1"
+runtime_version = "v26.12.1"
 timeout = "600"
 
 [fake.antigravity]
@@ -394,7 +395,7 @@ version = "1.2.15"
 
 - `[fake.identity]`：客户端安装 ID 与代理标识。
 - `[fake.clock]`：请求模拟使用的 IANA 时区名称。
-- `[fake.codex]`：Codex 桌面端环境剖面参数。`[fake.codex.extra]` 支持最多 16 个额外的请求元数据键。
+- `[fake.codex]`：Codex 桌面端环境剖面参数。`app_version` 是 User-Agent 末尾括号中的应用版本，省略时 `Codex Desktop` 使用内置的桌面端版本，其他 `originator` 与 `version` 相同。`[fake.codex.extra]` 支持最多 16 个额外的请求元数据键。
 - `[fake.claude]`：Claude Code 命令行工具剖面参数。
 - `[fake.antigravity]`：Google Antigravity 客户端剖面参数，用于 Gemini `google` 协议路线的请求头伪装。
 

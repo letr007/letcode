@@ -7,6 +7,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- `[fake.codex]` 新增 `app_version`，设置 User-Agent 末尾括号中的应用版本。
+
+### Changed
+
+- 更新请求伪装中 Codex 和 Claude Code 的客户端版本。
+
+### Fixed
+
+- 修复 Codex 伪装的 User-Agent 中系统版本、架构、终端和桌面端版本与真实客户端不一致的问题。
+- 修复 Claude Code 伪装的运行时版本与所报客户端版本不匹配的问题。
+
 ## [0.38.0] - 2026-12-21
 
 ### Added

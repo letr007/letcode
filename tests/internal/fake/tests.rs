@@ -178,6 +178,62 @@ fn declared_values_win_over_derived_defaults() {
 }
 
 #[test]
+fn codex_desktop_user_agent_reports_the_app_build() {
+    let mut config = FakeConfig::default();
+    config.codex.originator = Some("Codex Desktop".into());
+    config.codex.version = Some("9.9.9".into());
+    config.codex.os = Some("Windows 10.0.26100".into());
+    config.codex.arch = Some("x86_64".into());
+    let user_agent = |config: &FakeConfig| {
+        FakeIdentity::new("installation")
+            .turn_context(config, None)
+            .headers()
+            .into_iter()
+            .find(|(name, _)| name == "user-agent")
+            .map(|(_, value)| value)
+            .expect("user agent header")
+    };
+
+    assert_eq!(
+        user_agent(&config),
+        format!(
+            "Codex Desktop/9.9.9 (Windows 10.0.26100; x86_64) unknown (Codex Desktop; {})",
+            super::defaults::DESKTOP_APP_VERSION
+        )
+    );
+
+    config.codex.app_version = Some("26.1.2".into());
+    assert!(user_agent(&config).ends_with("(Codex Desktop; 26.1.2)"));
+}
+
+#[test]
+fn terminal_detection_follows_the_imitated_client() {
+    let detect = |vars: &[(&str, &str)]| {
+        super::terminal_from_env(|name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        })
+    };
+
+    assert_eq!(
+        detect(&[
+            ("TERM_PROGRAM", "iTerm.app"),
+            ("TERM_PROGRAM_VERSION", "3.5.0"),
+            ("WT_SESSION", "1")
+        ]),
+        "iTerm.app/3.5.0"
+    );
+    assert_eq!(
+        detect(&[("TERM_PROGRAM", "tmux"), ("TERM", "tmux-256color")]),
+        "tmux-256color"
+    );
+    assert_eq!(detect(&[("WT_SESSION", "1")]), "WindowsTerminal");
+    assert_eq!(detect(&[("TERM_PROGRAM", "my term")]), "my_term");
+    assert_eq!(detect(&[]), "unknown");
+}
+
+#[test]
 fn environment_context_escapes_xml_text() {
     let mut config = FakeConfig::default();
     config.codex.cwd = Some("/a<b>&\"c\"".into());

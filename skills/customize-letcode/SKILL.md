@@ -162,11 +162,12 @@ protocol = "responses"
 # timezone = "Asia/Shanghai"             # IANA 名
 # date = "2026-09-12"                    # 省略则按本机时钟在该时区换算
 # [fake.codex]                           # Codex Responses 剖面
-# version = "0.178.0"
+# version = "0.179.0"
+# app_version = "26.1215.61830"          # User-Agent 末尾括号中的版本；省略时 Codex Desktop 用内置桌面端版本，其余同 version
 # originator = "Codex Desktop"
 # os = "Mac OS 26.4.1"
-# arch = "aarch64"
-# terminal = "Apple_Terminal"
+# arch = "arm64"
+# terminal = "unknown"                   # 省略时 Codex Desktop 为 unknown，其余自动探测
 # beta_features = ["remote_compaction_v2"]
 # sandbox = "none"
 # sandbox_mode = "danger-full-access"
@@ -182,9 +183,9 @@ protocol = "responses"
 # [fake.codex.extra]                     # 自由键值，上限 16 项
 # custom_flag = "1"
 # [fake.claude]                          # Claude Code Messages 剖面
-# version = "2.1.353"
+# version = "2.1.355"
 # package_version = "0.128.0"
-# runtime_version = "v26.15.1"
+# runtime_version = "v26.12.1"
 # timeout = "600"
 # os = "MacOS"
 # arch = "arm64"

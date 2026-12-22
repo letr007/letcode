@@ -3,6 +3,7 @@
 use serde_json::{Map, Value};
 use std::path::Path;
 use std::process::Command;
+use std::sync::LazyLock;
 
 /// Wire profile a disguised request is shaped as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +48,7 @@ pub struct CodexRequestContext {
     pub started_at_unix_ms: u128,
     // Client profile.
     pub version: String,
+    pub app_version: String,
     pub originator: String,
     pub os: String,
     pub arch: String,
@@ -523,18 +525,48 @@ pub(crate) fn date_in_timezone(timezone: &str) -> Option<String> {
 }
 
 /// Names the host terminal the way a real client reports it.
-pub(crate) fn host_terminal() -> Option<String> {
-    let program = std::env::var("TERM_PROGRAM").ok()?;
-    let program = program.trim();
-    if program.is_empty() {
-        return None;
-    }
-    // The raw `TERM_PROGRAM` value is the token, verbatim: terminals that
-    // report themselves in mixed case (`Apple_Terminal`) keep it.
-    match std::env::var("TERM_PROGRAM_VERSION") {
-        Ok(version) if !version.trim().is_empty() => Some(format!("{program}/{}", version.trim())),
-        _ => Some(program.to_string()),
-    }
+pub(crate) fn host_terminal() -> String {
+    terminal_from_env(|name| std::env::var(name).ok())
+}
+
+/// Probe order and tokens follow the terminal detection of the imitated client.
+fn terminal_from_env(var: impl Fn(&str) -> Option<String>) -> String {
+    let has = |name: &str| var(name).is_some();
+    let non_empty = |name: &str| var(name).filter(|value| !value.trim().is_empty());
+    let versioned = |name: &str, version: &str| match non_empty(version) {
+        Some(version) => format!("{name}/{version}"),
+        None => name.to_string(),
+    };
+    let term = non_empty("TERM");
+    let program = non_empty("TERM_PROGRAM").filter(|program| !program.eq_ignore_ascii_case("tmux"));
+
+    let token = if let Some(program) = program {
+        versioned(&program, "TERM_PROGRAM_VERSION")
+    } else if non_empty("GHOSTTY_RESOURCES_DIR").is_some() {
+        "Ghostty".to_string()
+    } else if has("WEZTERM_VERSION") {
+        versioned("WezTerm", "WEZTERM_VERSION")
+    } else if has("ITERM_SESSION_ID") || has("ITERM_PROFILE") || has("ITERM_PROFILE_NAME") {
+        "iTerm.app".to_string()
+    } else if has("KITTY_WINDOW_ID") || term.as_deref().is_some_and(|term| term.contains("kitty")) {
+        "kitty".to_string()
+    } else if has("ALACRITTY_SOCKET") || term.as_deref() == Some("alacritty") {
+        "Alacritty".to_string()
+    } else if has("KONSOLE_VERSION") {
+        versioned("Konsole", "KONSOLE_VERSION")
+    } else if has("GNOME_TERMINAL_SCREEN") {
+        "gnome-terminal".to_string()
+    } else if has("VTE_VERSION") {
+        versioned("VTE", "VTE_VERSION")
+    } else if has("WT_SESSION") {
+        "WindowsTerminal".to_string()
+    } else {
+        term.unwrap_or_else(|| defaults::TERMINAL_UNKNOWN.to_string())
+    };
+    token.replace(
+        |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/')),
+        "_",
+    )
 }
 
 /// Names the host login shell the way a real client reports it.
@@ -567,38 +599,14 @@ pub(crate) fn command_output(command: &str, args: &[&str]) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+static OS_INFO: LazyLock<os_info::Info> = LazyLock::new(os_info::get);
+
 pub(crate) fn host_os() -> String {
-    let name = match std::env::consts::OS {
-        "macos" => "Mac OS",
-        "windows" => "Windows",
-        "linux" => "Linux",
-        other => other,
-    };
-    match os_version() {
-        Some(version) => format!("{name} {version}"),
-        None => name.to_string(),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn os_version() -> Option<String> {
-    command_output("sw_vers", &["-productVersion"])
-}
-
-#[cfg(target_os = "linux")]
-fn os_version() -> Option<String> {
-    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
-    let release = release.trim();
-    (!release.is_empty()).then(|| release.to_string())
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn os_version() -> Option<String> {
-    None
+    format!("{} {}", OS_INFO.os_type(), OS_INFO.version())
 }
 
 pub(crate) fn host_arch() -> String {
-    std::env::consts::ARCH.to_string()
+    OS_INFO.architecture().unwrap_or("unknown").to_string()
 }
 
 pub(crate) fn unix_timestamp_ms() -> u128 {
@@ -661,9 +669,12 @@ pub(crate) fn synthetic_installation_id() -> String {
 mod tests;
 
 pub(crate) mod defaults {
-    pub(crate) const VERSION: &str = "0.178.0";
+    pub(crate) const VERSION: &str = "0.179.0";
     pub(crate) const ORIGINATOR: &str = "codex_exec";
-    pub(crate) const TERMINAL: &str = "ghostty/1.3.1";
+    pub(crate) const DESKTOP_ORIGINATOR: &str = "Codex Desktop";
+    /// The desktop build that bundles `VERSION`; the two move together.
+    pub(crate) const DESKTOP_APP_VERSION: &str = "26.1215.61830";
+    pub(crate) const TERMINAL_UNKNOWN: &str = "unknown";
     pub(crate) const BETA_FEATURES: &[&str] = &["remote_compaction_v2"];
     pub(crate) const SANDBOX: &str = "none";
     pub(crate) const SANDBOX_MODE: &str = "danger-full-access";
@@ -674,9 +685,9 @@ pub(crate) mod defaults {
 
 pub(crate) mod claude_defaults {
     /// These values describe one published client, so they move together.
-    pub(crate) const VERSION: &str = "2.1.353";
+    pub(crate) const VERSION: &str = "2.1.355";
     pub(crate) const PACKAGE_VERSION: &str = "0.128.0";
-    pub(crate) const RUNTIME_VERSION: &str = "v26.15.1";
+    pub(crate) const RUNTIME_VERSION: &str = "v26.12.1";
     pub(crate) const TIMEOUT: &str = "600";
     pub(crate) const ENTRYPOINT: &str = "cli";
     pub(crate) const APP: &str = "cli";

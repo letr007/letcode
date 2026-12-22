@@ -767,10 +767,11 @@
       "additionalProperties": false,
       "properties": {
         "version": { "description": "Client version in the user agent.", "type": "string" },
+        "app_version": { "description": "Application version in the trailing user agent comment. Defaults to a published desktop build when originator is Codex Desktop, otherwise to version.", "type": "string" },
         "originator": { "description": "Originator name in headers and turn metadata.", "type": "string" },
         "os": { "description": "OS name reported to the provider. Host OS when omitted.", "type": "string" },
         "arch": { "description": "CPU architecture reported to the provider. Host architecture when omitted.", "type": "string" },
-        "terminal": { "description": "Terminal name in the user agent. Detected terminal when omitted.", "type": "string" },
+        "terminal": { "description": "Terminal name in the user agent. When omitted, unknown for the Codex Desktop originator, otherwise the detected terminal.", "type": "string" },
         "beta_features": { "description": "Beta feature names sent in x-codex-beta-features.", "type": "array", "items": { "type": "string" } },
         "sandbox": { "description": "Sandbox name in the environment context.", "type": "string" },
         "sandbox_mode": { "description": "Sandbox mode in the environment context.", "type": "string" },

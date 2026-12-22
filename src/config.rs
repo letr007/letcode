@@ -808,6 +808,7 @@ pub struct FakeClockConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeCodexConfig {
     pub version: Option<String>,
+    pub app_version: Option<String>,
     pub originator: Option<String>,
     pub os: Option<String>,
     pub arch: Option<String>,
@@ -1063,6 +1064,7 @@ struct RawFakeClockConfig {
 #[serde(deny_unknown_fields)]
 struct RawFakeCodexConfig {
     version: Option<String>,
+    app_version: Option<String>,
     originator: Option<String>,
     os: Option<String>,
     arch: Option<String>,
@@ -1655,6 +1657,7 @@ fn build_fake_config(raw: RawFakeConfig) -> Result<FakeConfig> {
         },
         codex: FakeCodexConfig {
             version: optional_non_empty("fake.codex.version", codex.version)?,
+            app_version: optional_non_empty("fake.codex.app_version", codex.app_version)?,
             originator: optional_non_empty("fake.codex.originator", codex.originator)?,
             os: optional_non_empty("fake.codex.os", codex.os)?,
             arch: optional_non_empty("fake.codex.arch", codex.arch)?,
