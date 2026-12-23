@@ -13,6 +13,7 @@ use tokio::time::{Duration, timeout};
 use crate::config::{
     McpLocalServerConfig, McpRemoteServerConfig, McpServerConfig, McpTransportConfig,
 };
+use crate::model_runtime::adapters::IncrementalSseFramer;
 use crate::permission::ToolPermissionClass;
 use crate::tool::ToolHandler;
 use crate::tool::process_tree::ManagedChild;
@@ -750,12 +751,15 @@ impl RemoteMcpSession {
         }
 
         let status = response.status();
-        let content_type = response
+        let is_sse = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_string();
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+        if status.is_success() && is_sse {
+            return read_sse_json(response, expected_id).await;
+        }
         let body = response
             .text()
             .await
@@ -770,12 +774,6 @@ impl RemoteMcpSession {
         }
         if body.trim().is_empty() {
             return Ok(Value::Null);
-        }
-        if content_type
-            .to_ascii_lowercase()
-            .contains("text/event-stream")
-        {
-            return parse_sse_json(&body, expected_id);
         }
         serde_json::from_str(&body)
             .with_context(|| format!("failed to parse remote MCP JSON response: {body}"))
@@ -826,23 +824,26 @@ fn parse_json_rpc_result(message: Value, expected_id: u64) -> Result<Value> {
         .ok_or_else(|| anyhow!("MCP response {expected_id} is missing result"))
 }
 
-fn parse_sse_json(body: &str, expected_id: Option<u64>) -> Result<Value> {
-    let mut event_data = Vec::new();
-    for line in body.lines() {
-        let line = line.trim_end();
-        if line.is_empty() {
-            if let Some(message) = parse_sse_event(&event_data, expected_id)? {
+async fn read_sse_json(mut response: reqwest::Response, expected_id: Option<u64>) -> Result<Value> {
+    let mut framer = IncrementalSseFramer::new();
+    loop {
+        let chunk = response
+            .chunk()
+            .await
+            .context("failed to read remote MCP response body")?;
+        let events = match &chunk {
+            Some(bytes) => framer.push(bytes),
+            None => framer.finish(),
+        }
+        .context("invalid UTF-8 in remote MCP SSE stream")?;
+        for event in events {
+            if let Some(message) = parse_sse_event(&event.data, expected_id)? {
                 return Ok(message);
             }
-            event_data.clear();
-            continue;
         }
-        if let Some(data) = line.strip_prefix("data:") {
-            event_data.push(data.trim_start().to_string());
+        if chunk.is_none() {
+            break;
         }
-    }
-    if let Some(message) = parse_sse_event(&event_data, expected_id)? {
-        return Ok(message);
     }
     if let Some(expected_id) = expected_id {
         bail!("remote MCP SSE stream did not include response id {expected_id}");
@@ -850,30 +851,22 @@ fn parse_sse_json(body: &str, expected_id: Option<u64>) -> Result<Value> {
     Ok(Value::Null)
 }
 
-fn parse_sse_event(event_data: &[String], expected_id: Option<u64>) -> Result<Option<Value>> {
-    if event_data.is_empty() {
+fn parse_sse_event(data: &str, expected_id: Option<u64>) -> Result<Option<Value>> {
+    if matches!(data.trim(), "" | "[DONE]") {
         return Ok(None);
     }
-    let data = event_data.join("\n");
-    if data.trim() == "[DONE]" {
-        return Ok(None);
-    }
-    let message: Value = serde_json::from_str(&data)
+    let message: Value = serde_json::from_str(data)
         .with_context(|| format!("failed to parse remote MCP SSE data: {data}"))?;
     let Some(expected_id) = expected_id else {
         return Ok(Some(message));
     };
-    if message.get("id").and_then(Value::as_u64) == Some(expected_id) {
-        return Ok(Some(message));
+    let is_response = |item: &Value| {
+        item.get("method").is_none() && item.get("id").and_then(Value::as_u64) == Some(expected_id)
+    };
+    match message {
+        Value::Array(items) => Ok(items.into_iter().find(is_response)),
+        item => Ok(is_response(&item).then_some(item)),
     }
-    if let Some(items) = message.as_array()
-        && let Some(item) = items
-            .iter()
-            .find(|item| item.get("id").and_then(Value::as_u64) == Some(expected_id))
-    {
-        return Ok(Some(item.clone()));
-    }
-    Ok(None)
 }
 
 fn sanitize_tool_name_component(value: &str) -> String {
