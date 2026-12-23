@@ -1,59 +1,55 @@
-# 指令系统与 AGENTS.md
+# 工作区与项目指令
 
-letcode 采用基于 `AGENTS.md` 的层级指令系统。通过在全局配置目录与项目目录中放置 `AGENTS.md` 文件，用户可以向模型声明代码规范、工程约束、架构约定与审查准则。
+## Workspace
 
-系统按确定顺序加载指令链，并通过大语言模型协议的原生高权威通道注入模型。
+Workspace 提供工作区身份、文件系统访问和执行环境信息。SessionManager 绑定一个 Workspace，Tool 通过会话所属的工作区解析路径、确定工作目录。远程工作区在执行端解析路径和读取资源。
+
+| 概念 | 用途 |
+| --- | --- |
+| 工作区标识 | 在同一服务内定位工作区 |
+| 当前工作目录 | 解析工具调用中的相对路径 |
+| 仓库根目录 | 确定当前工作树内的指令和技能搜索范围 |
+| 项目标识 | 让同一仓库的多个工作树共享[项目记忆](storage.md#跨会话记忆) |
+
+Workspace 从当前目录向上查找最近的 `.git` 文件或目录，以其所在目录为仓库根目录。位于仓库外时，项目资源的搜索范围限于当前目录。
+
+## Guidance
+
+Guidance 根据工作区范围和项目标识管理指令、技能和跨会话记忆。Session 选择会话资源，Agent 将选中的内容放入[请求计划](request-building.md)。
+
+| 资源 | 提供方式 |
+| --- | --- |
+| 指令 | 按目录层级加载 `AGENTS.md`，形成有序指令链 |
+| [技能](skills.md) | 发现内置、用户级和项目级技能，提供摘要、正文和附属资源 |
+| [记忆](context-history.md#跨会话记忆) | 主会话启动或恢复时读取快照，文件修改在下次加载快照时生效 |
+
+Tool 将技能读取和记忆读写请求交给 Guidance。记忆文件按用户或项目共享，会话授权由各自的 Session 管理。
 
 ## 指令链发现与加载顺序
 
-系统在初始化 Agent 时自动发现并加载指令链：
+1. 加载用户配置目录下的 `~/.config/letcode/AGENTS.md`。
+2. 从仓库根目录到当前工作目录，依次读取沿途各级目录中的 `AGENTS.md`。
+3. 按加载顺序追加指令，同一文件只加载一次。
 
-```mermaid
-flowchart TD
-    Global["1. 全局配置指令<br/>~/.config/letcode/AGENTS.md"]
-      --> GitRoot["2. 工作区根目录指令<br/>{workspace_root}/AGENTS.md"]
-    GitRoot --> MidDir["3. 中间子目录指令<br/>.../AGENTS.md"]
-    MidDir --> CurrDir["4. 当前工作目录指令<br/>{current_dir}/AGENTS.md"]
-    CurrDir --> Chain["最终指令集合（按序追加）"]
-```
-
-具体发现逻辑如下：
-
-1. **全局指令**：首先读取 `~/.config/letcode/AGENTS.md`。文件存在时，作为全局通用规则载入；
-2. **定位工作区根目录**：从当前工作目录（`current_dir`）向上逐级查找，以包含 `.git` 的最近祖先目录作为工作区根目录（`workspace_root`）。找不到 `.git` 时，以当前目录为根；
-3. **层级下钻加载**：从工作区根目录开始，向下沿着通往当前目录的路径组件逐层检查。路径下存在 `AGENTS.md` 时，依次加载并追加到指令链末尾。
-
-后加载的深层指令追加在先前指令之后。因此，子模块中的具体规范可以自然补充或覆盖根目录中的宽泛约定。
+用户级指令记录个人偏好，项目级指令记录工程约定。子目录可以补充该目录的构建、验证和审查要求。
 
 ## 高权威指令注入契约
 
-面向大语言模型的消息按权威层级分层注入。静态系统指令代表系统的核心行为边界，系统强制使用协议原生的最高权威通道传递：
+Agent 将静态系统指令和动态会话材料分段交给 Model。Model 负责将各分段编码到目标协议对应的字段。
 
-| 服务商协议 | 原生注入字段 | 注入行为与约束 |
-| --- | --- | --- |
-| **OpenAI Responses** | 顶层 `instructions` 字段 | 系统指令作为顶层字段独立发送，不作为普通输入消息重复下发 |
-| **OpenAI Completions** | `system` 角色消息 | 格式化为对话序列起始处的独立 `system` 消息 |
-| **Anthropic Messages** | 顶层 `system` 字段 | 系统指令作为顶层字段独立发送，不包装进 `messages` 数组 |
+| 服务商协议 | 系统指令载体 |
+| --- | --- |
+| OpenAI Responses | 顶层 `instructions` 字段 |
+| OpenAI Chat Completions | `system` 角色消息 |
+| Anthropic Messages | 顶层 `system` 字段 |
 
-系统对指令与动态上下文做严格区分：
+静态指令包含用户和项目指令、专家角色设定及专用任务约束。技能卡片、运行环境、时间和待办事项按各自的消息角色编排。
 
-- **高权威静态指令**：全局与工作区 `AGENTS.md`、子代理专家角色设定、会话标题与压缩专用指令。必须通过原生系统通道注入，确保指令拥有最高执行权威；
-- **动态会话材料**：技能目录、技能卡片、日期时间、运行时环境与待办事项。保持为普通开发者或会话材料，不无差别提升为核心系统指令。
+## 当前源码入口
 
-该机制避免了静态工程规范被动态对话稀释，同时防止模型将临时会话内容误判为永久系统限制。
-
-## 编写建议与实践准则
-
-在编写 `AGENTS.md` 时，建议遵循以下工程原则：
-
-1. **言简意赅**：优先使用平实的陈述句与肯定句，明确规定具体行为准则；
-2. **结合版本控制**：项目根目录下的 `AGENTS.md` 适合纳入 Git 版本控制，供团队共享开发规范；
-3. **私有配置隔离**：不希望提交到代码库的个人偏好规则，可存放在 `~/.config/letcode/AGENTS.md` 全局配置中；
-4. **子模块独立细化**：在大型单体仓库（Monorepo）中，可以在各子项目目录下放置独立的 `AGENTS.md`，专门约束该子模块的技术栈与测试要求。
-
-## 源码索引
-
-- `src/agent.rs`：实现 `load_instruction_files_from` 与 `load_workspace_instructions` 的路径解析与加载逻辑。
-- `src/request_builder/prompt_plan.rs`：将高权威指令与动态素材按等级规划为 Prompt 计划分段。
-- `src/model_runtime/projection.rs`：将计划分段映射为语义请求模型中的控制分段。
-- `src/model_runtime/adapters.rs`：将控制分段编码为各服务商协议的原生高权威字段（`instructions` 或 `system`）。
+- `src/agent.rs` 实现 `load_instruction_files_from` 与 `load_workspace_instructions` 的路径解析与加载逻辑。
+- `src/request_builder/prompt_plan.rs` 将高权威指令与动态素材按等级规划为 Prompt 计划分段。
+- `src/model_runtime/projection.rs` 将计划分段映射为语义请求模型中的控制分段。
+- `src/model_runtime/adapters.rs` 将控制分段编码为各服务商协议的原生高权威字段（`instructions` 或 `system`）。
+- `src/tool/paths.rs` 解析文件工具的工作区路径。
+- `src/memory.rs` 识别项目并读写记忆文件。

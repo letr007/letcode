@@ -1,6 +1,22 @@
 # 存储拓扑与数据持久化
 
-letcode 采用文件驱动的存储架构。系统在本地磁盘中保存配置、会话日志、工具产物、缓存索引与跨会话项目记忆，确保会话数据可追溯、可恢复。
+各组件按数据归属管理存储。事件溯源和运行状态的边界见[状态模型](../architecture.md#状态模型)。
+
+## 数据归属与存储
+
+| 数据 | 负责组件 | 保存与恢复 |
+| --- | --- | --- |
+| 会话日志、索引和归档 | EventStore | 索引可从日志重建。主会话、子会话及关联产物一起归档和恢复 |
+| 会话业务状态和公共视图 | Projection | 根据已提交事件重建，Session 持有当前结果 |
+| 输入队列、会话授权、回复通道和任务句柄 | Session | 生命周期限于当前会话实例 |
+| 用户附件 | EventStore | 随用户消息保存。Agent 根据模型能力和预算规划本次请求 |
+| 折叠的工具输出 | Tool | 先保存完整产物，再返回摘要和引用。EventStore 记录引用 |
+| 用户和项目记忆 | [Guidance](instructions.md#guidance) | 按用户或项目标识管理独立的记忆文件 |
+| 脱敏映射 | Session | 按会话保存占位符与原值的对应关系 |
+| 配置文件 | Configuration | 保存经校验的配置。运行中的组件按各自的生效规则更新 |
+| 观测指标 | Observability | 历史指标从已提交事件重算。仅保存在内存中的采样数据随进程退出而丢失 |
+
+Session 按内容生成时的设置处理脱敏。切换设置只影响后续生成的内容。Agent 按历史记录中的内容规划请求。工具执行和本地展示需要还原占位符时，使用所属会话的脱敏映射。
 
 ## 磁盘目录拓扑
 
@@ -10,19 +26,21 @@ letcode 采用文件驱动的存储架构。系统在本地磁盘中保存配置
 ~/.config/letcode/                     # 用户全局配置目录
 ├── letcode.toml                       # 主配置文件
 ├── AGENTS.md                          # 全局行为指令
+├── MEMORY.md                          # 用户级记忆
 ├── web_push.json                      # VAPID 密钥对与 Web Push 订阅（Unix 权限 0600）
 ├── skills/                            # 用户全局技能目录
-└── memory/                            # 跨会话项目记忆库
-    └── <workspace_sha256>/
-        ├── memory.sqlite              # 项目记忆 SQLite 数据库（WAL 模式）
-        ├── memory.sqlite-wal
-        └── memory.sqlite-shm
+└── memory/                            # 项目级记忆
+    └── <project_identity_sha256>/
+        ├── MEMORY.md                  # 项目记忆内容
+        └── workspace                  # 项目标识路径
 
 {sessions_dir}/                        # 会话数据存储目录（默认配置同级 sessions/）
 ├── <session_id>.jsonl                 # 主会话日志（append-only，schema v2）
 ├── <session_id>.jsonl.lock            # 主会话跨进程独占写锁
 ├── sessions-index.json                # 会话快速发现索引（基于 mtime 派生）
-├── artifacts/                         # 大体积工具输出暂存区
+├── maps/                              # 会话脱敏映射
+│   └── <session_id>.json
+├── artifacts/                         # 会话保留的工具产物
 │   └── <session_id>/
 │       └── <content_sha256>           # 基于内容哈希寻址的完整文本
 └── children/                          # 子代理会话存储目录
@@ -41,14 +59,7 @@ letcode 采用文件驱动的存储架构。系统在本地磁盘中保存配置
 
 ## 会话日志与独占写锁
 
-每个会话以独立文件 `<session_id>.jsonl` 保存，采用只追加写入（append-only）的行式 JSON 格式。
-
-数据落盘与一致性保护机制包括：
-
-1. **跨进程文件锁**：记录器在打开会话时获取 `<session_id>.jsonl.lock` 的非阻塞独占文件锁。单个会话同一时刻仅允许一个活动进程写入，防止多实例并发篡改。实例崩溃或异常退出时，操作系统自动释放该文件锁；
-2. **原子事务写入**：需要保持原子性的多个事件由事务封装，每条记录携带事务标识与连续索引，并在末尾追加 `transaction_commit` 提交行。只有包含合法提交行的事务，在恢复时才视为有效数据；
-3. **数据持久化**：常规记录使用缓冲写入与 `flush`。对影响会话恢复的关键状态事件（如分支创建或配置变更），系统还会调用操作系统的 `sync_data`，把数据写入磁盘；
-4. **子会话分离**：委派给子代理的任务独立保存在 `children/<child_session_id>.jsonl` 中，拥有独立的日志与锁生命周期，避免子任务的高频输出污染主会话文件。
+EventStore 以写入模式打开会话日志时，持有该日志的独占文件锁。主会话和子会话各有自己的日志与写锁。会话关闭时释放写锁。日志格式、部分写入和事务边界见[提交规则](transcript.md#事务与落盘机制)。
 
 ## 大体积产物折叠转存
 
@@ -76,10 +87,7 @@ letcode 采用文件驱动的存储架构。系统在本地磁盘中保存配置
 
 ## 闲置归档与维护
 
-系统提供长期运行的自动维护策略：
-
-- **闲置会话归档**：在配置中开启 `[global.session_archive]` 后，闲置天数超过 `older_than_days` 的历史会话由后台异步压缩，节省磁盘占用。归档会话在恢复（Resume）时自动解压并加载；
-- **空会话自动清理**：会话退出或切换时，系统移除未产生实际对话的空日志文件与伴生锁，保持会话目录整洁。
+启用 `[global.session_archive]` 后，后台维护任务按 `older_than_days` 选择闲置会话。EventStore 将主会话、关联子会话及保留的工具产物一起归档。SessionManager 恢复会话时，由 EventStore 还原对应日志和产物。会话退出或替换后清理空会话文件及伴生锁。
 
 ## 源码索引
 
@@ -87,5 +95,5 @@ letcode 采用文件驱动的存储架构。系统在本地磁盘中保存配置
 - `src/transcript/journal.rs`：负责日志读取、模式版本校验与文件完整性指纹计算。
 - `src/transcript/session_index.rs`：维护 `sessions-index.json` 磁盘缓存与增量扫描。
 - `src/tool/fold_artifact.rs`：处理大工具输出的内容哈希计算与文件折叠转存。
-- `src/tool/memory/store.rs`：读取和检索工作区的项目记忆库。
+- `src/memory.rs` 管理用户级和项目级记忆文件。`src/tool/memory.rs` 提供记忆读写工具。
 - `src/session/archive.rs`：实现闲置会话的后台归档压缩与恢复解压。

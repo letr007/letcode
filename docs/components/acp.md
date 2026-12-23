@@ -10,28 +10,17 @@ letcode acp
 
 ## 协议通信与事件驱动
 
-ACP 基于标准输入输出运行。协议 SDK 的请求回调运行在内部调度循环中；在回调内直接等待客户端响应会导致通信死锁。
+ACP Server 将编辑器请求映射为 [Session 命令、查询和订阅](session.md#原子订阅)。它按工作区定位 SessionManager，使用会话标识选择会话。协议支持的统计查询直接交给 Observability。
 
-系统采用通道转发的双层架构：
-
-```mermaid
-flowchart LR
-    Client[ACP 客户端 / 编辑器]
-      <-->|stdio| Loop[SDK 调度循环]
-    Loop -->|DriverRequest| Driver[会话驱动器 Driver]
-    Driver <-->|SessionCommand / SessionTransportEvent| Engine[SessionEngine]
-    Driver -->|SessionUpdate| Client
-```
-
-回调函数仅将客户端请求封装为 `DriverRequest`，通过异步通道发送给前台的驱动器 `Driver`。驱动器持有会话命令通道 `SessionEngineIngress` 与事件消费通道，统一执行客户端往返交互，避免调度循环阻塞。
+ACP 使用标准输入输出通信。协议回调只转交请求。驱动器在回调外等待答复，让协议循环继续接收客户端消息。客户端断开连接后，驱动器请求关闭会话并等待资源清理。
 
 ## 会话生命周期与设置
 
-驱动器将 ACP 的会话管理指令映射到底层引擎操作：
+驱动器按以下规则处理会话请求。
 
-- `session/new`：初始化新会话，重置运行时快照与上下文环境；
-- `session/load`：根据会话 ID 加载既有会话日志，恢复历史对话与分支上下文；
-- `session/list`：扫描当前工作区的会话文件，支持基于游标的分页列举；
+- `session/new` 请求 SessionManager 创建会话。
+- `session/load` 请求 SessionManager 加载指定会话，订阅初始视图和后续事件。
+- `session/list` 通过 SessionManager 分页列举当前工作区的会话。
 - `session/prompt`：接收用户消息，支持文本内容与 Base64 编码的图片附件；
 - `session/cancel`：向活动回合发送中断信号，停止当前工具执行或模型推理。
 
@@ -43,7 +32,7 @@ flowchart LR
 
 ## 事件投影与状态同步
 
-`AcpUpdateProjection` 负责将引擎内部的 `SessionTransportEvent` 转换为 ACP 协议定义的增量更新：
+ACP Server 将会话视图和后续事件转换为客户端支持的增量更新。
 
 - 助手回复：增量推送文本分块，客户端逐块渲染；
 - 思考过程：将思考增量映射为思考块更新，支持折叠与耗时记录；
@@ -53,13 +42,13 @@ flowchart LR
 
 ## 人机交互与审批桥接
 
-ACP 模式下，系统将内部的人机交互统一转换为协议原生请求：
+Interaction 分配交互标识，保留请求来源和回复通道。ACP Server 负责协议转换，并按标识提交答复。
 
 - 权限审批：工具执行触发拦截时，驱动器发起 `session/request_permission` 请求。客户端弹窗展示工具详情与操作参数，用户可选择单次允许（`allow_once`）、始终允许（`allow_always`）或拒绝执行（`reject_once`）；
 - 表单提问：当模型调用 `question` 工具提问时，驱动器利用 ACP 表单交互机制（Elicitation）创建结构化输入表单。客户端不支持该特性时，系统直接向模型返回客户端不支持表单交互的提示；
 - 斜杠命令：驱动器在前置拦截层解析用户输入的斜杠命令（如 `/compact`），并直接转换为底层的维护指令，无需经过大模型调度。
 
-## 源码索引
+## 当前源码入口
 
 - `src/acp/mod.rs`：定义 ACP 服务端启动入口、生命周期参数与外部连接处理。
 - `src/acp/driver.rs`：实现前台驱动器主循环，桥接协议请求与引擎命令通道。

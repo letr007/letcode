@@ -1,25 +1,22 @@
-# 模型运行时
-
-模型运行时将内部请求转换为目标接口的请求，接收响应并输出统一事件。协议转换、网络传输和回合执行分别负责自己的状态。
+# Model
 
 ## 调用边界
 
-```mermaid
-flowchart LR
-    Plan[Prompt 计划] --> Input[ModelRequestInput]
-    Input --> Binding[ProtocolBinding]
-    Binding --> Request[PreparedHttpRequest]
-    Request --> Transport[HTTP 或 WebSocket]
-    Transport --> Decoder[ModelStreamDecoder]
-    Decoder --> Events[ModelEvent]
-    Events --> Runtime[回合执行与历史保存]
-```
+Session 选择模型并决定路由何时生效。Model 根据模型标识与服务商配置解析路由，向 Agent 提供模型能力和输入限制。Agent 将[请求计划](request-building.md)交给 Model，接收统一的响应事件。
 
-`ResolvedModelRoute` 保存端点、认证、有效协议设置和绑定。`ProtocolBinding` 编码控制指令、消息、工具定义、生成参数及缓存提示，并给出该接口的有效参数支持信息。
+| 职责 | 管理内容 |
+| --- | --- |
+| 路由解析 | 端点、认证、有效协议设置、模型能力与请求限制 |
+| 协议适配 | 消息和工具定义的编码、缓存提示、响应解码、协议错误和结束原因 |
+| 网络传输 | 连接、发送、超时、取消和同一请求内的传输重试 |
 
-`PreparedHttpRequest` 同时记录请求数据和 `ResponseMode`。HTTP 请求按准备时确定的 JSON 或 SSE 模式解码；WebSocket 传输返回事件消息。解码器不通过失败重试猜测响应格式。
+协议绑定按路由配置准备 HTTP 或 WebSocket 请求，按指定的 JSON、SSE 或 WebSocket 消息格式解码响应。Model 负责解释服务商的结束原因。Agent 据此处理本次迭代的结果。
 
-网络层负责连接、超时和取消。运行时负责重试预算、输出通知及工具执行。协议实现解释 HTTP 错误和流内错误，不自行重发请求。
+## 重试与恢复
+
+请求在产生文本、推理片段或工具调用前失败时，Model 按错误类别和[重试配置](configuration.md#物理重试策略-globalretry)决定是否重发。每次发送递增 `Attempt`，沿用同一个逻辑请求标识。解码器的状态限于本次传输尝试。
+
+流式响应中断后，Model 返回已收到的内容、调用信息和失败原因。Agent 负责[结束本次迭代](agent.md#迭代结束)。Session 按恢复预算决定是否发起新迭代。用户主动取消时，Session 结束回合。
 
 ## 协议实现
 
@@ -52,7 +49,7 @@ flowchart LR
 
 ## 事件与错误
 
-解码器输出 `TextDelta`、`ReasoningStarted`、`ReasoningDelta`、`ReasoningDone`、`ToolStarted`、`ToolArgumentsDelta`、`ToolDone`、`Usage`、`Cache` 和 `Terminal` 等事件。工具参数片段在协议确认完整后解析为 JSON，运行时再调度工具。
+解码器输出 `TextDelta`、`ReasoningStarted`、`ReasoningDelta`、`ReasoningDone`、`ToolStarted`、`ToolArgumentsDelta`、`ToolDone`、`Usage`、`Cache` 和 `Terminal` 等事件。工具参数片段在协议确认完整后解析为 JSON，Agent 根据完整调用编排工具批次。
 
 终态由具体接口解释。HTTP 断流与模型声明的正常结束分别处理。确定的协议格式错误不会仅因发生在解码阶段就自动重试；服务端瞬态错误和连接中断沿用运行时的重试与恢复边界。
 
@@ -71,7 +68,7 @@ flowchart LR
 - [豆包 Chat API](https://docs.volcengine.com/docs/ark/chat-api?lang=zh)
 - [MiniMax Chat Completions](https://platform.minimax.io/docs/api-reference/text-chat-openai)
 
-## 源码归属
+## 当前源码入口
 
 - `src/model_runtime/mod.rs` 定义内部请求、事件、绑定和路由契约。
 - `src/model_runtime/adapters.rs` 注册内置协议，具体实现位于同名目录。

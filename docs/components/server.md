@@ -25,24 +25,25 @@ letcode web --bind 127.0.0.1:8765 --public-url https://dev.tailnet.ts.net --open
 
 ## 进程边界与架构
 
-一个服务进程固定绑定启动目录对应的工作区，不内置内网穿透或公网中继。默认只监听回环地址 `127.0.0.1:8765`，跨设备访问与 HTTPS 加密交由 Tailscale Serve、SSH 隧道或反向代理提供。
+Web Server 管理认证、连接、工作区路由、协议转换和事件补发。浏览器中的 Web UI 管理界面状态。目标职责见[总体架构](../architecture.md#server)。
 
 ```mermaid
 flowchart LR
-    Web["Web / PWA (SolidJS)"] -->|"Cookie / HTTPS"| Routes["Axum Routes & Auth"]
-    Client["API 客户端"] -->|"Bearer Token"| Routes
-    Routes -->|"REST / SSE"| Manager["SessionManager"]
-    Manager -->|"按会话路由"| Bridge["ServerBridge (per session)"]
-    Bridge <-->|"SessionCommand / SessionTransportEvent"| Engine["SessionEngine"]
-    Bridge -->|"状态变更广播"| Manager
-    Bridge -->|"VAPID Web Push"| Push["FCM / APNs"]
+    UI["Web UI"] --> Server["Web Server"]
+    API["HTTP 客户端"] --> Server
+    Server --> Manager["SessionManager"]
+    Manager --> Session
+    Server --> Configuration
+    Server --> Observability
 ```
 
-`SessionManager` 在同一工作区内同时托管多个活跃会话，每个已加载会话拥有独立的 `SessionEngine` 与 `ServerBridge`。
+Web Server 主进程按工作区启动本地工作进程。每个工作区由一个 SessionManager 管理主会话和子会话。请求先定位工作区，再按 `session_id` 选择会话。配置读写和统计查询分别交给 Configuration 与 Observability。
 
-- 新建或恢复会话不会中止其他正在运行的会话，前端可通过 `session_id` 参数切换查看不同会话。
-- 全局广播通道向所有 SSE 连接推送 `session_status_changed` 事件，用于同步会话列表中的运行状态、标题、待审批计数与删除状态。
-- 所有客户端断开连接时，后台会话保持运行，直到进程收到 `SIGINT` 或 `SIGTERM` 执行有序停机（超时 3 秒）。
+Web UI 切换查看对象时，原会话继续运行。新建、恢复和选择会话的区别见[会话管理](session.md#选择与替换会话)。服务端通过 `session_status_changed` 通知客户端更新会话列表、运行状态、标题和待审批计数。
+
+访问远程工作区时，本地服务转发请求，远端负责执行和路径解析。关闭本地转发只断开本地连接。停止远程工作区需要单独请求远端服务。
+
+浏览器断开后，工作进程继续托管会话。服务退出时，主进程通知本地工作进程停止。工作进程请求关闭所属会话，等待清理并报告超时。
 
 ## 认证、配对与安全边界
 
@@ -55,17 +56,28 @@ flowchart LR
 
 ## 事件同步与人机交互
 
-- **定序缓冲与合批**。每个 `ServerBridge` 为本会话外发事件分配单调递增序号 `seq`，环形缓冲保留最近 3,000 条（序列化体积上限 8 MB）。流式增量（`assistant_delta`、`reasoning_delta`、`tool_output_delta`）按 40 ms 窗口合批；遇到控制或交互事件时立即冲刷，保持事件严格有序。
-- **断线恢复与心跳**。`GET /v1/events` 每 25 秒发送 SSE 心跳，支持 `Last-Event-ID` 请求头或 `after_seq` 查询参数补发遗漏事件。游标落出环形缓冲时下发 `resync_required`，客户端重新拉取 `GET /v1/state`（含进行中轮次、队列、待办、活跃任务与未决审批快照）和历史消息恢复视图。
-- **父子代理审批托管**。主会话与子代理的权限审批和提问统一由 `ServerBridge` 分配跨会话唯一 `request_id` 并托管 `oneshot` 响应通道。客户端断线重连后仍可从快照读取未决项，重复提交返回 `409 Conflict`。
-- **活跃任务追踪**。`RunningTasks` 根据工具与子会话事件维护进行中的子代理与后台 Shell 列表，通过快照和 `tasks_snapshot` 事件同步到前端任务托盘。
+Web Server 使用 Session 的[原子订阅](session.md#原子订阅)，将初始视图和后续事件转换为 HTTP 响应与 SSE 推送。Web Server 按会话分配推送序号 `seq`。推送序号和 EventStore 的日志序号各自独立。
+
+### 首次连接与重连
+
+1. Web UI 通过 `GET /v1/state` 取得会话视图及其对应的推送序号。视图包含当前回合、排队输入、待办、活动任务和待处理的交互。
+2. Web UI 通过 `GET /v1/events` 接收该序号之后的事件。重连时用 `Last-Event-ID` 或 `after_seq` 指定最后收到的序号。
+3. Web Server 先补发缓冲区内的后续事件，再继续实时推送。序号超出缓冲范围或底层会话订阅失效时，服务端发送 `resync_required`。Web UI 重新获取视图、推送序号和历史。
+
+缓冲区最多保留 3,000 条事件，序列化体积上限为 8 MB。文本、推理和工具输出增量按 40 ms 窗口合批。控制事件和交互事件到达时，先发出此前的增量。SSE 心跳间隔为 25 秒。
+
+### 审批、问答与任务
+
+Session 的 Interaction 模块持有请求来源和一次性回复通道。Web Server 将 `InteractionId` 映射到协议字段 `request_id`，按标识转交答复。子会话的请求可在父会话中展示。重连后，仍在等待答复的请求沿用原标识。
+
+答复内容无效时返回 `400 Bad Request`，请求保持待处理状态。重复答复返回 `409 Conflict`。活动任务由 Session 的 Tasks 模块管理。Web UI 根据 `tasks_snapshot` 和后续事件更新任务列表。
 
 ## HTTP 与 SSE 接口概览
 
 | 分组 | 端点 | 说明 |
 | --- | --- | --- |
 | 健康与鉴权 | `GET /v1/health`、`POST /v1/auth/pair`、`POST /v1/auth/login`、`POST /v1/auth/logout` | 服务探测、扫码配对、Token 登录与登出 |
-| 状态与事件流 | `GET /v1/state`、`GET /v1/events` | 拉取当前会话快照；建立 SSE 实时事件流（支持 `session_id` 与 `after_seq`） |
+| 状态与事件流 | `GET /v1/state`、`GET /v1/events` | 读取会话视图和推送序号，建立 SSE 实时事件流（支持 `session_id` 与 `after_seq`） |
 | 提示词与控制 | `POST /v1/prompts`、`DELETE /v1/prompts/{submission_id}`、`POST /v1/interrupt` | 提交提示词（支持附件与技能）、撤回排队提示词、中断当前回合 |
 | Shell 命令 | `GET/POST /v1/shells`、`DELETE /v1/shells/{id}` | 查询、执行和取消用户输入的命令 |
 | 人机交互 | `POST /v1/permissions/{request_id}`、`POST /v1/questions/{request_id}` | 响应权限审批或回答模型提问 |
@@ -136,10 +148,13 @@ pnpm --dir web typecheck
 pnpm --dir web test
 ```
 
-## 源码索引
+## 当前源码入口
+
+当前实现由 `src/server/manager.rs` 管理服务端会话，`ServerBridge` 持有待处理请求的回复通道。目标设计将实例管理与交互状态归入 Session。
+
+- `src/server/supervisor.rs`、`src/server/workspace.rs` 和 `src/server/worker.rs` 负责工作区路由与进程管理。
 
 - `src/server.rs` 定义服务启动入口、配置优先级解析、终端配对二维码输出与有序停机。
-- `src/server/manager.rs` 实现 `SessionManager`，负责多会话并发托管、生命周期切换与全局状态广播。
 - `src/server/auth.rs` 实现主 Token 管理、常量时间比对、一次性扫码兑换码、会话 Cookie、Origin 校验与 IP 限流。
 - `src/server/bridge.rs` 实现 `ServerBridge`、事件环形缓冲、40 ms 合批、实时快照与父子代理审批托管。
 - `src/server/running_tasks.rs` 维护活跃子代理与后台 Shell 任务快照。

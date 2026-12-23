@@ -1,6 +1,22 @@
 # 权限模型与安全审批
 
-letcode 按工具类别、运行模式与会话授权决定审批策略。`auto` 模式使用审查专家或 Typesafe Jev 后端。
+## 授权与交互
+
+| 阶段 | 职责 |
+| --- | --- |
+| 准备 | Tool 解析参数，借助 Workspace 定位目标资源。Agent 通过迭代事件向 Session 报告操作类别、参数和目标资源 |
+| 授权 | Authorization 根据权限模式、工作区范围、调用信息和会话授权判定是否需要审批。自动审查由 Authorization 发起，人工审批由 Interaction 转交用户 |
+| 执行 | Agent 安排获准的调用，向模型报告拒绝结果。Tool 在调用方的作用域内执行操作 |
+
+单次授权绑定具体操作、参数和目标资源。会话授权只适用于所属会话内匹配的资源。子会话可以继承父会话的权限模式。父子会话各自维护授权。
+
+切换权限模式或重置会话时，Authorization 清除已有授权。审批答复只适用于发起请求时的授权范围。并行批次启动前若授权已失效，Agent 取消该批次中尚未执行的调用。
+
+文件工具在写入前核对实际目标与获准目标。发现目标已被替换时，工具终止该次写入并报告原因。子代理的文件写入范围限于委派路径。
+
+模型发起的 Shell 调用按命令权限规则审批。MCP 调用由外部服务执行。本地取消等待后，远端操作可能仍在运行。
+
+[Session](session.md#审批与问答) 管理待处理的审批请求。Interaction 按交互标识将答复送回原调用，Authorization 解释答复并管理会话授权。
 
 ## 运行模式
 
@@ -40,7 +56,7 @@ mode = "default" # safe | default | auto | yolo
 2. `AllowOnce`（允许一次）。放行本次特定参数调用。
 3. `AllowAlways`（始终允许）。在当前会话内，对匹配相同参数特征的调用自动放行。
 
-授权规则保存在内存的 `SessionGrants` 中。工作区路径改变、权限模式切换或会话重置时，保存的授权规则自动清空。
+Session 在内存中保存授权规则。工作区路径改变、权限模式切换或会话重置时，Authorization 清除已有授权。
 
 ## 自动审查
 
@@ -48,9 +64,11 @@ mode = "default" # safe | default | auto | yolo
 
 ```mermaid
 flowchart TD
-    ToolCall[工具调用请求] --> ModeCheck{当前是否为 auto 模式？}
-    ModeCheck -->|否| DefaultRule[按安全分类与会话授权判断]
-    ModeCheck -->|是| Reviewer[审查器 / Typesafe Jev / reviewer 专家]
+    ToolCall[工具调用请求] --> Policy[Authorization 判定]
+    Policy -->|允许| Allow[放行执行]
+    Policy -->|拒绝| Reject[拒绝执行]
+    Policy -->|需要人工审批| User[Interaction]
+    Policy -->|需要自动审查| Reviewer[审查器]
     Reviewer --> Decision{审查裁定结果}
     Decision -->|execute| Allow[放行执行]
     Decision -->|ask_user| Prompt[退回说明 / 升级人工审批]
@@ -63,11 +81,11 @@ flowchart TD
 - **Typesafe Jev**。在配置中声明 `reviewer = "jev"` 的专用模型路由。审查时向接口发送 choice 评估请求，由后端返回安全概率值，依据放行阈值判定。
 - **内置 `reviewer` 专家**。使用独立的专家模型路由，输出 `execute`、`ask_user` 或 `refuse` 的结构化裁决。判定为 `ask_user` 时，系统先退回请求方补充理由；仍不明确时转人工审批。
 
-审查服务异常或响应损坏时，系统不再代行裁决，当前 turn 以错误结束；已经发出的工具调用会被收口，会话可以继续。单次运行的 CLI 模式（如 `--print`）遇审批调用直接失败。
+审查服务异常或响应损坏时，当前回合以错误结束。Agent 汇总已启动调用的结果，Session 处理后续输入。单次 CLI 遇到需要人工审批的调用时返回失败。
 
 ## 子代理权限继承与路径隔离
 
-子代理继承父会话当前的权限模式，各会话的授权规则相互独立。
+子会话默认继承父会话的权限模式。专家模板可指定权限模式。各会话独立管理授权。
 
 只读专家（`explorer` 和 `oracle`）提供只读与分析工具。`fixer` 与 `general` 须声明 `owned_paths` 获取独占写锁。结构化文件工具按规范化路径校验范围，在所有权路径内执行写入。
 

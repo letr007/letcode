@@ -1,8 +1,17 @@
-# Transcript
+# EventStore 与 Projection
 
-Transcript 是按会话保存的只追加写入（append-only）JSON Lines 日志。主会话日志保存在 `<session_id>.jsonl`，子代理日志保存在 `children/<child_session_id>.jsonl`。`sessions-index.json` 是专供列表展示与快速发现的派生索引；会话的真实数据全部保存在各会话的 JSONL 日志中。
+## EventStore
 
-当前系统采用日志规范版本 schema 2 写入新记录。系统能够直接恢复采用 schema 1 封套的历史日志：在内存中将旧版助手输出规范化为 `AssistantTurn`，原有文件内容保持不变，后续追加写入自动升级为 schema 2。不带封套的更早版本日志仅用于离线读取与检索展示。
+EventStore 按会话保存只追加的事件流。主会话使用 `<session_id>.jsonl`，子会话使用 `children/<child_session_id>.jsonl`。Session 指定事件所属的会话和分支。EventStore 按提交顺序分配日志序号，提供按序号范围读取、格式转换、索引和归档。
+
+| 职责 | 管理内容 | 对外提供 |
+| --- | --- | --- |
+| 日志读写 | 会话内的事件顺序和日志序号 | 按序号范围读取已提交的事件 |
+| 事务提交 | 同一事务内的事件和提交记录 | 整批事件的提交结果 |
+| 索引与归档 | 会话索引、主子会话日志和关联产物 | 会话检索、归档和恢复 |
+| 格式兼容 | 历史日志的版本差异 | 将兼容的旧记录转换为当前事件格式 |
+
+日志格式称为 Transcript。新记录使用 schema 2。读取 schema 1 封套时，EventStore 在内存中将旧版助手消息转换为 `AssistantTurn`。原始文件保留，后续追加使用 schema 2。更早的无封套格式仅供离线读取和检索。
 
 ## 记录结构与封套
 
@@ -55,18 +64,15 @@ pub struct TranscriptRecord {
 
 ## 助手历史单元
 
-日志规范 schema 2 采用统一的数据结构保存助手回复：
+schema 2 的 `assistant_turn` 用有序的 `parts` 保存消息边界、文本、推理和工具调用。
 
 ```rust
 pub struct TranscriptAssistantTurn {
-    pub text: Option<String>,
-    pub reasoning_content: Option<String>,
-    pub replay: Option<OpaqueReplayState>,
-    pub calls: Vec<HistoryToolCall>,
+    pub parts: Vec<AssistantPart>,
 }
 ```
 
-常规纯文本回复仅写入 `text` 字段：
+纯文本回复包含一个文本分段。
 
 ```json
 {
@@ -79,13 +85,13 @@ pub struct TranscriptAssistantTurn {
   "sequence": 7,
   "timestamp_ms": 1788277079205,
   "kind": "assistant_turn",
-  "text": "检查完成。"
+  "parts": [{ "kind": "text", "text": "检查完成。" }]
 }
 ```
 
-包含工具调用的回合会在 `calls` 数组中记录调用 ID、工具名称与 JSON 参数。服务商私有的重放状态保存在 `replay` 中，记录命名空间、格式版本和负载内容；只有兼容的协议绑定才能在恢复时使用该重放状态。
+工具调用分段保留调用标识、名称和参数。推理分段可携带协议原生状态 `replay`，由 [Model](model-runtime.md#消息与原生状态) 判断能否回传给目标服务商。
 
-`reasoning_message` 作为独立事件派发，用于时间线展示与耗时统计。`assistant_turn.reasoning_content` 和 `replay` 则作为助手历史的一部分持久化。旧版的 `assistant_message` 与 `assistant_tool_call_batch` 用于兼容解码旧日志；恢复读取器与 v2 记录器均会将它们转换为 `assistant_turn`。schema 2 格式的日志文件包含旧版字段时，会被判定为格式无效。
+`reasoning_message` 用于时间线展示和耗时统计。读取旧记录时，EventStore 将旧版助手文本、推理和工具调用转换为对应的内容分段。
 
 ## 事件分类
 
@@ -113,44 +119,56 @@ pub struct TranscriptAssistantTurn {
 
 `logical_checkpoint` 事件携带自身独立的版本号。为避免 JSON 展开后字段命名冲突，其封套字段声明为 `journal_schema_version = 2`，业务负载版本号声明为 `schema_version = 1`。
 
-## 分支管理与状态投影
-
-主分支固定命名为 `main`。`ContextBranchCreated` 事件记录父分支与派生时的基础序列号 `base_sequence`；分支上的内容记录携带 `context_branch_id`。分支的可见内容由派生点之前的父分支前缀与当前分支的记录拼接而成。
-
-`ContextCheckout` 切换当前活动分支，不冻结具体的内容节点；显式指定 `SessionContextCursor.leaf_sequence` 时固定选定截面。撤销、重做与分支跳转统一通过 `HistoryNavigation` 事件记录目标序列号与重做栈，不修改磁盘上已存在的历史数据。
-
-日志通过不同的投影器提供多种运行视图：
-
-- 运行时恢复投影：恢复模型、权限、工作流、协议帧、上下文树与子代理摘要；
-- 对话历史投影：恢复用户消息、助手回复、工具输出、续接提示、压缩记录与检查点；
-- 分支历史树：根据分支路径生成界面导航树；
-- TUI 时间线：组装消息气泡、思考块、工具卡片、权限弹窗、待办列表与子代理状态；
-- 会话索引与看板：生成全局会话摘要与子任务监控列表。
-
 ## 日志校验与会话恢复
 
-系统执行严格的日志解析，校验会话一致性、序列号连续性、事件 ID 格式、作用域规则与事务完整性。读取遇到未完成的尾部时，只允许忽略最后一行未截断完整的 JSON；`repair_partial_tail` 仅在已有前缀完全合法时执行截断修复。
+EventStore 打开日志时取得独占写锁，在读取边界校验会话标识、封套版本、事件序号和事务完整性。恢复写入需要完整的记录分隔符和事务提交标记。修复截断的最后一行前，读取器先确认已有前缀完整。
 
-会话恢复由 `TranscriptRecorder::open_existing` 完成：
+Session 将已提交事件交给 Projection 重建状态。SessionManager 负责[准备目标会话和替换实例](session.md#选择与替换会话)。索引、产物与归档见[存储说明](storage.md)。
 
-1. 获取文件独占锁，文件被占用时拒绝恢复；
-2. 持锁读取一次日志，单遍校验 schema 1 或 schema 2 封套、序列号与事务连续性，拒绝无封套的旧文件、缺少追加分隔符的尾部和未提交的事务尾部；
-3. 将 schema 1 的旧版记录在内存中规范化为 `AssistantTurn`，重放状态损坏时报错；
-4. 用记录器持有的记录构建指定分支的运行时快照，验证恢复路由与上下文作用域；
-5. 在原子提交点替换当前活动会话。
+## Projection
 
-恢复过程完全在内存中完成数据适配，不重写既有文件。恢复后的新记录使用 schema 2 追加写入，磁盘文件可由合法的旧版前缀与新版记录组合构成。无封套的更早日志仅供检索，不支持恢复追加。
+Projection 定义会话业务状态的演进规则。Session 持有当前投影。增量更新和完整重放遵循[事件溯源契约](../architecture.md#状态模型)。
 
-## 源码索引
+| 投影 | 计算内容 | 用途 |
+| --- | --- | --- |
+| 分支 | 父子分支关系和派生位置 | 重建分支拓扑，确定各分支继承的记录 |
+| 导航 | 当前分支、游标、撤销和重做状态 | 确定当前可见范围和可选的导航目标 |
+| 会话状态 | 会话设置、回合状态和已记录的任务进度 | Session 决定后续操作 |
+| 工作流 | 待办事项和自动继续状态 | Session 判断任务进度 |
+| 对话 | 消息顺序、工具调用及其结果的关联 | 上下文和时间线共用对话结构 |
+| 上下文 | 当前可见的对话、已应用的整理结果和续接消息 | Agent 按模型预算选取请求内容 |
+| 时间线 | 对话条目、工具活动和任务状态 | Frontend 按界面需求渲染 |
 
-- `src/transcript/journal.rs`：实现封套定义、事务校验、读取门禁与文件指纹计算。
-- `src/transcript/read.rs`：提供轻量读取接口，按需解析目标记录。
-- `src/transcript/model.rs`：定义记录模型、助手单元与全部事件载荷。
-- `src/transcript/recorder.rs`：负责日志追加、事务管理、数据规范化与落盘保证。
-- `src/transcript/transcript_projection.rs`：实现支持分支的运行时投影与会话状态构建。
-- `src/transcript/transcript_projection/history.rs`：规范化对话历史与工具调用记录。
-- `src/transcript/transcript_projection/session_tree.rs`：生成会话分支历史导航树。
-- `src/transcript/session_index.rs`：维护磁盘会话发现索引。
-- `src/session/restore.rs`：校验恢复数据包、检查路由可用性并执行记录器切换。
-- `src/protocol_frames.rs`：定义可用于状态恢复的协议历史项。
-- `src/model_runtime/mod.rs`：声明不透明重放状态与协议兼容性作用域。
+对话投影按调用标识关联工具调用和结果。工具批次执行期间到达的后台续接消息，在上下文投影中排在整批结果之后。日志仍保留事件的提交顺序。
+
+正常执行时，Session 按提交顺序将新增事件交给 Projection。恢复会话时，Session 从 EventStore 读取已提交的事件，交给 Projection 重建业务状态和视图。
+
+### 分支与导航
+
+创建分支时，Session 分配 `BranchId`，在创建事件中记录父分支和派生位置。切换分支、撤销或重做时，Session 根据导航投影选择目标位置，并将导航事件提交给 EventStore。
+
+Projection 根据分支创建事件重建分支拓扑，根据导航事件重建当前分支、游标和撤销、重做状态。会话级事件对所有分支生效。子分支继承父分支截至派生位置的内容，再接续本分支的记录。
+
+游标限定分支内容的可见范围。切换分支或移动游标后，Projection 根据新的可见范围更新业务状态、对话、上下文和时间线。EventStore 始终在日志末尾追加事件。
+
+主分支名为 `main`。`ContextBranchCreated` 用 `base_sequence` 标记派生位置。`ContextCheckout` 选择分支，显式指定 `leaf_sequence` 时固定读取位置。`HistoryNavigation` 记录目标序号和重做栈。同一会话的分支共用日志序号。
+
+### 任务与上下文投影
+
+对话和上下文按可见范围重建。任务恢复还需要整个会话的任务记录，以便识别其他分支上仍缺少结束记录的任务。Session 负责[补记中断](session.md#异常退出)。
+
+[历史整理](context-history.md#准备发布与应用)改变模型可见的上下文。Frontend 依据时间线投影渲染界面，Agent 在规划模型请求时决定取舍。协议原生状态由 Model 按目标协议选择。
+
+## 当前源码入口
+
+- `src/transcript/journal.rs` 实现封套定义、事务校验、格式检查与文件指纹计算。
+- `src/transcript/read.rs` 提供轻量读取接口，按需解析目标记录。
+- `src/transcript/model.rs` 定义记录模型、助手单元与全部事件载荷。
+- `src/transcript/recorder.rs` 负责日志追加、事务管理、数据规范化与日志写入。
+- `src/transcript/transcript_projection.rs` 实现支持分支的运行时投影与会话状态构建。
+- `src/transcript/transcript_projection/history.rs` 规范化对话历史与工具调用记录。
+- `src/transcript/transcript_projection/session_tree.rs` 生成会话分支历史导航树。
+- `src/transcript/session_index.rs` 维护磁盘会话发现索引。
+- `src/session/restore.rs` 校验恢复数据包、检查路由可用性并执行记录器切换。
+- `src/protocol_frames.rs` 定义可用于状态恢复的协议历史项。
+- `src/model_runtime/mod.rs` 声明不透明重放状态与协议兼容性作用域。
