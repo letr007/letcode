@@ -221,8 +221,7 @@ impl RunningTasks {
                     data.get("child_session_id").and_then(Value::as_str),
                 );
             }
-        } else if !data
-            .is_some_and(|data| data.get("active").and_then(Value::as_bool) == Some(false))
+        } else if data.is_none_or(|data| data.get("active").and_then(Value::as_bool) != Some(false))
         {
             return false;
         }

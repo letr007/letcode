@@ -16,6 +16,7 @@ const SLASH_LIST: { cmd: string; descKey: I18nKey }[] = [
   { cmd: "/tree", descKey: "history.title" },
   { cmd: "/todo", descKey: "composer.slash.todo" },
   { cmd: "/skills", descKey: "composer.slash.skills" },
+  { cmd: "/prompts", descKey: "composer.slash.prompts" },
   { cmd: "/agents", descKey: "composer.slash.agents" },
   { cmd: "/subagents", descKey: "composer.slash.subagents" },
   { cmd: "/fake", descKey: "composer.slash.fake" },
