@@ -5,108 +5,88 @@ pub(crate) struct SseEvent {
 }
 
 pub(crate) struct IncrementalSseFramer {
-    pub(super) buffer: Vec<u8>,
-    pub(super) event: Option<String>,
-    pub(super) data: Vec<String>,
+    buffer: Vec<u8>,
+    first_line: bool,
+    after_cr: bool,
+    event: Option<String>,
+    data: Vec<String>,
 }
 
 impl IncrementalSseFramer {
     pub(crate) fn new() -> Self {
         Self {
             buffer: Vec::new(),
+            first_line: true,
+            after_cr: false,
             event: None,
             data: Vec::new(),
         }
     }
 
     pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, std::str::Utf8Error> {
-        self.buffer.extend_from_slice(chunk);
-        self.drain_lines(false)
+        let mut events = Vec::new();
+        for part in chunk.split_inclusive(|byte| matches!(byte, b'\r' | b'\n')) {
+            if std::mem::take(&mut self.after_cr) && part == b"\n" {
+                continue;
+            }
+            self.after_cr = part.ends_with(b"\r");
+            if !self.after_cr && !part.ends_with(b"\n") {
+                self.buffer.extend_from_slice(part);
+                break;
+            }
+            events.extend(self.process_line(&part[..part.len() - 1])?);
+        }
+        Ok(events)
     }
 
     pub(crate) fn finish(&mut self) -> Result<Vec<SseEvent>, std::str::Utf8Error> {
-        let mut events = self.drain_lines(true)?;
-        if let Some(event) = self.dispatch() {
-            events.push(event);
-        }
-        Ok(events)
-    }
-
-    pub(super) fn drain_lines(
-        &mut self,
-        flush_partial: bool,
-    ) -> Result<Vec<SseEvent>, std::str::Utf8Error> {
         let mut events = Vec::new();
-        let mut consumed = 0usize;
-        while let Some(relative) = self.buffer[consumed..]
-            .iter()
-            .position(|byte| *byte == b'\n' || *byte == b'\r')
-        {
-            let index = consumed + relative;
-            let delimiter = self.buffer[index];
-            if delimiter == b'\r' && index + 1 == self.buffer.len() && !flush_partial {
-                break;
-            }
-            let line = &self.buffer[consumed..index];
-            consumed = index + 1;
-            if delimiter == b'\r' && self.buffer.get(consumed) == Some(&b'\n') {
-                consumed += 1;
-            }
-            events.extend(Self::process_line_into(
-                line,
-                &mut self.event,
-                &mut self.data,
-            )?);
+        if !self.buffer.is_empty() {
+            events.extend(self.process_line(&[])?);
         }
-        if flush_partial && consumed < self.buffer.len() {
-            let line = &self.buffer[consumed..];
-            events.extend(Self::process_line_into(
-                line,
-                &mut self.event,
-                &mut self.data,
-            )?);
-            consumed = self.buffer.len();
-        }
-        self.buffer.drain(..consumed);
+        events.extend(self.dispatch());
         Ok(events)
     }
 
-    fn process_line_into(
-        line: &[u8],
-        event: &mut Option<String>,
-        data: &mut Vec<String>,
-    ) -> Result<Vec<SseEvent>, std::str::Utf8Error> {
+    fn process_line(&mut self, tail: &[u8]) -> Result<Option<SseEvent>, std::str::Utf8Error> {
+        let line = if self.buffer.is_empty() {
+            tail
+        } else {
+            self.buffer.extend_from_slice(tail);
+            &self.buffer
+        };
         let line = std::str::from_utf8(line)?;
-        if line.is_empty() {
-            return Ok(dispatch(event, data).into_iter().collect());
-        }
-        if line.starts_with(':') {
-            return Ok(Vec::new());
-        }
-        let (field, value) = line.split_once(':').unwrap_or((line, ""));
-        let value = value.strip_prefix(' ').unwrap_or(value);
-        match field {
-            "event" => *event = Some(value.to_owned()),
-            "data" => data.push(value.to_owned()),
-            _ => {}
-        }
-        Ok(Vec::new())
+        let line = if std::mem::take(&mut self.first_line) {
+            line.strip_prefix('\u{feff}').unwrap_or(line)
+        } else {
+            line
+        };
+        let event = if line.is_empty() {
+            self.dispatch()
+        } else {
+            let (field, value) = line.split_once(':').unwrap_or((line, ""));
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            match field {
+                "event" => self.event = Some(value.to_owned()),
+                "data" => self.data.push(value.to_owned()),
+                _ => {}
+            }
+            None
+        };
+        self.buffer.clear();
+        Ok(event)
     }
 
-    pub(super) fn dispatch(&mut self) -> Option<SseEvent> {
-        dispatch(&mut self.event, &mut self.data)
+    fn dispatch(&mut self) -> Option<SseEvent> {
+        let event = self.event.take();
+        if self.data.is_empty() {
+            return None;
+        }
+        Some(SseEvent {
+            event,
+            data: std::mem::take(&mut self.data).join("\n"),
+        })
     }
-}
-
-fn dispatch(event: &mut Option<String>, data: &mut Vec<String>) -> Option<SseEvent> {
-    if data.is_empty() {
-        *event = None;
-        return None;
-    }
-    Some(SseEvent {
-        event: event.take(),
-        data: std::mem::take(data).join("\n"),
-    })
 }
 
 #[cfg(test)]
