@@ -1,0 +1,33 @@
+label = "Tidy"
+light = false
+
+root_bg = "default"
+surface_bg = "default"
+element_bg = "default"
+elevated_bg = "default"
+border = "#3e5058"
+text = "#e2e8f0"
+muted_text = "#8b929d"
+dim_text = "#626975"
+
+on_accent = "#111818"
+accent = "#4fd6be"
+assistant = "#7ddc84"
+user = "#4fd6be"
+success = "#7ddc84"
+warning = "#ffd166"
+error = "#ff6b6b"
+approval = "#ffd166"
+notice = "#7be7d8"
+fake = "#bb9af7"
+
+diff_add_bg = "#1f2d22"
+diff_delete_bg = "#341f24"
+diff_hunk_bg = "#1b2b2b"
+
+frame_style = "rounded"
+transcript_style = "cards"
+separator_style = "space"
+meter_style = "hairline"
+composer_layout = "compact"
+spinner_style = "ripple"

@@ -106,12 +106,24 @@ fn ensure_bundled_themes_seeds_missing_only() {
             "github-light",
             "gruvbox-light",
             "matrix",
+            "tidy",
             "tokyonight-day",
             "tokyonight-moon",
             "tokyonight-night",
             "tokyonight-storm",
         ]
     );
+
+    let tidy = load_custom_theme(&prefs, "tidy").expect("load bundled tidy");
+    assert!(!tidy.paints_panels());
+    assert_eq!(tidy.root_bg, Color::Reset);
+    assert_eq!(tidy.accent, Color::Rgb(0x4f, 0xd6, 0xbe));
+    assert_eq!(tidy.frame_style, FrameStyle::Rounded);
+    assert_eq!(tidy.transcript_style, TranscriptStyle::Cards);
+    assert_eq!(tidy.separator_style, SeparatorStyle::Space);
+    assert_eq!(tidy.meter_style, MeterStyle::Hairline);
+    assert_eq!(tidy.composer_layout, ComposerLayout::Compact);
+    assert_eq!(tidy.spinner_style, SpinnerStyle::Ripple);
 }
 
 #[test]

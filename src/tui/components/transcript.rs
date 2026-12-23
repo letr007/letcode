@@ -239,9 +239,10 @@ pub fn render_transcript(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect
         )
     {
         let backdrop = assistant_fade::fade_backdrop(theme, state.terminal_background());
+        let active = state.transcript_scrollbar_drag.is_some();
         let buffer = frame.buffer_mut();
         for row in 0..scrollbar_area.height {
-            let (symbol, style) = geometry.cell(usize::from(row), theme, backdrop);
+            let (symbol, style) = geometry.cell(usize::from(row), theme, backdrop, active);
             if let Some(cell) = buffer.cell_mut((scrollbar_area.x, scrollbar_area.y + row)) {
                 cell.set_char(symbol).set_style(style);
             }
