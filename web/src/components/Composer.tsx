@@ -625,7 +625,6 @@ export function Composer(props: ComposerProps) {
 
   const panelCommands = new Set([
     "/skills",
-    "/prompts",
     "/agents",
     "/subagents",
     "/display",
