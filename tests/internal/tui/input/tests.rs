@@ -1692,3 +1692,149 @@ fn undo_and_redo_coalesce_typing_and_clear_redo_on_branch_edit() {
     assert!(apply_edit_action(&mut state, &InputAction::Insert('?')));
     assert!(!apply_edit_action(&mut state, &InputAction::Redo));
 }
+
+#[test]
+fn modified_enters_and_ctrl_j_insert_newline_without_submitting() {
+    let mut state = TuiState::default();
+    for event in [
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+    ] {
+        assert_eq!(map_key_event(&state, event), InputAction::InsertNewline);
+    }
+    assert_eq!(
+        map_key_event(&state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        InputAction::Submit
+    );
+    assert_eq!(
+        map_key_event(&state, KeyEvent::new(KeyCode::Enter, KeyModifiers::SUPER)),
+        InputAction::NoOp
+    );
+
+    // Also holds while the slash completion panel is open.
+    state.set_input("/plan ");
+    for event in [
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+    ] {
+        assert_eq!(map_key_event(&state, event), InputAction::InsertNewline);
+    }
+    assert_eq!(
+        map_key_event(&state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        InputAction::Submit
+    );
+
+    // Modified Enter and ConPTY's Ctrl+Enter/Ctrl+J (`Char('j') + CONTROL`)
+    // must never confirm or navigate permissions, questions, or dialogs.
+    let ctrl_j_events = [
+        KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        KeyEvent::new(
+            KeyCode::Char('J'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ),
+    ];
+
+    let mut permission_state = TuiState::default();
+    permission_state.pending_permission = Some(crate::tui::PermissionView::from_request(
+        PermissionRequestEvent::new("call-1", "shell__exec", "run test"),
+    ));
+    for modifiers in [
+        KeyModifiers::SHIFT,
+        KeyModifiers::ALT,
+        KeyModifiers::CONTROL,
+    ] {
+        assert_eq!(
+            map_key_event(&permission_state, KeyEvent::new(KeyCode::Enter, modifiers)),
+            InputAction::NoOp
+        );
+    }
+    for event in ctrl_j_events {
+        assert_eq!(map_key_event(&permission_state, event), InputAction::NoOp);
+    }
+    assert_eq!(
+        map_key_event(
+            &permission_state,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)
+        ),
+        InputAction::ScrollDown
+    );
+    assert_eq!(
+        map_key_event(
+            &permission_state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+        ),
+        InputAction::PermissionActivate
+    );
+
+    let mut question_state = TuiState::default();
+    question_state.pending_question = Some(crate::tui::state::PendingQuestionState::new(
+        crate::tool::QuestionRequest {
+            questions: vec![crate::tool::QuestionSpec {
+                question: "Choose one".into(),
+                header: "Mode".into(),
+                options: vec![crate::tool::QuestionOption {
+                    label: "Fast".into(),
+                    description: "Fast path".into(),
+                }],
+                multiple: false,
+            }],
+        },
+        None,
+    ));
+    for modifiers in [
+        KeyModifiers::SHIFT,
+        KeyModifiers::ALT,
+        KeyModifiers::CONTROL,
+    ] {
+        assert_eq!(
+            map_key_event(&question_state, KeyEvent::new(KeyCode::Enter, modifiers)),
+            InputAction::NoOp
+        );
+    }
+    for event in ctrl_j_events {
+        assert_eq!(map_key_event(&question_state, event), InputAction::NoOp);
+    }
+    assert_eq!(
+        map_key_event(
+            &question_state,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)
+        ),
+        InputAction::QuestionNextOption
+    );
+
+    let dialog_state = help_state();
+    assert_eq!(
+        map_key_event(
+            &dialog_state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)
+        ),
+        InputAction::NoOp
+    );
+    for event in ctrl_j_events {
+        assert_eq!(map_key_event(&dialog_state, event), InputAction::NoOp);
+    }
+
+    let mut picker_state = TuiState::default();
+    picker_state.open_dialog(crate::tui::state::DialogState::new(
+        DialogKind::PermissionPicker,
+        "Permission",
+        None,
+        vec![crate::tui::state::DialogItem::new(
+            "default", "Default", None,
+        )],
+    ));
+    for event in ctrl_j_events {
+        assert_eq!(map_key_event(&picker_state, event), InputAction::NoOp);
+    }
+    assert_eq!(
+        map_key_event(
+            &picker_state,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)
+        ),
+        InputAction::DialogNext
+    );
+}

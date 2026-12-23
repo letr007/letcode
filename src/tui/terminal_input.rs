@@ -19,12 +19,47 @@ mod vt {
         MouseEvent as TermwizMouseEvent,
     };
 
+    #[derive(Default)]
+    struct PasteTracker {
+        active: bool,
+        start_match: usize,
+        end_match: usize,
+    }
+
+    impl PasteTracker {
+        fn in_progress(&self) -> bool {
+            self.active || self.start_match != 0
+        }
+
+        fn advance(&mut self, byte: u8) {
+            if self.active {
+                if byte == PASTE_END[self.end_match] {
+                    self.end_match += 1;
+                    if self.end_match == PASTE_END.len() {
+                        self.active = false;
+                        self.end_match = 0;
+                    }
+                } else {
+                    self.end_match = usize::from(byte == PASTE_END[0]);
+                }
+            } else if byte == PASTE_START[self.start_match] {
+                self.start_match += 1;
+                if self.start_match == PASTE_START.len() {
+                    self.active = true;
+                    self.start_match = 0;
+                }
+            } else {
+                self.start_match = usize::from(byte == PASTE_START[0]);
+            }
+        }
+    }
+
     pub(crate) struct Parser {
         parser: InputParser,
         mouse_buttons: MouseButtons,
-        paste_active: bool,
-        paste_start_match: usize,
-        paste_end_match: usize,
+        observed_paste: PasteTracker,
+        fed_paste: PasteTracker,
+        fed_after_esc: bool,
     }
 
     const PASTE_START: &[u8] = b"\x1b[200~";
@@ -35,9 +70,9 @@ mod vt {
             Self {
                 parser: InputParser::new(),
                 mouse_buttons: MouseButtons::NONE,
-                paste_active: false,
-                paste_start_match: 0,
-                paste_end_match: 0,
+                observed_paste: PasteTracker::default(),
+                fed_paste: PasteTracker::default(),
+                fed_after_esc: false,
             }
         }
 
@@ -48,58 +83,67 @@ mod vt {
         }
 
         pub(crate) fn observe_bytes(&mut self, bytes: &[u8]) {
-            self.observe_paste_markers(bytes);
+            for &byte in bytes {
+                self.observed_paste.advance(byte);
+            }
         }
 
         pub(crate) fn feed_observed(&mut self, bytes: &[u8], maybe_more: bool) -> Vec<Event> {
-            self.parser
-                .parse_as_vec(bytes, maybe_more)
-                .into_iter()
-                .filter_map(|event| self.convert_event(event))
-                .collect()
+            let mut events = Vec::new();
+            let mut chunk_start = 0;
+            for (index, &byte) in bytes.iter().enumerate() {
+                let in_paste = self.fed_paste.active;
+                let after_esc = self.fed_after_esc;
+                self.fed_paste.advance(byte);
+                self.fed_after_esc = !self.fed_paste.active && byte == 0x1b;
+                // termwiz collapses bare LF (0x0A, sent by Ctrl+J and ConPTY
+                // Ctrl+Enter) into an unmodified Enter key. Outside bracketed
+                // paste and ESC-prefixed sequences, preserve it as Ctrl+J.
+                if !in_paste && !after_esc && byte == b'\n' {
+                    if chunk_start < index {
+                        events.extend(
+                            self.parser
+                                .parse_as_vec(&bytes[chunk_start..index], false)
+                                .into_iter()
+                                .filter_map(|event| self.convert_event(event)),
+                        );
+                    }
+                    events.push(Event::Key(KeyEvent {
+                        code: CrosstermKeyCode::Char('j'),
+                        modifiers: KeyModifiers::CONTROL,
+                        kind: KeyEventKind::Press,
+                        state: KeyEventState::empty(),
+                    }));
+                    chunk_start = index + 1;
+                }
+            }
+            if chunk_start < bytes.len() {
+                events.extend(
+                    self.parser
+                        .parse_as_vec(&bytes[chunk_start..], maybe_more)
+                        .into_iter()
+                        .filter_map(|event| self.convert_event(event)),
+                );
+            }
+            events
         }
 
         pub(crate) fn paste_in_progress(&self) -> bool {
-            self.paste_active || self.paste_start_match != 0
+            self.observed_paste.in_progress()
         }
 
         pub(crate) fn flush(&mut self) -> Vec<Event> {
-            if self.paste_active || self.paste_start_match > 1 {
+            if self.observed_paste.active || self.observed_paste.start_match > 1 {
                 return Vec::new();
             }
-            self.paste_start_match = 0;
+            self.observed_paste.start_match = 0;
+            self.fed_paste.start_match = 0;
+            self.fed_after_esc = false;
             self.parser
                 .parse_as_vec(&[], false)
                 .into_iter()
                 .filter_map(|event| self.convert_event(event))
                 .collect()
-        }
-
-        fn observe_paste_markers(&mut self, bytes: &[u8]) {
-            for &byte in bytes {
-                if self.paste_active {
-                    if byte == PASTE_END[self.paste_end_match] {
-                        self.paste_end_match += 1;
-                        if self.paste_end_match == PASTE_END.len() {
-                            self.paste_active = false;
-                            self.paste_end_match = 0;
-                        }
-                    } else {
-                        self.paste_end_match = usize::from(byte == PASTE_END[0]);
-                    }
-                    continue;
-                }
-
-                if byte == PASTE_START[self.paste_start_match] {
-                    self.paste_start_match += 1;
-                    if self.paste_start_match == PASTE_START.len() {
-                        self.paste_active = true;
-                        self.paste_start_match = 0;
-                    }
-                } else {
-                    self.paste_start_match = usize::from(byte == PASTE_START[0]);
-                }
-            }
         }
 
         fn convert_event(&mut self, event: InputEvent) -> Option<Event> {
@@ -613,8 +657,9 @@ mod windows_native {
                 }
                 return;
             }
-            // VT input is represented by character-only records. Physical keys
-            // retain their virtual key, including Shift+Enter and Ctrl+V.
+            // VT input (bracketed paste, SGR mouse, ESC-prefixed Alt+Enter, and
+            // ConPTY's LF for Ctrl+Enter / Ctrl+J) arrives as character-only
+            // records (vk=0, sc=0). Direct console records retain their virtual key.
             let raw_record = unicode != 0
                 && ((record.wVirtualKeyCode == 0 && record.wVirtualScanCode == 0)
                     || self.parser.paste_in_progress()
