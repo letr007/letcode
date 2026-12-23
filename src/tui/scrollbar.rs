@@ -67,11 +67,22 @@ impl ScrollbarGeometry {
         position.min(self.max_scroll())
     }
 
-    pub(crate) fn cell(&self, row: usize, theme: Theme, backdrop: Color) -> (char, Style) {
+    pub(crate) fn cell(
+        &self,
+        row: usize,
+        theme: Theme,
+        backdrop: Color,
+        active: bool,
+    ) -> (char, Style) {
         let cell_start = row * EIGHTHS;
         let cell_end = cell_start + EIGHTHS;
         let start = self.thumb_start_eighths().clamp(cell_start, cell_end) - cell_start;
         let end = self.thumb_end_eighths().clamp(cell_start, cell_end) - cell_start;
+        let thumb_fg = if active {
+            theme.accent
+        } else {
+            theme.muted_text
+        };
         if theme.meter_style == MeterStyle::Hairline {
             if end <= start {
                 return (
@@ -79,7 +90,7 @@ impl ScrollbarGeometry {
                     Style::default().fg(theme.dim_text).bg(theme.root_bg),
                 );
             }
-            return ('┃', Style::default().fg(theme.muted_text).bg(theme.root_bg));
+            return (FULL_BLOCK, Style::default().fg(thumb_fg).bg(theme.root_bg));
         }
         if end <= start {
             return (
@@ -87,14 +98,14 @@ impl ScrollbarGeometry {
                 Style::default().fg(theme.border).bg(theme.root_bg),
             );
         }
-        let thumb = Style::default().fg(theme.muted_text).bg(backdrop);
+        let thumb = Style::default().fg(thumb_fg).bg(backdrop);
         if start == 0 && end == EIGHTHS {
             return (FULL_BLOCK, thumb);
         }
         if start == 0 {
             return (
                 LOWER_BLOCKS[EIGHTHS - end - 1],
-                Style::default().fg(backdrop).bg(theme.muted_text),
+                Style::default().fg(backdrop).bg(thumb_fg),
             );
         }
         if end == EIGHTHS {

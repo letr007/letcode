@@ -18,6 +18,7 @@ const BUNDLED_THEMES: &[(&str, &str)] = &[
         include_str!("../../themes/tokyonight-night.toml"),
     ),
     ("matrix", include_str!("../../themes/matrix.toml")),
+    ("tidy", include_str!("../../themes/tidy.toml")),
     ("github-dark", include_str!("../../themes/github-dark.toml")),
     ("anthropic", include_str!("../../themes/anthropic.toml")),
     (

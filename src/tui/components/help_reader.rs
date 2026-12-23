@@ -240,7 +240,7 @@ fn render_document(
     ) {
         let column = area.right().saturating_sub(1);
         for row in 0..area.height {
-            let (symbol, style) = geometry.cell(usize::from(row), theme, backdrop);
+            let (symbol, style) = geometry.cell(usize::from(row), theme, backdrop, false);
             if let Some(cell) = frame.buffer_mut().cell_mut((column, area.y + row)) {
                 cell.set_char(symbol).set_style(style);
             }

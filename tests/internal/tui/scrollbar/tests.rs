@@ -69,24 +69,38 @@ fn cells_render_blocks_only_where_the_thumb_is() {
     let theme = Theme::dark();
 
     let top = geometry(0);
-    assert_eq!(top.cell(0, theme, backdrop()).0, '█');
-    assert_eq!(top.cell(1, theme, backdrop()).0, '│');
-    assert_eq!(top.cell(1, theme, backdrop()).1.fg, Some(theme.border));
+    assert_eq!(top.cell(0, theme, backdrop(), false).0, '█');
+    assert_eq!(top.cell(1, theme, backdrop(), false).0, '│');
+    assert_eq!(
+        top.cell(1, theme, backdrop(), false).1.fg,
+        Some(theme.border)
+    );
 
     let middle = geometry(45);
-    assert_eq!(middle.cell(0, theme, backdrop()).0, '│');
-    assert_eq!(middle.cell(1, theme, backdrop()).0, '▄');
+    assert_eq!(middle.cell(0, theme, backdrop(), false).0, '│');
+    assert_eq!(middle.cell(1, theme, backdrop(), false).0, '▄');
     assert_eq!(
-        middle.cell(1, theme, backdrop()).1.fg,
+        middle.cell(1, theme, backdrop(), false).1.fg,
         Some(theme.muted_text)
     );
-    assert_eq!(middle.cell(2, theme, backdrop()).0, '▄');
-    assert_eq!(middle.cell(2, theme, backdrop()).1.fg, Some(backdrop()));
+    assert_eq!(middle.cell(2, theme, backdrop(), false).0, '▄');
     assert_eq!(
-        middle.cell(2, theme, backdrop()).1.bg,
+        middle.cell(2, theme, backdrop(), false).1.fg,
+        Some(backdrop())
+    );
+    assert_eq!(
+        middle.cell(2, theme, backdrop(), false).1.bg,
         Some(theme.muted_text)
     );
-    assert_eq!(middle.cell(3, theme, backdrop()).0, '│');
+    assert_eq!(middle.cell(3, theme, backdrop(), false).0, '│');
+    assert_eq!(
+        middle.cell(1, theme, backdrop(), true).1.fg,
+        Some(theme.accent)
+    );
+    assert_eq!(
+        middle.cell(2, theme, backdrop(), true).1.bg,
+        Some(theme.accent)
+    );
 }
 
 #[test]
@@ -95,7 +109,7 @@ fn every_cell_of_a_tall_track_stays_within_the_thumb_bounds() {
     let geometry = ScrollbarGeometry::new(40, 1000, 40, 500).expect("scrollable");
     let (start, end) = (geometry.thumb_start_eighths(), geometry.thumb_end_eighths());
     for row in 0..40 {
-        let (symbol, _) = geometry.cell(row, theme, backdrop());
+        let (symbol, _) = geometry.cell(row, theme, backdrop(), false);
         let row_start = row * EIGHTHS;
         let row_end = row_start + EIGHTHS;
         let filled = end > row_start && start < row_end;
@@ -106,18 +120,23 @@ fn every_cell_of_a_tall_track_stays_within_the_thumb_bounds() {
 }
 
 #[test]
-fn hairline_meter_renders_vertical_bar_thumb_and_dim_track() {
+fn hairline_meter_renders_full_block_thumb_and_dim_track() {
     let mut theme = Theme::dark();
+    theme.root_bg = Color::Reset;
     theme.meter_style = MeterStyle::Hairline;
 
     let top = geometry(0);
-    let (thumb_sym, thumb_style) = top.cell(0, theme, backdrop());
-    assert_eq!(thumb_sym, '┃');
+    let (thumb_sym, thumb_style) = top.cell(0, theme, backdrop(), false);
+    assert_eq!(thumb_sym, '█');
     assert_eq!(thumb_style.fg, Some(theme.muted_text));
-    assert_eq!(thumb_style.bg, Some(theme.root_bg));
+    assert_eq!(thumb_style.bg, Some(Color::Reset));
 
-    let (track_sym, track_style) = top.cell(1, theme, backdrop());
+    let (_, active_thumb_style) = top.cell(0, theme, backdrop(), true);
+    assert_eq!(active_thumb_style.fg, Some(theme.accent));
+    assert_eq!(active_thumb_style.bg, Some(Color::Reset));
+
+    let (track_sym, track_style) = top.cell(1, theme, backdrop(), false);
     assert_eq!(track_sym, '│');
     assert_eq!(track_style.fg, Some(theme.dim_text));
-    assert_eq!(track_style.bg, Some(theme.root_bg));
+    assert_eq!(track_style.bg, Some(Color::Reset));
 }
