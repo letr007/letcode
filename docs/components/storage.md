@@ -6,7 +6,7 @@
 
 | 数据 | 负责组件 | 保存与恢复 |
 | --- | --- | --- |
-| 会话日志、索引和归档 | EventStore | 索引可从日志重建。主会话、子会话及关联产物一起归档和恢复 |
+| 会话日志、[会话发现索引](#会话发现索引)和归档 | EventStore | 索引可从日志重建。主会话、子会话及关联产物一起归档和恢复 |
 | 会话业务状态和公共视图 | Projection | 根据已提交事件重建，Session 持有当前结果 |
 | 输入队列、会话授权、回复通道和任务句柄 | Session | 生命周期限于当前会话实例 |
 | 用户附件 | EventStore | 随用户消息保存。Agent 根据模型能力和预算规划本次请求 |
@@ -14,7 +14,7 @@
 | 用户和项目记忆 | [Guidance](instructions.md#guidance) | 按用户或项目标识管理独立的记忆文件 |
 | 脱敏映射 | Session | 按会话保存占位符与原值的对应关系 |
 | 配置文件 | Configuration | 保存经校验的配置。运行中的组件按各自的生效规则更新 |
-| 观测指标 | Observability | 历史指标从已提交事件重算。仅保存在内存中的采样数据随进程退出而丢失 |
+| 观测指标和[历史用量索引](observability.md#历史用量索引) | Observability | 查询时根据已提交事件更新索引。仅保存在内存中的采样数据随进程退出而丢失 |
 
 Session 按内容生成时的设置处理脱敏。切换设置只影响后续生成的内容。Agent 按历史记录中的内容规划请求。工具执行和本地展示需要还原占位符时，使用所属会话的脱敏映射。
 
@@ -38,6 +38,7 @@ Session 按内容生成时的设置处理脱敏。切换设置只影响后续生
 ├── <session_id>.jsonl                 # 主会话日志（append-only，schema v2）
 ├── <session_id>.jsonl.lock            # 主会话跨进程独占写锁
 ├── sessions-index.json                # 会话快速发现索引（基于 mtime 派生）
+├── usage-stats-index.json             # 历史用量索引，查询时更新
 ├── maps/                              # 会话脱敏映射
 │   └── <session_id>.json
 ├── artifacts/                         # 会话保留的工具产物
@@ -85,15 +86,19 @@ EventStore 以写入模式打开会话日志时，持有该日志的独占文件
 
 哈希取自项目标识的规范化路径。在 git 仓库内，项目标识是 git common dir，同一仓库的所有 worktree 与子目录共用一份记忆。不在 git 仓库内时，项目标识是启动目录。仓库移动位置后哈希改变，原记忆不再被读取。
 
+Guidance 按记忆文件加跨进程独占写锁。多个会话或进程通过 [`memory__edit`](context-history.md#跨会话记忆) 修改同一文件时，后续写入等待前一次编辑结束。写锁覆盖读取最新内容、应用编辑、检查字符上限和替换文件的全过程。
+
+写锁只协调遵循同一加锁约定的写入方。外部编辑器直接保存文件时，双方的修改仍可能相互覆盖。
+
 ## 闲置归档与维护
 
 启用 `[global.session_archive]` 后，后台维护任务按 `older_than_days` 选择闲置会话。EventStore 将主会话、关联子会话及保留的工具产物一起归档。SessionManager 恢复会话时，由 EventStore 还原对应日志和产物。会话退出或替换后清理空会话文件及伴生锁。
 
 ## 源码索引
 
-- `src/transcript/recorder.rs`：实现基于追加写模式的日志写入、事务提交与跨进程文件锁。
-- `src/transcript/journal.rs`：负责日志读取、模式版本校验与文件完整性指纹计算。
-- `src/transcript/session_index.rs`：维护 `sessions-index.json` 磁盘缓存与增量扫描。
+- `src/event_store/writer.rs` 追加日志、提交事务并管理跨进程写锁。
+- `src/event_store/journal.rs` 读取日志并校验封套版本、记录序号和事务结构。
+- `src/event_store/session_index.rs` 维护 `sessions-index.json` 磁盘缓存与增量扫描。
 - `src/tool/fold_artifact.rs`：处理大工具输出的内容哈希计算与文件折叠转存。
 - `src/memory.rs` 管理用户级和项目级记忆文件。`src/tool/memory.rs` 提供记忆读写工具。
 - `src/session/archive.rs`：实现闲置会话的后台归档压缩与恢复解压。

@@ -4,7 +4,7 @@
 
 | 阶段 | 职责 |
 | --- | --- |
-| 准备 | Tool 解析参数，借助 Workspace 定位目标资源。Agent 通过迭代事件向 Session 报告操作类别、参数和目标资源 |
+| 准备 | Tool 解析参数，借助 Workspace 定位目标资源。Agent 通过[授权请求接口](agent.md#与-session-通信)将操作类别、参数和目标资源交给 Session |
 | 授权 | Authorization 根据权限模式、工作区范围、调用信息和会话授权判定是否需要审批。自动审查由 Authorization 发起，人工审批由 Interaction 转交用户 |
 | 执行 | Agent 安排获准的调用，向模型报告拒绝结果。Tool 在调用方的作用域内执行操作 |
 
@@ -21,6 +21,8 @@
 ## 运行模式
 
 在 `letcode.toml` 中配置权限模式，也可在 TUI 中用 `/permission`（或 `/perm`）切换。
+
+从历史恢复主会话时，新实例采用当前配置中的 `permissions.mode`。历史中的权限模式变更记录用于审计。重新选中活动实例或执行[历史导航](session.md#分支导航与子视图)时，Session 保持当前权限模式。
 
 ```toml
 [permissions]

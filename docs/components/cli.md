@@ -173,10 +173,6 @@ letcode 在启动时读取以下环境变量：
 | `LETCODE_SERVER_BIND` | 覆盖 `[server].bind` 的默认监听地址 |
 | `LETCODE_SERVER_TOKEN` | 覆盖 `[server]` 中的主访问 Token |
 | `LETCODE_SERVER_PUBLIC_URL` | 覆盖 `[server].public_url` 的外部访问基址 |
-| `LETCODE_LANGFUSE_ENABLED` | 设置为 `true` 开启 Langfuse / OpenTelemetry 调用遥测 |
-| `LANGFUSE_PUBLIC_KEY` | Langfuse 遥测公钥 |
-| `LANGFUSE_SECRET_KEY` | Langfuse 遥测私钥 |
-| `LANGFUSE_HOST` | 自定义 Langfuse 服务端地址，默认连接官方云服务 |
 
 ## 源码索引
 

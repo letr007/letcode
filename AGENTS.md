@@ -44,6 +44,7 @@
 
 ## 代码组织
 
+- Rust 跨组件类型使用领域前缀，如 `SessionCommand`、`SessionEvent` 和 `AgentEvent`。组件内部类型用短名，如 `Scheduler`。
 - 模块布局按 Rust 官方约定，`<module>.rs` 配同名目录，不新增 `mod.rs`。
 - 叶子模块按承载的主类型或主职责命名；父模块只放 `mod` 声明、`pub use`、常量和衔接代码。
 - 同一目录不出现词干相同、单复数不同或职责重叠的文件名。

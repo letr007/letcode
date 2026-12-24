@@ -2,52 +2,58 @@
 
 ## 查询与采集
 
-TUI、CLI 和 Server 直接查询 Observability。Web UI 通过 Web Server 查询。Session 通过会话事件发布当前回合的进度和实时用量。
+Session 通过[会话事件](session.md#原子订阅)发布当前回合的进度和实时用量。查询历史用量时，TUI、CLI 和 Server 直接调用 Observability。Web UI 通过 Web Server 获取报告。
 
-| 数据来源 | 提供的数据 | 分析结果 |
+Session 将请求遥测和业务事件提交到[同一份会话日志](transcript.md#事件分类)。写入遥测时发生日志 I/O 错误，SessionManager 按[日志提交失败规则](../architecture.md#提交失败)关闭该实例。统计查询失败时，Observability 直接向调用方报告错误，当前回合继续执行。
+
+## 实时指标采集
+
+一次迭代中，Model 和 Tool 随响应事件或执行结果返回用量、耗时和状态。Agent 将这些数据随[执行事件](agent.md#与-session-通信)报告给 Session。Observability 从 Session 接收这些事件以及回合和任务事件，计算实时指标。
+
+| 数据产生方 | 事件中的数据 | 分析结果 |
 | --- | --- | --- |
 | Session | 回合和任务的起止时间、父子关系 | 回合耗时和子任务执行时间线 |
 | Agent | 请求分段摘要、输入预算、工具批次起止时间 | 上下文构成、预算占用和批次耗时 |
-| Model | 每次请求尝试的起止时间、结束原因和用量 | 请求耗时、重试次数、用量和缓存命中量 |
-| Tool | 调用标识、起止时间和执行状态 | 工具耗时、失败和取消统计 |
-| EventStore | 已提交的会话事件 | 历史用量汇总和回合诊断 |
+| Model | 每次传输尝试的耗时、结束原因、用量和缓存统计 | 请求耗时、重试次数、用量和缓存命中量 |
+| Tool | 调用标识、执行耗时和执行状态 | 工具耗时、失败和取消统计 |
 
-运行事件提供实时指标。Session 将需要持久化的请求阶段和执行结果提交给 EventStore。Observability 读取已提交事件生成历史报告。两种统计共用指标定义，回合调度、权限判定和日志提交独立于分析结果。
+Tool 记录每次调用的实际执行耗时。例如，两个普通工具并行执行，第二个工具先完成。Agent 按[调用顺序](agent.md#并发与记录顺序)报告结果，第二个工具的耗时仍以它实际结束的时间为准。
+
+实时指标与历史报告共用指标定义。回合调度、权限判定和日志提交独立于分析结果。
 
 ## 用量与缓存
 
-调用方可以按时间查询单个会话、指定工作区或全部工作区的用量。Observability 从 EventStore 读取范围内的已提交事件，汇总后直接返回报告。历史统计可在所有会话关闭后执行，也涵盖已归档的会话。
+调用方可以按时间查询单个会话、指定工作区或同一存储内全部工作区的用量。Observability 从 EventStore 读取范围内的已提交事件，汇总后直接返回报告。历史统计涵盖已归档的会话，所有会话关闭后仍可查询。
 
 Observability 按[迭代标识](session.md#标识范围)关联同一逻辑请求的各次传输尝试。传输重试只递增 `Attempt`，流式恢复开启新的 `Iteration`。按工作区汇总时，子会话用量计入主会话所属的工作区。
+
+Token 用量按[服务商返回的数据](model-runtime.md#响应组装与交付)记录。同一次传输尝试中多次上报的累计用量只计一次。失败、断流或取消时，保留已收到的用量，缺失的部分标为未知。
+
+实际费用以服务商账单为准。只有服务商明确列为收费的 Token 才计入计费用量。若只有请求状态或响应中的 Token 数，该次尝试是否收费仍属未知。服务商只提供汇总账单时，费用只能按账单提供的范围统计。
 
 历史统计依据已提交事件的类型和内容计数。实时统计与历史统计合并时，依据 `EventId` 识别同一条已提交事件。各组件在本地日志中记录失败阶段、原因和相关的会话、迭代或调用标识。
 
 相邻请求的结构可比时，Observability 比较 Agent 提供的分段摘要，定位公共前缀结束的位置。可缓存前缀长度由本地估算。实际缓存命中量以服务商报告为准，缺失时标为未知。
 
-本地用量索引 `usage-stats-index.json` 缓存按时间分组的结果。首次查询扫描日志，后续查询更新发生变化的条目。同一会话同时有活动副本和归档副本时只统计一次。
+## 历史用量索引
+
+Observability 在查询历史用量时更新 `usage-stats-index.json`。索引按会话缓存每小时的统计结果。首次查询或索引需要重建时，Observability 从 EventStore 读取活动日志和归档日志中的已提交事件。
+
+后续查询按日志大小和修改时间判断能否复用缓存。对于新增或检测到变化的日志，Observability 重新读取整份日志中的已提交事件，替换对应的统计结果。已删除的日志从索引中移除。
+
+归档或恢复后，下一次查询按日志的当前位置更新索引。同一会话同时有活动副本和归档副本时，只统计活动副本。
 
 ## 观测数据归属
 
 Agent 管理请求计划和预算，Model 管理传输尝试，Tool 管理执行记录。Observability 关联这些数据并计算统计指标。历史指标可从已提交事件重算，进程内采样数据的生命周期限于本次运行。
 
-逻辑请求观测保留分段类别、摘要、字节数和 Token 估算。工具追踪记录名称、参数大小、执行耗时和结果状态。请求原文和工具参数的处理遵循[会话脱敏规则](configuration.md#全局配置-global)。
+逻辑请求观测保留分段类别、摘要、字节数和 Token 估算。工具调用记录包含名称、参数大小、执行耗时和结果状态。请求原文和工具参数的处理遵循[会话脱敏规则](configuration.md#全局配置-global)。
 
-## 当前实现与源码入口
+## 当前源码入口
 
-当前版本还支持通过 OpenTelemetry 向 Langfuse 导出追踪。以下设置用于当前版本的外部追踪。
-
-```sh
-export LETCODE_LANGFUSE_ENABLED=true
-export LANGFUSE_PUBLIC_KEY="pk-lf-..."
-export LANGFUSE_SECRET_KEY="sk-lf-..."
-# 必填：Langfuse 服务地址（使用官方云端须显式设为 https://cloud.langfuse.com）
-export LANGFUSE_HOST="https://cloud.langfuse.com"
-```
-
-当前实现按会话、回合、模型请求和工具调用组织追踪。配置缺失时，外部追踪保持关闭。
-
-- `src/langfuse_trace.rs` 实现基于 tracing 的 Langfuse 跨度映射、缓存元数据投影与工具调用追踪。
+- `src/main.rs` 配置本地运行日志。
+- `src/agent/events.rs` 定义迭代期间的用量、重试和工具调用事件。
 - `src/request_builder.rs` 生成无 Prompt 文本的逻辑请求观测 `LogicalRequestObservation`。
 - `src/agent/protocol_stream.rs` 在普通回合中组装并派发 `LlmRequestTelemetry`。
 - `src/session/runner.rs` 将遥测事件转换为日志条目与传输层事件。
-- `src/transcript/usage_stats.rs` 汇总活动日志和归档日志的用量。
+- `src/event_store/usage_stats.rs` 汇总活动日志和归档日志的用量。
