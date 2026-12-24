@@ -2,7 +2,7 @@
 //!
 //! Same boundary as TUI: submit [`SessionCommand`] through
 //! [`SessionEngineIngress`], present [`SessionTransportEvent`] on stdout, and
-//! answer permission/question handles. No direct agent/runner ownership.
+//! submit permission and question responses by interaction id.
 
 mod render;
 
@@ -13,12 +13,12 @@ use crate::command::{
 use crate::configuration::{AppConfig, ModelRoute};
 use crate::fake::FakeClient;
 use crate::guidance::skills::SkillCard;
-use crate::permission::{PermissionApproval, PermissionMode};
+use crate::permission::PermissionMode;
 use crate::request_builder::{ModelReasoningEffort, ModelRequestMetadata};
 use crate::session::archive::merged_session_summaries;
 use crate::session::{
-    PermissionRequestEvent, SessionCommand, SessionEngine, SessionEngineIngress,
-    SessionEngineProjection, SessionTransportEvent,
+    InteractionId, PermissionRequestEvent, PermissionResponse, SessionCommand, SessionEngine,
+    SessionEngineIngress, SessionEngineProjection, SessionManager, SessionTransportEvent,
 };
 use crate::tool::mcp::{McpServerCatalogEntry, McpServerStatus};
 use crate::tool::{QuestionRequest, QuestionResponse};
@@ -212,7 +212,7 @@ pub async fn run_repl(
                         bail!("session engine event stream closed");
                     };
                     present_transport_event(
-                        event, OutputMode::Streaming, true, &mut renderer,
+                        event, OutputMode::Streaming, ingress.manager(), &mut renderer,
                         &mut compaction_pending, &mut view, &mut String::new(),
                         &mut None, &mut Vec::new(), Some(&input_reader),
                     )?;
@@ -229,6 +229,7 @@ pub async fn run_repl(
         }
         let input = input.trim();
         drain_ready_events(
+            ingress.manager(),
             &mut events,
             &mut view,
             &mut renderer,
@@ -1051,6 +1052,7 @@ async fn submit_and_wait(
         .map_err(|_| anyhow!("session engine command ingress closed"))?;
     let interactive = matches!(output_mode, OutputMode::Streaming);
     let waiting = wait_for_command(
+        ingress.manager(),
         events,
         view,
         renderer,
@@ -1076,6 +1078,7 @@ async fn submit_and_wait(
 }
 
 async fn wait_for_command(
+    manager: &SessionManager,
     events: &mut mpsc::UnboundedReceiver<SessionTransportEvent>,
     view: &mut CliView,
     renderer: &mut CliRenderer,
@@ -1085,7 +1088,6 @@ async fn wait_for_command(
     input: Option<&TerminalInput>,
 ) -> Result<WaitOutcome> {
     let mut accepted = submission_id.is_none() && wait != CommandWait::UntilManualCompaction;
-    let interactive = matches!(output_mode, OutputMode::Streaming);
     let mut compaction_pending = false;
     let mut assistant = String::new();
     let mut error = None;
@@ -1114,7 +1116,7 @@ async fn wait_for_command(
         let marker = present_transport_event(
             event,
             output_mode,
-            interactive,
+            manager,
             renderer,
             &mut compaction_pending,
             view,
@@ -1178,7 +1180,7 @@ async fn wait_for_command(
                 drain_brief(
                     events,
                     output_mode,
-                    interactive,
+                    manager,
                     view,
                     renderer,
                     &mut assistant,
@@ -1203,7 +1205,7 @@ async fn wait_for_command(
 async fn drain_brief(
     events: &mut mpsc::UnboundedReceiver<SessionTransportEvent>,
     output_mode: OutputMode,
-    interactive: bool,
+    manager: &SessionManager,
     view: &mut CliView,
     renderer: &mut CliRenderer,
     assistant: &mut String,
@@ -1224,7 +1226,7 @@ async fn drain_brief(
                 let _ = present_transport_event(
                     event,
                     output_mode,
-                    interactive,
+                    manager,
                     renderer,
                     &mut compaction_pending,
                     view,
@@ -1264,7 +1266,7 @@ struct EventMarker {
 fn present_transport_event(
     event: SessionTransportEvent,
     output_mode: OutputMode,
-    interactive: bool,
+    manager: &SessionManager,
     renderer: &mut CliRenderer,
     compaction_pending: &mut bool,
     view: &mut CliView,
@@ -1568,53 +1570,22 @@ fn present_transport_event(
                 renderer.warning(&message)?;
             }
         }
-        SessionTransportEvent::PermissionRequested { event, handle } if interactive => {
-            renderer.stop_activity()?;
-            respond_permission(
-                &event,
-                &handle,
-                input.expect("interactive terminal input"),
-                &t,
-            )?;
-        }
-        // Non-interactive: drop handle → runner fails with sender dropped.
-        SessionTransportEvent::ChildPermissionRequested { event, handle, .. } if interactive => {
-            renderer.stop_activity()?;
-            respond_permission(
-                &event,
-                &handle,
-                input.expect("interactive terminal input"),
-                &t,
-            )?;
-        }
-        SessionTransportEvent::QuestionRequested { request, handle } if interactive => {
-            renderer.stop_activity()?;
-            match ask_questions_in_terminal(
-                &request,
-                input.expect("interactive terminal input"),
-                &t,
-            ) {
-                Ok(response) => handle.answer(response)?,
-                Err(error) => {
-                    let _ = handle.cancel(format!("{error:#}"));
-                    return Err(error);
-                }
+        SessionTransportEvent::PermissionRequested { event, id }
+        | SessionTransportEvent::ChildPermissionRequested { event, id, .. } => {
+            if let Some(decision) = terminal_response(manager, id, input, |input| {
+                renderer.stop_activity()?;
+                confirm_permission_event(&event, input, &t)
+            })? {
+                manager.respond_permission(id, decision)?;
             }
         }
-        SessionTransportEvent::ChildQuestionRequested {
-            request, handle, ..
-        } if interactive => {
-            renderer.stop_activity()?;
-            match ask_questions_in_terminal(
-                &request,
-                input.expect("interactive terminal input"),
-                &t,
-            ) {
-                Ok(response) => handle.answer(response)?,
-                Err(error) => {
-                    let _ = handle.cancel(format!("{error:#}"));
-                    return Err(error);
-                }
+        SessionTransportEvent::QuestionRequested { request, id }
+        | SessionTransportEvent::ChildQuestionRequested { request, id, .. } => {
+            if let Some(response) = terminal_response(manager, id, input, |input| {
+                renderer.stop_activity()?;
+                ask_questions_in_terminal(&request, input, &t)
+            })? {
+                manager.answer_question(id, response)?;
             }
         }
         _ => {}
@@ -1622,17 +1593,22 @@ fn present_transport_event(
     Ok(marker)
 }
 
-fn respond_permission(
-    event: &PermissionRequestEvent,
-    handle: &crate::session::RunnerPermissionRequest,
-    input: &TerminalInput,
-    t: &Translator,
-) -> Result<()> {
-    let approval = confirm_permission_event(event, input, t)?;
-    match approval {
-        PermissionApproval::AllowOnce => handle.approve(),
-        PermissionApproval::AllowAlways => handle.allow_always(),
-        PermissionApproval::Deny => handle.deny(),
+fn terminal_response<T>(
+    manager: &SessionManager,
+    id: InteractionId,
+    input: Option<&TerminalInput>,
+    read: impl FnOnce(&TerminalInput) -> Result<T>,
+) -> Result<Option<T>> {
+    let Some(input) = input else {
+        manager.cancel_interaction(id, "interactive input is unavailable in one-shot CLI mode")?;
+        return Ok(None);
+    };
+    match read(input) {
+        Ok(response) => Ok(Some(response)),
+        Err(error) => {
+            let _ = manager.cancel_interaction(id, format!("{error:#}"));
+            Err(error)
+        }
     }
 }
 
@@ -1750,7 +1726,7 @@ async fn run_user_shell(
                 let marker = present_transport_event(
                     event,
                     OutputMode::Streaming,
-                    true,
+                    ingress.manager(),
                     renderer,
                     &mut compaction_pending,
                     view,
@@ -1959,6 +1935,7 @@ fn repl_command_from_session_command(command: SessionCommand) -> ReplCommand {
 }
 
 fn drain_ready_events(
+    manager: &SessionManager,
     events: &mut mpsc::UnboundedReceiver<SessionTransportEvent>,
     view: &mut CliView,
     renderer: &mut CliRenderer,
@@ -1969,7 +1946,7 @@ fn drain_ready_events(
         present_transport_event(
             event,
             OutputMode::Streaming,
-            true,
+            manager,
             renderer,
             compaction_pending,
             view,
@@ -2197,7 +2174,7 @@ fn confirm_permission_event(
     event: &PermissionRequestEvent,
     input: &TerminalInput,
     t: &Translator,
-) -> Result<PermissionApproval> {
+) -> Result<PermissionResponse> {
     println!();
     let class = event
         .rationale
@@ -2241,11 +2218,11 @@ fn confirm_permission_event(
     ))
 }
 
-fn permission_approval_from_input(input: &str, can_allow_always: bool) -> PermissionApproval {
+fn permission_approval_from_input(input: &str, can_allow_always: bool) -> PermissionResponse {
     match input.trim().to_ascii_lowercase().as_str() {
-        "y" | "o" | "yes" | "once" => PermissionApproval::AllowOnce,
-        "a" | "always" if can_allow_always => PermissionApproval::AllowAlways,
-        _ => PermissionApproval::Deny,
+        "y" | "o" | "yes" | "once" => PermissionResponse::AllowOnce,
+        "a" | "always" if can_allow_always => PermissionResponse::AllowAlways,
+        _ => PermissionResponse::Deny,
     }
 }
 

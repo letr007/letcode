@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use crate::agent::{ConversationMessage, LlmRetryLifecycle};
 use crate::event_store::TranscriptRecord;
@@ -10,7 +10,7 @@ use crate::permission::PermissionRequest;
 use crate::request_builder::ModelReasoningEffort;
 use crate::runtime_context::RuntimeActiveContext;
 use crate::session::TranscriptRecorder;
-use crate::tool::{QuestionRequest, QuestionResponse, ToolResult};
+use crate::tool::{QuestionRequest, ToolResult};
 use crate::tool_format::format_tool_call;
 use crate::user_content::UserMessageSubmission;
 
@@ -42,78 +42,6 @@ pub(crate) enum PermissionResponse {
 impl PermissionResponse {
     pub fn allowed(self) -> bool {
         !matches!(self, Self::Deny)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct RunnerPermissionRequest {
-    sender: Arc<Mutex<Option<oneshot::Sender<PermissionResponse>>>>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct RunnerQuestionRequest {
-    sender: Arc<Mutex<Option<oneshot::Sender<std::result::Result<QuestionResponse, String>>>>>,
-}
-
-impl RunnerQuestionRequest {
-    pub fn new(sender: oneshot::Sender<std::result::Result<QuestionResponse, String>>) -> Self {
-        Self {
-            sender: Arc::new(Mutex::new(Some(sender))),
-        }
-    }
-
-    fn respond(&self, response: std::result::Result<QuestionResponse, String>) -> Result<()> {
-        let sender = self
-            .sender
-            .lock()
-            .map_err(|_| anyhow!("question request lock poisoned"))?
-            .take()
-            .ok_or_else(|| anyhow!("question request already resolved"))?;
-
-        sender
-            .send(response)
-            .map_err(|_| anyhow!("question response receiver dropped"))
-    }
-
-    pub fn answer(&self, response: QuestionResponse) -> Result<()> {
-        self.respond(Ok(response))
-    }
-
-    pub fn cancel(&self, reason: impl Into<String>) -> Result<()> {
-        self.respond(Err(reason.into()))
-    }
-}
-
-impl RunnerPermissionRequest {
-    pub fn new(sender: oneshot::Sender<PermissionResponse>) -> Self {
-        Self {
-            sender: Arc::new(Mutex::new(Some(sender))),
-        }
-    }
-
-    pub fn respond(&self, response: PermissionResponse) -> Result<()> {
-        let sender = self
-            .sender
-            .lock()
-            .map_err(|_| anyhow!("permission request lock poisoned"))?
-            .take()
-            .ok_or_else(|| anyhow!("permission request already resolved"))?;
-
-        sender
-            .send(response)
-            .map_err(|_| anyhow!("permission response receiver dropped"))
-    }
-
-    pub fn approve(&self) -> Result<()> {
-        self.respond(PermissionResponse::AllowOnce)
-    }
-
-    pub fn allow_always(&self) -> Result<()> {
-        self.respond(PermissionResponse::AllowAlways)
-    }
-
-    pub fn deny(&self) -> Result<()> {
-        self.respond(PermissionResponse::Deny)
     }
 }
 
@@ -253,25 +181,29 @@ pub(crate) enum SessionTransportEvent {
     SettingChangeFailed {
         command: crate::session::SessionCommand,
     },
+    InteractionEnded {
+        id: crate::session::InteractionId,
+        outcome: crate::session::InteractionOutcome,
+    },
     PermissionRequested {
         event: PermissionRequestEvent,
-        handle: RunnerPermissionRequest,
+        id: crate::session::InteractionId,
     },
     QuestionRequested {
         request: QuestionRequest,
-        handle: RunnerQuestionRequest,
+        id: crate::session::InteractionId,
     },
     ChildPermissionRequested {
         child_session_id: String,
         agent_name: Option<String>,
         parent_tool_call_id: Option<String>,
         event: PermissionRequestEvent,
-        handle: RunnerPermissionRequest,
+        id: crate::session::InteractionId,
     },
     ChildQuestionRequested {
         child_session_id: String,
         request: QuestionRequest,
-        handle: RunnerQuestionRequest,
+        id: crate::session::InteractionId,
     },
     ChildSessionEvent {
         child_session_id: String,
@@ -426,7 +358,8 @@ impl SessionTransportEvent {
             Self::PermissionRequested { event, .. } => {
                 Some(SessionEvent::PermissionRequested(event.clone()))
             }
-            Self::QuestionRequested { .. }
+            Self::InteractionEnded { .. }
+            | Self::QuestionRequested { .. }
             | Self::ChildPermissionRequested { .. }
             | Self::ChildQuestionRequested { .. }
             | Self::ChildSessionEvent { .. } => None,

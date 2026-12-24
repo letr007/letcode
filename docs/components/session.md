@@ -250,6 +250,8 @@ TUI 和交互式 CLI 直接向 SessionManager 提交交互标识和答复。Web 
 
 [Authorization](permission.md) 根据审批答复确定授权范围和有效期。
 
+后台结果唤醒主会话后，新回合沿用当前会话的交互方式。交互式前端展示审批和问答，单次执行沿用[命令行的非交互规则](cli.md#会话接入)。
+
 ## 任务归属与等待
 
 需要独立查询、等待、取消或跨迭代运行的操作由 Session 作为任务（Task）管理。普通工具调用由 Agent 在本次迭代内编排。
@@ -420,6 +422,7 @@ SessionManager 从 EventStore 的[会话索引](storage.md#会话发现索引)�
 ## 当前源码入口
 
 - `src/session/engine.rs` 实现会话引擎生命周期、命令处理循环与事件分发。
+- `src/session/interaction.rs` 管理审批和问答，校验并交付答复，通知各端结束等待。
 - `src/session/engine/config_reload.rs` 处理配置热重载、指纹比对与路由重装逻辑。
 - `src/session/runner.rs` 调度回合执行，转换内部事件并接收子代理事件。
 - `src/session/journal.rs` 提交回合开始事务，将 Agent 事件写入会话日志。

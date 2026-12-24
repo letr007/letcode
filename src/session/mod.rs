@@ -35,10 +35,12 @@ pub mod coordinator;
 pub mod engine;
 pub mod event;
 pub(crate) mod historian;
+pub(crate) mod interaction;
 pub mod interrupt;
 pub(crate) mod jev_review;
 pub(crate) mod journal;
 pub mod lifecycle;
+mod manager;
 mod navigation;
 pub mod ports;
 mod recorder;
@@ -71,15 +73,13 @@ pub use event::{
 pub(crate) use recorder::ActiveContextExperiment;
 pub(crate) use recorder::{ContextScopeState, TranscriptRecorder, sync_recorder_branch};
 
+pub(crate) use interaction::{InteractionError, InteractionId, InteractionOutcome};
 pub(crate) use lifecycle::configured_sessions_dir;
 pub use lifecycle::{prepare_new_session_package, resolve_session_prefix, set_sessions_dir};
+pub(crate) use manager::SessionManager;
 pub use ports::SessionCommandHandler;
 #[cfg(test)]
 pub(crate) use restore::install_prepared_routed_resume_for_agent;
 pub use restore::{prepare_resume_package, project_runtime_restore_snapshot_with_children};
-#[cfg(test)]
 pub(crate) use runner::PermissionResponse;
-pub(crate) use runner::{
-    AgentRunner, RunnerPermissionRequest, RunnerQuestionRequest, SessionResumeSource,
-    SessionTransportEvent,
-};
+pub(crate) use runner::{AgentRunner, SessionResumeSource, SessionTransportEvent};

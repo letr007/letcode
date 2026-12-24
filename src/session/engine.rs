@@ -40,6 +40,8 @@ use crate::subagent::{SubagentJob, SubagentPool, SubagentStatus};
 use crate::tool::ToolHandler;
 use crate::tool::mcp;
 
+use super::interaction::Interactions;
+
 mod config_reload;
 mod control;
 mod shell;
@@ -77,6 +79,7 @@ impl std::error::Error for SessionEngineIngressError {}
 /// Frontend-owned handle for submitting session commands and lifecycle intent.
 #[derive(Clone)]
 pub struct SessionEngineIngress {
+    interactions: Interactions,
     control_tx: mpsc::UnboundedSender<SessionEngineControl>,
     subagent_runtime: SubagentPool,
 }
@@ -89,6 +92,10 @@ impl std::fmt::Debug for SessionEngineIngress {
 }
 
 impl SessionEngineIngress {
+    pub(crate) fn manager(&self) -> &super::SessionManager {
+        &self.interactions.manager
+    }
+
     pub(crate) fn cancel_subagent_run(
         &self,
         run_id: &str,
@@ -137,7 +144,9 @@ impl SessionEngineIngress {
 
     /// Request orderly session-engine shutdown.
     pub fn shutdown(&self) -> Result<(), SessionEngineIngressError> {
-        self.send_control(SessionEngineControl::Shutdown)
+        self.send_control(SessionEngineControl::Shutdown)?;
+        self.interactions.close();
+        Ok(())
     }
 
     fn send_control(&self, control: SessionEngineControl) -> Result<(), SessionEngineIngressError> {
@@ -186,6 +195,7 @@ pub struct SessionEngine {
 /// Backend-only startup settings for an interactive session engine.
 #[derive(Debug, Clone)]
 pub struct SessionEngineConfig {
+    pub(crate) manager: super::SessionManager,
     pub sessions_dir: PathBuf,
     pub startup_notices: Vec<String>,
     pub submit_while_running: crate::configuration::SubmitWhileRunning,
@@ -236,6 +246,7 @@ impl SessionEngine {
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let ingress = SessionEngineIngress {
+            interactions: Interactions::default(),
             control_tx: control_tx.clone(),
             subagent_runtime: SubagentPool::new(),
         };
@@ -264,6 +275,7 @@ impl SessionEngine {
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let ingress = SessionEngineIngress {
+            interactions: Interactions::default(),
             control_tx,
             subagent_runtime: SubagentPool::new(),
         };
@@ -320,7 +332,9 @@ impl SessionEngine {
         );
         let title_event_tx = event_tx.clone();
         let subagent_runtime = SubagentPool::new();
+        let interactions = Interactions::new(config.manager.clone(), event_tx.clone());
         let ingress = SessionEngineIngress {
+            interactions: interactions.clone(),
             control_tx: control_tx.clone(),
             subagent_runtime: subagent_runtime.clone(),
         };
@@ -364,6 +378,7 @@ impl SessionEngine {
             agent,
             Arc::clone(&transcript),
             config,
+            interactions,
             jev_reviewer,
             mcp_tools_rx,
             control_rx,
@@ -1404,6 +1419,7 @@ async fn run_engine_loop(
     agent: Agent,
     transcript: Arc<StdMutex<TranscriptRecorder>>,
     mut config: SessionEngineConfig,
+    interactions: Interactions,
     jev_reviewer: Option<std::sync::Arc<dyn crate::agent::AutoReviewService>>,
     mcp_tools_rx: mpsc::UnboundedReceiver<Vec<mcp::McpServerDiscovery>>,
     mut control_rx: mpsc::UnboundedReceiver<SessionEngineControl>,
@@ -2239,7 +2255,8 @@ async fn run_engine_loop(
                                 if resume_swarm {
                                     subagent_runtime.resume_swarm(&config.sessions_dir, &records)?;
                                     let runner = AgentRunner::with_transcript(session_transport_tx.clone(), transcript.clone())
-                                        .with_child_live_text(child_live_text.clone())
+                                        .with_interactions(interactions.clone())
+                                    .with_child_live_text(child_live_text.clone())
                                         .with_subagent_runtime(
                                             subagent_runtime.clone(), config.sessions_dir.clone(),
                                             route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner()).clone(),
@@ -2361,6 +2378,7 @@ async fn run_engine_loop(
                                 continue;
                             }
                             let runner = AgentRunner::with_transcript(session_transport_tx.clone(), transcript.clone())
+                                .with_interactions(interactions.clone())
                                 .with_child_live_text(child_live_text.clone())
                                 .with_subagent_runtime(subagent_runtime.clone(), config.sessions_dir.clone(),
                                     route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner()).clone(),
@@ -2606,6 +2624,7 @@ async fn run_engine_loop(
                     runner_event_tx,
                     transcript.clone(),
                 )
+                    .with_interactions(interactions.clone())
                     .with_session_title_event_sender(peer_title_tx.clone())
                     .with_child_live_text(child_live_text.clone())
                     .with_subagent_runtime(
@@ -3261,6 +3280,7 @@ async fn run_engine_loop(
             }
         }
     }
+    interactions.close();
     if let Err(error) = user_shells.shutdown().await {
         let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
             error.to_string(),

@@ -329,6 +329,7 @@ fn test_engine_config(
     runtime_catalog: crate::model::ResolvedRuntimeCatalog,
 ) -> SessionEngineConfig {
     SessionEngineConfig {
+        manager: Default::default(),
         sessions_dir: std::path::PathBuf::new(),
         startup_notices: Vec::new(),
         submit_while_running: crate::configuration::SubmitWhileRunning::default(),
@@ -795,6 +796,7 @@ max_depth = 4
                 transcript.clone(),
                 "Current".into(),
                 SessionEngineConfig {
+                    manager: Default::default(),
                     sessions_dir: config.global.sessions_dir.clone(),
                     startup_notices: Vec::new(),
                     submit_while_running: crate::configuration::SubmitWhileRunning::default(),

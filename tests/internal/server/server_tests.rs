@@ -31,9 +31,9 @@ use crate::permission::PermissionMode;
 use crate::request_builder::{HistoryToolCall, ModelReasoningEffort};
 use crate::session::engine::{SessionEngineCommand, SessionEngineControl};
 use crate::session::{
-    AssistantDeltaEvent, PermissionRequestEvent, PermissionResponse, RunnerPermissionRequest,
-    RunnerQuestionRequest, SessionEngine, SessionTransportEvent, ToolFinishedEvent, ToolOutcome,
-    ToolStartedEvent, TurnOutcome,
+    AssistantDeltaEvent, InteractionOutcome, PermissionRequestEvent, PermissionResponse,
+    SessionEngine, SessionTransportEvent, ToolFinishedEvent, ToolOutcome, ToolStartedEvent,
+    TurnOutcome,
 };
 use crate::tool::{QuestionOption, QuestionRequest, QuestionSpec};
 use crate::user_content::{UserMessageContent, UserSkillMaterial};
@@ -76,6 +76,7 @@ struct TestHarness {
     token: String,
     auth: Arc<AuthManager>,
     engine: SessionEngine,
+    bridge: Arc<ServerBridge>,
     event_tx: mpsc::UnboundedSender<SessionTransportEvent>,
     _tmp: TempDir,
     server_task: tokio::task::JoinHandle<()>,
@@ -128,7 +129,7 @@ impl TestHarness {
         let bridge = ServerBridge::start(ingress, event_rx, initial, push.clone());
         let state = AppState {
             auth: auth.clone(),
-            sessions: SessionManager::from_single(bridge),
+            sessions: SessionManager::from_single(bridge.clone()),
             push,
             attachments: Arc::new(AttachmentStore::default()),
             config_path: tmp.path().join("letcode.toml"),
@@ -152,6 +153,7 @@ impl TestHarness {
             token,
             auth,
             engine,
+            bridge,
             event_tx,
             _tmp: tmp,
             server_task,
@@ -620,39 +622,93 @@ async fn sse_coalescing_order_replay_and_resync() {
 async fn pending_permission_and_question_survive_reconnect_and_are_idempotent() {
     let harness = TestHarness::start(Vec::new(), false, 5).await;
     let client = harness.client();
-
+    let manager = harness.bridge.interaction_manager();
+    let (_, _, mut events) = harness.bridge.replay_and_subscribe(None);
     let (perm_tx, perm_rx) = oneshot::channel();
+    let permission_id = manager.test_permission(perm_tx, false);
     harness
         .event_tx
         .send(SessionTransportEvent::ChildPermissionRequested {
+            id: permission_id,
             child_session_id: "child-1".to_string(),
             agent_name: Some("fixer".to_string()),
             parent_tool_call_id: Some("call-parent".to_string()),
             event: PermissionRequestEvent::new("call-1", "shell__exec", "run cargo check"),
-            handle: RunnerPermissionRequest::new(perm_tx),
         })
         .unwrap();
 
     let (q_tx, q_rx) = oneshot::channel();
+    let request = QuestionRequest {
+        questions: vec![QuestionSpec {
+            question: "Pick one?".to_string(),
+            header: "Choice".to_string(),
+            options: vec![QuestionOption {
+                label: "A".to_string(),
+                description: "Option A".to_string(),
+            }],
+            multiple: false,
+        }],
+    };
+    let question_id = manager.test_question(q_tx, &request);
     harness
         .event_tx
-        .send(SessionTransportEvent::QuestionRequested {
-            request: QuestionRequest {
-                questions: vec![QuestionSpec {
-                    question: "Pick one?".to_string(),
-                    header: "Choice".to_string(),
-                    options: vec![QuestionOption {
-                        label: "A".to_string(),
-                        description: "Option A".to_string(),
-                    }],
-                    multiple: false,
-                }],
-            },
-            handle: RunnerQuestionRequest::new(q_tx),
+        .send(SessionTransportEvent::ChildQuestionRequested {
+            id: question_id,
+            request,
+            child_session_id: "child-1".into(),
         })
         .unwrap();
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let (other_tx, other_rx) = oneshot::channel();
+    let other_id = manager.test_permission(other_tx, false);
+    harness
+        .event_tx
+        .send(SessionTransportEvent::PermissionRequested {
+            id: other_id,
+            event: PermissionRequestEvent::new("call-1", "fs__write", "save file"),
+        })
+        .unwrap();
+    manager
+        .respond_permission(other_id, PermissionResponse::AllowOnce)
+        .unwrap();
+    assert_eq!(other_rx.await.unwrap(), PermissionResponse::AllowOnce);
+    for _ in 0..2 {
+        harness
+            .event_tx
+            .send(SessionTransportEvent::InteractionEnded {
+                id: other_id,
+                outcome: InteractionOutcome::Permission(PermissionResponse::AllowOnce),
+            })
+            .unwrap();
+    }
+    harness
+        .event_tx
+        .send(SessionTransportEvent::PermissionResolved(
+            crate::session::PermissionResolutionEvent::approved("call-1"),
+        ))
+        .unwrap();
+    harness
+        .event_tx
+        .send(SessionTransportEvent::TurnFinished {
+            outcome: TurnOutcome::Completed,
+        })
+        .unwrap();
+    let resolved = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut resolved = Vec::new();
+        loop {
+            let event = events.recv().await.unwrap();
+            match event.event_type.as_str() {
+                "permission_resolved" => resolved.push(event.payload.clone()),
+                "turn_finished" => break resolved,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0]["tool_name"], "fs__write");
+    assert_eq!(resolved[0]["decision"], "allow_once");
 
     let snap: Value = client
         .get(format!("{}/v1/state", harness.base_url))
@@ -673,6 +729,10 @@ async fn pending_permission_and_question_survive_reconnect_and_are_idempotent() 
         .as_str()
         .unwrap()
         .to_string();
+
+    assert_eq!(perm_id, format!("perm-{permission_id}"));
+    assert_eq!(q_id, format!("q-{question_id}"));
+    assert_eq!(snap["pending_questions"][0]["child_session_id"], "child-1");
 
     // allow_always is rejected when can_allow_always is false
     let bad_perm = client
@@ -731,6 +791,9 @@ async fn pending_permission_and_question_survive_reconnect_and_are_idempotent() 
         .await
         .unwrap();
     assert_eq!(dup_q.status(), StatusCode::CONFLICT);
+    let snapshot = harness.bridge.snapshot();
+    assert!(snapshot.pending_permissions.is_empty());
+    assert!(snapshot.pending_questions.is_empty());
 }
 
 #[tokio::test]
@@ -3733,7 +3796,7 @@ async fn multi_session_concurrency_and_cross_session_routing() {
                 can_allow_always: false,
                 grant_summary: None,
             },
-            handle: RunnerPermissionRequest::new(perm_tx),
+            id: first.interaction_manager().test_permission(perm_tx, false),
         })
         .unwrap();
     tokio::time::sleep(Duration::from_millis(40)).await;

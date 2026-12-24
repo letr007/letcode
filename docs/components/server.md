@@ -237,13 +237,12 @@ pnpm --dir web test
 
 ## 当前源码入口
 
-当前实现由 `src/server/manager.rs` 管理服务端会话，`ServerBridge` 持有待处理请求的回复通道。目标设计将实例管理与交互状态归入 Session。
-
 - `src/server/supervisor.rs`、`src/server/workspace.rs` 和 `src/server/worker.rs` 负责工作区路由与进程管理。
-
+- `src/server/manager.rs` 维护 Web 会话连接和路由。
+- `src/session/interaction.rs` 按交互标识校验答复，管理等待与取消。
 - `src/server.rs` 定义服务启动入口、配置优先级解析、终端配对二维码输出与有序停机。
 - `src/server/auth.rs` 实现主 Token 管理、常量时间比对、一次性扫码兑换码、会话 Cookie、Origin 校验与 IP 限流。
-- `src/server/bridge.rs` 实现 `ServerBridge`、事件环形缓冲、40 ms 合批、实时快照与父子代理审批托管。
+- `src/server/bridge.rs` 实现事件补发、40 ms 合批和实时快照，按交互标识更新父子会话的待答请求。
 - `src/server/running_tasks.rs` 维护活跃子代理与后台 Shell 任务快照。
 - `src/server/protocol.rs` 定义 `/v1` 请求响应模型、SSE 事件信封与错误响应格式。
 - `src/server/routes.rs` 实现全部 `/v1` REST 与 SSE 路由、CORS 中间件、多模态附件暂存与历史消息投影。

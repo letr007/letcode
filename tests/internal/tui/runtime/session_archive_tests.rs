@@ -18,6 +18,7 @@ fn temp_dir(label: &str) -> std::path::PathBuf {
 fn runtime() -> TuiRuntime {
     let (_tx, rx) = mpsc::unbounded_channel();
     TuiRuntime::new(
+        crate::session::SessionManager::default(),
         TuiState::default(),
         rx,
         Vec::new(),

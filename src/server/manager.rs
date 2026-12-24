@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -55,7 +54,6 @@ pub(crate) struct SessionManager {
     default_session_id: RwLock<String>,
     factory: Option<ServerSessionFactory>,
     template: Option<SessionTemplate>,
-    next_request_id: Arc<AtomicU64>,
     global_tx: broadcast::Sender<SessionStatusChange>,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -80,7 +78,6 @@ impl SessionManager {
             default_session_id: RwLock::new(initial_id),
             factory: None,
             template: None,
-            next_request_id: Arc::new(AtomicU64::new(1)),
             global_tx,
             shutdown_tx,
         })
@@ -94,7 +91,6 @@ impl SessionManager {
     ) -> Arc<Self> {
         let (global_tx, _) = broadcast::channel(GLOBAL_BROADCAST_CAPACITY);
         let (shutdown_tx, _) = watch::channel(false);
-        let next_request_id = Arc::new(AtomicU64::new(1));
         let template = SessionTemplate {
             workspace_dir: initial.workspace_dir.clone(),
             skills: initial.skills.clone(),
@@ -108,7 +104,6 @@ impl SessionManager {
             event_rx,
             initial,
             push,
-            next_request_id.clone(),
             Some(global_tx.clone()),
         );
         let mut sessions = HashMap::new();
@@ -125,7 +120,6 @@ impl SessionManager {
             default_session_id: RwLock::new(session_id),
             factory,
             template: Some(template),
-            next_request_id,
             global_tx,
             shutdown_tx,
         })
@@ -314,7 +308,6 @@ impl SessionManager {
             event_rx,
             initial,
             template.push.clone(),
-            self.next_request_id.clone(),
             Some(self.global_tx.clone()),
         );
         if spawned.context_branch.is_some()

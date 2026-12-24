@@ -12,6 +12,8 @@ letcode
 
 TUI 在进程内向 Session 提交命令，通过[原子订阅](session.md#原子订阅)接收初始会话视图和后续事件。界面保留本地输入、焦点和选中的会话。审批和问答按交互标识提交答复。
 
+主会话和子会话的审批、问答按到达顺序逐条展示。当前请求结束后，TUI 显示下一条仍在等待的请求。其他请求到达时，正在填写的内容保持不变。
+
 TUI 在进程内按[工作区和会话](../architecture.md#消息提交与草稿恢复)分别保存草稿，包括文本、附件、所选技能和 Shell 模式。在同一次 TUI 运行期间，通过 `/resume` 重开原会话时可以继续编辑草稿。查看只读子会话时保留父会话草稿。删除会话后清除对应草稿，退出 TUI 时释放全部草稿。
 
 ## 界面布局
@@ -110,6 +112,7 @@ TUI 内置英文和简体中文。
 
 - `src/tui/terminal.rs` 管理终端初始化、原始输入模式和终端恢复。
 - `src/tui/runtime.rs` 处理事件、输入动作、弹窗和视图切换。
+- `src/tui/runtime/interaction.rs` 管理审批和问答的展示顺序。
 - `src/tui/runtime/history_tree_dialog.rs` 展示历史树条目和节点详情。
 - `src/tui/timeline.rs` 管理时间线条目和事件投影。
 - `src/tui/components/transcript.rs` 负责时间线排版、卡片渲染和虚拟滚动。

@@ -27,8 +27,7 @@ use crate::session::runner::{ModelCatalogEntry, ModelCatalogReasoning, ModelCata
 use crate::session::sync_recorder_branch;
 use crate::session::{ErrorId, NoticeId, ProcessIssueEvent};
 use crate::session::{
-    PermissionResponse, RunnerPermissionRequest, SessionTransportEvent, TokenUsageEvent,
-    TurnOutcome,
+    InteractionOutcome, PermissionResponse, SessionTransportEvent, TokenUsageEvent, TurnOutcome,
 };
 use crate::tui::events::{ErrorEvent, NoticeEvent};
 use crate::tui::help::HelpAction;
@@ -139,6 +138,23 @@ fn sample_question_request(multiple: bool) -> crate::tool::QuestionRequest {
     }
 }
 
+fn question_event(
+    manager: &SessionManager,
+    sender: oneshot::Sender<std::result::Result<crate::tool::QuestionResponse, String>>,
+    child: Option<&str>,
+) -> SessionTransportEvent {
+    let request = sample_question_request(false);
+    let id = manager.test_question(sender, &request);
+    match child {
+        Some(child_session_id) => SessionTransportEvent::ChildQuestionRequested {
+            child_session_id: child_session_id.into(),
+            request,
+            id,
+        },
+        None => SessionTransportEvent::QuestionRequested { request, id },
+    }
+}
+
 fn sample_multi_question_request() -> crate::tool::QuestionRequest {
     crate::tool::QuestionRequest {
         questions: vec![
@@ -177,6 +193,7 @@ fn runtime_with_experts(available_experts: Vec<AvailableExpert>) -> TuiRuntime {
         NEXT_RUNTIME_DIR.fetch_add(1, Ordering::Relaxed)
     ));
     TuiRuntime::new(
+        crate::session::SessionManager::default(),
         TuiState::new("gpt-5.5", "GPT-5.5", "default"),
         rx,
         vec![AvailableModel::with_context_window_and_reasoning(
@@ -470,13 +487,7 @@ fn pending_question_terminal_title_uses_question_marker_before_session_title() {
     runtime.session_title = Some("Review plan".into());
     runtime.session_turn_active = true;
     let (tx, _rx) = oneshot::channel();
-    runtime
-        .begin_pending_question(
-            sample_question_request(false),
-            RunnerQuestionRequest::new(tx),
-            None,
-        )
-        .expect("question starts");
+    runtime.apply_session_transport_event(question_event(&runtime.manager, tx, None));
 
     assert_eq!(runtime.terminal_title(), "? LetCode | Review plan");
 }
@@ -1402,10 +1413,7 @@ fn submit_question_with_dropped_receiver_clears_ui_without_error() {
     let mut runtime = runtime();
     let (tx, rx) = oneshot::channel();
     drop(rx);
-    runtime.apply_session_transport_event(SessionTransportEvent::QuestionRequested {
-        request: sample_question_request(false),
-        handle: RunnerQuestionRequest::new(tx),
-    });
+    runtime.apply_session_transport_event(question_event(&runtime.manager, tx, None));
 
     assert!(
         runtime
@@ -1413,17 +1421,13 @@ fn submit_question_with_dropped_receiver_clears_ui_without_error() {
             .is_ok()
     );
     assert!(runtime.state().pending_question.is_none());
-    assert!(runtime.pending_question_handle.is_none());
 }
 
 #[tokio::test]
 async fn cancel_question_delivers_cancellation() {
     let mut runtime = runtime();
     let (tx, rx) = oneshot::channel();
-    runtime.apply_session_transport_event(SessionTransportEvent::QuestionRequested {
-        request: sample_question_request(false),
-        handle: RunnerQuestionRequest::new(tx),
-    });
+    runtime.apply_session_transport_event(question_event(&runtime.manager, tx, None));
 
     runtime
         .handle_input_action(InputAction::QuestionCancel)
@@ -1452,7 +1456,7 @@ fn history_tree_acceptance_rechecks_pending_running_queued_question_and_inflight
                 let (reply_tx, _reply_rx) = oneshot::channel();
                 runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
                     event: PermissionRequestEvent::new("call-1", "shell__exec", "Run command"),
-                    handle: RunnerPermissionRequest::new(reply_tx),
+                    id: runtime.manager.test_permission(reply_tx, false),
                 });
             }
             "queued" => runtime
@@ -1460,10 +1464,11 @@ fn history_tree_acceptance_rechecks_pending_running_queued_question_and_inflight
                 .push_back(UserMessageSubmission::from("queued")),
             "question" => {
                 let (reply_tx, _reply_rx) = oneshot::channel();
-                runtime.apply_session_transport_event(SessionTransportEvent::QuestionRequested {
-                    request: sample_question_request(false),
-                    handle: RunnerQuestionRequest::new(reply_tx),
-                });
+                runtime.apply_session_transport_event(question_event(
+                    &runtime.manager,
+                    reply_tx,
+                    None,
+                ));
             }
             "inflight" => runtime
                 .queued_prompt_lifecycle
@@ -2451,131 +2456,68 @@ fn interrupted_clears_only_its_progress_toast() {
     );
 }
 
-#[tokio::test]
-async fn interrupted_cancels_parent_question_and_clears_local_state() {
-    let mut runtime = runtime();
-    let (tx, rx) = oneshot::channel();
-    runtime.apply_session_transport_event(SessionTransportEvent::QuestionRequested {
-        request: sample_question_request(false),
-        handle: RunnerQuestionRequest::new(tx),
-    });
-
-    runtime.apply_session_transport_event(SessionTransportEvent::TurnFinished {
-        outcome: TurnOutcome::Interrupted,
-    });
-
-    assert!(runtime.state().pending_question.is_none());
-    assert!(runtime.pending_question_handle.is_none());
-    assert!(runtime.pending_question_child_session_id.is_none());
-    assert_eq!(
-        rx.await.expect("cancellation received"),
-        Err("question cancelled because the turn was interrupted".into())
-    );
-}
-
 #[test]
-fn interrupted_clears_question_when_receiver_was_dropped() {
+fn queued_and_visible_cancellations_preserve_the_current_edit_until_it_ends() {
     let mut runtime = runtime();
-    let (tx, rx) = oneshot::channel();
-    drop(rx);
-    runtime.apply_session_transport_event(SessionTransportEvent::QuestionRequested {
-        request: sample_question_request(false),
-        handle: RunnerQuestionRequest::new(tx),
-    });
-
-    runtime.apply_session_transport_event(SessionTransportEvent::TurnFinished {
-        outcome: TurnOutcome::Interrupted,
-    });
-
-    assert!(runtime.state().pending_question.is_none());
-    assert!(runtime.pending_question_handle.is_none());
-    assert!(runtime.pending_question_child_session_id.is_none());
-}
-
-#[tokio::test]
-async fn interrupted_cancels_child_question_and_clears_local_state() {
-    let mut runtime = runtime();
-    let (tx, rx) = oneshot::channel();
+    let (tx, _rx) = oneshot::channel();
+    let request = sample_question_request(false);
+    let active = runtime.manager.test_question(tx, &request);
     runtime.apply_session_transport_event(SessionTransportEvent::ChildQuestionRequested {
-        child_session_id: "child-1".into(),
-        request: sample_question_request(false),
-        handle: RunnerQuestionRequest::new(tx),
+        child_session_id: "child".into(),
+        request,
+        id: active,
     });
-
+    runtime
+        .handle_input_action(InputAction::QuestionPrevOption)
+        .unwrap();
+    runtime
+        .handle_input_action(InputAction::QuestionActivate)
+        .unwrap();
+    runtime
+        .handle_input_action(InputAction::QuestionInsert('x'))
+        .unwrap();
+    let question = runtime.state().pending_question.clone().unwrap();
+    assert_eq!(question.questions[0].custom_edit_text, "x");
+    let (tx, _rx) = oneshot::channel();
+    let queued = runtime.manager.test_permission(tx, false);
+    runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
+        event: PermissionRequestEvent::new("call", "shell__exec", "first"),
+        id: queued,
+    });
+    let (tx, mut rx) = oneshot::channel();
+    runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
+        event: PermissionRequestEvent::new("call", "shell__exec", "next"),
+        id: runtime.manager.test_permission(tx, false),
+    });
+    runtime.apply_session_transport_event(SessionTransportEvent::InteractionEnded {
+        id: queued,
+        outcome: InteractionOutcome::Cancelled,
+    });
     runtime.apply_session_transport_event(SessionTransportEvent::TurnFinished {
         outcome: TurnOutcome::Interrupted,
     });
-
+    runtime.apply_session_transport_event(SessionTransportEvent::TurnStarted);
+    runtime.apply_session_transport_event(SessionTransportEvent::UserMessage(
+        UserMessageEvent::new("next turn"),
+    ));
+    assert_eq!(runtime.state().pending_question.as_ref(), Some(&question));
+    assert!(runtime.state().pending_permission.is_none());
+    let ended = SessionTransportEvent::InteractionEnded {
+        id: active,
+        outcome: InteractionOutcome::Cancelled,
+    };
+    runtime.apply_session_transport_event(ended.clone());
+    runtime.apply_session_transport_event(ended);
     assert!(runtime.state().pending_question.is_none());
-    assert!(runtime.pending_question_handle.is_none());
-    assert!(runtime.pending_question_child_session_id.is_none());
     assert_eq!(
-        rx.await.expect("cancellation received"),
-        Err("question cancelled because the turn was interrupted".into())
+        runtime.state().pending_permission.as_ref().unwrap().summary,
+        "next"
     );
-}
-
-#[tokio::test]
-async fn child_terminal_event_cancels_matching_question_and_clears_local_state() {
-    for event in [
-        SessionEvent::Done,
-        SessionEvent::Interrupted,
-        SessionEvent::Error(ErrorEvent::new("child stopped")),
-    ] {
-        let mut runtime = runtime();
-        let (tx, rx) = oneshot::channel();
-        runtime.apply_session_transport_event(SessionTransportEvent::ChildQuestionRequested {
-            child_session_id: "child-1".into(),
-            request: sample_question_request(false),
-            handle: RunnerQuestionRequest::new(tx),
-        });
-
-        runtime.apply_session_transport_event(SessionTransportEvent::ChildSessionEvent {
-            child_session_id: "child-1".into(),
-            agent_name: Some("explorer".into()),
-            parent_tool_call_id: Some("parent-call".into()),
-            event,
-        });
-
-        assert!(runtime.state().pending_question.is_none());
-        assert!(runtime.pending_question_handle.is_none());
-        assert!(runtime.pending_question_child_session_id.is_none());
-        assert_eq!(
-            rx.await.expect("cancellation received"),
-            Err("question cancelled because the child session stopped".into())
-        );
-    }
-}
-
-#[test]
-fn error_preserves_question_while_turn_finished_clears_parent_question() {
-    let mut runtime = runtime();
-    let (tx, mut rx) = oneshot::channel();
-    runtime.apply_session_transport_event(SessionTransportEvent::QuestionRequested {
-        request: sample_question_request(false),
-        handle: RunnerQuestionRequest::new(tx),
-    });
-
-    runtime.apply_session_transport_event(SessionTransportEvent::Error(ErrorEvent::new(
-        "turn failed",
-    )));
-
-    assert!(runtime.state().pending_question.is_some());
-    assert!(matches!(
-        rx.try_recv(),
-        Err(oneshot::error::TryRecvError::Empty)
-    ));
-
-    runtime.apply_session_transport_event(SessionTransportEvent::TurnFinished {
-        outcome: TurnOutcome::Completed,
-    });
-
-    assert!(runtime.state().pending_question.is_none());
-    assert!(runtime.pending_question_handle.is_none());
-    assert!(matches!(
-        rx.try_recv(),
-        Ok(Err(reason)) if reason == "question cancelled because the turn ended"
-    ));
+    runtime
+        .handle_input_action(InputAction::DenyPermission)
+        .unwrap();
+    assert_eq!(rx.try_recv().unwrap(), PermissionResponse::Deny);
+    assert_eq!(runtime.state().phase, AppPhase::Running);
 }
 
 #[test]
@@ -2856,11 +2798,11 @@ fn help_reader_reflows_in_a_live_child_view_and_yields_to_questions() {
     })
     .expect("queue child output");
     let (answer_tx, _answer_rx) = oneshot::channel();
-    tx.send(SessionTransportEvent::ChildQuestionRequested {
-        child_session_id: "child-session".into(),
-        request: sample_question_request(false),
-        handle: RunnerQuestionRequest::new(answer_tx),
-    })
+    tx.send(question_event(
+        &runtime.manager,
+        answer_tx,
+        Some("child-session"),
+    ))
     .expect("queue child question");
     runtime.try_drain_session_events();
     runtime.advance_assistant_typewriter_by(Duration::from_secs(2));
@@ -2902,20 +2844,13 @@ fn new_questions_close_help_without_closing_other_dialogs() {
                 })
                 .expect("open dialog");
             let (tx, _rx) = oneshot::channel();
-            let request = sample_question_request(false);
-            let handle = RunnerQuestionRequest::new(tx);
-            runtime.apply_session_transport_event(if child {
-                SessionTransportEvent::ChildQuestionRequested {
-                    child_session_id: "child-session".into(),
-                    request,
-                    handle,
-                }
-            } else {
-                SessionTransportEvent::QuestionRequested { request, handle }
-            });
+            runtime.apply_session_transport_event(question_event(
+                &runtime.manager,
+                tx,
+                child.then_some("child-session"),
+            ));
 
             assert!(runtime.state().pending_question.is_some());
-            assert!(runtime.pending_question_handle.is_some());
             assert_eq!(
                 runtime.state().dialog().map(|dialog| &dialog.kind),
                 if help {
@@ -2951,21 +2886,20 @@ fn new_permissions_close_help_without_closing_other_dialogs() {
                 .expect("open dialog");
             let (tx, _rx) = oneshot::channel();
             let event = PermissionRequestEvent::new("call-1", "shell__exec", "cargo test");
-            let handle = RunnerPermissionRequest::new(tx);
+            let id = runtime.manager.test_permission(tx, false);
             runtime.apply_session_transport_event(if child {
                 SessionTransportEvent::ChildPermissionRequested {
                     child_session_id: "child-session".into(),
                     agent_name: Some("explorer".into()),
                     parent_tool_call_id: Some("parent-call".into()),
                     event,
-                    handle,
+                    id,
                 }
             } else {
-                SessionTransportEvent::PermissionRequested { event, handle }
+                SessionTransportEvent::PermissionRequested { event, id }
             });
 
             assert!(runtime.state().pending_permission.is_some());
-            assert!(runtime.pending_permission_handle().is_some());
             assert_eq!(
                 runtime.state().dialog().map(|dialog| &dialog.kind),
                 if help {
@@ -3641,7 +3575,7 @@ fn parent_view_navigation_preserves_pending_permission_projection() {
     let (reply_tx, _reply_rx) = oneshot::channel();
     runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
         event: PermissionRequestEvent::new("call-1", "shell__exec", "Run command"),
-        handle: RunnerPermissionRequest::new(reply_tx),
+        id: runtime.manager.test_permission(reply_tx, false),
     });
     assert!(runtime.state().pending_permission.is_some());
     assert_eq!(runtime.state().phase, AppPhase::WaitingForPermission);
@@ -3662,7 +3596,6 @@ fn parent_view_navigation_preserves_pending_permission_projection() {
         "pending permission must survive parent view navigation"
     );
     assert_eq!(runtime.state().phase, AppPhase::WaitingForPermission);
-    assert!(runtime.permission_lifecycle.is_pending());
 }
 
 #[test]
@@ -3672,18 +3605,11 @@ fn parent_view_navigation_preserves_pending_question_projection() {
         runtime.session_turn_active = true;
         runtime.state_mut().phase = AppPhase::Running;
         let (tx, mut rx) = oneshot::channel();
-        if child_origin {
-            runtime.apply_session_transport_event(SessionTransportEvent::ChildQuestionRequested {
-                child_session_id: "child-1".into(),
-                request: sample_question_request(false),
-                handle: RunnerQuestionRequest::new(tx),
-            });
-        } else {
-            runtime.apply_session_transport_event(SessionTransportEvent::QuestionRequested {
-                request: sample_question_request(false),
-                handle: RunnerQuestionRequest::new(tx),
-            });
-        }
+        runtime.apply_session_transport_event(question_event(
+            &runtime.manager,
+            tx,
+            child_origin.then_some("child-1"),
+        ));
         assert!(runtime.state().pending_question.is_some());
         assert_eq!(runtime.state().phase, AppPhase::WaitingForPermission);
 
@@ -3704,7 +3630,6 @@ fn parent_view_navigation_preserves_pending_question_projection() {
         );
         assert_eq!(runtime.state().phase, AppPhase::WaitingForPermission);
 
-        // The preserved dialog remains answerable through its live handle.
         runtime
             .handle_input_action(InputAction::QuestionPickOption(1))
             .expect("pick succeeds");
@@ -3725,10 +3650,7 @@ fn parent_view_navigation_projection_failure_restores_pending_question() {
     runtime.session_turn_active = true;
     runtime.state_mut().phase = AppPhase::Running;
     let (tx, _rx) = oneshot::channel();
-    runtime.apply_session_transport_event(SessionTransportEvent::QuestionRequested {
-        request: sample_question_request(false),
-        handle: RunnerQuestionRequest::new(tx),
-    });
+    runtime.apply_session_transport_event(question_event(&runtime.manager, tx, None));
     assert!(runtime.state().pending_question.is_some());
 
     // Records whose session id conflicts with the projected runtime context
@@ -3756,7 +3678,6 @@ fn parent_view_navigation_projection_failure_restores_pending_question() {
         runtime.state().pending_question.is_some(),
         "pending question must be restored when the projection fails"
     );
-    assert!(runtime.pending_question_handle.is_some());
     assert!(matches!(
         runtime.state().toast(),
         Some(toast) if (toast.message.contains("Context projection failed") || toast.message.contains("上下文投影失败")) && toast.kind == ToastKind::Error
@@ -3909,11 +3830,7 @@ fn history_navigation_keeps_live_tasks_and_child_questions_until_session_replace
         Some(RuntimeCommand::Undo)
     );
     let (tx, mut rx) = oneshot::channel();
-    runtime.apply_session_transport_event(SessionTransportEvent::ChildQuestionRequested {
-        child_session_id: "child".into(),
-        request: sample_question_request(false),
-        handle: RunnerQuestionRequest::new(tx),
-    });
+    runtime.apply_session_transport_event(question_event(&runtime.manager, tx, Some("child")));
     let resume = |source| SessionTransportEvent::SessionResumed {
         session_id: "s".into(),
         source,
@@ -3992,6 +3909,7 @@ fn session_resume_projection_failure_clears_pending_and_reports_error() {
 fn session_resumed_event_restores_recorded_model() {
     let (_tx, rx) = mpsc::unbounded_channel();
     let mut runtime = TuiRuntime::new(
+        crate::session::SessionManager::default(),
         TuiState::new("gpt-5.5", "GPT-5.5", "default"),
         rx,
         vec![
@@ -4155,7 +4073,7 @@ fn invalid_lifecycle_timeline_does_not_clear_parent_permission() {
     let (tx, _rx) = oneshot::channel();
     runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
         event: PermissionRequestEvent::new("call-1", "shell__exec", "cargo test"),
-        handle: RunnerPermissionRequest::new(tx),
+        id: runtime.manager.test_permission(tx, false),
     });
     let timeline_len = runtime.state().timeline.items().len();
 
@@ -4179,34 +4097,38 @@ fn invalid_lifecycle_timeline_does_not_clear_parent_permission() {
         expert_models: indexmap::IndexMap::new(),
     });
 
-    assert!(runtime.pending_permission_handle().is_some());
+    assert!(runtime.state().pending_permission.is_some());
     assert_eq!(runtime.state().phase, AppPhase::WaitingForPermission);
     assert_eq!(runtime.state().timeline.items().len(), timeline_len);
 }
 
 #[test]
-fn runner_permission_events_update_state_and_handle() {
+fn permission_resolution_updates_the_timeline_and_only_the_matching_interaction_ends() {
     let mut runtime = runtime();
     let (tx, _rx) = oneshot::channel();
-    let handle = RunnerPermissionRequest::new(tx);
+    let id = runtime.manager.test_permission(tx, false);
     runtime
         .state_mut()
         .show_toast("stale notice", ToastKind::Info);
 
     runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
         event: PermissionRequestEvent::new("call-1", "shell__exec", "cargo test"),
-        handle: handle.clone(),
+        id,
     });
 
     assert_eq!(runtime.state().phase, AppPhase::WaitingForPermission);
-    assert!(runtime.pending_permission_handle().is_some());
+    assert!(runtime.state().pending_permission.is_some());
     assert!(runtime.state().toast().is_none());
 
     runtime.apply_session_transport_event(SessionTransportEvent::PermissionResolved(
         PermissionResolutionEvent::approved("call-1"),
     ));
 
-    assert!(runtime.pending_permission_handle().is_none());
+    assert!(runtime.state().pending_permission.is_some());
+    runtime.apply_session_transport_event(SessionTransportEvent::InteractionEnded {
+        id,
+        outcome: InteractionOutcome::Permission(PermissionResponse::AllowOnce),
+    });
     assert_eq!(runtime.state().pending_permission, None);
     let permission = runtime
         .state()
@@ -4228,14 +4150,14 @@ fn runner_permission_events_update_state_and_handle() {
 fn child_session_viewed_does_not_clear_runtime_pending_permission() {
     let mut runtime = runtime();
     let (tx, _rx) = oneshot::channel();
-    let handle = RunnerPermissionRequest::new(tx);
+    let id = runtime.manager.test_permission(tx, false);
 
     runtime.apply_session_transport_event(SessionTransportEvent::ChildPermissionRequested {
         child_session_id: "child-session".into(),
         agent_name: Some("explorer".into()),
         parent_tool_call_id: Some("parent-call".into()),
         event: PermissionRequestEvent::new("call-1", "shell__exec", "cargo test"),
-        handle,
+        id,
     });
     runtime.apply_session_transport_event(SessionTransportEvent::ChildSessionViewed {
         parent_session_id: "parent-session".into(),
@@ -4249,23 +4171,18 @@ fn child_session_viewed_does_not_clear_runtime_pending_permission() {
         runtime_context: event_context("child-session", 1),
     });
 
-    assert!(runtime.pending_permission_handle().is_some());
     assert!(runtime.state().pending_permission.is_some());
     assert_eq!(runtime.state().phase, AppPhase::WaitingForPermission);
 }
 
 #[tokio::test]
-async fn approve_and_deny_actions_respond_through_pending_handle() {
+async fn approve_and_deny_actions_respond_to_the_current_request() {
     let mut approve_runtime = runtime();
     let (approve_tx, approve_rx) = oneshot::channel();
-    approve_runtime
-        .permission_lifecycle
-        .begin_parent(
-            PermissionRequestEvent::new("call-a", "shell__exec", "ls"),
-            RunnerPermissionRequest::new(approve_tx),
-        )
-        .expect("seed pending parent permission");
-    approve_runtime.reproject_pending_permission();
+    approve_runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
+        event: PermissionRequestEvent::new("call-a", "shell__exec", "ls"),
+        id: approve_runtime.manager.test_permission(approve_tx, false),
+    });
 
     approve_runtime
         .handle_input_action(InputAction::ApprovePermission)
@@ -4274,18 +4191,14 @@ async fn approve_and_deny_actions_respond_through_pending_handle() {
         approve_rx.await.expect("approval received"),
         PermissionResponse::AllowOnce
     );
-    assert!(approve_runtime.pending_permission_handle().is_none());
+    assert!(approve_runtime.state().pending_permission.is_none());
 
     let mut deny_runtime = runtime();
     let (deny_tx, deny_rx) = oneshot::channel();
-    deny_runtime
-        .permission_lifecycle
-        .begin_parent(
-            PermissionRequestEvent::new("call-b", "shell__exec", "rm"),
-            RunnerPermissionRequest::new(deny_tx),
-        )
-        .expect("seed pending parent permission");
-    deny_runtime.reproject_pending_permission();
+    deny_runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
+        event: PermissionRequestEvent::new("call-b", "shell__exec", "rm"),
+        id: deny_runtime.manager.test_permission(deny_tx, false),
+    });
 
     deny_runtime
         .handle_input_action(InputAction::DenyPermission)
@@ -4294,7 +4207,7 @@ async fn approve_and_deny_actions_respond_through_pending_handle() {
         deny_rx.await.expect("denial received"),
         PermissionResponse::Deny
     );
-    assert!(deny_runtime.pending_permission_handle().is_none());
+    assert!(deny_runtime.state().pending_permission.is_none());
 }
 
 #[tokio::test]
@@ -4303,11 +4216,12 @@ async fn permission_horizontal_keys_move_highlight_and_enter_confirms_it() {
     let (tx, rx) = oneshot::channel();
     let mut request = PermissionRequestEvent::new("call-a", "shell__exec", "cargo test");
     request.can_allow_always = true;
-    runtime
-        .permission_lifecycle
-        .begin_parent(request, RunnerPermissionRequest::new(tx))
-        .expect("seed pending parent permission");
-    runtime.reproject_pending_permission();
+    runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
+        id: runtime
+            .manager
+            .test_permission(tx, request.can_allow_always),
+        event: request,
+    });
 
     let right = map_key_event(
         runtime.state(),
@@ -4341,14 +4255,10 @@ async fn permission_horizontal_keys_move_highlight_and_enter_confirms_it() {
 async fn permission_highlight_reaches_reject_when_allow_always_is_unavailable() {
     let mut runtime = runtime();
     let (tx, rx) = oneshot::channel();
-    runtime
-        .permission_lifecycle
-        .begin_parent(
-            PermissionRequestEvent::new("call-b", "shell__exec", "cargo test"),
-            RunnerPermissionRequest::new(tx),
-        )
-        .expect("seed pending parent permission");
-    runtime.reproject_pending_permission();
+    runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
+        event: PermissionRequestEvent::new("call-b", "shell__exec", "cargo test"),
+        id: runtime.manager.test_permission(tx, false),
+    });
 
     let right = map_key_event(
         runtime.state(),
@@ -4386,7 +4296,7 @@ async fn child_permission_request_survives_view_switch_and_can_be_approved() {
         agent_name: Some("explorer".into()),
         parent_tool_call_id: Some("parent-call".into()),
         event: PermissionRequestEvent::new("call-1", "shell__exec", "cargo test"),
-        handle: RunnerPermissionRequest::new(tx),
+        id: runtime.manager.test_permission(tx, false),
     });
     runtime.state_mut().restore_parent_timeline_view();
     assert_eq!(runtime.state.phase, AppPhase::WaitingForPermission);
@@ -4407,37 +4317,26 @@ async fn child_permission_request_survives_view_switch_and_can_be_approved() {
         rx.await.expect("approval received"),
         PermissionResponse::AllowOnce
     );
-    assert!(runtime.pending_permission_handle().is_none());
-    assert!(runtime.state().pending_permission.is_some());
+    assert!(runtime.state().pending_permission.is_none());
 }
 
 #[test]
-fn child_terminal_event_clears_matching_permission_handle() {
-    for event in [
-        SessionEvent::Done,
-        SessionEvent::Interrupted,
-        SessionEvent::Error(ErrorEvent::new("child stopped")),
-    ] {
-        let mut runtime = runtime();
-        let (tx, _rx) = oneshot::channel();
-        runtime.apply_session_transport_event(SessionTransportEvent::ChildPermissionRequested {
-            child_session_id: "child-session".into(),
-            agent_name: Some("explorer".into()),
-            parent_tool_call_id: Some("parent-call".into()),
-            event: PermissionRequestEvent::new("call-1", "shell__exec", "cargo test"),
-            handle: RunnerPermissionRequest::new(tx),
-        });
-
-        runtime.apply_session_transport_event(SessionTransportEvent::ChildSessionEvent {
-            child_session_id: "child-session".into(),
-            agent_name: Some("explorer".into()),
-            parent_tool_call_id: Some("parent-call".into()),
-            event,
-        });
-
-        assert!(runtime.pending_permission_handle().is_none());
-        assert!(runtime.state().pending_permission.is_none());
-    }
+fn rejected_answer_keeps_the_request_available_for_correction() {
+    let mut runtime = runtime();
+    let (tx, mut rx) = oneshot::channel();
+    runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
+        event: PermissionRequestEvent::new("call-1", "shell__exec", "cargo test"),
+        id: runtime.manager.test_permission(tx, false),
+    });
+    runtime
+        .handle_input_action(InputAction::ApprovePermissionAlways)
+        .unwrap();
+    assert_eq!(runtime.state().toast().unwrap().kind, ToastKind::Error);
+    assert!(runtime.state().pending_permission.is_some());
+    runtime
+        .handle_input_action(InputAction::ApprovePermission)
+        .unwrap();
+    assert_eq!(rx.try_recv().unwrap(), PermissionResponse::AllowOnce);
 }
 
 #[test]
@@ -4446,72 +4345,89 @@ fn non_terminal_session_error_does_not_clear_pending_permission() {
     let (tx, _rx) = oneshot::channel();
     runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
         event: PermissionRequestEvent::new("call-1", "shell__exec", "cargo test"),
-        handle: RunnerPermissionRequest::new(tx),
+        id: runtime.manager.test_permission(tx, false),
     });
 
     runtime.apply_session_transport_event(SessionTransportEvent::Error(ErrorEvent::new(
         "failed to view child transcript",
     )));
 
-    assert!(runtime.pending_permission_handle().is_some());
     assert!(runtime.state().pending_permission.is_some());
     assert_eq!(runtime.state().phase, AppPhase::WaitingForPermission);
 }
 
-#[tokio::test]
-async fn second_permission_request_is_denied_without_replacing_active_one() {
+#[test]
+fn parent_and_child_interactions_share_one_arrival_order() {
     let mut runtime = runtime();
-    let (first_tx, _first_rx) = oneshot::channel();
-    let (second_tx, second_rx) = oneshot::channel();
-
+    runtime.apply_session_transport_event(SessionTransportEvent::TurnStarted);
+    let (tx, mut first) = oneshot::channel();
+    let id = runtime.manager.test_permission(tx, false);
     runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
-        event: PermissionRequestEvent::new("call-1", "shell__exec", "cargo test"),
-        handle: RunnerPermissionRequest::new(first_tx),
+        event: PermissionRequestEvent::new("shared", "shell__exec", "parent"),
+        id,
     });
-    runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
-        event: PermissionRequestEvent::new("call-2", "fs__write", "write file"),
-        handle: RunnerPermissionRequest::new(second_tx),
-    });
-
-    assert_eq!(
-        second_rx.await.expect("denial received"),
-        PermissionResponse::Deny
-    );
-    assert_eq!(
-        runtime
-            .state()
-            .pending_permission
-            .as_ref()
-            .map(|permission| permission.call_id.as_str()),
-        Some("call-1")
-    );
-    assert_eq!(runtime.permission_lifecycle.child_session_id(), None);
-
-    runtime.apply_session_transport_event(SessionTransportEvent::PermissionResolved(
-        PermissionResolutionEvent::denied("call-2", None),
-    ));
-    runtime.apply_session_transport_event(SessionTransportEvent::ChildSessionEvent {
+    let (tx, mut question) = oneshot::channel();
+    runtime.apply_session_transport_event(question_event(&runtime.manager, tx, Some("child")));
+    let (tx, mut last) = oneshot::channel();
+    runtime.apply_session_transport_event(SessionTransportEvent::ChildPermissionRequested {
         child_session_id: "other-child".into(),
-        agent_name: None,
+        agent_name: Some("fixer".into()),
         parent_tool_call_id: None,
-        event: SessionEvent::Interrupted,
+        event: PermissionRequestEvent::new("shared", "shell__exec", "child"),
+        id: runtime.manager.test_permission(tx, false),
     });
-
-    assert!(runtime.pending_permission_handle().is_some());
     assert_eq!(
-        runtime
-            .state()
-            .pending_permission
-            .as_ref()
-            .map(|permission| permission.call_id.as_str()),
-        Some("call-1")
+        runtime.state().pending_permission.as_ref().unwrap().summary,
+        "parent"
     );
+    assert!(runtime.state().pending_question.is_none());
+    runtime
+        .handle_input_action(InputAction::PermissionNextOption)
+        .unwrap();
+    runtime
+        .handle_input_action(InputAction::PermissionActivate)
+        .unwrap();
+    assert_eq!(first.try_recv().unwrap(), PermissionResponse::Deny);
+    runtime.apply_session_transport_event(SessionTransportEvent::InteractionEnded {
+        id,
+        outcome: InteractionOutcome::Permission(PermissionResponse::Deny),
+    });
+    assert!(runtime.state().pending_permission.is_none());
+    assert!(runtime.state().pending_question.is_some());
+    runtime
+        .handle_input_action(InputAction::QuestionPickOption(1))
+        .unwrap();
+    assert_eq!(
+        question.try_recv().unwrap().unwrap().answers,
+        vec![vec!["Fast"]]
+    );
+    runtime.apply_session_transport_event(SessionTransportEvent::PermissionResolved(
+        PermissionResolutionEvent::denied("shared", None),
+    ));
+    runtime.apply_session_transport_event(SessionTransportEvent::TurnFinished {
+        outcome: TurnOutcome::Completed,
+    });
+    assert_eq!(
+        runtime.state().pending_permission.as_ref().unwrap().summary,
+        "child"
+    );
+    assert_eq!(
+        runtime.state().highlighted_permission_choice(),
+        Some(PermissionChoice::AllowOnce)
+    );
+    runtime
+        .handle_input_action(InputAction::PermissionActivate)
+        .unwrap();
+    assert_eq!(last.try_recv().unwrap(), PermissionResponse::AllowOnce);
+    assert!(runtime.state().pending_permission.is_none());
+    assert_eq!(runtime.state().phase, AppPhase::Completed);
 }
 
 #[test]
 fn draining_session_transport_events_is_bounded_so_input_can_make_progress() {
     let (tx, rx) = mpsc::unbounded_channel();
     let mut runtime = TuiRuntime::new(
+        crate::session::SessionManager::default(),
         TuiState::default(),
         rx,
         vec![AvailableModel::new("gpt-5.5", "GPT-5.5")],
@@ -4794,6 +4710,7 @@ fn adjacent_transport_events_merge_without_crossing_barriers() {
 fn deferred_transport_events_are_bounded_per_drain() {
     let (tx, rx) = mpsc::unbounded_channel();
     let mut runtime = TuiRuntime::new(
+        crate::session::SessionManager::default(),
         TuiState::default(),
         rx,
         Vec::new(),
@@ -4851,6 +4768,7 @@ fn deferred_transport_events_are_bounded_per_drain() {
 fn high_rate_incremental_backlog_preserves_done_and_tool_order() {
     let (tx, rx) = mpsc::unbounded_channel();
     let mut runtime = TuiRuntime::new(
+        crate::session::SessionManager::default(),
         TuiState::default(),
         rx,
         vec![AvailableModel::new("m1", "M1")],
@@ -5684,6 +5602,7 @@ fn deferred_child_view_navigation_completes_with_ordered_structured_result() {
 fn child_delta_flush_before_parent_view_preserves_child_projection() {
     let (tx, rx) = mpsc::unbounded_channel();
     let mut runtime = TuiRuntime::new(
+        crate::session::SessionManager::default(),
         TuiState::default(),
         rx,
         Vec::new(),
@@ -5750,6 +5669,7 @@ fn child_delta_flush_before_parent_view_preserves_child_projection() {
 fn child_interrupt_does_not_drop_parent_tool_terminal_state_after_parent_view() {
     let (tx, rx) = mpsc::unbounded_channel();
     let mut runtime = TuiRuntime::new(
+        crate::session::SessionManager::default(),
         TuiState::default(),
         rx,
         Vec::new(),
@@ -6175,6 +6095,7 @@ fn child_terminal_snapshot_refresh_preserves_canonical_projection() {
 fn child_view_snapshot_growth_preserves_unpersisted_live_delta() {
     let (tx, rx) = mpsc::unbounded_channel();
     let mut runtime = TuiRuntime::new(
+        crate::session::SessionManager::default(),
         TuiState::default(),
         rx,
         Vec::new(),
@@ -6373,6 +6294,7 @@ fn child_view_projection_after_historian_completion_drops_the_raw_payload() {
 fn closed_session_transport_event_stream_terminalizes_running_state() {
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let mut runtime = TuiRuntime::new(
+        crate::session::SessionManager::default(),
         TuiState::default(),
         event_rx,
         vec![AvailableModel::new("m1", "M1")],
@@ -6398,6 +6320,7 @@ fn closed_session_transport_event_stream_terminalizes_running_state() {
 fn closed_session_transport_event_stream_reports_idle_engine_failure() {
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let mut runtime = TuiRuntime::new(
+        crate::session::SessionManager::default(),
         TuiState::default(),
         event_rx,
         vec![AvailableModel::new("m1", "M1")],
@@ -6439,6 +6362,7 @@ fn closed_session_transport_event_stream_reports_idle_engine_failure() {
 fn closed_session_transport_event_stream_reports_pending_idle_resume() {
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let mut runtime = TuiRuntime::new(
+        crate::session::SessionManager::default(),
         TuiState::default(),
         event_rx,
         vec![AvailableModel::new("m1", "M1")],
@@ -9480,6 +9404,7 @@ service_tier = true
         let mut state = TuiState::new("gpt-5.5", "GPT-5.5", "default");
         state.set_display_mode(loaded.display);
         let restarted = TuiRuntime::new(
+            crate::session::SessionManager::default(),
             state,
             rx,
             Vec::new(),
@@ -9611,6 +9536,7 @@ service_tier = true
     fn slash_subagent_interrupt_terminalizes_parent_runtime_from_parent_view() {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut runtime = TuiRuntime::new(
+            crate::session::SessionManager::default(),
             TuiState::default(),
             rx,
             vec![AvailableModel::new("gpt-5.5", "GPT-5.5")],
@@ -9635,6 +9561,7 @@ service_tier = true
     fn slash_subagent_interrupt_terminalizes_parent_runtime_from_child_view() {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut runtime = TuiRuntime::new(
+            crate::session::SessionManager::default(),
             TuiState::default(),
             rx,
             vec![AvailableModel::new("gpt-5.5", "GPT-5.5")],
@@ -9669,6 +9596,7 @@ service_tier = true
     fn parent_interrupt_while_viewing_child_closes_child_active_tools() {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut runtime = TuiRuntime::new(
+            crate::session::SessionManager::default(),
             TuiState::default(),
             rx,
             vec![AvailableModel::new("gpt-5.5", "GPT-5.5")],
@@ -9802,6 +9730,7 @@ service_tier = true
 
         let (_tx, rx) = mpsc::unbounded_channel();
         let mut runtime = TuiRuntime::new(
+            crate::session::SessionManager::default(),
             TuiState::default(),
             rx,
             vec![AvailableModel::new("gpt-5.5", "GPT-5.5")],
@@ -10305,7 +10234,7 @@ service_tier = true
                                 "shell__exec",
                                 "Run command",
                             ),
-                            handle: RunnerPermissionRequest::new(reply_tx),
+                            id: runtime.manager.test_permission(reply_tx, false),
                         },
                     );
                 }
@@ -10453,6 +10382,7 @@ service_tier = true
     fn bounded_session_transport_event_drain_keeps_double_escape_cancel_dispatch_fair() {
         let (session_transport_tx, session_transport_rx) = mpsc::unbounded_channel();
         let mut runtime = TuiRuntime::new(
+            crate::session::SessionManager::default(),
             TuiState::default(),
             session_transport_rx,
             vec![AvailableModel::new("m1", "M1")],
@@ -10799,6 +10729,7 @@ fn config_editor_extends_the_model_list_without_replacing_existing_settings() {
 fn model_changed_preserves_context_usage_without_zeroing_and_session_transitions_still_reset() {
     let (_tx, rx) = mpsc::unbounded_channel();
     let mut runtime = TuiRuntime::new(
+        crate::session::SessionManager::default(),
         TuiState::new("primary/gpt-6", "GPT-6", "default"),
         rx,
         vec![
@@ -10997,14 +10928,11 @@ fn terminal_status_follows_turn_outcomes_blocking_precedence_and_session_resets(
 
     assert_eq!(runtime.terminal_status(), TerminalStatus::Idle);
 
-    // Ordinary Error events do not fabricate a finished turn error.
     runtime.apply_session_transport_event(SessionTransportEvent::Error(ErrorEvent::new(
         "transient notice",
     )));
     assert_eq!(runtime.terminal_status(), TerminalStatus::Idle);
 
-    // Active turn reports working, even if quitting mid-turn before TurnFinished arrives
-    // (OwnedTerminal::drop settles transient Working/Blocked states to idle).
     runtime.apply_session_transport_event(SessionTransportEvent::TurnStarted);
     assert_eq!(runtime.terminal_status(), TerminalStatus::Working);
     runtime.state_mut().phase = AppPhase::Quitting;
@@ -11013,46 +10941,44 @@ fn terminal_status_follows_turn_outcomes_blocking_precedence_and_session_resets(
     runtime.state_mut().phase = AppPhase::Running;
     runtime.state_mut().quit_requested = false;
 
-    // Permission request reports blocked:permission; resolving it while active returns to working.
     let (perm_tx, _perm_rx) = oneshot::channel();
     runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
         event: PermissionRequestEvent::new("call-1", "shell__exec", "Run command"),
-        handle: RunnerPermissionRequest::new(perm_tx),
+        id: runtime.manager.test_permission(perm_tx, false),
     });
     assert_eq!(runtime.terminal_status(), TerminalStatus::BlockedPermission);
-
+    runtime
+        .handle_input_action(InputAction::ApprovePermission)
+        .unwrap();
     runtime.apply_session_transport_event(SessionTransportEvent::PermissionResolved(
         PermissionResolutionEvent::approved("call-1"),
     ));
     assert_eq!(runtime.terminal_status(), TerminalStatus::Working);
 
-    // Question request reports blocked:question; cancelling it while active returns to working.
     let (q_tx, _q_rx) = oneshot::channel();
-    runtime.apply_session_transport_event(SessionTransportEvent::QuestionRequested {
-        request: sample_question_request(false),
-        handle: RunnerQuestionRequest::new(q_tx),
+    runtime.apply_session_transport_event(question_event(&runtime.manager, q_tx, None));
+    assert_eq!(runtime.terminal_status(), TerminalStatus::BlockedQuestion);
+    let (perm_tx, _perm_rx) = oneshot::channel();
+    runtime.apply_session_transport_event(SessionTransportEvent::PermissionRequested {
+        event: PermissionRequestEvent::new("call-2", "shell__exec", "Run command"),
+        id: runtime.manager.test_permission(perm_tx, false),
     });
     assert_eq!(runtime.terminal_status(), TerminalStatus::BlockedQuestion);
-
-    // If both pending markers exist in state simultaneously, question takes precedence
-    // over permission just like `terminal_title()`.
-    runtime.state_mut().pending_permission = Some(crate::tui::PermissionView::from_request(
-        PermissionRequestEvent::new("call-2", "shell__exec", "Run command"),
-    ));
-    assert_eq!(runtime.terminal_status(), TerminalStatus::BlockedQuestion);
-    runtime.state_mut().pending_question = None;
+    runtime
+        .handle_input_action(InputAction::QuestionCancel)
+        .unwrap();
     assert_eq!(runtime.terminal_status(), TerminalStatus::BlockedPermission);
-    runtime.state_mut().pending_permission = None;
+    runtime
+        .handle_input_action(InputAction::DenyPermission)
+        .unwrap();
     assert_eq!(runtime.terminal_status(), TerminalStatus::Working);
 
-    // Interrupted turns project to AppPhase::Completed in state, but OSC 7501 must stay idle.
     runtime.apply_session_transport_event(SessionTransportEvent::TurnFinished {
         outcome: TurnOutcome::Interrupted,
     });
     assert_eq!(runtime.state().phase, AppPhase::Completed);
     assert_eq!(runtime.terminal_status(), TerminalStatus::Idle);
 
-    // Completed turns report done and keep done even when quitting.
     runtime.apply_session_transport_event(SessionTransportEvent::TurnStarted);
     runtime.apply_session_transport_event(SessionTransportEvent::TurnFinished {
         outcome: TurnOutcome::Completed,
@@ -11062,14 +10988,12 @@ fn terminal_status_follows_turn_outcomes_blocking_precedence_and_session_resets(
     runtime.state_mut().quit_requested = true;
     assert_eq!(runtime.terminal_status(), TerminalStatus::Done);
 
-    // Failed and Aborted turns both report error.
     for outcome in [TurnOutcome::Failed, TurnOutcome::Aborted] {
         runtime.apply_session_transport_event(SessionTransportEvent::TurnStarted);
         runtime.apply_session_transport_event(SessionTransportEvent::TurnFinished { outcome });
         assert_eq!(runtime.terminal_status(), TerminalStatus::Error);
     }
 
-    // Starting or resuming a session clears stale outcome back to idle.
     runtime.apply_session_transport_event(SessionTransportEvent::SessionStarted {
         session_id: "fresh-session".into(),
         records: Vec::new(),

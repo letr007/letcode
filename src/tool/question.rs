@@ -103,7 +103,6 @@ impl ToolHandler for QuestionTool {
         };
 
         let response = handler(request.clone()).await?;
-        validate_question_response(&request, &response)?;
 
         Ok(json!({
             "answers": response.answers,
@@ -183,13 +182,6 @@ pub(crate) fn validate_question_answers(
     Ok(())
 }
 
-fn validate_question_response(
-    request: &QuestionRequest,
-    response: &QuestionResponse,
-) -> Result<()> {
-    validate_question_answers(&request.questions, &response.answers)
-}
-
 fn render_question_answers(request: &QuestionRequest, response: &QuestionResponse) -> String {
     let mut lines = vec!["User has answered your questions:".to_string()];
     for (question, answers) in request.questions.iter().zip(response.answers.iter()) {
@@ -202,7 +194,3 @@ fn render_question_answers(request: &QuestionRequest, response: &QuestionRespons
     }
     lines.join("\n")
 }
-
-#[cfg(test)]
-#[path = "../../tests/internal/tool/question/integration_tests.rs"]
-mod integration_tests;

@@ -459,6 +459,7 @@ fn spawn_server_session(
     snapshot: configuration::ConfigSnapshot,
     sessions_dir: &std::path::Path,
     guidance: &Arc<Guidance>,
+    manager: &session::SessionManager,
     installation_id: &str,
     resume_session_id: Option<String>,
 ) -> Result<server::SpawnedServerSession> {
@@ -545,6 +546,7 @@ fn spawn_server_session(
     );
 
     engine_config.sessions_dir = sessions_dir.to_path_buf();
+    engine_config.manager = manager.clone();
 
     match resume_session_id {
         None => {
@@ -701,6 +703,7 @@ fn session_engine_config(
     startup_notices: Vec<String>,
 ) -> session::SessionEngineConfig {
     session::SessionEngineConfig {
+        manager: Default::default(),
         sessions_dir: config.global.sessions_dir.clone(),
         startup_notices,
         submit_while_running: config.global.submit_while_running,

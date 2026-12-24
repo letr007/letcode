@@ -562,6 +562,8 @@ tools = true
         let runtime = SubagentPool::new();
         let (control, _controls) = tokio::sync::mpsc::unbounded_channel();
         let (events, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+        let manager = crate::session::SessionManager::default();
+        let interactions = crate::session::interaction::Interactions::new(manager.clone(), events.clone());
         let (stop_events, mut stop_rx) = oneshot::channel();
         let permissions = Arc::new(AtomicBool::new(false));
         let observed_permissions = permissions.clone();
@@ -570,10 +572,10 @@ tools = true
             loop { tokio::select! {
                 _ = &mut stop_rx => break,
                 event = event_rx.recv() => match event {
-                    Some(SessionTransportEvent::ChildPermissionRequested { agent_name, handle, .. }) => {
+                    Some(SessionTransportEvent::ChildPermissionRequested { agent_name, id, .. }) => {
                         assert_eq!(agent_name.as_deref(), Some("general"));
                         observed_permissions.store(true, Ordering::SeqCst);
-                        handle.deny().unwrap();
+                        manager.respond_permission(id, crate::session::PermissionResponse::Deny).unwrap();
                     }
                     None => break,
                     _ => {}
@@ -587,6 +589,7 @@ tools = true
             crate::session::runner::AgentRunner::silent_with_transcript(recorder.clone())
         };
         runner
+            .with_interactions(interactions.clone())
             .with_subagent_runtime(
                 runtime.clone(),
                 dir.path().into(),
@@ -614,7 +617,7 @@ tools = true
                 root_id.clone(),
                 "turn-1".into(),
                 Some(recorder.clone()),
-                sender_backed.then(|| crate::session::runner::subagent_event_sender(events)),
+                sender_backed.then(|| crate::session::runner::subagent_event_sender((events, None, interactions.clone()))),
             )
             .unwrap();
         let target = started.receipt().child_session_id.clone();

@@ -1,6 +1,5 @@
 use super::render::prefix_lines;
 use super::*;
-use crate::permission::PermissionApproval;
 
 fn cli_view() -> CliView {
     CliView {
@@ -21,7 +20,7 @@ fn project_cli_event(view: &mut CliView, event: SessionTransportEvent) -> EventM
     present_transport_event(
         event,
         OutputMode::FinalOnly,
-        false,
+        &SessionManager::default(),
         &mut CliRenderer::new(),
         &mut false,
         view,
@@ -77,19 +76,19 @@ fn reasoning_effort_changes_only_on_authoritative_event() {
 fn terminal_permission_input_parses_once_always_and_denial() {
     assert_eq!(
         permission_approval_from_input("o", true),
-        PermissionApproval::AllowOnce
+        PermissionResponse::AllowOnce
     );
     assert_eq!(
         permission_approval_from_input("a", true),
-        PermissionApproval::AllowAlways
+        PermissionResponse::AllowAlways
     );
     assert_eq!(
         permission_approval_from_input("always", false),
-        PermissionApproval::Deny
+        PermissionResponse::Deny
     );
     assert_eq!(
         permission_approval_from_input("n", true),
-        PermissionApproval::Deny
+        PermissionResponse::Deny
     );
 }
 
@@ -114,6 +113,7 @@ async fn prompt_wait_collects_only_the_accepted_submission() {
         sender.send(event).expect("event receiver");
     }
     let outcome = wait_for_command(
+        &SessionManager::default(),
         &mut events,
         &mut cli_view(),
         &mut CliRenderer::new(),
@@ -152,13 +152,14 @@ async fn spontaneous_permission_request_uses_terminal_input() {
         ready: Arc::new(tokio::sync::Notify::new()),
     };
     let (reply, answer) = tokio::sync::oneshot::channel();
+    let manager = SessionManager::default();
     present_transport_event(
         SessionTransportEvent::PermissionRequested {
             event: PermissionRequestEvent::new("peer-tool", "shell__exec", "Run command"),
-            handle: crate::session::RunnerPermissionRequest::new(reply),
+            id: manager.test_permission(reply, false),
         },
         OutputMode::Streaming,
-        true,
+        &manager,
         &mut CliRenderer::new(),
         &mut false,
         &mut cli_view(),
@@ -170,8 +171,44 @@ async fn spontaneous_permission_request_uses_terminal_input() {
     .expect("permission event");
     assert_eq!(
         answer.await.expect("permission answer"),
-        crate::session::PermissionResponse::AllowOnce
+        PermissionResponse::AllowOnce
     );
+}
+
+#[test]
+fn one_shot_cancels_a_child_question_without_terminal_input() {
+    let manager = SessionManager::default();
+    let request = QuestionRequest {
+        questions: vec![crate::tool::QuestionSpec {
+            question: "Continue?".into(),
+            header: "Continue".into(),
+            options: vec![crate::tool::QuestionOption {
+                label: "Yes".into(),
+                description: "Proceed".into(),
+            }],
+            multiple: false,
+        }],
+    };
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    let id = manager.test_question(reply, &request);
+    present_transport_event(
+        SessionTransportEvent::ChildQuestionRequested {
+            child_session_id: "child".into(),
+            request,
+            id,
+        },
+        OutputMode::FinalOnly,
+        &manager,
+        &mut CliRenderer::new(),
+        &mut false,
+        &mut cli_view(),
+        &mut String::new(),
+        &mut None,
+        &mut Vec::new(),
+        None,
+    )
+    .unwrap();
+    assert!(answer.try_recv().unwrap().unwrap_err().contains("one-shot"));
 }
 
 #[tokio::test]
@@ -192,7 +229,9 @@ async fn manual_compaction_waits_for_its_accepted_result() {
         }
         let mut view = cli_view();
         let mut renderer = CliRenderer::new();
+        let manager = SessionManager::default();
         let waiting = wait_for_command(
+            &manager,
             &mut events,
             &mut view,
             &mut renderer,
@@ -341,7 +380,7 @@ async fn shell_events_stream_and_finish_outside_model_turns() {
             chunk: "hello\n".into(),
         },
         OutputMode::Streaming,
-        false,
+        &SessionManager::default(),
         &mut renderer,
         &mut compaction_pending,
         &mut view,
@@ -361,7 +400,7 @@ async fn shell_events_stream_and_finish_outside_model_turns() {
             error: "duplicate request".into(),
         },
         OutputMode::Streaming,
-        false,
+        &SessionManager::default(),
         &mut renderer,
         &mut compaction_pending,
         &mut view,
@@ -396,7 +435,7 @@ async fn shell_events_stream_and_finish_outside_model_turns() {
                 }),
             },
             OutputMode::Streaming,
-            false,
+            &SessionManager::default(),
             &mut renderer,
             &mut compaction_pending,
             &mut view,
@@ -466,7 +505,7 @@ fn cli_localizes_identified_messages_in_streaming_output() {
             present_transport_event(
                 event,
                 mode,
-                false,
+                &SessionManager::default(),
                 &mut renderer,
                 &mut false,
                 &mut view,

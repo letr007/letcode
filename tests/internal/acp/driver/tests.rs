@@ -178,24 +178,24 @@ fn permission_options_offer_repeat_grants_only_when_available() {
 fn permission_decisions_map_returned_option_ids() {
     assert!(matches!(
         permission_decision(PERMISSION_ALLOW_ONCE, false),
-        Decision::AllowOnce
+        PermissionResponse::AllowOnce
     ));
     assert!(matches!(
         permission_decision(PERMISSION_ALLOW_ALWAYS, true),
-        Decision::AllowAlways
+        PermissionResponse::AllowAlways
     ));
     assert!(matches!(
         permission_decision(PERMISSION_REJECT, true),
-        Decision::Deny
+        PermissionResponse::Deny
     ));
     assert!(matches!(
         permission_decision("future_option", true),
-        Decision::Deny
+        PermissionResponse::Deny
     ));
     assert!(
         matches!(
             permission_decision(PERMISSION_ALLOW_ALWAYS, false),
-            Decision::Deny
+            PermissionResponse::Deny
         ),
         "a repeat grant the engine did not offer is not granted"
     );
@@ -432,12 +432,6 @@ fn driver(elicitation_forms: bool) -> Driver {
     driver
 }
 
-/// Asks the fixture questions over a real ACP connection and reports what
-/// the engine handle was answered with together with the form the client
-/// received.
-///
-/// The client replies to every form with `answer`, which stays unused when
-/// the driver asks it nothing.
 async fn ask_over_acp(
     elicitation_forms: bool,
     answer: CreateElicitationResponse,
@@ -452,17 +446,21 @@ async fn ask_over_acp(
         .builder()
         .connect_with(agent_transport, async move |connection| {
             let (_engine, ingress, _egress) = SessionEngine::new();
-            driver(elicitation_forms)
-                .handle_event(
-                    &connection,
-                    &ingress,
-                    SessionTransportEvent::QuestionRequested {
-                        request: question_request(),
-                        handle: RunnerQuestionRequest::new(answers_tx),
-                    },
-                )
-                .await?;
-            Ok(())
+            let mut driver = driver(elicitation_forms);
+            let (events, mut event_rx) = mpsc::unbounded_channel();
+            let (_requests, mut request_rx) = mpsc::unbounded_channel();
+            let request = question_request();
+            let id = ingress.manager().test_question(answers_tx, &request);
+            events
+                .send(SessionTransportEvent::QuestionRequested { request, id })
+                .unwrap();
+            tokio::select! {
+                result = driver.drive(&connection, &ingress, &mut event_rx, &mut request_rx) => {
+                    result?;
+                    panic!("driver stopped before the question was answered");
+                }
+                answers = answers_rx => Ok(answers.expect("the question was answered")),
+            }
         });
     let client = Client
         .builder()
@@ -486,9 +484,8 @@ async fn ask_over_acp(
             Ok(())
         });
     let (agent_result, client_result) = tokio::join!(agent, client);
-    agent_result.expect("ACP agent connection failed");
+    let answers = agent_result.expect("ACP agent connection failed");
     client_result.expect("ACP client connection failed");
-    let answers = answers_rx.await.expect("the question handle was answered");
     (answers, forms_rx.try_recv().ok())
 }
 
@@ -538,7 +535,7 @@ mod integration_tests {
                             SessionTransportEvent::Error(ErrorEvent::new("peer error")),
                             SessionTransportEvent::Done,
                         ] {
-                            driver.handle_event(&connection, &ingress, event).await?;
+                            driver.handle_event(&connection, &ingress, event)?;
                             assert!(
                                 driver
                                     .pending_command
@@ -546,18 +543,14 @@ mod integration_tests {
                                     .is_some_and(|pending| !pending.accepted)
                             );
                         }
-                        driver
-                            .handle_event(
-                                &connection,
-                                &ingress,
-                                SessionTransportEvent::ManualCompactionStarted,
-                            )
-                            .await?;
+                        driver.handle_event(
+                            &connection,
+                            &ingress,
+                            SessionTransportEvent::ManualCompactionStarted,
+                        )?;
                         assert!(driver.pending_command.as_ref().unwrap().accepted);
-                        driver.handle_event(&connection, &ingress, result).await?;
-                        driver
-                            .handle_event(&connection, &ingress, SessionTransportEvent::Done)
-                            .await?;
+                        driver.handle_event(&connection, &ingress, result)?;
+                        driver.handle_event(&connection, &ingress, SessionTransportEvent::Done)?;
                         assert!(driver.pending_command.is_none());
                         connection.incoming_closed().await;
                         Ok(())
@@ -611,6 +604,8 @@ mod integration_tests {
                 form.message,
                 "Which parser path should run?\nWhich checks should run?"
             );
+            let (invalid, _) = ask_over_acp(true, accepted(Vec::new())).await;
+            assert!(invalid.unwrap_err().contains("unanswered"));
         })
         .await
         .expect("the question round trip timed out");
@@ -632,6 +627,65 @@ mod integration_tests {
         })
         .await
         .expect("the question round trip timed out");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn ending_a_child_question_leaves_the_parent_form_answerable() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (agent_transport, client_transport) = Channel::duplex();
+            let (forms, mut received) = mpsc::unbounded_channel::<Responder<CreateElicitationResponse>>();
+            let agent = Agent.builder().connect_with(agent_transport, async move |connection| {
+                let (_engine, ingress, _egress) = SessionEngine::new();
+                let mut driver = driver(true);
+                let (events, mut event_rx) = mpsc::unbounded_channel();
+                let (_requests, mut request_rx) = mpsc::unbounded_channel();
+                let manager = ingress.manager();
+                let request = question_request();
+                let (child_tx, child_rx) = oneshot::channel();
+                let child = manager.test_question(child_tx, &request);
+                let (parent_tx, parent_rx) = oneshot::channel();
+                let parent = manager.test_question(parent_tx, &request);
+                let exercise = async {
+                    events.send(SessionTransportEvent::ChildQuestionRequested {
+                        child_session_id: "child-1".into(), request: request.clone(), id: child,
+                    }).unwrap();
+                    let _pending = received.recv().await.unwrap();
+                    events.send(SessionTransportEvent::QuestionRequested { request, id: parent }).unwrap();
+                    let form = received.recv().await.unwrap();
+                    manager.cancel_interaction(child, "child stopped").unwrap();
+                    events.send(SessionTransportEvent::InteractionEnded {
+                        id: child, outcome: crate::session::InteractionOutcome::Cancelled,
+                    }).unwrap();
+                    form.respond(accepted(vec![
+                        ("question_1", ElicitationContentValue::String("Safe".to_string())),
+                        ("question_2", ElicitationContentValue::StringArray(vec!["test".to_string()])),
+                    ]))?;
+                    assert_eq!(child_rx.await.unwrap().unwrap_err(), "child stopped");
+                    assert_eq!(parent_rx.await.unwrap().unwrap().answers[0], ["Safe"]);
+                    Ok(())
+                };
+                tokio::select! {
+                    result = driver.drive(&connection, &ingress, &mut event_rx, &mut request_rx) => {
+                        result?;
+                        panic!("driver stopped before the parent form was answered");
+                    }
+                    result = exercise => result,
+                }
+            });
+            let client = Client.builder().on_receive_request(
+                async move |_: CreateElicitationRequest, responder, _connection| {
+                    forms.send(responder).map_err(Error::into_internal_error)?;
+                    Ok(())
+                },
+                agent_client_protocol::on_receive_request!(),
+            ).connect_with(client_transport, async move |connection| {
+                connection.incoming_closed().await;
+                Ok(())
+            });
+            let (agent_result, client_result) = tokio::join!(agent, client);
+            agent_result.unwrap();
+            client_result.unwrap();
+        }).await.expect("ACP blocked on the unanswered child form");
     }
 
     /// An interrupted run answers the prompt the client is waiting on.
@@ -669,16 +723,12 @@ mod integration_tests {
                     let mut driver = driver(false);
                     let request = requests_rx.recv().await.expect("the client sent a prompt");
                     driver.handle_request(&connection, &ingress, request)?;
-                    driver
-                        .handle_event(
-                            &connection,
-                            &ingress,
-                            SessionTransportEvent::Error(ErrorEvent::new("peer failed")),
-                        )
-                        .await?;
-                    driver
-                        .handle_event(&connection, &ingress, SessionTransportEvent::Done)
-                        .await?;
+                    driver.handle_event(
+                        &connection,
+                        &ingress,
+                        SessionTransportEvent::Error(ErrorEvent::new("peer failed")),
+                    )?;
+                    driver.handle_event(&connection, &ingress, SessionTransportEvent::Done)?;
                     assert!(
                         driver
                             .turn
@@ -699,22 +749,18 @@ mod integration_tests {
                             crate::session::engine::SessionEngineCommand::CancelPrompt(id)
                         )) if id == prompt.id
                     ));
-                    driver
-                        .handle_event(
-                            &connection,
-                            &ingress,
-                            SessionTransportEvent::QueuedPromptAccepted { prompt },
-                        )
-                        .await?;
-                    driver
-                        .handle_event(
-                            &connection,
-                            &ingress,
-                            SessionTransportEvent::TurnFinished {
-                                outcome: TurnOutcome::Interrupted,
-                            },
-                        )
-                        .await?;
+                    driver.handle_event(
+                        &connection,
+                        &ingress,
+                        SessionTransportEvent::QueuedPromptAccepted { prompt },
+                    )?;
+                    driver.handle_event(
+                        &connection,
+                        &ingress,
+                        SessionTransportEvent::TurnFinished {
+                            outcome: TurnOutcome::Interrupted,
+                        },
+                    )?;
                     driver.cancel(&ingress, SessionId::new("session-1"));
                     assert!(matches!(
                         engine.try_recv_control(),

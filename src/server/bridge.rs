@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,10 +14,10 @@ use crate::fast_mode::FastModeTier;
 use crate::permission::PermissionMode;
 use crate::projection::restore_latest_todo_snapshot;
 use crate::request_builder::ModelReasoningEffort;
-use crate::session::runner::PermissionResponse;
 use crate::session::{
-    PermissionRequestEvent, RunnerPermissionRequest, RunnerQuestionRequest, SessionCommand,
-    SessionEngineIngress, SessionEvent, SessionTransportEvent, ToolOutcome, TurnOutcome,
+    InteractionError, InteractionId, InteractionOutcome, PermissionRequestEvent,
+    PermissionResponse, SessionCommand, SessionEngineIngress, SessionEvent, SessionTransportEvent,
+    ToolOutcome, TurnOutcome,
 };
 use crate::tool::mcp::{McpServerCatalogEntry, McpServerStatus};
 use crate::tool::{QuestionRequest, QuestionResponse};
@@ -98,14 +98,18 @@ struct BufferedEvent {
     approx_bytes: usize,
 }
 
-struct PendingPermissionEntry {
-    view: PendingPermissionView,
-    handle: RunnerPermissionRequest,
+fn interaction_id(request_id: &str, prefix: &str) -> Result<InteractionId, ApiError> {
+    request_id
+        .strip_prefix(prefix)
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| ApiError::conflict("interaction not found or already resolved"))
 }
 
-struct PendingQuestionEntry {
-    view: PendingQuestionView,
-    handle: RunnerQuestionRequest,
+fn interaction_error(error: InteractionError) -> ApiError {
+    match error {
+        InteractionError::Invalid(message) => ApiError::bad_request(message),
+        InteractionError::Closed => ApiError::conflict(error.to_string()),
+    }
 }
 
 struct ChildLiveState {
@@ -218,6 +222,48 @@ impl BridgeState {
         }
     }
 
+    fn finish_permission(
+        &mut self,
+        id: InteractionId,
+        decision: &str,
+    ) -> Option<Arc<ServerEventEnvelope>> {
+        let request_id = format!("perm-{id}");
+        let index = self
+            .pending_permissions
+            .iter()
+            .position(|item| item.request_id == request_id)?;
+        let view = self.pending_permissions.remove(index);
+        Some(self.push_event(
+            "permission_resolved",
+            json!({
+                "request_id": request_id,
+                "call_id": view.call_id,
+                "tool_name": view.tool_name,
+                "decision": decision,
+            }),
+        ))
+    }
+
+    fn finish_question(
+        &mut self,
+        id: InteractionId,
+        action: &str,
+    ) -> Option<Arc<ServerEventEnvelope>> {
+        let request_id = format!("q-{id}");
+        let index = self
+            .pending_questions
+            .iter()
+            .position(|item| item.request_id == request_id)?;
+        self.pending_questions.remove(index);
+        Some(self.push_event(
+            "question_resolved",
+            json!({
+                "request_id": request_id,
+                "action": action,
+            }),
+        ))
+    }
+
     fn push_event(&mut self, event_type: &str, payload: Value) -> Arc<ServerEventEnvelope> {
         self.latest_seq += 1;
         let seq = self.latest_seq;
@@ -281,8 +327,6 @@ impl BridgeState {
 pub(crate) struct ServerBridge {
     ingress: SessionEngineIngress,
     state: Arc<RwLock<BridgeState>>,
-    pending_permissions: Arc<Mutex<HashMap<String, PendingPermissionEntry>>>,
-    pending_questions: Arc<Mutex<HashMap<String, PendingQuestionEntry>>>,
     broadcast_tx: broadcast::Sender<Arc<ServerEventEnvelope>>,
     tasks_changed: Notify,
     global_tx: Option<broadcast::Sender<SessionStatusChange>>,
@@ -291,7 +335,6 @@ pub(crate) struct ServerBridge {
     seen_submissions: Mutex<(VecDeque<String>, HashSet<String>)>,
     seen_shells: Mutex<(VecDeque<String>, HashMap<String, String>)>,
     push: Arc<PushManager>,
-    next_request_id: Arc<AtomicU64>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -303,14 +346,7 @@ impl ServerBridge {
         initial: ServerInitialState,
         push: Arc<PushManager>,
     ) -> Arc<Self> {
-        Self::start_with_shared(
-            ingress,
-            event_rx,
-            initial,
-            push,
-            Arc::new(AtomicU64::new(1)),
-            None,
-        )
+        Self::start_with_shared(ingress, event_rx, initial, push, None)
     }
 
     pub(crate) fn start_with_shared(
@@ -318,7 +354,6 @@ impl ServerBridge {
         event_rx: mpsc::UnboundedReceiver<SessionTransportEvent>,
         initial: ServerInitialState,
         push: Arc<PushManager>,
-        next_request_id: Arc<AtomicU64>,
         global_tx: Option<broadcast::Sender<SessionStatusChange>>,
     ) -> Arc<Self> {
         let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
@@ -326,8 +361,6 @@ impl ServerBridge {
         let bridge = Arc::new(Self {
             ingress,
             state: Arc::new(RwLock::new(BridgeState::new(initial))),
-            pending_permissions: Arc::new(Mutex::new(HashMap::new())),
-            pending_questions: Arc::new(Mutex::new(HashMap::new())),
             broadcast_tx,
             tasks_changed: Notify::new(),
             global_tx,
@@ -336,7 +369,6 @@ impl ServerBridge {
             seen_submissions: Mutex::new((VecDeque::new(), HashSet::new())),
             seen_shells: Mutex::new((VecDeque::new(), HashMap::new())),
             push,
-            next_request_id,
             task: Mutex::new(None),
         });
         let runner = bridge.clone();
@@ -355,18 +387,27 @@ impl ServerBridge {
             .status
     }
 
+    #[cfg(test)]
+    pub(super) fn interaction_manager(&self) -> crate::session::SessionManager {
+        self.ingress.manager().clone()
+    }
+
     pub(crate) fn has_permission(&self, request_id: &str) -> bool {
-        self.pending_permissions
-            .lock()
-            .expect("pending_permissions lock poisoned")
-            .contains_key(request_id)
+        self.state
+            .read()
+            .expect("bridge state lock poisoned")
+            .pending_permissions
+            .iter()
+            .any(|view| view.request_id == request_id)
     }
 
     pub(crate) fn has_question(&self, request_id: &str) -> bool {
-        self.pending_questions
-            .lock()
-            .expect("pending_questions lock poisoned")
-            .contains_key(request_id)
+        self.state
+            .read()
+            .expect("bridge state lock poisoned")
+            .pending_questions
+            .iter()
+            .any(|view| view.request_id == request_id)
     }
 
     pub(crate) fn status_change_snapshot(&self) -> SessionStatusChange {
@@ -754,63 +795,17 @@ impl ServerBridge {
         request_id: &str,
         decision: PermissionDecisionKind,
     ) -> Result<(), ApiError> {
-        let entry = {
-            let mut map = self
-                .pending_permissions
-                .lock()
-                .expect("pending_permissions lock poisoned");
-            let Some(entry) = map.remove(request_id) else {
-                return Err(ApiError::conflict(
-                    "permission request not found or already resolved",
-                ));
-            };
-            entry
-        };
-
+        let id = interaction_id(request_id, "perm-")?;
         let response = match decision {
             PermissionDecisionKind::AllowOnce => PermissionResponse::AllowOnce,
-            PermissionDecisionKind::AllowAlways if entry.view.can_allow_always => {
-                PermissionResponse::AllowAlways
-            }
-            PermissionDecisionKind::AllowAlways => {
-                self.pending_permissions
-                    .lock()
-                    .expect("pending_permissions lock poisoned")
-                    .insert(request_id.to_string(), entry);
-                return Err(ApiError::bad_request(
-                    "allow_always is not available for this permission request",
-                ));
-            }
+            PermissionDecisionKind::AllowAlways => PermissionResponse::AllowAlways,
             PermissionDecisionKind::Deny => PermissionResponse::Deny,
         };
-
-        entry
-            .handle
-            .respond(response)
-            .map_err(|error| ApiError::conflict(error.to_string()))?;
-
-        let decision_label = match response {
-            PermissionResponse::AllowOnce => "allow_once",
-            PermissionResponse::AllowAlways => "allow_always",
-            PermissionResponse::Deny => "deny",
-        };
-        let envelope = {
-            let mut state = self.state.write().expect("bridge state lock poisoned");
-            state
-                .pending_permissions
-                .retain(|item| item.request_id != request_id);
-            state.push_event(
-                "permission_resolved",
-                json!({
-                    "request_id": request_id,
-                    "call_id": entry.view.call_id,
-                    "tool_name": entry.view.tool_name,
-                    "decision": decision_label,
-                }),
-            )
-        };
-        let _ = self.broadcast_tx.send(envelope);
-        self.notify_global_status();
+        self.ingress
+            .manager()
+            .respond_permission(id, response)
+            .map_err(interaction_error)?;
+        self.interaction_ended(id, InteractionOutcome::Permission(response));
         Ok(())
     }
 
@@ -820,61 +815,47 @@ impl ServerBridge {
         answers: Option<Vec<Vec<String>>>,
         cancel_reason: Option<String>,
     ) -> Result<(), ApiError> {
-        let entry = {
-            let mut map = self
-                .pending_questions
-                .lock()
-                .expect("pending_questions lock poisoned");
-            let Some(entry) = map.remove(request_id) else {
-                return Err(ApiError::conflict(
-                    "question request not found or already resolved",
-                ));
-            };
-            entry
-        };
-
-        let action_label = if let Some(answers) = answers {
-            if let Err(error) =
-                crate::tool::validate_question_answers(&entry.view.questions, &answers)
-            {
-                self.pending_questions
-                    .lock()
-                    .expect("pending_questions lock poisoned")
-                    .insert(request_id.to_string(), entry);
-                return Err(ApiError::bad_request(error.to_string()));
-            }
-            entry
-                .handle
-                .answer(QuestionResponse { answers })
-                .map_err(|error| ApiError::conflict(error.to_string()))?;
-            "answered"
+        let id = interaction_id(request_id, "q-")?;
+        let manager = self.ingress.manager();
+        let outcome = if let Some(answers) = answers {
+            manager
+                .answer_question(id, QuestionResponse { answers })
+                .map_err(interaction_error)?;
+            InteractionOutcome::Answered
         } else {
             let reason = cancel_reason
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or_else(|| "question cancelled by user".to_string());
-            entry
-                .handle
-                .cancel(reason)
-                .map_err(|error| ApiError::conflict(error.to_string()))?;
-            "cancelled"
+            manager
+                .cancel_question(id, reason)
+                .map_err(interaction_error)?;
+            InteractionOutcome::Cancelled
         };
-
-        let envelope = {
-            let mut state = self.state.write().expect("bridge state lock poisoned");
-            state
-                .pending_questions
-                .retain(|item| item.request_id != request_id);
-            state.push_event(
-                "question_resolved",
-                json!({
-                    "request_id": request_id,
-                    "action": action_label,
-                }),
-            )
-        };
-        let _ = self.broadcast_tx.send(envelope);
-        self.notify_global_status();
+        self.interaction_ended(id, outcome);
         Ok(())
+    }
+
+    fn interaction_ended(&self, id: InteractionId, outcome: InteractionOutcome) {
+        let mut state = self.state.write().expect("bridge state lock poisoned");
+        let envelope = match outcome {
+            InteractionOutcome::Permission(response) => {
+                let decision = match response {
+                    PermissionResponse::AllowOnce => "allow_once",
+                    PermissionResponse::AllowAlways => "allow_always",
+                    PermissionResponse::Deny => "deny",
+                };
+                state.finish_permission(id, decision)
+            }
+            InteractionOutcome::Answered => state.finish_question(id, "answered"),
+            InteractionOutcome::Cancelled => state
+                .finish_question(id, "cancelled")
+                .or_else(|| state.finish_permission(id, "cancelled")),
+        };
+        if let Some(envelope) = envelope {
+            let _ = self.broadcast_tx.send(envelope);
+            drop(state);
+            self.notify_global_status();
+        }
     }
 
     pub(crate) fn ensure_idle(&self) -> Result<(), ApiError> {
@@ -1024,15 +1005,7 @@ impl ServerBridge {
     }
 
     pub(crate) fn shutdown(&self) {
-        let _ = self.shutdown_tx.send(true);
-        self.pending_permissions
-            .lock()
-            .expect("pending_permissions lock poisoned")
-            .clear();
-        self.pending_questions
-            .lock()
-            .expect("pending_questions lock poisoned")
-            .clear();
+        self.shutdown_tx.send_replace(true);
         let _ = self.ingress.shutdown();
     }
 
@@ -1635,62 +1608,30 @@ impl ServerBridge {
                 };
                 let _ = self.broadcast_tx.send(envelope);
             }
-            SessionTransportEvent::PermissionRequested { event, handle } => {
-                self.register_permission(event, handle, None, None);
+            SessionTransportEvent::PermissionRequested { event, id } => {
+                self.register_permission(event, id, None, None);
             }
             SessionTransportEvent::ChildPermissionRequested {
                 child_session_id,
                 agent_name,
                 event,
-                handle,
+                id,
                 ..
             } => {
-                self.register_permission(event, handle, Some(child_session_id), agent_name);
+                self.register_permission(event, id, Some(child_session_id), agent_name);
             }
-            SessionTransportEvent::QuestionRequested { request, handle } => {
-                self.register_question(request, handle, None);
+            SessionTransportEvent::QuestionRequested { request, id } => {
+                self.register_question(request, id, None);
             }
             SessionTransportEvent::ChildQuestionRequested {
                 child_session_id,
                 request,
-                handle,
+                id,
             } => {
-                self.register_question(request, handle, Some(child_session_id));
+                self.register_question(request, id, Some(child_session_id));
             }
-            SessionTransportEvent::PermissionResolved(ev) => {
-                let removed_id = {
-                    let mut map = self
-                        .pending_permissions
-                        .lock()
-                        .expect("pending_permissions lock poisoned");
-                    let key = map
-                        .iter()
-                        .find(|(_, entry)| entry.view.call_id == ev.call_id)
-                        .map(|(k, _)| k.clone());
-                    if let Some(key) = &key {
-                        map.remove(key);
-                    }
-                    key
-                };
-                if let Some(request_id) = removed_id {
-                    let envelope = {
-                        let mut state = self.state.write().expect("bridge state lock poisoned");
-                        state
-                            .pending_permissions
-                            .retain(|item| item.request_id != request_id);
-                        state.push_event(
-                            "permission_resolved",
-                            json!({
-                                "request_id": request_id,
-                                "call_id": ev.call_id,
-                                "tool_name": ev.tool_name,
-                                "decision": format!("{:?}", ev.decision).to_ascii_lowercase(),
-                            }),
-                        )
-                    };
-                    let _ = self.broadcast_tx.send(envelope);
-                    self.notify_global_status();
-                }
+            SessionTransportEvent::InteractionEnded { id, outcome } => {
+                self.interaction_ended(id, outcome);
             }
             SessionTransportEvent::TodoSnapshot(ev) => {
                 let envelope = {
@@ -2061,7 +2002,6 @@ impl ServerBridge {
                 let _ = self.broadcast_tx.send(envelope);
             }
             SessionTransportEvent::SessionStarted { session_id, .. } => {
-                self.clear_pending_interactions();
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     state.session = SessionMetaView {
@@ -2077,8 +2017,6 @@ impl ServerBridge {
                     state.projected_user_submissions.clear();
                     state.todos.clear();
                     state.token_usage = None;
-                    state.pending_permissions.clear();
-                    state.pending_questions.clear();
                     state.push_event(
                         "session_switched",
                         json!({ "session_id": session_id, "kind": "new" }),
@@ -2097,9 +2035,6 @@ impl ServerBridge {
                 ..
             } => {
                 let loaded = matches!(source, crate::session::SessionResumeSource::Loaded);
-                if loaded {
-                    self.clear_pending_interactions();
-                }
                 let restored_title = records.iter().rev().find_map(|record| match &record.event {
                     crate::event_store::TranscriptEvent::SessionTitle { title } => {
                         let restored = crate::redact::restore_session_text(&session_id, title);
@@ -2159,8 +2094,6 @@ impl ServerBridge {
                         state.queued_prompts.clear();
                         state.pending_shells.clear();
                         state.projected_user_submissions.clear();
-                        state.pending_permissions.clear();
-                        state.pending_questions.clear();
                     }
                     let live_shells = state
                         .shells
@@ -2556,13 +2489,10 @@ impl ServerBridge {
                     TurnOutcome::Interrupted => "interrupted",
                     TurnOutcome::Aborted => "aborted",
                 };
-                self.clear_pending_interactions();
                 let (envelope, workspace_name, session_id) = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     state.session.status = SessionRunStatus::Idle;
                     state.active_turn = None;
-                    state.pending_permissions.clear();
-                    state.pending_questions.clear();
                     let env = state.push_event("turn_finished", json!({ "outcome": outcome_str }));
                     (env, state.workspace_name.clone(), state.session.id.clone())
                 };
@@ -2602,14 +2532,11 @@ impl ServerBridge {
     fn register_permission(
         self: &Arc<Self>,
         event: PermissionRequestEvent,
-        handle: RunnerPermissionRequest,
+        id: InteractionId,
         child_session_id: Option<String>,
         agent_name: Option<String>,
     ) {
-        let request_id = format!(
-            "perm-{}",
-            self.next_request_id.fetch_add(1, Ordering::Relaxed)
-        );
+        let request_id = format!("perm-{id}");
         let restore_id = child_session_id
             .clone()
             .unwrap_or_else(|| self.current_session_id());
@@ -2635,24 +2562,14 @@ impl ServerBridge {
             child_session_id,
             agent_name: agent_name.clone(),
         };
-        self.pending_permissions
-            .lock()
-            .expect("pending_permissions lock poisoned")
-            .insert(
-                request_id.clone(),
-                PendingPermissionEntry {
-                    view: view.clone(),
-                    handle,
-                },
-            );
-        let (envelope, workspace_name, session_id) = {
+        let (workspace_name, session_id) = {
             let mut state = self.state.write().expect("bridge state lock poisoned");
-            state.pending_permissions.push(view.clone());
-            let env =
-                state.push_event("permission_requested", serde_json::to_value(&view).unwrap());
-            (env, state.workspace_name.clone(), state.session.id.clone())
+            let payload = serde_json::to_value(&view).unwrap();
+            state.pending_permissions.push(view);
+            let envelope = state.push_event("permission_requested", payload);
+            let _ = self.broadcast_tx.send(envelope);
+            (state.workspace_name.clone(), state.session.id.clone())
         };
-        let _ = self.broadcast_tx.send(envelope);
         self.notify_global_status();
 
         let body = match agent_name {
@@ -2676,10 +2593,10 @@ impl ServerBridge {
     fn register_question(
         self: &Arc<Self>,
         request: QuestionRequest,
-        handle: RunnerQuestionRequest,
+        id: InteractionId,
         child_session_id: Option<String>,
     ) {
-        let request_id = format!("q-{}", self.next_request_id.fetch_add(1, Ordering::Relaxed));
+        let request_id = format!("q-{id}");
         let restore_id = child_session_id
             .clone()
             .unwrap_or_else(|| self.current_session_id());
@@ -2710,23 +2627,14 @@ impl ServerBridge {
             questions,
             child_session_id,
         };
-        self.pending_questions
-            .lock()
-            .expect("pending_questions lock poisoned")
-            .insert(
-                request_id.clone(),
-                PendingQuestionEntry {
-                    view: view.clone(),
-                    handle,
-                },
-            );
-        let (envelope, workspace_name, session_id) = {
+        let (workspace_name, session_id) = {
             let mut state = self.state.write().expect("bridge state lock poisoned");
-            state.pending_questions.push(view.clone());
-            let env = state.push_event("question_requested", serde_json::to_value(&view).unwrap());
-            (env, state.workspace_name.clone(), state.session.id.clone())
+            let payload = serde_json::to_value(&view).unwrap();
+            state.pending_questions.push(view);
+            let envelope = state.push_event("question_requested", payload);
+            let _ = self.broadcast_tx.send(envelope);
+            (state.workspace_name.clone(), state.session.id.clone())
         };
-        let _ = self.broadcast_tx.send(envelope);
         self.notify_global_status();
 
         self.schedule_interaction_push(
@@ -2762,17 +2670,12 @@ impl ServerBridge {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
+            if *bridge.shutdown_tx.borrow() {
+                return;
+            }
             let still_pending = match kind {
-                InteractionKind::Permission => bridge
-                    .pending_permissions
-                    .lock()
-                    .expect("pending_permissions lock poisoned")
-                    .contains_key(&request_id),
-                InteractionKind::Question => bridge
-                    .pending_questions
-                    .lock()
-                    .expect("pending_questions lock poisoned")
-                    .contains_key(&request_id),
+                InteractionKind::Permission => bridge.has_permission(&request_id),
+                InteractionKind::Question => bridge.has_question(&request_id),
             };
             if still_pending {
                 bridge.push.send_notification(payload).await;
@@ -2788,17 +2691,6 @@ impl ServerBridge {
         tokio::spawn(async move {
             push.send_notification(payload).await;
         });
-    }
-
-    fn clear_pending_interactions(&self) {
-        self.pending_permissions
-            .lock()
-            .expect("pending_permissions lock poisoned")
-            .clear();
-        self.pending_questions
-            .lock()
-            .expect("pending_questions lock poisoned")
-            .clear();
     }
 }
 

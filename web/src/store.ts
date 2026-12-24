@@ -1207,8 +1207,6 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
           if (s.snapshot) {
             s.snapshot.session.status = "idle";
             s.snapshot.active_turn = null;
-            s.snapshot.pending_permissions = [];
-            s.snapshot.pending_questions = [];
           }
           s.retryBanner = null;
         }),
@@ -1566,6 +1564,8 @@ async function reloadCurrentSessionData(): Promise<void> {
     if (generation !== selection.generation || sessionId !== currentSessionId()) {
       return;
     }
+    const cursor = stream.cursorFor(sid);
+    if (cursor !== undefined && cursor > snapshot.latest_seq) return;
     resetStreamText();
     stream.advance(snapshot.latest_seq);
     setStore(
@@ -2750,22 +2750,22 @@ export async function removeSession(sessionId: string): Promise<boolean> {
   }
 }
 
-export async function undo(): Promise<void> {
+async function navigateTurn(action: (sessionId: string) => Promise<void>): Promise<void> {
+  const generation = selection.generation;
   try {
-    await api.undoTurn(currentSessionId() ?? "current");
-    await reloadCurrentSessionData();
+    await action(currentSessionId() ?? "current");
+    if (selection.isCurrent(generation)) await reloadCurrentSessionData();
   } catch (err) {
-    handleActionError(err);
+    if (selection.isCurrent(generation)) handleActionError(err);
   }
 }
 
-export async function redo(): Promise<void> {
-  try {
-    await api.redoTurn(currentSessionId() ?? "current");
-    await reloadCurrentSessionData();
-  } catch (err) {
-    handleActionError(err);
-  }
+export function undo(): Promise<void> {
+  return navigateTurn(api.undoTurn);
+}
+
+export function redo(): Promise<void> {
+  return navigateTurn(api.redoTurn);
 }
 
 export async function compact(): Promise<void> {

@@ -207,6 +207,7 @@ mod integration_tests {
         let runtime = SubagentPool::new();
         let transcript = Arc::new(Mutex::new(root));
         let delegate = Arc::new(RunnerSubagentDelegate {
+            interactions: Default::default(),
             child_completions: None,
             runtime: runtime.clone(),
             sessions_dir: dir.path().to_path_buf(),

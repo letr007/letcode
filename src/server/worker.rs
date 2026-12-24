@@ -52,11 +52,13 @@ pub(crate) async fn run() -> Result<()> {
         .collect();
     let sessions_dir = config.global.sessions_dir.clone();
     let installation_id = bootstrap.installation_id;
+    let manager = crate::session::SessionManager::default();
     let factory: super::ServerSessionFactory = Arc::new(move |resume| {
         crate::spawn_server_session(
             configuration.snapshot(),
             &sessions_dir,
             &guidance,
+            &manager,
             &installation_id,
             resume,
         )

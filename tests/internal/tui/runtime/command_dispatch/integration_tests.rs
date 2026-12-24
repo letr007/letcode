@@ -6,6 +6,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 fn runtime() -> TuiRuntime {
     let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
     TuiRuntime::new(
+        crate::session::SessionManager::default(),
         TuiState::default(),
         rx,
         vec![],

@@ -2470,8 +2470,6 @@ impl TuiState {
         }
         self.phase = AppPhase::Running;
         self.active_tool_call_id = None;
-        self.pending_permission = None;
-        self.pending_question = None;
         self.ignore_late_tool_events = false;
         self.reset_slash_panel();
     }
@@ -3274,7 +3272,7 @@ impl TuiState {
         self.ignore_late_tool_events = false;
         self.invalidate_transcript_cache();
         self.last_transcript_total_rows = None;
-        self.reproject_pending_permission();
+        self.reproject_interaction_phase();
         Ok(())
     }
 
@@ -3320,7 +3318,7 @@ impl TuiState {
         self.ignore_late_tool_events = false;
         self.invalidate_transcript_cache();
         self.last_transcript_total_rows = None;
-        self.reproject_pending_permission();
+        self.reproject_interaction_phase();
         rebuild_active_context_picker(
             self,
             crate::tui::events::RuntimeContextDisposition::ReplaceScope,
@@ -3510,7 +3508,7 @@ impl TuiState {
         self.scroll_transcript_to_bottom();
         self.invalidate_transcript_cache();
         self.last_transcript_total_rows = None;
-        self.reproject_pending_permission();
+        self.reproject_interaction_phase();
     }
 
     fn reset_after_session_timeline_replace(&mut self, same_instance: bool) {
@@ -3545,18 +3543,9 @@ impl TuiState {
     }
 
     pub fn set_pending_permission_projection(&mut self, permission: Option<PermissionView>) {
-        // A new request starts from the first option again; the pending view itself is
-        // reprojected on every transport event, so the highlight lives beside it.
-        if self
-            .pending_permission
-            .as_ref()
-            .map(|pending| pending.call_id.as_str())
-            != permission.as_ref().map(|pending| pending.call_id.as_str())
-        {
-            self.pending_permission_choice.reset();
-        }
+        self.pending_permission_choice.reset();
         self.pending_permission = permission;
-        self.reproject_pending_permission();
+        self.reproject_interaction_phase();
     }
 
     /// 审批 prompt 当前展示的可选项。
@@ -3586,12 +3575,10 @@ impl TuiState {
         self.pending_permission_choice.clamp(len);
     }
 
-    fn reproject_pending_permission(&mut self) {
-        let Some(permission) = self.pending_permission.as_ref() else {
-            return;
-        };
-        self.phase = AppPhase::WaitingForPermission;
-        self.active_tool_call_id = Some(permission.call_id.clone());
+    fn reproject_interaction_phase(&mut self) {
+        if self.pending_permission.is_some() || self.pending_question.is_some() {
+            self.phase = AppPhase::WaitingForPermission;
+        }
     }
 
     #[cfg(test)]
@@ -3817,7 +3804,6 @@ impl TuiState {
                 retry: &mut self.retry,
                 phase: &mut self.phase,
                 active_tool_call_id: &mut self.active_tool_call_id,
-                pending_permission: &mut self.pending_permission,
                 model_token_usage: &mut self.model_token_usage,
                 compaction_active: &mut self.compaction_active,
                 compaction_animation_start_frame: &mut self.compaction_animation_start_frame,
@@ -4082,13 +4068,15 @@ impl TuiState {
     }
 
     fn apply_permission_resolved_projection(&mut self, resolution: &PermissionResolutionEvent) {
-        self.active_tool_call_id = None;
-        if self.pending_permission.as_ref().map(|p| p.call_id.as_str())
-            == Some(resolution.call_id.as_str())
-        {
-            self.pending_permission = None;
+        if self.active_tool_call_id.as_deref() == Some(resolution.call_id.as_str()) {
+            self.active_tool_call_id = None;
         }
-        self.phase = AppPhase::Running;
+        if self.phase == AppPhase::WaitingForPermission
+            && self.pending_permission.is_none()
+            && self.pending_question.is_none()
+        {
+            self.phase = AppPhase::Running;
+        }
     }
 
     pub fn add_background_shell(
@@ -4152,9 +4140,13 @@ impl TuiState {
             return;
         }
 
-        let Some((status, summary)) =
-            child_event_projection_payload(self.pending_permission.as_ref(), event)
-        else {
+        let pending = self
+            .child_timeline
+            .as_ref()
+            .filter(|child| child.session_id == child_session_id)
+            .or_else(|| self.child_timeline_cache.get(child_session_id))
+            .and_then(|child| child.pending_permission.as_ref());
+        let Some((status, summary)) = child_event_projection_payload(pending, event) else {
             return;
         };
 
@@ -4443,6 +4435,15 @@ fn apply_event_to_child_transcript(
             if matches!(event, SessionEvent::Error(_)) {
                 child.phase = AppPhase::Error;
             }
+            if matches!(
+                event,
+                SessionEvent::Done
+                    | SessionEvent::Interrupted
+                    | SessionEvent::TurnFinished { .. }
+                    | SessionEvent::UserMessage(_)
+            ) {
+                child.pending_permission = None;
+            }
             let accepts_tool_events = !child.ignore_late_tool_events;
             let mut child_quit_requested = false;
             apply_projected_session_event(
@@ -4453,7 +4454,6 @@ fn apply_event_to_child_transcript(
                     retry: &mut child.retry,
                     phase: &mut child.phase,
                     active_tool_call_id: &mut child.active_tool_call_id,
-                    pending_permission: &mut child.pending_permission,
                     model_token_usage: &mut child.model_token_usage,
                     compaction_active: &mut child.compaction_active,
                     compaction_animation_start_frame: &mut child.compaction_animation_start_frame,

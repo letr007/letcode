@@ -43,11 +43,9 @@ use super::theme::{Theme, ThemeName};
 use super::theme_file::{
     discover_custom_themes, ensure_bundled_themes, load_custom_theme, normalize_theme_id,
 };
-#[cfg(test)]
-use crate::session::RunnerPermissionRequest;
 use crate::session::runner::ModelCatalogUpdatedEvent;
 use crate::session::{
-    RunnerQuestionRequest, SessionEngine, SessionEngineIngress, SessionResumeSource,
+    PermissionResponse, SessionEngine, SessionEngineIngress, SessionManager, SessionResumeSource,
     SessionTransportEvent,
 };
 use assistant::{
@@ -75,12 +73,11 @@ mod command_dispatch;
 mod config;
 #[path = "runtime/history_tree_dialog.rs"]
 mod history_tree_dialog;
+mod interaction;
 #[path = "runtime/model_dialog.rs"]
 mod model_dialog;
 #[path = "runtime/output_rate.rs"]
 mod output_rate;
-#[path = "runtime/permission_lifecycle.rs"]
-mod permission_lifecycle;
 #[path = "runtime/question.rs"]
 mod question;
 #[path = "runtime/queued_prompt.rs"]
@@ -97,7 +94,7 @@ mod session_picker;
 #[path = "runtime/usage_stats.rs"]
 mod usage_stats;
 use history_tree_dialog::history_tree_dialog_items;
-use permission_lifecycle::PermissionLifecycleController;
+use interaction::{Interactions, Prompt};
 use queued_prompt::QueuedPromptLifecycle;
 use session_dialog::session_dialog_items;
 #[cfg(test)]
@@ -220,9 +217,8 @@ struct OutputRateSample {
 pub struct TuiRuntime {
     state: TuiState,
     session_transport_rx: mpsc::UnboundedReceiver<SessionTransportEvent>,
-    permission_lifecycle: PermissionLifecycleController,
-    pending_question_handle: Option<RunnerQuestionRequest>,
-    pending_question_child_session_id: Option<String>,
+    manager: SessionManager,
+    interactions: Interactions,
     interrupt_confirmation_pending: bool,
     submitted_prompts: Vec<String>,
     submitted_history_kinds: Vec<crate::tui::state::ComposerHistoryKind>,
@@ -272,6 +268,7 @@ pub struct TuiRuntime {
 
 impl TuiRuntime {
     pub fn new(
+        manager: SessionManager,
         state: TuiState,
         session_transport_rx: mpsc::UnboundedReceiver<SessionTransportEvent>,
         available_models: Vec<AvailableModel>,
@@ -282,9 +279,8 @@ impl TuiRuntime {
         Self {
             state,
             session_transport_rx,
-            permission_lifecycle: PermissionLifecycleController::default(),
-            pending_question_handle: None,
-            pending_question_child_session_id: None,
+            manager,
+            interactions: Interactions::default(),
             interrupt_confirmation_pending: false,
             submitted_prompts: Vec::new(),
             submitted_history_kinds: Vec::new(),
@@ -437,11 +433,6 @@ impl TuiRuntime {
     #[cfg(test)]
     pub fn submitted_prompts(&self) -> &[String] {
         &self.submitted_prompts
-    }
-
-    #[cfg(test)]
-    pub fn pending_permission_handle(&self) -> Option<&RunnerPermissionRequest> {
-        self.permission_lifecycle.handle()
     }
 }
 
@@ -735,9 +726,7 @@ impl TuiRuntime {
         self.session_transport_stream_close_reported = true;
         let terminalize = self.has_cancellable_work() || self.session_resume_pending;
         if !self.state.quit_requested {
-            self.permission_lifecycle.clear();
-            let _ = self
-                .cancel_pending_question("question cancelled because the session engine stopped");
+            self.clear_interactions();
             self.state.mark_child_sessions_disconnected();
             self.apply_session_transport_event(SessionTransportEvent::Error(ErrorEvent::new(
                 self.state.t("runtime.session_stream_closed"),
@@ -996,54 +985,24 @@ impl TuiRuntime {
                 self.last_turn_outcome = None;
                 self.current_turn_output_tokens = 0;
             }
-            SessionTransportEvent::QuestionRequested { request, handle }
-                if self
-                    .begin_pending_question(request.clone(), handle.clone(), None)
-                    .is_err() =>
-            {
-                let _ = handle.cancel("another interactive request is already pending");
-                self.state.show_toast(
-                    self.state.t("runtime.question_already_pending"),
-                    ToastKind::Info,
+            SessionTransportEvent::QuestionRequested { request, id } => {
+                self.enqueue_interaction(
+                    *id,
+                    Prompt::Question(PendingQuestionState::new(request.clone(), None)),
                 );
-                suppress_session_event = true;
             }
-            SessionTransportEvent::PermissionRequested { event, handle } => {
-                if self.state.pending_question.is_some() {
-                    let _ = handle.deny();
-                    self.state.show_toast(
-                        self.state.t("runtime.question_already_pending"),
-                        ToastKind::Info,
-                    );
-                    suppress_session_event = true;
-                } else if let Err(handle) = self
-                    .permission_lifecycle
-                    .begin_parent(event.clone(), handle.clone())
-                {
-                    let _ = handle.deny();
-                    self.state
-                        .show_toast(self.state.t("runtime.permission_pending"), ToastKind::Info);
-                    suppress_session_event = true;
-                } else {
-                    self.state.toast = None;
-                }
+            SessionTransportEvent::ChildQuestionRequested { request, id, .. } => {
+                let label = self.state.t("runtime.child_question");
+                self.enqueue_interaction(
+                    *id,
+                    Prompt::Question(PendingQuestionState::new(request.clone(), Some(label))),
+                );
             }
-            SessionTransportEvent::ChildQuestionRequested {
-                child_session_id,
-                request,
-                handle,
-            } if self
-                .begin_pending_question(
-                    request.clone(),
-                    handle.clone(),
-                    Some(child_session_id.clone()),
-                )
-                .is_err() =>
-            {
-                let _ = handle.cancel("another interactive request is already pending");
-                self.state.show_toast(
-                    self.state.t("runtime.question_already_pending"),
-                    ToastKind::Info,
+            SessionTransportEvent::PermissionRequested { event, id } => {
+                self.state.timeline.push_permission_request(event.clone());
+                self.enqueue_interaction(
+                    *id,
+                    Prompt::Permission(crate::tui::PermissionView::from_request(event.clone())),
                 );
                 suppress_session_event = true;
             }
@@ -1052,43 +1011,26 @@ impl TuiRuntime {
                 agent_name,
                 parent_tool_call_id,
                 event,
-                handle,
+                id,
             } => {
-                if self.state.pending_question.is_some() {
-                    let _ = handle.deny();
-                    self.state.show_toast(
-                        self.state.t("runtime.question_already_pending"),
-                        ToastKind::Info,
-                    );
-                } else if let Err(handle) = self.permission_lifecycle.begin_child(
-                    child_session_id.clone(),
-                    event.clone(),
-                    handle.clone(),
-                ) {
-                    let _ = handle.deny();
-                    self.state
-                        .show_toast(self.state.t("runtime.permission_pending"), ToastKind::Info);
-                } else {
-                    self.state.toast = None;
-                    self.state.apply_child_session_event_with_agent(
-                        child_session_id,
-                        agent_name.as_deref(),
-                        parent_tool_call_id.as_deref(),
-                        SessionEvent::PermissionRequested(event.clone()),
-                    );
-                }
+                self.state.apply_child_session_event_with_agent(
+                    child_session_id,
+                    agent_name.as_deref(),
+                    parent_tool_call_id.as_deref(),
+                    SessionEvent::PermissionRequested(event.clone()),
+                );
+                self.enqueue_interaction(
+                    *id,
+                    Prompt::Permission(crate::tui::PermissionView::from_request(event.clone())),
+                );
             }
+            SessionTransportEvent::InteractionEnded { id, .. } => self.end_interaction(*id),
             SessionTransportEvent::HistorianStatus {
                 session_id,
                 running,
                 failed,
             } if self.state.session_id.as_deref() == Some(session_id.as_str()) => {
                 self.state.historian_status = Some((session_id.clone(), *running, *failed));
-            }
-            SessionTransportEvent::PermissionResolved(resolution)
-                if self.pending_permission_matches_call(&resolution.call_id, None) =>
-            {
-                self.permission_lifecycle.clear();
             }
             SessionTransportEvent::Done => {}
             SessionTransportEvent::TurnFinished { outcome } => {
@@ -1099,21 +1041,6 @@ impl TuiRuntime {
                     .is_some_and(|toast| toast.message == interrupting_message)
                 {
                     self.state.toast = None;
-                }
-                self.permission_lifecycle.clear_if_parent();
-                match outcome {
-                    crate::session::TurnOutcome::Completed
-                    | crate::session::TurnOutcome::Failed => {
-                        self.cancel_pending_question_if_parent(
-                            "question cancelled because the turn ended",
-                        );
-                    }
-                    crate::session::TurnOutcome::Interrupted
-                    | crate::session::TurnOutcome::Aborted => {
-                        let _ = self.cancel_pending_question(
-                            "question cancelled because the turn was interrupted",
-                        );
-                    }
                 }
                 self.interrupt_confirmation_pending = false;
                 if let Some(prompt) = self.queued_prompt_lifecycle.take() {
@@ -1637,19 +1564,6 @@ impl TuiRuntime {
                 let mut event = event.clone();
                 self.state
                     .merge_child_prompt_composition(child_session_id, &mut event);
-                if self.child_event_clears_pending_permission(child_session_id, &event) {
-                    self.permission_lifecycle.clear();
-                }
-                if self.pending_question_child_session_id.as_deref() == Some(child_session_id)
-                    && matches!(
-                        event,
-                        SessionEvent::Error(_) | SessionEvent::Done | SessionEvent::Interrupted
-                    )
-                {
-                    let _ = self.cancel_pending_question(
-                        "question cancelled because the child session stopped",
-                    );
-                }
                 self.state.apply_child_session_event_with_agent(
                     child_session_id,
                     agent_name.as_deref(),
@@ -1660,12 +1574,10 @@ impl TuiRuntime {
             _ => {}
         }
 
-        self.reproject_pending_permission();
-
         if !suppress_session_event && let Some(session_event) = event.into_session_event() {
             self.state.apply_event(session_event);
-            self.reproject_pending_permission();
         }
+        self.update_interaction_phase();
 
         if (self.state.pending_question.is_some() || self.state.pending_permission.is_some())
             && self
@@ -1687,65 +1599,13 @@ impl TuiRuntime {
         self.state.clear_child_timeline_cache();
         self.state.clear_pending_composer_settings();
         self.active_user_shells.clear();
-        self.permission_lifecycle.clear();
-        self.pending_question_handle = None;
-        self.pending_question_child_session_id = None;
+        self.interactions = Interactions::default();
         self.queued_prompts.clear();
         self.queued_prompt_lifecycle.reset();
         self.session_turn_active = false;
         self.last_turn_outcome = None;
         self.current_turn_output_tokens = 0;
         self.state.timeline.remove_queued_user_message_previews();
-    }
-
-    fn reproject_pending_permission(&mut self) {
-        self.state
-            .set_pending_permission_projection(self.permission_lifecycle.projection());
-    }
-
-    fn approve_pending_permission(&mut self) -> Result<()> {
-        if let Some(handle) = self.permission_lifecycle.take_handle() {
-            handle.approve()?;
-        }
-        Ok(())
-    }
-
-    fn allow_always_pending_permission(&mut self) -> Result<()> {
-        if self
-            .state
-            .pending_permission
-            .as_ref()
-            .is_some_and(|permission| permission.can_allow_always)
-            && let Some(handle) = self.permission_lifecycle.take_handle()
-        {
-            handle.allow_always()?;
-        }
-        Ok(())
-    }
-
-    fn deny_pending_permission(&mut self) -> Result<()> {
-        if let Some(handle) = self.permission_lifecycle.take_handle() {
-            handle.deny()?;
-        }
-        Ok(())
-    }
-
-    fn pending_permission_matches_call(
-        &self,
-        call_id: &str,
-        child_session_id: Option<&str>,
-    ) -> bool {
-        self.permission_lifecycle
-            .matches_call(call_id, child_session_id)
-    }
-
-    fn child_event_clears_pending_permission(
-        &self,
-        child_session_id: &str,
-        event: &SessionEvent,
-    ) -> bool {
-        self.permission_lifecycle
-            .clears_for_child_event(child_session_id, event)
     }
 
     pub fn handle_input_action(&mut self, action: InputAction) -> Result<Option<RuntimeCommand>> {
@@ -1973,7 +1833,7 @@ impl TuiRuntime {
             InputAction::QuestionPickOption(index) => {
                 if let Some(question) = self.state.pending_question.as_mut() {
                     match question.pick_row(index.saturating_sub(1) as usize) {
-                        QuestionAdvance::Submit => self.submit_pending_question()?,
+                        QuestionAdvance::Submit => self.submit_pending_question(),
                         QuestionAdvance::Editing
                         | QuestionAdvance::Advanced
                         | QuestionAdvance::None => {}
@@ -2011,7 +1871,7 @@ impl TuiRuntime {
 
                 match action {
                     Action::Submit => {
-                        self.submit_pending_question()?;
+                        self.submit_pending_question();
                     }
                     Action::Advanced => {}
                     Action::BeginEdit | Action::None => {}
@@ -2019,7 +1879,7 @@ impl TuiRuntime {
                 Ok(None)
             }
             InputAction::QuestionSubmit => {
-                self.submit_pending_question()?;
+                self.submit_pending_question();
                 Ok(None)
             }
             InputAction::QuestionCancel => {
@@ -2034,7 +1894,9 @@ impl TuiRuntime {
                     }
                 } else {
                     self.state.toast = None;
-                    self.cancel_pending_question("question dismissed by user")?;
+                    self.respond_to_interaction(|manager, id| {
+                        manager.cancel_question(id, "question dismissed by user")
+                    });
                 }
                 Ok(None)
             }
@@ -2377,25 +2239,29 @@ impl TuiRuntime {
             }
             InputAction::PermissionActivate => {
                 match self.state.highlighted_permission_choice() {
-                    Some(PermissionChoice::AllowOnce) => self.approve_pending_permission()?,
-                    Some(PermissionChoice::AllowAlways) => {
-                        self.allow_always_pending_permission()?
+                    Some(PermissionChoice::AllowOnce) => {
+                        self.respond_permission(PermissionResponse::AllowOnce)
                     }
-                    Some(PermissionChoice::Reject) => self.deny_pending_permission()?,
+                    Some(PermissionChoice::AllowAlways) => {
+                        self.respond_permission(PermissionResponse::AllowAlways)
+                    }
+                    Some(PermissionChoice::Reject) => {
+                        self.respond_permission(PermissionResponse::Deny)
+                    }
                     None => {}
                 }
                 Ok(None)
             }
             InputAction::ApprovePermission => {
-                self.approve_pending_permission()?;
+                self.respond_permission(PermissionResponse::AllowOnce);
                 Ok(None)
             }
             InputAction::ApprovePermissionAlways => {
-                self.allow_always_pending_permission()?;
+                self.respond_permission(PermissionResponse::AllowAlways);
                 Ok(None)
             }
             InputAction::DenyPermission => {
-                self.deny_pending_permission()?;
+                self.respond_permission(PermissionResponse::Deny);
                 Ok(None)
             }
             InputAction::Interrupt => self.handle_interrupt(),
@@ -2449,11 +2315,7 @@ impl TuiRuntime {
                 if self.engine_turn_is_active() {
                     return self.handle_interrupt();
                 }
-                let _ = self.cancel_pending_question(
-                    "question cancelled because the application is quitting",
-                );
-                self.permission_lifecycle.clear();
-                self.reproject_pending_permission();
+                self.clear_interactions();
                 self.state.apply_event(SessionEvent::Quit);
                 Ok(None)
             }
@@ -2645,10 +2507,8 @@ impl TuiRuntime {
 
     fn history_navigation_is_unavailable(&self) -> bool {
         self.engine_turn_is_active()
-            || self.permission_lifecycle.is_pending()
             || self.state.pending_permission.is_some()
             || self.state.pending_question.is_some()
-            || self.pending_question_handle.is_some()
             || !self.queued_prompts.is_empty()
     }
 
@@ -4601,6 +4461,7 @@ pub async fn run_tui(
     let mut exit_epilogue = None;
     let tui_result = async {
         let mut runtime = TuiRuntime::new(
+            ingress.manager().clone(),
             state,
             session_transport_rx,
             available_models,

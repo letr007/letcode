@@ -6,7 +6,9 @@
 //! the SDK dispatch loop that runs the `on_receive_request` callbacks is
 //! blocked until those callbacks return.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::task::Poll;
 
 use agent_client_protocol::schema::v1::{
     ClientCapabilities, ContentBlock, CreateElicitationRequest, CreateElicitationResponse,
@@ -21,14 +23,15 @@ use agent_client_protocol::schema::v1::{
 };
 use agent_client_protocol::{Client, ConnectionTo, Error, ErrorCode, Responder};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 
 use crate::agent::{ConversationMessage, ConversationRole};
 use crate::permission::PermissionMode;
 use crate::session::archive::merged_session_summaries;
 use crate::session::{
-    ErrorEvent, PermissionRequestEvent, RunnerPermissionRequest, RunnerQuestionRequest,
-    SessionCommand, SessionEngine, SessionEngineIngress, SessionTransportEvent,
+    ErrorEvent, InteractionError, InteractionId, PermissionRequestEvent, PermissionResponse,
+    SessionCommand, SessionEngine, SessionEngineIngress, SessionManager, SessionTransportEvent,
 };
 use crate::tool::{QuestionRequest, QuestionResponse, QuestionSpec};
 use crate::user_content::{UserAttachment, UserMessageContent, UserMessageSubmission};
@@ -138,6 +141,7 @@ pub(super) async fn run(
     let outcome = driver
         .drive(&connection, &ingress, &mut events, &mut requests)
         .await;
+    drop(driver);
 
     let _ = ingress.shutdown();
     match engine.join().await {
@@ -164,6 +168,7 @@ struct Driver {
     /// Mode and configuration state mirrored from the engine.
     state: SessionState,
     turn: Option<ActiveTurn>,
+    interactions: HashMap<InteractionId, BoxFuture<'static, Result<(), InteractionError>>>,
     pending_new_session: Option<Responder<NewSessionResponse>>,
     pending_resume: Option<PendingResume>,
     /// The command a client sent, and the engine report that answers it.
@@ -303,6 +308,7 @@ impl Driver {
             projection: AcpUpdateProjection::new(),
             state,
             turn: None,
+            interactions: HashMap::new(),
             pending_new_session: None,
             pending_resume: None,
             pending_command: None,
@@ -330,10 +336,11 @@ impl Driver {
                 }
                 event = events.recv() => {
                     match event {
-                        Some(event) => self.handle_event(connection, ingress, event).await?,
+                        Some(event) => self.handle_event(connection, ingress, event)?,
                         None => return Ok(()),
                     }
                 }
+                () = self.complete_interaction(), if !self.interactions.is_empty() => {}
                 () = connection.incoming_closed() => return Ok(()),
             }
         }
@@ -757,7 +764,7 @@ impl Driver {
         }
     }
 
-    async fn handle_event(
+    fn handle_event(
         &mut self,
         connection: &ConnectionTo<Client>,
         ingress: &SessionEngineIngress,
@@ -883,28 +890,23 @@ impl Driver {
                     );
                 }
             }
-            SessionTransportEvent::PermissionRequested { event, handle } => {
-                self.ask_permission(connection, event, handle, None).await;
+            SessionTransportEvent::PermissionRequested { event, id } => {
+                self.ask_permission(connection, ingress.manager().clone(), id, event, None);
             }
             SessionTransportEvent::ChildPermissionRequested {
                 event,
-                handle,
+                id,
                 agent_name,
                 ..
             } => {
-                self.ask_permission(connection, event, handle, agent_name)
-                    .await;
+                self.ask_permission(connection, ingress.manager().clone(), id, event, agent_name);
             }
-            SessionTransportEvent::QuestionRequested { request, handle } => {
-                self.ask_question(connection, request, handle).await;
+            SessionTransportEvent::QuestionRequested { request, id }
+            | SessionTransportEvent::ChildQuestionRequested { request, id, .. } => {
+                self.ask_question(connection, ingress.manager().clone(), id, request);
             }
-            // A subagent's question is asked of the same client: clients hold
-            // the ACP sessions this frontend installs, and a child session is
-            // not one of them.
-            SessionTransportEvent::ChildQuestionRequested {
-                request, handle, ..
-            } => {
-                self.ask_question(connection, request, handle).await;
+            SessionTransportEvent::InteractionEnded { id, .. } => {
+                self.interactions.remove(&id);
             }
             SessionTransportEvent::QueuedPromptAccepted { prompt } => {
                 if let Some(turn) = self.turn.as_mut() {
@@ -1172,13 +1174,28 @@ impl Driver {
         }
     }
 
-    /// Asks the client to decide on a tool call and answers the engine handle
-    /// with the decision. Every path answers the handle exactly once.
-    async fn ask_permission(
-        &self,
+    async fn complete_interaction(&mut self) {
+        let (id, result) = std::future::poll_fn(|cx| {
+            for (&id, reply) in &mut self.interactions {
+                if let Poll::Ready(result) = reply.as_mut().poll(cx) {
+                    return Poll::Ready((id, result));
+                }
+            }
+            Poll::Pending
+        })
+        .await;
+        self.interactions.remove(&id);
+        if let Err(error) = result {
+            tracing::warn!(%id, %error, "interaction response discarded");
+        }
+    }
+
+    fn ask_permission(
+        &mut self,
         connection: &ConnectionTo<Client>,
+        manager: SessionManager,
+        id: InteractionId,
         event: PermissionRequestEvent,
-        handle: RunnerPermissionRequest,
         origin: Option<String>,
     ) {
         let request = RequestPermissionRequest::new(
@@ -1186,69 +1203,71 @@ impl Driver {
             permission_tool_call(&event, origin.as_deref()),
             permission_options(&event),
         );
-        let decision = match connection.send_request(request).block_task().await {
-            Ok(response) => match response.outcome {
-                RequestPermissionOutcome::Selected(SelectedPermissionOutcome {
-                    option_id, ..
-                }) => permission_decision(&option_id.0, event.can_allow_always),
-                // The client cancels pending permission requests when the prompt
-                // turn is cancelled.
-                RequestPermissionOutcome::Cancelled => Decision::Deny,
-                other => {
-                    tracing::debug!(?other, "unrecognized permission outcome");
-                    Decision::Deny
-                }
-            },
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    call_id = %event.call_id,
-                    "permission request failed; denying the tool call"
-                );
-                Decision::Deny
-            }
-        };
-        let answered = match decision {
-            Decision::AllowOnce => handle.approve(),
-            Decision::AllowAlways => handle.allow_always(),
-            Decision::Deny => handle.deny(),
-        };
-        if let Err(error) = answered {
-            tracing::warn!(%error, call_id = %event.call_id, "permission response discarded");
-        }
+        let reply = connection.send_request(request);
+        self.interactions.insert(
+            id,
+            Box::pin(async move {
+                let decision = match reply.block_task().await {
+                    Ok(response) => match response.outcome {
+                        RequestPermissionOutcome::Selected(SelectedPermissionOutcome {
+                            option_id,
+                            ..
+                        }) => permission_decision(&option_id.0, event.can_allow_always),
+                        RequestPermissionOutcome::Cancelled => PermissionResponse::Deny,
+                        other => {
+                            tracing::debug!(?other, "unrecognized permission outcome");
+                            PermissionResponse::Deny
+                        }
+                    },
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            call_id = %event.call_id,
+                            "permission request failed; denying the tool call"
+                        );
+                        PermissionResponse::Deny
+                    }
+                };
+                manager.respond_permission(id, decision)
+            }),
+        );
     }
 
-    /// Asks the client the questions the question tool raised and answers the
-    /// engine handle with what it returned. Every path answers the handle
-    /// exactly once.
-    ///
-    /// A client that has no form to render the questions, that declines them,
-    /// or that cancels them without answering leaves them unanswered; this
-    /// frontend reports that instead of filling the answers in itself.
-    async fn ask_question(
-        &self,
+    fn ask_question(
+        &mut self,
         connection: &ConnectionTo<Client>,
+        manager: SessionManager,
+        id: InteractionId,
         request: QuestionRequest,
-        handle: RunnerQuestionRequest,
     ) {
         if !self.elicitation_forms {
-            answer_unrouted_question(&handle, QUESTIONS_UNSUPPORTED);
+            if let Err(error) = manager.cancel_question(id, QUESTIONS_UNSUPPORTED) {
+                tracing::warn!(%id, %error, "question cancellation discarded");
+            }
             return;
         }
-        let elicitation = question_elicitation(&self.active_session, &request);
-        let answered = match connection.send_request(elicitation).block_task().await {
-            Ok(response) => match question_answers(&request, response) {
-                Ok(answers) => handle.answer(answers),
-                Err(reason) => handle.cancel(reason),
-            },
-            Err(error) => {
-                tracing::warn!(%error, "question form failed");
-                handle.cancel("letcode could not ask the questions over ACP")
-            }
-        };
-        if let Err(error) = answered {
-            tracing::warn!(%error, "question response discarded");
-        }
+        let reply = connection.send_request(question_elicitation(&self.active_session, &request));
+        self.interactions.insert(
+            id,
+            Box::pin(async move {
+                let answers = match reply.block_task().await {
+                    Ok(response) => question_answers(&request, response),
+                    Err(error) => {
+                        tracing::warn!(%error, "question form failed");
+                        Err("letcode could not ask the questions over ACP".to_string())
+                    }
+                };
+                match answers {
+                    Ok(answers) => match manager.answer_question(id, answers) {
+                        Err(InteractionError::Invalid(reason)) => {
+                            manager.cancel_question(id, reason)
+                        }
+                        result => result,
+                    },
+                    Err(reason) => manager.cancel_question(id, reason),
+                }
+            }),
+        );
     }
 }
 
@@ -1409,22 +1428,16 @@ fn invalid_params(message: impl Into<String>) -> Error {
     Error::new(ErrorCode::InvalidParams.into(), message)
 }
 
-enum Decision {
-    AllowOnce,
-    AllowAlways,
-    Deny,
-}
-
 /// Maps the option the client returned onto an engine decision.
 ///
 /// `session/request_permission` options are offered from the engine's own
 /// policy, so an answer that names an option this request did not offer is
 /// denied rather than turned into the grant it names.
-fn permission_decision(option_id: &str, repeat_grant_offered: bool) -> Decision {
+fn permission_decision(option_id: &str, repeat_grant_offered: bool) -> PermissionResponse {
     match option_id {
-        PERMISSION_ALLOW_ONCE => Decision::AllowOnce,
-        PERMISSION_ALLOW_ALWAYS if repeat_grant_offered => Decision::AllowAlways,
-        _ => Decision::Deny,
+        PERMISSION_ALLOW_ONCE => PermissionResponse::AllowOnce,
+        PERMISSION_ALLOW_ALWAYS if repeat_grant_offered => PermissionResponse::AllowAlways,
+        _ => PermissionResponse::Deny,
     }
 }
 
@@ -1470,14 +1483,6 @@ fn permission_tool_call(event: &PermissionRequestEvent, origin: Option<&str>) ->
                     .and_then(|arguments| serde_json::from_str(arguments).ok()),
             ),
     )
-}
-
-/// Answers engine interaction handles this frontend does not route to the
-/// client, so the waiting tool call reports the outcome instead of stalling.
-fn answer_unrouted_question(handle: &RunnerQuestionRequest, reason: &str) {
-    if let Err(error) = handle.cancel(reason) {
-        tracing::warn!(%error, "question request discarded");
-    }
 }
 
 /// Whether the client advertises the form elicitation a question is asked

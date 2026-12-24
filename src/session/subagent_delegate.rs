@@ -23,6 +23,7 @@ use super::subagent_event_sender;
 
 #[derive(Clone)]
 pub(super) struct RunnerSubagentDelegate {
+    pub(super) interactions: crate::session::interaction::Interactions,
     pub(super) child_completions: Option<ChildCompletions>,
     pub(super) runtime: SubagentPool,
     pub(super) sessions_dir: PathBuf,
@@ -205,8 +206,9 @@ impl SubagentDelegate for RunnerSubagentDelegate {
             .background_event_tx
             .clone()
             .or_else(|| self.event_tx.clone());
-        let event_sender =
-            event_tx.map(|tx| subagent_event_sender((tx, self.child_live_text.clone())));
+        let event_sender = event_tx.map(|tx| {
+            subagent_event_sender((tx, self.child_live_text.clone(), self.interactions.clone()))
+        });
         let Some(control_tx) = self.background_control_tx.clone() else {
             return Ok(());
         };
@@ -217,9 +219,11 @@ impl SubagentDelegate for RunnerSubagentDelegate {
         let event_tx = self.event_tx.clone();
         let background_event_tx = self.background_event_tx.clone();
         let live_text = self.child_live_text.clone();
+        let interactions = self.interactions.clone();
         let make_delegate: crate::subagent::MessageDelegateFactory =
             Arc::new(move |runtime, transcript| {
                 Ok(Arc::new(RunnerSubagentDelegate {
+                    interactions: interactions.clone(),
                     child_completions: Some(ChildCompletions::default()),
                     runtime,
                     sessions_dir: sessions_dir.clone(),
@@ -481,7 +485,13 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                 } else {
                     self.event_tx.clone()
                 }
-                .map(|event_tx| subagent_event_sender((event_tx, self.child_live_text.clone()))),
+                .map(|event_tx| {
+                    subagent_event_sender((
+                        event_tx,
+                        self.child_live_text.clone(),
+                        self.interactions.clone(),
+                    ))
+                }),
             );
             let started = match started {
                 Ok(started) => started,

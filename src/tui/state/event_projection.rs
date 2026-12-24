@@ -10,7 +10,6 @@ pub(super) struct EventProjection<'a> {
     pub(super) retry: &'a mut Option<RetryNoticeState>,
     pub(super) phase: &'a mut AppPhase,
     pub(super) active_tool_call_id: &'a mut Option<String>,
-    pub(super) pending_permission: &'a mut Option<PermissionView>,
     pub(super) model_token_usage: &'a mut Option<ModelTokenUsage>,
     pub(super) compaction_active: &'a mut bool,
     pub(super) compaction_animation_start_frame: &'a mut usize,
@@ -49,7 +48,6 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
             *projection.retry = None;
             *projection.phase = AppPhase::Running;
             *projection.active_tool_call_id = None;
-            *projection.pending_permission = None;
             *projection.ignore_late_tool_events = false;
         }
         SessionEvent::RetryScheduled(retry) => {
@@ -238,7 +236,6 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
             projection.timeline.finish_compaction(false);
             *projection.phase = AppPhase::Completed;
             *projection.active_tool_call_id = None;
-            *projection.pending_permission = None;
             *projection.latest_auto_continue = AutoContinueState::default();
             if let Some(todo) = projection.latest_todo.as_mut() {
                 todo.auto_continue = AutoContinueState::default();
@@ -262,7 +259,6 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
                 }
             };
             *projection.active_tool_call_id = None;
-            *projection.pending_permission = None;
             *projection.latest_auto_continue = AutoContinueState::default();
             if let Some(todo) = projection.latest_todo.as_mut() {
                 todo.auto_continue = AutoContinueState::default();
@@ -282,7 +278,6 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
             *projection.compaction_active = false;
             projection.timeline.finish_compaction(false);
             *projection.active_tool_call_id = None;
-            *projection.pending_permission = None;
             *projection.latest_auto_continue = AutoContinueState::default();
             if let Some(todo) = projection.latest_todo.as_mut() {
                 todo.auto_continue = AutoContinueState::default();
@@ -302,7 +297,6 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
             projection.timeline.finish_compaction(false);
             *projection.phase = AppPhase::Completed;
             *projection.active_tool_call_id = None;
-            *projection.pending_permission = None;
             if had_retry {
                 *projection.toast = None;
             }

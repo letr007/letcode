@@ -541,7 +541,7 @@ fn compaction_cancelled_clears_streaming_block_without_error_toast() {
 }
 
 #[test]
-fn permission_resolved_clears_active_tool_and_pending_permission() {
+fn permission_resolved_updates_the_tool_and_timeline() {
     let mut state = TuiState::default();
     let request = PermissionRequestEvent::new("call-1", "shell__exec", "run ls");
 
@@ -551,6 +551,7 @@ fn permission_resolved_clears_active_tool_and_pending_permission() {
     assert_eq!(state.active_tool_call_id.as_deref(), Some("call-1"));
     assert!(state.pending_permission.is_some());
 
+    state.set_pending_permission_projection(None);
     state.apply_event(SessionEvent::PermissionResolved(
         PermissionResolutionEvent::approved("call-1"),
     ));
@@ -616,24 +617,16 @@ fn permission_choice_wraps_and_restarts_with_each_request() {
 }
 
 #[test]
-fn interrupted_event_cancels_active_tool_and_clears_permission() {
+fn interrupted_event_cancels_active_tool() {
     let mut state = TuiState::default();
     state.apply_event(SessionEvent::ToolPending(ToolPendingEvent::new(
         "call-1",
         "shell__exec",
     )));
-    state.set_pending_permission_projection(Some(PermissionView::from_request(
-        PermissionRequestEvent::new("call-1", "shell__exec", "run ls"),
-    )));
-    state.apply_event(SessionEvent::PermissionRequested(
-        PermissionRequestEvent::new("call-1", "shell__exec", "run ls"),
-    ));
-
     state.apply_event(SessionEvent::Interrupted);
 
     assert_eq!(state.phase, AppPhase::Completed);
     assert_eq!(state.active_tool_call_id, None);
-    assert!(state.pending_permission.is_none());
     assert!(matches!(
         state.timeline.items().iter().find_map(|item| match item {
             crate::tui::timeline::TimelineItem::Tool(tool) => Some(tool),

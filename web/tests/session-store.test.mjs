@@ -556,6 +556,25 @@ test("a deleted activation target releases its transition before selecting a rep
   assert.equal(latestSource().url.searchParams.get("session_id"), "A");
 });
 
+test("child interactions remain pending after the parent turn until each request ends", () => {
+  const source = latestSource();
+  const emit = (seq, type, payload) => source.emit(type, { seq, session_id: "A", type, payload });
+  const child = { request_id: "perm-child", call_id: "shared", child_session_id: "child" };
+  const question = { request_id: "q-child", child_session_id: "child", questions: [] };
+  emit(101, "permission_requested", child);
+  emit(102, "question_requested", question);
+  emit(103, "permission_requested", { request_id: "perm-parent", call_id: "shared" });
+  emit(104, "permission_resolved", { request_id: "perm-parent", decision: "deny" });
+  emit(105, "turn_finished", { outcome: "completed" });
+  assert.deepEqual(app.store.snapshot.pending_permissions, [child]);
+  assert.deepEqual(app.store.snapshot.pending_questions, [question]);
+  emit(106, "question_resolved", { request_id: question.request_id, action: "cancelled" });
+  assert.deepEqual(app.store.snapshot.pending_questions, []);
+  assert.deepEqual(app.store.snapshot.pending_permissions, [child]);
+  emit(107, "permission_resolved", { request_id: child.request_id, decision: "allow_once" });
+  assert.deepEqual(app.store.snapshot.pending_permissions, []);
+});
+
 test("queued prompts stay out of the timeline until dispatched", async () => {
   const source = latestSource();
   const emit = (seq, type, payload) => source.emit(type, { seq, session_id: "A", type, payload });
@@ -843,6 +862,54 @@ test("history navigation installs its event baseline before the retried turn wit
   assert.equal(app.store.messageActionPending, null);
   assert.deepEqual(app.store.messages.map((message) => message.text), ["Earlier prompt", "Edited prompt", "New answer"]);
   assert.equal(calls.some((path) => path.includes("/messages?") || path === "/w/ws1/v1/state?session_id=A"), false);
+});
+
+test("undo keeps child interactions received while its history reload is pending", async () => {
+  const source = latestSource();
+  const history = deferred();
+  override = (url) => {
+    if (url.pathname.endsWith("/undo")) return new Response(null, { status: 202 });
+    if (url.pathname.endsWith("/messages")) return history.promise;
+  };
+  const pending = app.undo();
+  await until(() => calls.some((path) => path.includes("/messages")));
+  const permission = { request_id: "perm-new", child_session_id: "child", tool_name: "fs__write" };
+  source.emit("permission_requested", {
+    seq: 101, session_id: "A", type: "permission_requested", payload: permission,
+  });
+  history.resolve(Response.json({ messages: [], next_before: null }));
+  await pending;
+  assert.deepEqual(app.store.snapshot.pending_permissions, [permission]);
+});
+
+test("redo uses the navigation event when available and reloads history while disconnected", async () => {
+  const source = latestSource();
+  const request = deferred();
+  override = (url) => url.pathname.endsWith("/redo") ? request.promise : undefined;
+  const pending = app.redo();
+  source.emit("session_switched", {
+    seq: 101, session_id: "A", type: "session_switched",
+    payload: {
+      session_id: "A", kind: "resumed", snapshot: makeSnapshot("A", 101),
+      messages: [{ id: "seq-2", role: "user", text: "Restored" }],
+    },
+  });
+  request.resolve(new Response(null, { status: 202 }));
+  await pending;
+  assert.equal(app.store.messages[0].text, "Restored");
+  assert.equal(calls.some((path) => path.includes("/v1/state")), false);
+
+  source.onerror();
+  snapshots.set("A", makeSnapshot("A", 102));
+  override = (url) => {
+    if (url.pathname.endsWith("/redo")) return new Response(null, { status: 202 });
+    if (url.pathname.endsWith("/messages")) {
+      return Response.json({ messages: [{ id: "seq-3", role: "user", text: "Next turn" }] });
+    }
+  };
+  await app.redo();
+  assert.equal(app.store.snapshot.latest_seq, 102);
+  assert.equal(app.store.messages[0].text, "Next turn");
 });
 
 test("switching workspaces closes the old stream, scopes requests, and restores that workspace's session", async () => {

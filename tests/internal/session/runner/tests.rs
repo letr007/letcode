@@ -87,19 +87,6 @@ fn summarize_search_uses_aggregate_and_marks_folded() {
     );
 }
 
-#[tokio::test]
-async fn permission_request_handle_delivers_approval() {
-    let (tx, rx) = oneshot::channel();
-    let handle = RunnerPermissionRequest::new(tx);
-
-    handle.approve().expect("approve succeeds");
-
-    assert_eq!(
-        rx.await.expect("receiver gets response"),
-        PermissionResponse::AllowOnce
-    );
-}
-
 fn credential_delegate(
     parent: &mut Agent,
     default_route: crate::configuration::ModelRoute,
@@ -151,6 +138,7 @@ fn credential_delegate(
     .expect("credential test factory");
     parent.set_subagent_child_factory(Arc::new(factory));
     RunnerSubagentDelegate {
+        interactions: Default::default(),
         child_completions: None,
         runtime: SubagentPool::new(),
         sessions_dir: std::env::temp_dir(),
