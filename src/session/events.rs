@@ -140,6 +140,14 @@ pub(crate) struct ModelCatalogUpdatedEvent {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) enum SessionResumeSource {
+    Loaded,
+    History {
+        draft: Option<crate::user_content::UserMessageContent>,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub(crate) enum SessionTransportEvent {
     TurnStarted,
     UserMessage(UserMessageEvent),
@@ -309,6 +317,7 @@ pub(crate) enum SessionTransportEvent {
         outcome: TurnOutcome,
     },
     SessionResumed {
+        source: SessionResumeSource,
         session_id: String,
         branch_id: String,
         messages: Vec<ConversationMessage>,

@@ -1155,52 +1155,122 @@ fn legacy_cancelled_tool_call_restores_as_terminal_output() {
 
 #[test]
 fn early_tool_start_and_committed_batch_restore_one_call_group() {
-    let call = HistoryToolCall {
-        call_id: "early-call".into(),
+    use crate::event_store::{InternalContinuationSource, TranscriptAssistantTurn};
+    use crate::protocol_frames::AssistantPart;
+
+    let call = |id: &str| HistoryToolCall {
+        call_id: id.into(),
         name: "fs__read".into(),
         arguments_json: "{}".into(),
     };
-    let records = vec![
-        record_at(
-            1,
-            TranscriptEvent::ToolCallStarted {
-                call_id: call.call_id.clone(),
-                name: call.name.clone(),
-                args: json!({}),
-            },
-        ),
-        record_at(
-            2,
-            TranscriptEvent::AssistantToolCallBatch {
-                text: Some("Inspecting".into()),
-                reasoning_content: None,
-                reasoning_wire: None,
-                calls: vec![call.clone()],
-            },
-        ),
-        record_at(
-            3,
-            TranscriptEvent::ToolCallCancelled {
-                call_id: call.call_id.clone(),
-                name: call.name.clone(),
-            },
-        ),
-    ];
-    let mut restored = restore_session_history_projection(&records);
+    let start = |id: &str| TranscriptEvent::ToolCallStarted {
+        call_id: id.into(),
+        name: "fs__read".into(),
+        args: json!({}),
+    };
+    let records = [
+        TranscriptEvent::TurnStarted(TurnStartedEvent { turn_id: 1 }),
+        start("first"),
+        TranscriptEvent::UserShellFinished {
+            id: "shell".into(),
+            command: "pwd".into(),
+            result: Err("spawn failed".into()),
+        },
+        start("second"),
+        TranscriptEvent::InternalContinuation {
+            text: "background result".into(),
+            source: InternalContinuationSource::SubagentCompletion,
+        },
+        TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
+            parts: vec![
+                AssistantPart::Text {
+                    text: "Inspecting".into(),
+                },
+                AssistantPart::ToolCall(call("first")),
+                AssistantPart::ToolCall(call("second")),
+                AssistantPart::ToolCall(call("denied")),
+            ],
+        }),
+        TranscriptEvent::ToolCallFinished {
+            call_id: "denied".into(),
+            name: "fs__read".into(),
+            ok: false,
+            output: ToolResult::err("fs__read", "denied"),
+        },
+        TranscriptEvent::ToolCallCancelled {
+            call_id: "second".into(),
+            name: "fs__read".into(),
+        },
+        TranscriptEvent::ToolCallFinished {
+            call_id: "first".into(),
+            name: "fs__read".into(),
+            ok: true,
+            output: ToolResult::ok("fs__read", json!({"content": "ok"})),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, event)| record_at(index as u64 + 1, event))
+    .collect::<Vec<_>>();
+    let mut state = super::history::HistoryProjectionState::default();
+    for (index, record) in records.iter().enumerate() {
+        state.apply_record(record);
+        let (_, snapshot) = state.snapshot();
+        let projected = snapshot
+            .into_iter()
+            .map(|entry| entry.item)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            projected,
+            restore_session_history_projection(&records[..=index])
+        );
+    }
+    let pending = project_session_history_tree(&records[..8]);
+    assert!(pending.iter().all(|entry| entry.tree_target_id().is_none()));
+    let tree = project_session_history_tree(&records);
+    let [assistant, shell, continuation] = tree.as_slice() else {
+        panic!("expected the assistant batch followed by the two interleaved messages")
+    };
+    assert_eq!(assistant.tree_target_id().as_deref(), Some("entry-6"));
+    assert_eq!(assistant.position, Some(9));
+    assert_eq!(shell.parent_id.as_deref(), Some("entry-6"));
+    assert_eq!(shell.position, Some(9));
+    assert_eq!(continuation.parent_id.as_deref(), Some("entry-3"));
+    assert!(continuation.is_current);
+    let tools = assistant
+        .details
+        .iter()
+        .filter_map(|detail| match detail {
+            SessionHistoryDetail::Tool {
+                call_id, status, ..
+            } => Some((call_id.as_str(), *status)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     assert_eq!(
-        restored
-            .iter()
-            .filter(|item| matches!(item,
-                HistoryItem::AssistantTurn { parts, .. }
-                    if crate::protocol_frames::assistant_parts_calls(parts).next().is_some()
-            ))
-            .count(),
-        1,
-        "early execution and durable batch describe the same call"
+        tools,
+        [
+            ("first", SessionHistoryToolStatus::Completed),
+            ("second", SessionHistoryToolStatus::Cancelled),
+            ("denied", SessionHistoryToolStatus::Failed),
+        ]
     );
-    restored.push(HistoryItem::user("next prompt"));
+    let restored = restore_session_history_projection(&records);
+    assert_eq!(restored[0].assistant_text().as_deref(), Some("Inspecting"));
+    assert!(matches!(
+        restored.as_slice(),
+        [
+            HistoryItem::AssistantTurn { .. },
+            HistoryItem::ToolOutput { call_id: denied, output_json, .. },
+            HistoryItem::ToolOutput { call_id: second, output_json: cancellation, .. },
+            HistoryItem::ToolOutput { call_id: first, .. },
+            HistoryItem::UserShell { .. },
+            HistoryItem::InternalContinuation { .. },
+        ] if denied == "denied" && output_json.contains("denied") && second == "second"
+            && cancellation.contains("cancelled") && first == "first"
+    ));
     crate::protocol_frames::validate_history_items_complete(&restored, None)
-        .expect("cancelled early execution leaves a complete history");
+        .expect("the complete batch precedes interleaved messages");
 }
 
 #[test]
@@ -2775,9 +2845,6 @@ fn branch_compaction_validates_against_selected_branch_scope() {
 
 #[test]
 fn navigation_restore_validates_root_compaction_on_root_scope() {
-    // Linear root journal with one modern compaction. Undo must validate the
-    // compaction against the root scope where it was committed, not against the
-    // new history branch created for the navigation (which postdates it).
     let records = vec![
         record_at(
             1,
@@ -2836,71 +2903,19 @@ fn navigation_restore_validates_root_compaction_on_root_scope() {
         ),
     ];
 
-    // Replicate navigate_undo: current = last visible entry, walk up the parent
-    // chain to the User turn root, target = that User entry's parent sequence.
     let entries = project_session_history_tree(&records);
-    let snapshot = build_session_context_snapshot(
-        "s".into(),
-        records.clone(),
-        SessionContextCursor {
-            branch_id: None,
-            leaf_sequence: None,
-        },
-    )
-    .expect("root session context builds");
-    let visible: std::collections::BTreeSet<u64> =
-        snapshot.records.iter().map(|r| r.sequence).collect();
-    let current = entries
-        .iter()
-        .rev()
-        .find(|entry| visible.contains(&entry.sequence))
-        .map(|entry| entry.sequence)
-        .expect("current session history entry");
-    let mut turn_root = entries
-        .iter()
-        .find(|entry| entry.sequence == current)
-        .expect("current history entry exists");
-    while turn_root.kind != SessionHistoryEntryKind::User {
-        let parent_id = turn_root
-            .parent_id
-            .as_deref()
-            .expect("history parent is available");
-        turn_root = entries
-            .iter()
-            .find(|entry| entry.id == parent_id)
-            .expect("history parent exists");
-    }
-    let target = turn_root
-        .parent_id
-        .as_deref()
-        .and_then(|id| id.strip_prefix("entry-"))
-        .and_then(|sequence| sequence.parse::<u64>().ok())
-        .unwrap_or(0);
-    assert_eq!(target, 7, "undo target precedes the most recent user turn");
-    assert!(
-        target > 5,
-        "target must include the compaction in the restore scope"
-    );
-
-    // Replicate navigate_history candidate records and restore validation.
-    let branch_sequence = 10;
-    let branch_id = format!("history-{branch_sequence}");
-    let mut candidate = records.clone();
-    for (sequence, event) in (branch_sequence..).zip([
-        TranscriptEvent::ContextBranchCreated {
-            branch_id: branch_id.clone(),
-            parent_branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
-            base_sequence: target,
-            label: None,
-        },
+    let current = entries.iter().find(|entry| entry.is_current).unwrap();
+    assert_eq!(current.undo_target, 7);
+    let mut candidate = records;
+    for (sequence, event) in (10..).zip([
         TranscriptEvent::ContextCheckout {
-            branch_id: branch_id.clone(),
-            leaf_sequence: target,
+            branch_id: ROOT_CONTEXT_BRANCH_ID.into(),
+            leaf_sequence: current.undo_target,
         },
         TranscriptEvent::HistoryNavigation {
             operation: crate::event_store::HistoryNavigationOperation::Undo,
-            target_sequence: target,
-            redo_stack: vec![current],
+            target_sequence: current.undo_target,
+            redo_stack: vec![current.sequence],
             redo_target_sequence: None,
         },
     ]) {
@@ -2910,7 +2925,7 @@ fn navigation_restore_validates_root_compaction_on_root_scope() {
         "s".into(),
         candidate,
         SessionContextCursor {
-            branch_id: Some(branch_id.clone()),
+            branch_id: None,
             leaf_sequence: None,
         },
         &[],
@@ -2957,8 +2972,8 @@ fn session_history_tree_projects_applied_history_entries() {
     assert_eq!(entries[1].sequence, 2);
     assert_eq!(entries[1].kind, SessionHistoryEntryKind::Other);
     assert_eq!(entries[1].label, "History applied");
-    // The applied-history record sits between the user turn and its reply.
-    assert_eq!(entries[2].parent_id.as_deref(), Some("entry-2"));
+    assert_eq!(entries[1].tree_target_id(), None);
+    assert_eq!(entries[2].parent_id.as_deref(), Some("entry-1"));
 }
 
 #[test]

@@ -1,3 +1,6 @@
+import { type ComposerAttachment, revokePreviewUrls } from "../composerDrafts";
+import type { HistoryDraft } from "../types";
+
 export const MAX_COMPOSER_UNDO_ENTRIES = 100;
 
 export interface ComposerSnapshot {
@@ -5,6 +8,28 @@ export interface ComposerSnapshot {
   selectionStart: number;
   selectionEnd: number;
   shellMode: boolean;
+  resources?: {
+    attachments: ComposerAttachment[];
+    skills: string[];
+  };
+}
+
+export function historyDraftSnapshot(draft: HistoryDraft): ComposerSnapshot {
+  return {
+    text: draft.text,
+    shellMode: false,
+    selectionStart: draft.text.length,
+    selectionEnd: draft.text.length,
+    resources: { attachments: draft.attachments, skills: draft.selected_skills },
+  };
+}
+
+export function hasComposerInput(
+  text: string,
+  attachments: readonly ComposerAttachment[],
+  skills: readonly string[],
+): boolean {
+  return text.trim().length > 0 || attachments.length > 0 || skills.length > 0;
 }
 
 export type ComposerUndoGroup =
@@ -39,7 +64,7 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(value, max));
 }
 
-function normalizeSnapshot(snapshot: ComposerSnapshot): ComposerSnapshot {
+function normalizeSnapshot(snapshot: ComposerSnapshot, includeResources = true): ComposerSnapshot {
   const len = snapshot.text.length;
   const selectionStart = clamp(snapshot.selectionStart, 0, len);
   const selectionEnd = clamp(snapshot.selectionEnd, selectionStart, len);
@@ -48,7 +73,15 @@ function normalizeSnapshot(snapshot: ComposerSnapshot): ComposerSnapshot {
     selectionStart,
     selectionEnd,
     shellMode: snapshot.shellMode,
+    ...(includeResources && snapshot.resources ? { resources: snapshot.resources } : {}),
   };
+}
+
+function discardSnapshots(snapshots: ComposerSnapshot[]): void {
+  for (const snapshot of snapshots) {
+    if (snapshot.resources) revokePreviewUrls(snapshot.resources.attachments);
+  }
+  snapshots.length = 0;
 }
 
 export function composerEditShortcut(
@@ -175,11 +208,11 @@ export class ComposerUndoHistory {
       cursorContinuous && shouldCoalesceGroup(this.lastGroup, group);
     if (!coalesce) {
       if (this.undoStack.length >= MAX_COMPOSER_UNDO_ENTRIES) {
-        this.undoStack.shift();
+        discardSnapshots(this.undoStack.splice(0, 1));
       }
       this.undoStack.push(normalized);
     }
-    this.redoStack.length = 0;
+    discardSnapshots(this.redoStack);
     this.lastGroup = group;
     this.lastAfterCursor = afterCursor;
   }
@@ -190,8 +223,8 @@ export class ComposerUndoHistory {
   }
 
   clear(): void {
-    this.undoStack.length = 0;
-    this.redoStack.length = 0;
+    discardSnapshots(this.undoStack);
+    discardSnapshots(this.redoStack);
     this.lastGroup = null;
     this.lastAfterCursor = null;
   }
@@ -201,7 +234,7 @@ export class ComposerUndoHistory {
     if (!previous) {
       return null;
     }
-    this.redoStack.push(normalizeSnapshot(current));
+    this.redoStack.push(normalizeSnapshot(current, !!previous.resources));
     this.breakGroup();
     return normalizeSnapshot(previous);
   }
@@ -212,9 +245,9 @@ export class ComposerUndoHistory {
       return null;
     }
     if (this.undoStack.length >= MAX_COMPOSER_UNDO_ENTRIES) {
-      this.undoStack.shift();
+      discardSnapshots(this.undoStack.splice(0, 1));
     }
-    this.undoStack.push(normalizeSnapshot(current));
+    this.undoStack.push(normalizeSnapshot(current, !!next.resources));
     this.breakGroup();
     return normalizeSnapshot(next);
   }

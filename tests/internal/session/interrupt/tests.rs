@@ -93,3 +93,77 @@ fn only_unfinished_delegations_owned_by_this_session_are_interrupted() {
             if run_id == "second" && child_session_id == "child" && status == "interrupted"
     ));
 }
+
+#[test]
+fn forked_turn_recovers_only_calls_pending_at_the_fork_point() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut recorder = TranscriptRecorder::create(dir.path()).unwrap();
+    let id = recorder.session_id().to_owned();
+    recorder
+        .record_turn_started(TurnStartedEvent { turn_id: 1 })
+        .unwrap();
+    recorder
+        .record_tool_call_started("early", "fs__read", serde_json::json!({}))
+        .unwrap();
+    recorder
+        .record_assistant_parts(
+            ["early", "later"]
+                .into_iter()
+                .map(|call_id| {
+                    crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
+                        call_id: call_id.into(),
+                        name: "fs__read".into(),
+                        arguments_json: "{}".into(),
+                    })
+                })
+                .collect(),
+        )
+        .unwrap();
+    recorder
+        .record_tool_call_cancelled("later", "fs__read")
+        .unwrap();
+    let base_sequence = recorder.sequence();
+    recorder
+        .record_tool_call_cancelled("early", "fs__read")
+        .unwrap();
+    recorder.record_turn_interrupted(Some(1)).unwrap();
+    recorder
+        .append_transaction(vec![
+            (
+                TranscriptEvent::ContextBranchCreated {
+                    branch_id: "child".into(),
+                    parent_branch_id: ROOT_CONTEXT_BRANCH_ID.into(),
+                    base_sequence,
+                    label: None,
+                },
+                None,
+            ),
+            (
+                TranscriptEvent::ContextCheckout {
+                    branch_id: "child".into(),
+                    leaf_sequence: base_sequence,
+                },
+                None,
+            ),
+        ])
+        .unwrap();
+
+    let events = recovery_events(&recorder);
+    assert!(matches!(
+        events.as_slice(),
+        [
+            (TranscriptEvent::ToolCallCancelled { call_id, .. }, Some(call_branch)),
+            (TranscriptEvent::TurnInterrupted { turn_id: Some(1) }, Some(turn_branch))
+        ] if call_id == "early" && call_branch == "child" && turn_branch == "child"
+    ));
+    drop(recorder);
+
+    let mut reopened = TranscriptRecorder::open_existing(dir.path(), &id).unwrap();
+    let replayed = recovery_events(&reopened);
+    assert_eq!(
+        serde_json::to_value(&replayed).unwrap(),
+        serde_json::to_value(events).unwrap()
+    );
+    reopened.append_transaction(replayed).unwrap();
+    assert!(recovery_events(&reopened).is_empty());
+}

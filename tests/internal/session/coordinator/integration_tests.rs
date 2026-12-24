@@ -526,6 +526,162 @@ fn durable_navigation_reopens_with_multilevel_redo_and_preserves_siblings_on_new
 }
 
 #[test]
+fn undo_and_redo_follow_turn_and_shell_completion_boundaries_across_branches() {
+    use crate::event_store::{
+        InternalContinuationSource, ROOT_CONTEXT_BRANCH_ID, ToolResult, TranscriptEvent,
+        TurnFinalizedEvent, TurnStartedEvent,
+    };
+    use crate::protocol_frames::{AssistantPart, history_items_from_frames};
+    use crate::request_builder::{HistoryItem, HistoryToolCall};
+    use crate::session::journal::persist_turn_start;
+
+    let mut transcript = temp_transcript();
+    let mut agent = test_agent();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    {
+        let mut recorder = transcript.lock().unwrap();
+        recorder.record_user_message("first").unwrap();
+        recorder.record_assistant_message("base").unwrap();
+        recorder.record_user_message("sibling").unwrap();
+    }
+    dispatch_navigation(
+        SessionCommand::NavigateHistory {
+            target_entry_id: "entry-2".into(),
+        },
+        &mut agent,
+        &transcript,
+        &tx,
+        &mut rx,
+    );
+    let (directory, session_id, branch) = {
+        let mut recorder = transcript.lock().unwrap();
+        persist_turn_start(
+            &mut recorder,
+            TranscriptEvent::UserMessage {
+                content: "inspect".into(),
+            },
+            TurnStartedEvent { turn_id: 1 },
+        )
+        .unwrap();
+        let branch = recorder.current_context_branch_id().unwrap().to_owned();
+        recorder
+            .record_assistant_parts(vec![AssistantPart::ToolCall(HistoryToolCall {
+                call_id: "read".into(),
+                name: "fs__read".into(),
+                arguments_json: "{}".into(),
+            })])
+            .unwrap();
+        recorder
+            .record_tool_call_started("read", "fs__read", serde_json::json!({}))
+            .unwrap();
+        for id in ["early", "late"] {
+            recorder
+                .record_user_shell_started(id.into(), id.into(), Some(branch.clone()))
+                .unwrap();
+        }
+        let finish_shell = |recorder: &mut TranscriptRecorder, id: &str| {
+            recorder
+                .record_user_shell_finished(
+                    id.into(),
+                    id.into(),
+                    Err("command failed".into()),
+                    Some(branch.clone()),
+                )
+                .unwrap();
+        };
+        finish_shell(&mut recorder, "early");
+        recorder
+            .record_tool_call_finished(
+                "read",
+                "fs__read",
+                true,
+                ToolResult::ok("fs__read", serde_json::json!({"text": "ok"})),
+            )
+            .unwrap();
+        recorder
+            .record_internal_continuation("in turn", InternalContinuationSource::ShellCompletion)
+            .unwrap();
+        recorder.record_assistant_message("answer").unwrap();
+        let completed = |turn_id, tool_call_count, continuation_count| TurnFinalizedEvent {
+            turn_id,
+            outcome: "completed".into(),
+            tool_call_count,
+            continuation_count,
+            write_effects: 0,
+            validation_effects: 0,
+            failed_validation_effects: 0,
+            validation_advisory_emitted: false,
+        };
+        recorder.record_turn_finalized(completed(1, 1, 1)).unwrap();
+        finish_shell(&mut recorder, "late");
+        persist_turn_start(
+            &mut recorder,
+            TranscriptEvent::InternalContinuation {
+                text: "wake up".into(),
+                source: InternalContinuationSource::SubagentCompletion,
+            },
+            TurnStartedEvent { turn_id: 2 },
+        )
+        .unwrap();
+        recorder
+            .record_assistant_message("background answer")
+            .unwrap();
+        recorder.record_turn_finalized(completed(2, 0, 0)).unwrap();
+        (
+            recorder.path().parent().unwrap().to_owned(),
+            recorder.session_id().to_owned(),
+            branch,
+        )
+    };
+
+    let child = branch.as_str();
+    for (command, expected_branch, answer, shells) in [
+        (SessionCommand::Undo, child, "answer", 2),
+        (SessionCommand::Undo, child, "answer", 1),
+        (SessionCommand::Undo, ROOT_CONTEXT_BRANCH_ID, "base", 0),
+        (SessionCommand::Redo, child, "answer", 1),
+        (SessionCommand::Redo, child, "answer", 2),
+        (SessionCommand::Redo, child, "background answer", 2),
+    ] {
+        let before = transcript.lock().unwrap().records().len();
+        dispatch_navigation(command, &mut agent, &transcript, &tx, &mut rx);
+        let history = agent.history_for_test();
+        assert_eq!(agent.last_visible_assistant_text().as_deref(), Some(answer));
+        assert_eq!(
+            history.contains(&HistoryItem::internal_continuation("wake up")),
+            answer == "background answer"
+        );
+        assert_eq!(
+            history
+                .iter()
+                .filter(|item| matches!(item, HistoryItem::UserShell { .. }))
+                .count(),
+            shells
+        );
+        if shells == 0 {
+            assert_eq!(
+                history,
+                [HistoryItem::user("first"), HistoryItem::assistant("base")]
+            );
+        } else {
+            assert!(history.contains(&HistoryItem::internal_continuation("in turn")));
+            assert!(history.iter().any(
+                |item| matches!(item, HistoryItem::UserShell { text } if text.contains("early"))
+            ));
+        }
+        drop(transcript);
+        let reopened = crate::session::prepare_resume_package(&directory, &session_id).unwrap();
+        assert_eq!(reopened.snapshot.branch_id, expected_branch);
+        assert_eq!(
+            history_items_from_frames(&reopened.snapshot.protocol_frames),
+            history
+        );
+        assert_eq!(reopened.recorder.records().len(), before + 2);
+        transcript = Arc::new(Mutex::new(reopened.recorder));
+    }
+}
+
+#[test]
 fn manual_compaction_at_a_history_cursor_forks_on_commit_and_preserves_redo() {
     use crate::context_history::{HistoryApplication, HistorySelection, HistoryTier};
     use crate::event_store::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent};
@@ -597,10 +753,93 @@ fn manual_compaction_at_a_history_cursor_forks_on_commit_and_preserves_redo() {
             .applied_ids
             .contains("compact")
     );
+    let tree = crate::projection::project_session_history_tree(resumed.recorder.records());
+    let marker = tree.last().unwrap();
+    assert!(marker.tree_target_id().is_none());
+    assert!(
+        matches!(&marker.details[..], [crate::projection::SessionHistoryDetail::Compaction{content}] if content == "First · compact\nFirst")
+    );
     let transcript = Arc::new(Mutex::new(resumed.recorder));
     dispatch_navigation(SessionCommand::Redo, &mut agent, &transcript, &tx, &mut rx);
     let restored = agent.runtime_snapshot_for_test();
     assert_eq!(restored.active_context.branch_id, ROOT_CONTEXT_BRANCH_ID);
     assert!(restored.history_archive.applied_ids.is_empty());
     assert_eq!(restored.leaf_sequence, Some(4));
+}
+
+#[test]
+fn selecting_a_tool_batch_retains_the_last_result_when_forking() {
+    use crate::event_store::{ToolResult, TranscriptEvent, TurnStartedEvent};
+    use crate::protocol_frames::AssistantPart;
+    use crate::request_builder::{HistoryItem, HistoryToolCall};
+    use crate::session::journal::persist_turn_start;
+    let transcript = temp_transcript();
+    let mut agent = test_agent();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (assistant, last_result) = {
+        let mut recorder = transcript.lock().unwrap();
+        persist_turn_start(
+            &mut recorder,
+            TranscriptEvent::UserMessage {
+                content: "inspect".into(),
+            },
+            TurnStartedEvent { turn_id: 1 },
+        )
+        .unwrap();
+        recorder
+            .record_assistant_parts(
+                ["first", "second"]
+                    .into_iter()
+                    .map(|id| {
+                        AssistantPart::ToolCall(HistoryToolCall {
+                            call_id: id.into(),
+                            name: "fs__read".into(),
+                            arguments_json: "{}".into(),
+                        })
+                    })
+                    .collect(),
+            )
+            .unwrap();
+        let assistant = recorder.sequence();
+        recorder
+            .record_tool_call_cancelled("second", "fs__read")
+            .unwrap();
+        recorder
+            .record_tool_call_finished(
+                "first",
+                "fs__read",
+                true,
+                ToolResult::ok("fs__read", serde_json::json!({"text":"kept"})),
+            )
+            .unwrap();
+        let last_result = recorder.sequence();
+        recorder.record_assistant_message("abandoned").unwrap();
+        recorder.record_turn_interrupted(Some(1)).unwrap();
+        (assistant, last_result)
+    };
+    dispatch_navigation(
+        SessionCommand::SelectHistoryEntry {
+            entry_id: format!("entry-{assistant}"),
+        },
+        &mut agent,
+        &transcript,
+        &tx,
+        &mut rx,
+    );
+    let history = agent.history_for_test();
+    assert!(matches!(history.last(),Some(HistoryItem::ToolOutput{call_id,..}) if call_id=="first"));
+    assert_eq!(
+        agent.runtime_snapshot_for_test().leaf_sequence,
+        Some(last_result)
+    );
+    let mut recorder = transcript.lock().unwrap();
+    persist_turn_start(
+        &mut recorder,
+        TranscriptEvent::UserMessage {
+            content: "next".into(),
+        },
+        TurnStartedEvent { turn_id: 2 },
+    )
+    .unwrap();
+    assert!(recorder.records().iter().any(|record|matches!(&record.event,TranscriptEvent::ContextBranchCreated {base_sequence,..} if *base_sequence==last_result)));
 }

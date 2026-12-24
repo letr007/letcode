@@ -6,6 +6,8 @@ import {
   type ComposerSnapshot,
   type ComposerUndoGroup,
   ComposerUndoHistory,
+  hasComposerInput,
+  historyDraftSnapshot,
   classifyInputUndoGroup,
   composerEditShortcut,
   deleteToEnd,
@@ -29,6 +31,7 @@ import {
   redo,
   runShell,
   sendPrompt,
+  setAttachedSkills,
   setFakeClient,
   showNotice,
   startNewSession,
@@ -41,8 +44,10 @@ import {
   composerDraftKey,
   composerDrafts,
 } from "../composerDrafts";
-import type { ModelOptionView } from "../types";
+import type { HistoryDraft, ModelOptionView } from "../types";
 import type { SettingsTab } from "./SettingsModal";
+
+export type ComposerRecall = (content: string | HistoryDraft) => void;
 
 interface ComposerProps {
   introLayout?: boolean;
@@ -55,7 +60,7 @@ interface ComposerProps {
   onOpenHistory: () => void;
   onOpenHelp?: () => void;
   onOpenUsage?: () => void;
-  onRegisterRecall?: (fn: ((text: string) => void) | null) => void;
+  onRegisterRecall?: (fn: ComposerRecall | null) => void;
   dockedTop?: boolean;
 }
 
@@ -679,6 +684,7 @@ export function Composer(props: ComposerProps) {
     document.addEventListener("keydown", onDocKeyDown);
     onCleanup(() => {
       uploadGeneration += 1;
+      clearUndoState();
       ++popoverChange;
       window.removeEventListener("resize", settleModel);
       document.removeEventListener("pointerdown", onDocPointerDown);
@@ -715,6 +721,7 @@ export function Composer(props: ComposerProps) {
           uploadGeneration += 1;
           setUploading(false);
           setUploadError(null);
+          clearUndoState();
           composerDrafts.clearWorkspaceAttachments(store.activeWorkspaceId);
           setAttachmentsSignal([]);
         }
@@ -743,6 +750,13 @@ export function Composer(props: ComposerProps) {
     };
   }
 
+  function currentDraftSnapshot(): ComposerSnapshot {
+    return {
+      ...currentComposerSnapshot(),
+      resources: { attachments: attachments(), skills: [...store.attachedSkills] },
+    };
+  }
+
   function clearUndoState() {
     undoHistory.clear();
     pendingBeforeInput = null;
@@ -752,6 +766,14 @@ export function Composer(props: ComposerProps) {
   function applyComposerSnapshot(snapshot: ComposerSnapshot) {
     pendingBeforeInput = null;
     compositionSnapshot = null;
+    if (snapshot.resources) {
+      uploadGeneration += 1;
+      setUploading(false);
+      setUploadingCount(0);
+      setUploadError(null);
+      setAttachments(snapshot.resources.attachments);
+      setAttachedSkills(snapshot.resources.skills);
+    }
     setShellMode(snapshot.shellMode);
     setText(snapshot.text);
     setHistoryCursor(null);
@@ -884,10 +906,15 @@ export function Composer(props: ComposerProps) {
   }
 
   createEffect(() => {
-    props.onRegisterRecall?.((recalled: string) => {
-      undoHistory.record(currentComposerSnapshot(), "discrete", recalled.length);
-      setShellMode(false);
-      setText((prev) => (prev.trim() ? `${recalled}\n${prev}` : recalled));
+    props.onRegisterRecall?.((recalled) => {
+      if (typeof recalled === "string") {
+        undoHistory.record(currentComposerSnapshot(), "discrete", recalled.length);
+        setShellMode(false);
+        setText((prev) => (prev.trim() ? `${recalled}\n${prev}` : recalled));
+      } else {
+        undoHistory.record(currentDraftSnapshot(), "discrete", recalled.text.length);
+        applyComposerSnapshot(historyDraftSnapshot(recalled));
+      }
       requestAnimationFrame(() => {
         resizeTextarea();
         textareaRef?.focus();
@@ -1017,7 +1044,7 @@ export function Composer(props: ComposerProps) {
     }
 
     const currentAttachments = attachments();
-    if ((!trimmed && currentAttachments.length === 0) || sending() || uploading()) {
+    if (!hasInput() || sending() || uploading()) {
       return;
     }
     const submitKey = draftKey();
@@ -1077,17 +1104,17 @@ export function Composer(props: ComposerProps) {
     const shortcut = composerEditShortcut(e);
     if (shortcut) {
       e.preventDefault();
-      const snapshot = currentComposerSnapshot();
       if (shortcut === "undo") {
-        const previous = undoHistory.undo(snapshot);
+        const previous = undoHistory.undo(currentDraftSnapshot());
         if (previous) applyComposerSnapshot(previous);
         return;
       }
       if (shortcut === "redo") {
-        const next = undoHistory.redo(snapshot);
+        const next = undoHistory.redo(currentDraftSnapshot());
         if (next) applyComposerSnapshot(next);
         return;
       }
+      const snapshot = currentComposerSnapshot();
       const edited =
         shortcut === "delete-to-start"
           ? deleteToStart(snapshot.text, snapshot.selectionStart, snapshot.selectionEnd)
@@ -1209,7 +1236,7 @@ export function Composer(props: ComposerProps) {
 
   const shellBlocked = () =>
     shellMode() && (attachments().length > 0 || store.attachedSkills.length > 0);
-  const hasInput = () => text().trim().length > 0 || attachments().length > 0;
+  const hasInput = () => hasComposerInput(text(), attachments(), store.attachedSkills);
   const canSend = () =>
     !sending() &&
     !uploading() &&
@@ -1660,13 +1687,13 @@ export function Composer(props: ComposerProps) {
             onBeforeInput={(e) => {
               if (e.inputType === "historyUndo") {
                 e.preventDefault();
-                const previous = undoHistory.undo(currentComposerSnapshot());
+                const previous = undoHistory.undo(currentDraftSnapshot());
                 if (previous) applyComposerSnapshot(previous);
                 return;
               }
               if (e.inputType === "historyRedo") {
                 e.preventDefault();
-                const next = undoHistory.redo(currentComposerSnapshot());
+                const next = undoHistory.redo(currentDraftSnapshot());
                 if (next) applyComposerSnapshot(next);
                 return;
               }

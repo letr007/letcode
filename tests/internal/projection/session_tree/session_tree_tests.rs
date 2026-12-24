@@ -103,3 +103,107 @@ fn settings_preserve_redo_until_a_new_turn_or_user_shell_starts() {
         records.pop();
     }
 }
+
+#[test]
+fn reasoning_stays_with_its_iteration_and_does_not_advance_the_cursor() {
+    use crate::event_store::InternalContinuationSource;
+    let thought = |content: &str| TranscriptEvent::ReasoningMessage {
+        content: content.into(),
+        duration_ms: Some(245),
+    };
+    let records = [
+        record(
+            1,
+            TranscriptEvent::UserMessage {
+                content: "question".into(),
+            },
+        ),
+        record(2, thought("interrupted")),
+        record(
+            3,
+            TranscriptEvent::InternalContinuation {
+                text: "resume".into(),
+                source: InternalContinuationSource::StreamRecovery,
+            },
+        ),
+        record(4, thought("analysis")),
+        record(
+            5,
+            TranscriptEvent::AssistantMessage {
+                content: "answer".into(),
+            },
+        ),
+    ];
+    let tree = project_session_history_tree(&records);
+    let [user, interrupted, continuation, answer] = tree.as_slice() else {
+        panic!("unexpected history {tree:?}")
+    };
+    assert_eq!(interrupted.tree_target_id(), None);
+    assert_eq!(continuation.parent_id.as_deref(), Some(user.id.as_str()));
+    assert!(
+        matches!(&answer.details[..],[SessionHistoryDetail::Reasoning{content,duration_ms:Some(245)}] if content=="analysis")
+    );
+    assert!(
+        matches!(&interrupted.details[..],[SessionHistoryDetail::Reasoning{content,..}] if content=="interrupted")
+    );
+    assert_eq!(answer.undo_target, 0);
+}
+
+#[test]
+fn undeclared_cancellation_does_not_create_a_continuation_point() {
+    let records = [
+        record(
+            1,
+            TranscriptEvent::UserMessage {
+                content: "prompt".into(),
+            },
+        ),
+        record(
+            2,
+            TranscriptEvent::ReasoningMessage {
+                content: "partial".into(),
+                duration_ms: None,
+            },
+        ),
+        record(
+            3,
+            TranscriptEvent::ToolCallCancelled {
+                call_id: "unused".into(),
+                name: "fs__read".into(),
+            },
+        ),
+    ];
+    let entries = project_session_history_tree(&records);
+    let [user, thinking] = entries.as_slice() else {
+        panic!("unexpected tree {entries:?}")
+    };
+    assert!(user.is_current);
+    assert_eq!(thinking.tree_target_id(), None);
+}
+
+#[test]
+fn a_nested_branch_at_an_inherited_position_keeps_the_original_parent() {
+    let child = |sequence, branch: &str, parent: &str| {
+        record(
+            sequence,
+            TranscriptEvent::ContextBranchCreated {
+                branch_id: branch.into(),
+                parent_branch_id: parent.into(),
+                base_sequence: 1,
+                label: None,
+            },
+        )
+    };
+    let prompt = |content: &str| TranscriptEvent::UserMessage {
+        content: content.into(),
+    };
+    let entries = project_session_history_tree(&[
+        record(1, prompt("root")),
+        child(2, "a", ROOT_CONTEXT_BRANCH_ID),
+        branch_record(3, "a", prompt("left")),
+        child(4, "b", "a"),
+        branch_record(5, "b", prompt("right")),
+    ]);
+    assert_eq!(entries[1].tree_target_id().as_deref(), Some("entry-1"));
+    assert_eq!(entries[2].tree_target_id(), entries[1].tree_target_id());
+}

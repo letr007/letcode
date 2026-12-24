@@ -440,6 +440,27 @@ pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
             .dialog()
             .is_some_and(|dialog| dialog.kind == DialogKind::SessionPicker);
 
+        if let Some(dialog) = state
+            .dialog()
+            .filter(|dialog| dialog.kind == DialogKind::HistoryTree)
+        {
+            if dialog.detail_focused {
+                return match key.code {
+                    KeyCode::Up => InputAction::DialogPrev,
+                    KeyCode::Down => InputAction::DialogNext,
+                    KeyCode::Left | KeyCode::Esc => InputAction::DialogCancel,
+                    _ => InputAction::NoOp,
+                };
+            }
+            if key.code == KeyCode::Right
+                && dialog
+                    .selected_item()
+                    .is_some_and(|item| item.history_detail.is_some())
+            {
+                return InputAction::DialogToggle;
+            }
+        }
+
         return if search_dialog {
             match key.code {
                 KeyCode::Up => InputAction::DialogPrev,

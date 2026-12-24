@@ -1568,6 +1568,14 @@ fn a_background_completion_closes_its_run_without_a_parent_call_id() {
     );
     assert_eq!(timeline.active_subagents().len(), 1);
 
+    let mut other_branch = Timeline::new();
+    other_branch.inherit_live_tasks(timeline.clone(), &[]);
+    assert_eq!(other_branch.active_subagents(), timeline.active_subagents());
+    assert!(other_branch.items().is_empty());
+    other_branch
+        .finish_background_subagent_tool(None, &completed_run("run-detached", "child-detached"));
+    assert!(other_branch.active_subagents().is_empty());
+
     assert!(
         timeline.finish_background_subagent_tool(
             None,

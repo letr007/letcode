@@ -60,6 +60,41 @@ pub fn render_picker(
         return;
     }
 
+    if dialog.kind == DialogKind::HistoryTree
+        && dialog.detail_focused
+        && let Some(item) = dialog.selected_item()
+        && let Some(text) = item.history_detail.as_deref()
+    {
+        let [title, body, footer] = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .areas(inner);
+        render_header(frame, title, theme, &item.label);
+        let content = Paragraph::new(text)
+            .style(item_style(theme))
+            .wrap(Wrap { trim: false });
+        let max_scroll = content
+            .line_count(body.width)
+            .saturating_sub(body.height as usize);
+        let max_scroll = u16::try_from(max_scroll).unwrap_or(u16::MAX);
+        let scroll = dialog.detail_scroll.min(max_scroll);
+        if let Some(active) = state.dialog_mut() {
+            active.detail_scroll_max = max_scroll;
+            active.detail_scroll = scroll;
+        }
+        frame.render_widget(content.scroll((scroll, 0)), body);
+        let hint = format!(
+            "↑/↓ {}  ·  Esc {}",
+            state.t("ui.scroll"),
+            state.t("ui.back")
+        );
+        frame.render_widget(Paragraph::new(hint).style(muted_style(theme)), footer);
+        render_three_sided_frame(frame, picker_area, theme);
+        return;
+    }
+
     render_header(
         frame,
         Rect::new(inner.x, inner.y, inner.width, 1),
@@ -145,6 +180,21 @@ pub fn render_picker(
             render_expert_model_picker_footer(frame, footer_area, theme, state);
         } else if dialog.kind == DialogKind::SessionPicker {
             render_session_picker_footer(frame, footer_area, theme, state, dialog);
+        } else if dialog.kind == DialogKind::HistoryTree {
+            let mut hints = Vec::new();
+            if let Some(item) = dialog.selected_item() {
+                if !item.detail_only {
+                    hints.push(format!("Enter {}", state.t("ui.navigate")));
+                }
+                if item.history_detail.is_some() {
+                    hints.push(format!("→ {}", state.t("subagent.details")));
+                }
+            }
+            hints.push(format!("Esc {}", state.t("ui.close")));
+            frame.render_widget(
+                Paragraph::new(hints.join("  ·  ")).style(muted_style(theme)),
+                footer_area,
+            );
         } else {
             frame.render_widget(Block::default().style(theme.elevated_style()), footer_area);
         }

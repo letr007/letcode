@@ -54,7 +54,7 @@ REPL 支持与 TUI 相同的会话命令：`/model`、`/permission`、`/reasonin
 
 - `/lang [en|zh-CN]`、`/language [en|zh-CN]`：切换界面语言，无参数时显示编号选择。
 - `/rename [title]`：无参数时提示输入标题。
-- `/undo`、`/redo`：按回合回退或恢复历史。
+- `/undo` 和 `/redo` 每次撤销或恢复一个回合或一次独立的 Shell 交互。回合内提交的 Shell 结果随回合一起撤销。
 - `/fake [auto|codex|anthropic|antigravity|off]`：查看或切换请求伪装。
 - `/tools [compact|detailed]`：控制后续工具输出是否展开。
 - `/agents`：先选专家，再输入模型编号列表；不输入编号表示恢复默认路由。

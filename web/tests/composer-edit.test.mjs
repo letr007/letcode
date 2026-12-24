@@ -7,6 +7,7 @@ import {
   composerEditShortcut,
   deleteToEnd,
   deleteToStart,
+  historyDraftSnapshot,
 } from "../src/components/composerEdit.ts";
 
 function keyEvent(overrides) {
@@ -142,4 +143,26 @@ test("undo history enforces maximum entry capacity", () => {
   }
   assert.equal(count, MAX_COMPOSER_UNDO_ENTRIES);
   assert.equal(current.text, "s5");
+});
+
+test("history selection replaces the draft as one undoable edit, including skills and attachments", () => {
+  const history = new ComposerUndoHistory();
+  const before = {
+    text: "draft", selectionStart: 1, selectionEnd: 4, shellMode: true,
+    resources: {
+      attachments: [{ attachment_id: "old", previewUrl: "blob:old" }],
+      skills: ["existing"],
+    },
+  };
+  const selected = historyDraftSnapshot({
+    text: "recalled", selected_skills: ["inspect"],
+    attachments: [{ attachment_id: "new", label: "spec.pdf" }],
+  });
+  history.record(before, "discrete", selected.selectionEnd);
+  assert.equal(selected.shellMode, false);
+  assert.equal(selected.selectionEnd, selected.text.length);
+  assert.deepEqual(history.undo(selected), before);
+  assert.equal(history.undo(before), null);
+  assert.deepEqual(history.redo(before), selected);
+  assert.deepEqual(history.undo(selected), before);
 });

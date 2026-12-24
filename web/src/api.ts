@@ -11,6 +11,7 @@ import type {
   SessionActivatedResponse,
   SessionListResponse,
   SessionHistoryResponse,
+  HistorySelectionResponse,
   SessionMessagesResponse,
   UsageReport,
   ConnectRemoteWorkspaceRequest,
@@ -306,6 +307,13 @@ export async function deleteSession(sessionId: string): Promise<void> {
 
 export async function fetchSessionHistory(sessionId: string): Promise<SessionHistoryResponse> {
   return request<SessionHistoryResponse>(`/v1/sessions/${encodeURIComponent(sessionId)}/history`);
+}
+
+export function selectHistoryEntry(sessionId: string, entryId: string): Promise<HistorySelectionResponse> {
+  return request<HistorySelectionResponse>(`/v1/sessions/${encodeURIComponent(sessionId)}/history/select`, {
+    method: "POST",
+    body: JSON.stringify({ entry_id: entryId }),
+  });
 }
 
 export async function fetchSessionChildren(sessionId: string): Promise<ChildSessionsResponse> {

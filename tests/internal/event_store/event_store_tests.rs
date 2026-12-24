@@ -832,7 +832,7 @@ fn transaction_io_failure_poison_does_not_advance_or_switch_scope() {
         );
         assert_eq!(recorder.sequence(), 0);
         assert_eq!(recorder.current_context_branch_id(), Some("parent"));
-        assert_eq!(recorder.active_turn_trackers.get("parent"), None);
+        assert!(recorder.records().is_empty());
         assert_eq!(recorder.health(), RecorderHealth::Poisoned);
         assert_eq!(
             *calls.lock().unwrap(),
@@ -1261,7 +1261,7 @@ mod restoration {
         }
 
         #[test]
-        fn open_reconstructs_metadata_only_branch_tracker_from_parent_projection() {
+        fn branch_inherits_the_open_calls_at_its_fork_point_before_and_after_reopen() {
             let base_dir = journal_test_dir("metadata-only-branch-tracker");
             let mut recorder = TranscriptRecorder::create(&base_dir).expect("create recorder");
             recorder
@@ -1272,6 +1272,10 @@ mod restoration {
                 .expect("start parent tool");
             let base_sequence = recorder.sequence();
             recorder
+                .record_tool_call_cancelled("parent-call", "fs__read")
+                .unwrap();
+            recorder.record_turn_interrupted(Some(1)).unwrap();
+            recorder
                 .record_context_branch_created(
                     "metadata-only",
                     ROOT_CONTEXT_BRANCH_ID,
@@ -1279,18 +1283,20 @@ mod restoration {
                     None,
                 )
                 .expect("create metadata-only branch");
+            recorder.set_current_context_branch_id(Some("metadata-only".into()));
+            let live = recorder.interrupt_transcript_plan().unwrap();
+            assert_eq!(live.2, Some(1));
+            assert_eq!(
+                live.3,
+                vec![("parent-call".to_owned(), "fs__read".to_owned())]
+            );
             let session_id = recorder.session_id().to_string();
             drop(recorder);
 
             let mut reopened = TranscriptRecorder::open_existing(&base_dir, &session_id)
                 .expect("reopen metadata-only branch transcript");
             reopened.set_current_context_branch_id(Some("metadata-only".into()));
-            assert_eq!(
-                reopened
-                    .unfinished_tool_calls_in_active_turn()
-                    .expect("metadata-only tracker should be available"),
-                vec![("parent-call".into(), "fs__read".into())]
-            );
+            assert_eq!(reopened.interrupt_transcript_plan().unwrap(), live);
         }
 
         #[test]

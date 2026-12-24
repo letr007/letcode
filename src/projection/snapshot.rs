@@ -1,4 +1,5 @@
 use super::branch::resolve_branch_context;
+#[cfg(test)]
 use super::restore::history_item_to_conversation_message;
 use super::runtime::{
     self, runtime_projection_records, runtime_snapshot_from_resolved_context_unbound,
@@ -7,16 +8,20 @@ use super::validation::validate_projection_events;
 use super::{
     project_workflow_state, restore_latest_model_projection,
     restore_latest_permission_mode_projection, restore_max_turn_id_projection,
-    restore_session_history_projection,
 };
 #[cfg(test)]
-use super::{replay_context_tree, validate_context_projection_events};
+use super::{
+    replay_context_tree, restore_session_history_projection, validate_context_projection_events,
+};
 #[cfg(test)]
 use crate::context_view::{self, ContextViewProjection};
-use crate::event_store::{ChildSessionSummary, ConversationMessage, TranscriptRecord};
+#[cfg(test)]
+use crate::event_store::ConversationMessage;
+use crate::event_store::{ChildSessionSummary, TranscriptRecord};
 use crate::protocol_frames::ProtocolFrame;
 #[cfg(test)]
 use crate::protocol_frames::history_items_to_frames;
+#[cfg(test)]
 use crate::request_builder::HistoryItem;
 use crate::runtime_context::RuntimeSnapshot;
 
@@ -26,8 +31,8 @@ pub(crate) struct SessionContextCursor {
     pub leaf_sequence: Option<u64>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct SessionRestoreSnapshot {
     pub session_id: String,
     pub branch_id: String,
@@ -115,6 +120,7 @@ pub(super) struct ResolvedBranchContext {
     pub(super) records: Vec<TranscriptRecord>,
 }
 
+#[cfg(test)]
 pub(crate) fn build_session_context_snapshot(
     session_id: String,
     records: Vec<TranscriptRecord>,

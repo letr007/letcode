@@ -3797,6 +3797,7 @@ fn session_resumed_event_replaces_timeline_not_appends() {
 
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "session-1".into(),
+        source: SessionResumeSource::Loaded,
         branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
         messages: vec![crate::agent::ConversationMessage {
             role: crate::agent::ConversationRole::User,
@@ -3827,6 +3828,58 @@ fn session_resumed_event_replaces_timeline_not_appends() {
 }
 
 #[test]
+fn history_navigation_keeps_live_tasks_and_child_questions_until_session_replacement() {
+    let mut runtime = runtime();
+    runtime.state_mut().session_id = Some("s".into());
+    runtime.apply_session_transport_event(SessionTransportEvent::BackgroundShellStarted {
+        session_id: Some("s".into()),
+        task_id: "bg".into(),
+        command: "check".into(),
+        title: None,
+    });
+    runtime.apply_session_transport_event(SessionTransportEvent::ChildSessionEvent {
+        child_session_id: "child".into(),
+        agent_name: Some("explorer".into()),
+        parent_tool_call_id: None,
+        event: SessionEvent::UserMessage(UserMessageEvent::new("background work")),
+    });
+    runtime.state_mut().set_input("/undo");
+    assert_eq!(
+        runtime.handle_input_action(InputAction::Submit).unwrap(),
+        Some(RuntimeCommand::Undo)
+    );
+    let (tx, mut rx) = oneshot::channel();
+    runtime.apply_session_transport_event(SessionTransportEvent::ChildQuestionRequested {
+        child_session_id: "child".into(),
+        request: sample_question_request(false),
+        handle: RunnerQuestionRequest::new(tx),
+    });
+    let resume = |source| SessionTransportEvent::SessionResumed {
+        session_id: "s".into(),
+        source,
+        branch_id: ROOT_CONTEXT_BRANCH_ID.into(),
+        messages: Vec::new(),
+        records: Vec::new(),
+        model_id: None,
+        token_usage: None,
+        runtime_context: event_context("s", 0),
+        expert_models: indexmap::IndexMap::new(),
+    };
+    runtime.apply_session_transport_event(resume(SessionResumeSource::History { draft: None }));
+    assert!(runtime.state().has_running_child_session());
+    assert_eq!(runtime.state().background_shells[0].task_id, "bg");
+    assert_eq!(runtime.state().phase, AppPhase::WaitingForPermission);
+    runtime
+        .handle_input_action(InputAction::QuestionPickOption(1))
+        .unwrap();
+    assert_eq!(rx.try_recv().unwrap().unwrap().answers, vec![vec!["Fast"]]);
+
+    runtime.apply_session_transport_event(resume(SessionResumeSource::Loaded));
+    assert!(!runtime.state().has_running_child_session());
+    assert!(runtime.state().background_shells.is_empty());
+}
+
+#[test]
 fn session_error_clears_pending_idle_resume() {
     let mut runtime = runtime();
     runtime.session_resume_pending = true;
@@ -3849,6 +3902,7 @@ fn session_resume_projection_failure_clears_pending_and_reports_error() {
 
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "session-1".into(),
+        source: SessionResumeSource::Loaded,
         branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
         messages: Vec::new(),
         records: vec![TranscriptRecord {
@@ -3891,6 +3945,7 @@ fn session_resumed_event_restores_recorded_model() {
 
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "session-1".into(),
+        source: SessionResumeSource::Loaded,
         branch_id: "feature-a".into(),
         messages: Vec::new(),
         records: vec![crate::event_store::TranscriptRecord {
@@ -3957,6 +4012,7 @@ fn session_resume_expert_snapshot_clears_previous_session_route() {
 
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "session-1".into(),
+        source: SessionResumeSource::Loaded,
         branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
         messages: Vec::new(),
         records: Vec::new(),
@@ -4045,6 +4101,7 @@ fn invalid_lifecycle_timeline_does_not_clear_parent_permission() {
 
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "new-session".into(),
+        source: SessionResumeSource::Loaded,
         branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
         messages: Vec::new(),
         records: vec![TranscriptRecord {
@@ -4450,6 +4507,7 @@ fn resumed_session_restores_latest_todo_state_from_records() {
 
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "s".into(),
+        source: SessionResumeSource::Loaded,
         branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
         messages: Vec::new(),
         records,
@@ -4496,6 +4554,7 @@ fn empty_todo_snapshot_clears_restored_todo_state() {
     ];
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "s".into(),
+        source: SessionResumeSource::Loaded,
         branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
         messages: Vec::new(),
         records,
@@ -9072,77 +9131,141 @@ mod integration_tests {
     }
 
     #[test]
+    fn history_details_scroll_without_moving_the_session_cursor() {
+        let mut runtime = runtime();
+        let records = [TranscriptRecord {
+            session_id: "session".into(),
+            sequence: 1,
+            timestamp_ms: 0,
+            context_branch_id: None,
+            event: TranscriptEvent::ReasoningMessage {
+                content: "reasoning detail\n".repeat(40),
+                duration_ms: Some(120),
+            },
+        }];
+        runtime.apply_session_transport_event(SessionTransportEvent::SessionHistoryLoaded {
+            entries: crate::projection::project_session_history_tree(&records),
+        });
+        let press = |runtime: &mut TuiRuntime, code| {
+            let action = map_key_event(runtime.state(), KeyEvent::new(code, KeyModifiers::NONE));
+            assert_eq!(runtime.handle_input_action(action).unwrap(), None);
+        };
+        press(&mut runtime, KeyCode::Enter);
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal
+            .draw(|frame| crate::tui::render::render(frame, runtime.state_mut()))
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(text.contains("120 ms"));
+        assert!(text.contains("reasoning detail"));
+        press(&mut runtime, KeyCode::Down);
+        assert_eq!(runtime.state().dialog().unwrap().detail_scroll, 1);
+        press(&mut runtime, KeyCode::Esc);
+        assert!(!runtime.state().dialog().unwrap().detail_focused);
+        press(&mut runtime, KeyCode::Right);
+        assert!(runtime.state().dialog().unwrap().detail_focused);
+    }
+
+    #[test]
     fn history_tree_selection_restores_user_content_and_targets_the_parent() {
-        let sessions_dir = std::env::temp_dir().join(format!(
-            "letcode-history-selection-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("time ok")
-                .as_nanos()
+        let sessions = tempfile::tempdir().unwrap();
+        let mut recorder = TranscriptRecorder::create(sessions.path()).unwrap();
+        recorder.record_user_message("first").unwrap();
+        recorder.record_assistant_message("first answer").unwrap();
+        let mut original = TuiState::default();
+        original.set_input("second");
+        original.add_composer_attachment(UserAttachment::from_bytes(
+            "a.png",
+            "image/png",
+            b"image",
         ));
-        std::fs::create_dir_all(&sessions_dir).expect("sessions directory");
-        let mut recorder = TranscriptRecorder::create(&sessions_dir).expect("recorder");
-        let session_id = recorder.session_id().to_string();
-        recorder.record_user_message("first").expect("first user");
+        original.add_composer_skill("review".into());
+        let content = original.composer_content();
         recorder
-            .record_assistant_message("first answer")
-            .expect("first answer");
-        recorder.record_user_message("second").expect("second user");
-        drop(recorder);
-        let transcript = Arc::new(StdMutex::new(
-            TranscriptRecorder::open_existing(&sessions_dir, &session_id).expect("open recorder"),
-        ));
-        let mut state = TuiState::new("gpt-5.5", "GPT-5.5", "default");
-        let (initial_session_id, _) = initial_session_metadata(&transcript).expect("load metadata");
-        state.session_id = Some(initial_session_id);
-        assert_eq!(state.session_id.as_deref(), Some(session_id.as_str()));
-        let (_tx, rx) = mpsc::unbounded_channel();
-        let mut runtime = TuiRuntime::new(
-            state,
-            rx,
-            Vec::new(),
-            Vec::new(),
-            sessions_dir,
-            std::env::temp_dir(),
-        );
-
-        let path = runtime.sessions_dir.join(format!("{session_id}.jsonl"));
-        let records = read_records(&path).expect("records");
-        runtime.apply_session_transport_event(SessionTransportEvent::SessionHistoryLoaded {
-            entries: crate::projection::project_session_history_tree(&records),
-        });
-        let dialog = runtime.state().dialog().expect("history dialog");
-        assert_eq!(dialog.kind, DialogKind::HistoryTree);
-        assert_eq!(dialog.selected_item().expect("selected").id, "entry-3");
-
-        let command = runtime
-            .handle_dialog_accept()
-            .expect("accept user selection");
-        assert_eq!(
-            command,
-            Some(RuntimeCommand::NavigateHistory {
-                target_entry_id: "entry-2".into(),
-            })
-        );
-        assert_eq!(runtime.state().input_buffer, "second");
-
-        runtime.apply_session_transport_event(SessionTransportEvent::SessionHistoryLoaded {
-            entries: crate::projection::project_session_history_tree(&records),
-        });
+            .record_user_message_content(content.clone())
+            .unwrap();
+        let transcript = Arc::new(StdMutex::new(recorder));
+        let mut runtime = runtime();
+        runtime.state_mut().session_id = Some(initial_session_metadata(&transcript).unwrap().0);
+        runtime.state_mut().set_input("unsent");
         runtime
             .state_mut()
-            .dialog_mut()
-            .expect("history dialog")
-            .selected = 1;
-        let command = runtime
-            .handle_dialog_accept()
-            .expect("accept assistant selection");
+            .add_composer_attachment(UserAttachment::from_bytes(
+                "b.md",
+                "text/markdown",
+                b"notes",
+            ));
+        runtime.state_mut().add_composer_skill("inspect".into());
+        let draft = runtime.state().composer_content();
+        let mut agent = test_agent();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut dispatch = |command| {
+            crate::session::SessionCoordinator::dispatch_idle_command(
+                command,
+                &mut agent,
+                &transcript,
+                &tx,
+                None,
+                &crate::session::child_view::ChildLiveText::default(),
+            )
+            .unwrap();
+            rx.try_recv().unwrap()
+        };
+
+        runtime.apply_session_transport_event(dispatch(RuntimeCommand::ShowHistoryTree));
+        let dialog = runtime.state().dialog().unwrap();
+        assert_eq!(dialog.kind, DialogKind::HistoryTree);
+        assert_eq!(dialog.selected_item().unwrap().id, "entry-3");
+        let command = runtime.handle_dialog_accept().unwrap().unwrap();
         assert_eq!(
             command,
-            Some(RuntimeCommand::NavigateHistory {
-                target_entry_id: "entry-2".into(),
-            })
+            RuntimeCommand::SelectHistoryEntry {
+                entry_id: "entry-3".into()
+            }
         );
+        assert_eq!(runtime.state().composer_content(), draft);
+        runtime.apply_session_transport_event(SessionTransportEvent::Error(ErrorEvent::new(
+            "navigation failed",
+        )));
+        assert_eq!(runtime.state().composer_content(), draft);
+
+        runtime.apply_session_transport_event(dispatch(RuntimeCommand::ShowHistoryTree));
+        let command = runtime.handle_dialog_accept().unwrap().unwrap();
+        let resumed = dispatch(command);
+        assert!(
+            matches!(&resumed, SessionTransportEvent::SessionResumed { runtime_context, .. } if runtime_context.leaf_sequence == 2)
+        );
+        runtime.apply_session_transport_event(resumed);
+        assert_eq!(runtime.state().composer_content(), content);
+        runtime.handle_input_action(InputAction::Undo).unwrap();
+        assert_eq!(runtime.state().composer_content(), draft);
+
+        runtime.apply_session_transport_event(dispatch(RuntimeCommand::ShowHistoryTree));
+        assert_eq!(
+            runtime
+                .state()
+                .dialog()
+                .unwrap()
+                .selected_item()
+                .unwrap()
+                .id,
+            "entry-2"
+        );
+        let command = runtime.handle_dialog_accept().unwrap().unwrap();
+        assert_eq!(
+            command,
+            RuntimeCommand::SelectHistoryEntry {
+                entry_id: "entry-2".into()
+            }
+        );
+        runtime.apply_session_transport_event(dispatch(command));
+        assert_eq!(runtime.state().composer_content(), draft);
     }
 
     #[test]
@@ -10016,7 +10139,7 @@ service_tier = true
 
     #[test]
     fn navigation_commands_respect_pending_work() {
-        for state in ["running", "pending", "queued", "background"] {
+        for state in ["running", "pending", "queued"] {
             let mut runtime = runtime();
             match state {
                 "running" => runtime.session_turn_active = true,
@@ -10036,19 +10159,6 @@ service_tier = true
                 "queued" => runtime
                     .queued_prompts
                     .push_back(UserMessageSubmission::from("queued")),
-                "background" => {
-                    runtime.apply_session_transport_event(
-                        SessionTransportEvent::ChildSessionEvent {
-                            child_session_id: "background-child".into(),
-                            agent_name: Some("explorer".into()),
-                            parent_tool_call_id: None,
-                            event: SessionEvent::UserMessage(UserMessageEvent::new(
-                                "background work",
-                            )),
-                        },
-                    );
-                    runtime.apply_session_transport_event(SessionTransportEvent::Done);
-                }
                 _ => unreachable!(),
             }
             for input in ["/undo", "/redo", "/tree"] {
@@ -10067,6 +10177,9 @@ service_tier = true
                 RuntimeCommand::Undo,
                 RuntimeCommand::Redo,
                 RuntimeCommand::ShowHistoryTree,
+                RuntimeCommand::SelectHistoryEntry {
+                    entry_id: "entry-1".into(),
+                },
                 RuntimeCommand::NavigateHistory {
                     target_entry_id: "entry-1".into(),
                 },
@@ -10411,6 +10524,39 @@ fn user_shell_transport_events_drive_timeline_lifecycle() {
         Some(TimelineItem::UserShell(shell)) if shell.running() && shell.stdout == "ok\n"
     ));
 
+    runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
+        session_id: "s".into(),
+        source: SessionResumeSource::History { draft: None },
+        branch_id: ROOT_CONTEXT_BRANCH_ID.into(),
+        messages: Vec::new(),
+        records: vec![TranscriptRecord {
+            session_id: "s".into(),
+            sequence: 1,
+            timestamp_ms: 0,
+            context_branch_id: None,
+            event: TranscriptEvent::UserShellStarted {
+                id: "shell-1".into(),
+                command: "cargo test".into(),
+            },
+        }],
+        model_id: None,
+        token_usage: None,
+        runtime_context: event_context("s", 1),
+        expert_models: indexmap::IndexMap::new(),
+    });
+    assert!(matches!(
+        runtime.state().timeline.items(),
+        [TimelineItem::UserShell(shell)] if shell.running() && shell.stdout == "ok\n"
+    ));
+    assert_eq!(
+        runtime
+            .handle_input_action(InputAction::CancelUserShell)
+            .unwrap(),
+        Some(RuntimeCommand::CancelShell {
+            id: "shell-1".into()
+        })
+    );
+
     runtime.apply_session_transport_event(SessionTransportEvent::UserShellFinished {
         id: "shell-1".into(),
         session_id: "s".into(),
@@ -10661,6 +10807,7 @@ fn model_changed_preserves_context_usage_without_zeroing_and_session_transitions
     ));
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "resumed-session".into(),
+        source: SessionResumeSource::Loaded,
         branch_id: ROOT_CONTEXT_BRANCH_ID.into(),
         messages: Vec::new(),
         records: Vec::new(),
@@ -10690,15 +10837,7 @@ fn model_changed_preserves_context_usage_without_zeroing_and_session_transitions
 
 #[test]
 fn terminal_status_follows_turn_outcomes_blocking_precedence_and_session_resets() {
-    let (_tx, rx) = mpsc::unbounded_channel();
-    let mut runtime = TuiRuntime::new(
-        TuiState::new("primary/gpt-6", "GPT-6", "default"),
-        rx,
-        Vec::new(),
-        Vec::new(),
-        std::env::temp_dir(),
-        std::env::temp_dir(),
-    );
+    let mut runtime = runtime();
 
     assert_eq!(runtime.terminal_status(), TerminalStatus::Idle);
 
@@ -10791,6 +10930,7 @@ fn terminal_status_follows_turn_outcomes_blocking_precedence_and_session_resets(
 
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "resumed-session".into(),
+        source: SessionResumeSource::Loaded,
         branch_id: ROOT_CONTEXT_BRANCH_ID.into(),
         messages: Vec::new(),
         records: Vec::new(),

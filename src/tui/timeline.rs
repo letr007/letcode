@@ -608,6 +608,38 @@ impl Timeline {
         super::transcript_read_model::timeline_from_transcript_records(records)
     }
 
+    pub(crate) fn inherit_live_tasks(&mut self, previous: Self, active_shells: &[String]) {
+        for id in active_shells {
+            if let Some(index) = self.user_shell_index(id)
+                && let TimelineItem::UserShell(shell) = &mut self.items[index]
+            {
+                shell.result = None;
+                if let Some(old) = previous.user_shell_index(id)
+                    && let TimelineItem::UserShell(live) = &previous.items[old]
+                {
+                    shell.stdout.clone_from(&live.stdout);
+                    shell.stderr.clone_from(&live.stderr);
+                }
+            }
+        }
+        for run in previous.settled_runs {
+            self.settle_subagent_run(&run);
+        }
+        for (run, binding) in previous.subagent_tools_by_run {
+            if !binding.background {
+                continue;
+            }
+            let cancelled = previous.tool_indices.get(&binding.call_id).is_some_and(|&index| {
+                matches!(&previous.items[index], TimelineItem::Tool(tool) if tool.status == ToolExecutionStatus::Cancelled)
+            });
+            if binding.finished || cancelled {
+                self.settle_subagent_run(&run);
+            } else if !self.subagent_tools_by_run.contains_key(&run) {
+                self.bind_subagent(binding);
+            }
+        }
+    }
+
     pub fn items(&self) -> &[TimelineItem] {
         &self.items
     }
@@ -2245,22 +2277,26 @@ impl Timeline {
         let mut active = self
             .subagent_tools_by_run
             .values()
-            .filter(|binding| !binding.finished)
+            .filter(|binding| !binding.finished && !self.settled_runs.contains(&binding.run_id))
             .filter_map(|binding| {
-                let index = self.find_tool_index(&binding.call_id)?;
-                let TimelineItem::Tool(tool) = self.items.get(index)? else {
-                    return None;
+                let index = match self.find_tool_index(&binding.call_id) {
+                    Some(index) => {
+                        if matches!(&self.items[index], TimelineItem::Tool(tool) if tool.status == ToolExecutionStatus::Cancelled) {
+                            return None;
+                        }
+                        index
+                    }
+                    None if binding.background => usize::MAX,
+                    _ => return None,
                 };
-                (tool.status != ToolExecutionStatus::Cancelled).then(|| {
-                    (
-                        index,
-                        ActiveSubagent {
-                            agent_name: binding.agent_name.clone(),
-                            task: binding.task.clone(),
-                            title: binding.title.clone(),
-                        },
-                    )
-                })
+                Some((
+                    (index, &binding.run_id),
+                    ActiveSubagent {
+                        agent_name: binding.agent_name.clone(),
+                        task: binding.task.clone(),
+                        title: binding.title.clone(),
+                    },
+                ))
             })
             .collect::<Vec<_>>();
         active.sort_by_key(|(index, _)| *index);

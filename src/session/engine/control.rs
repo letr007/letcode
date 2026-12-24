@@ -44,6 +44,13 @@ pub(crate) enum SessionEngineCommand {
     ContinueSession(BackgroundCompletion),
     Compact,
     ShowHistoryTree,
+    SelectHistoryEntry {
+        entry_id: String,
+        reply: Option<(
+            String,
+            tokio::sync::oneshot::Sender<Result<Option<crate::user_content::UserMessageContent>>>,
+        )>,
+    },
     Undo,
     Redo,
     NavigateHistory {
@@ -90,6 +97,10 @@ impl SessionEngineCommand {
             SessionCommand::Compact => Self::Compact,
             SessionCommand::ShowHistoryTree => Self::ShowHistoryTree,
             SessionCommand::Undo => Self::Undo,
+            SessionCommand::SelectHistoryEntry { entry_id } => Self::SelectHistoryEntry {
+                entry_id,
+                reply: None,
+            },
             SessionCommand::Redo => Self::Redo,
             SessionCommand::NavigateHistory { target_entry_id } => {
                 Self::NavigateHistory { target_entry_id }
@@ -143,6 +154,11 @@ pub(crate) fn session_engine_command_as_session_command(
             Some(crate::session::SessionCommand::ShowHistoryTree)
         }
         SessionEngineCommand::Undo => Some(crate::session::SessionCommand::Undo),
+        SessionEngineCommand::SelectHistoryEntry { entry_id, .. } => {
+            Some(crate::session::SessionCommand::SelectHistoryEntry {
+                entry_id: entry_id.clone(),
+            })
+        }
         SessionEngineCommand::Redo => Some(crate::session::SessionCommand::Redo),
         SessionEngineCommand::NavigateHistory { target_entry_id } => {
             Some(crate::session::SessionCommand::NavigateHistory {
@@ -305,6 +321,16 @@ pub(crate) fn handle_active_turn_command(
 
     // Reading a transcript does not touch the agent, but history navigation
     // rewrites it, so it waits for the turn in every phase that parks commands.
+    if let SessionEngineCommand::SelectHistoryEntry {
+        reply: Some((_, reply)),
+        ..
+    } = command
+    {
+        let _ = reply.send(Err(anyhow!(
+            "history navigation is unavailable while a turn is active"
+        )));
+        return;
+    }
     match &command {
         SessionEngineCommand::Undo | SessionEngineCommand::Redo => {
             let _ = session_transport_tx.send(SessionTransportEvent::Notice(
@@ -315,6 +341,7 @@ pub(crate) fn handle_active_turn_command(
         }
         SessionEngineCommand::ShowHistoryTree
         | SessionEngineCommand::NavigateHistory { .. }
+        | SessionEngineCommand::SelectHistoryEntry { .. }
         | SessionEngineCommand::SubmitPromptFromHistory { .. } => {
             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
                 "history navigation is unavailable while a turn is active",
@@ -413,6 +440,7 @@ fn deferred_command_key(command: &SessionEngineCommand) -> Option<DeferredComman
         | SessionEngineCommand::Undo
         | SessionEngineCommand::Redo
         | SessionEngineCommand::NavigateHistory { .. }
+        | SessionEngineCommand::SelectHistoryEntry { .. }
         | SessionEngineCommand::ViewChild { .. }
         | SessionEngineCommand::ViewParent
         | SessionEngineCommand::ToggleFastMode

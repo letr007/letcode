@@ -289,9 +289,15 @@ fn history_snapshot_normalization_preserves_pending_tool_state() {
         },
     );
     cancelled.apply_record(&next);
+    let reused = entry(5, prefix[1].event.clone());
+    cancelled.apply_record(&reused);
     let (_, view) = cancelled.snapshot();
+    assert!(matches!(
+        view.last().unwrap().item,
+        HistoryItem::UserMessage { .. }
+    ));
     let mut records = prefix;
-    records.extend([cancellation, next]);
+    records.extend([cancellation, next, reused]);
     assert_eq!(
         format!("{view:?}"),
         format!("{:?}", restore_history_projection(&records))

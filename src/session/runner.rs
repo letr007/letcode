@@ -30,7 +30,7 @@ mod subagent_delegate;
 use events::SessionTransportEventMode;
 pub(crate) use events::{
     ModelCatalogEntry, ModelCatalogReasoning, ModelCatalogUpdatedEvent, PermissionResponse,
-    RunnerPermissionRequest, RunnerQuestionRequest, SessionTransportEvent,
+    RunnerPermissionRequest, RunnerQuestionRequest, SessionResumeSource, SessionTransportEvent,
     SessionTransportEventSender,
 };
 

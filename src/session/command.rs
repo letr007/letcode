@@ -39,6 +39,9 @@ pub enum SessionCommand {
     CancelQueuedPrompt(String),
     Compact,
     ShowHistoryTree,
+    SelectHistoryEntry {
+        entry_id: String,
+    },
     Undo,
     Redo,
     NavigateHistory {
@@ -98,9 +101,11 @@ impl SessionCommand {
             Self::Compact | Self::ResumeSession(_) | Self::NewSession => {
                 (false, ActiveTurnCommandDisposition::Reject)
             }
-            Self::ShowHistoryTree | Self::Undo | Self::Redo | Self::NavigateHistory { .. } => {
-                (true, ActiveTurnCommandDisposition::Reject)
-            }
+            Self::ShowHistoryTree
+            | Self::SelectHistoryEntry { .. }
+            | Self::Undo
+            | Self::Redo
+            | Self::NavigateHistory { .. } => (true, ActiveTurnCommandDisposition::Reject),
         };
         CommandSchedule { idle, active_turn }
     }

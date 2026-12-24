@@ -149,7 +149,10 @@ impl RunningTasks {
             SessionTransportEvent::BackgroundShellCompleted { task_id } => self
                 .remove_matching(|task| task.kind == RunningTaskKind::Shell && task.id == *task_id),
             SessionTransportEvent::SessionStarted { .. }
-            | SessionTransportEvent::SessionResumed { .. } => {
+            | SessionTransportEvent::SessionResumed {
+                source: crate::session::SessionResumeSource::Loaded,
+                ..
+            } => {
                 let changed = !self.items.is_empty();
                 self.items.clear();
                 changed

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { beforeEach, afterEach, test } from "node:test";
 import { createRoot } from "solid-js";
 import { timelineRows } from "../src/components/timelineRows.ts";
-import { composerDrafts } from "../src/composerDrafts.ts";
+import { composerDraftKey, composerDrafts } from "../src/composerDrafts.ts";
+import { hasComposerInput, historyDraftSnapshot } from "../src/components/composerEdit.ts";
 
 const saved = new Map([["letcode.activeSessionId:ws1", "A"]]);
 const windowListeners = new Map();
@@ -623,6 +624,86 @@ for (const [action, text] of [["retry", undefined], ["retry", "Edited prompt"], 
     assert.equal(app.store.errorBanner.message, "navigation failed");
   });
 }
+
+test("history selection returns the original draft after the navigation event and sends it once", async () => {
+  const request = deferred();
+  const posts = [];
+  override = (url, init) => {
+    if (init?.method !== "POST") return;
+    posts.push([url.pathname, JSON.parse(init.body)]);
+    if (url.pathname.endsWith("/history/select")) return request.promise;
+    return new Response(null, { status: 202 });
+  };
+  const draft = {
+    text: "Describe this", selected_skills: ["review"],
+    attachments: [{ attachment_id: "staged", label: "image.png", mime: "image/png", size_bytes: 16 }],
+  };
+  const pending = app.selectHistoryEntry("A", "entry-7");
+  latestSource().emit("session_switched", {
+    seq: 101, session_id: "A", type: "session_switched",
+    payload: { session_id: "A", kind: "resumed", snapshot: makeSnapshot("A", 101), messages: [] },
+  });
+  request.resolve(Response.json({ session_id: "A", draft }));
+  const restored = historyDraftSnapshot(await pending);
+  assert.deepEqual(posts, [["/v1/sessions/A/history/select", { entry_id: "entry-7" }]]);
+  const { attachments, skills } = restored.resources;
+  app.setAttachedSkills(skills);
+  assert.ok(hasComposerInput(restored.text, attachments, app.store.attachedSkills));
+  assert.ok(await app.sendPrompt(restored.text, attachments.map((file) => file.attachment_id), app.store.attachedSkills));
+  assert.equal(posts.length, 2);
+  const [url, body] = posts[1];
+  assert.equal(url, "/v1/prompts");
+  assert.equal(body.session_id, "A");
+  assert.equal(body.text, draft.text);
+  assert.deepEqual(body.selected_skills, draft.selected_skills);
+  assert.deepEqual(body.attachment_ids, ["staged"]);
+});
+
+test("a recalled skill can be sent without text or attachments", async () => {
+  let submitted;
+  override = (url, init) => {
+    if (url.pathname.endsWith("/history/select")) {
+      return Response.json({ session_id: "A", draft: { text: "", attachments: [], selected_skills: ["inspect"] } });
+    }
+    if (url.pathname === "/v1/prompts") {
+      submitted = JSON.parse(init.body);
+      return new Response(null, { status: 202 });
+    }
+  };
+  const { text, resources } = historyDraftSnapshot(await app.selectHistoryEntry("A", "entry-3"));
+  assert.ok(hasComposerInput(text, resources.attachments, resources.skills));
+  assert.ok(await app.sendPrompt(text, [], resources.skills));
+  assert.equal(submitted.text, "");
+  assert.deepEqual(submitted.selected_skills, ["inspect"]);
+});
+
+test("failed history selection and navigation to the root leave the draft untouched", async () => {
+  const key = composerDraftKey("ws1", "A");
+  composerDrafts.patch(key, { text: "keep me", skills: ["local"] });
+  composerDrafts.setAttachments(key, [{ attachment_id: "pending" }]);
+  override = (url, init) => {
+    if (!url.pathname.endsWith("/history/select")) return;
+    return JSON.parse(init.body).entry_id === "entry-0"
+      ? Response.json({ session_id: "A", draft: null })
+      : Response.json({ error: { message: "navigation failed" } }, { status: 409 });
+  };
+  await assert.rejects(app.selectHistoryEntry("A", "entry-7"), /navigation failed/);
+  assert.equal(await app.selectHistoryEntry("A", "entry-0"), null);
+  assert.deepEqual(composerDrafts.get(key), { text: "keep me", skills: ["local"], shellMode: false });
+  assert.deepEqual(composerDrafts.getAttachments(key), [{ attachment_id: "pending" }]);
+});
+
+test("a late history response cannot refill a different session", async () => {
+  const request = deferred();
+  override = (url) => url.pathname.endsWith("/history/select") ? request.promise : undefined;
+  const pending = app.selectHistoryEntry("A", "entry-4");
+  await app.switchSession("B");
+  request.resolve(Response.json({
+    session_id: "A", draft: { text: "from A", attachments: [], selected_skills: [] },
+  }));
+  assert.equal(await pending, null);
+  assert.equal(app.store.snapshot.session.id, "B");
+});
 
 test("message actions reject running sessions and release pending state on HTTP failure", async () => {
   const source = latestSource();

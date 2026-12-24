@@ -43,7 +43,7 @@ function defaultStorage(): StorageLike | null {
   }
 }
 
-function revokePreviewUrls(items: readonly ComposerAttachment[]): void {
+export function revokePreviewUrls(items: readonly ComposerAttachment[]): void {
   if (typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") {
     return;
   }

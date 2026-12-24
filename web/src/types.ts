@@ -303,6 +303,30 @@ export interface UsageReport {
   today: number;
 }
 
+export type HistoryEntryDetail =
+  | { kind: "reasoning"; content: string; duration_ms?: number | null }
+  | {
+      kind: "tool";
+      call_id: string;
+      name: string;
+      arguments: string;
+      status: "pending" | "completed" | "failed" | "cancelled";
+      output?: string | null;
+    }
+  | { kind: "compaction"; content: string }
+  | { kind: "shell"; output: string };
+
+export interface HistoryDraft {
+  text: string;
+  selected_skills: string[];
+  attachments: AttachmentUploadResponse[];
+}
+
+export interface HistorySelectionResponse {
+  session_id: string;
+  draft: HistoryDraft | null;
+}
+
 export interface HistoryEntryView {
   id: string;
   parent_id: string | null;
@@ -310,6 +334,8 @@ export interface HistoryEntryView {
   branch_id: string;
   kind: "user" | "assistant" | "other";
   label: string;
+  navigable: boolean;
+  details: HistoryEntryDetail[];
 }
 
 export interface SessionHistoryResponse {

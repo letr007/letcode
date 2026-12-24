@@ -1341,6 +1341,126 @@ async fn projected_user_message_with_stable_id_is_echoed() {
 }
 
 #[tokio::test]
+async fn selecting_history_returns_the_committed_draft_with_fresh_attachment_tickets() {
+    let mut h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let select = |session_id: &str, entry_id: &str| {
+        client
+            .post(format!(
+                "{}/v1/sessions/{session_id}/history/select",
+                h.base_url
+            ))
+            .bearer_auth(&h.token)
+            .json(&json!({"entry_id": entry_id}))
+            .send()
+    };
+    let unavailable = select("other", "entry-1").await.unwrap();
+    assert_eq!(unavailable.status(), StatusCode::CONFLICT);
+    assert!(h.engine.try_recv_control().is_err());
+
+    let image =
+        crate::user_content::UserAttachment::from_bytes("shot.png", "image/png", b"image bytes");
+    let content = UserMessageContent::new("original", vec![image.clone()])
+        .with_selected_skills(vec!["review".into()]);
+    let mut broken = image.clone();
+    broken.data_url = "invalid".into();
+    let records = [
+        TranscriptEvent::UserMessage {
+            content: content.clone(),
+        },
+        TranscriptEvent::AssistantMessage {
+            content: "answer".into(),
+        },
+        TranscriptEvent::UserMessage {
+            content: UserMessageContent::new("broken", vec![broken]),
+        },
+    ];
+    let journal = records
+        .into_iter()
+        .enumerate()
+        .map(|(index, event)| {
+            serde_json::to_string(&TranscriptRecord {
+                session_id: "sess-test-1".into(),
+                sequence: index as u64 + 1,
+                timestamp_ms: 100,
+                context_branch_id: None,
+                event,
+            })
+            .unwrap()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(h._tmp.path().join("sessions/sess-test-1.jsonl"), journal).unwrap();
+    let failed = tokio::time::timeout(Duration::from_secs(3), select("current", "entry-3"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(h.engine.try_recv_control().is_err());
+    let mut draft = Value::Null;
+    for (entry, result) in [("entry-2", None), ("entry-1", Some(content.clone()))] {
+        let response = tokio::spawn(select("current", entry));
+        let command = tokio::time::timeout(Duration::from_secs(3), h.engine.recv_control())
+            .await
+            .unwrap()
+            .unwrap();
+        let SessionEngineControl::Command(SessionEngineCommand::SelectHistoryEntry {
+            entry_id,
+            reply: Some((session_id, reply)),
+        }) = command
+        else {
+            panic!("expected a history selection");
+        };
+        assert_eq!(session_id, "sess-test-1");
+        assert_eq!(entry_id, entry);
+        assert!(!response.is_finished());
+        reply.send(Ok(result)).unwrap();
+        let response = response.await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["session_id"], session_id);
+        if entry == "entry-2" {
+            assert_eq!(body["draft"], Value::Null);
+        } else {
+            draft = body["draft"].clone();
+        }
+    }
+    assert_eq!(draft["text"], content.text);
+    assert_eq!(draft["selected_skills"], json!(["review"]));
+    let attachment = &draft["attachments"][0];
+    let ticket = attachment["attachment_id"].as_str().unwrap();
+    assert_ne!(ticket, image.id);
+    assert_eq!(attachment["label"], image.label);
+    assert_eq!(attachment["mime"], image.mime);
+    assert_eq!(attachment["size_bytes"], b"image bytes".len());
+    assert!(attachment.get("data_url").is_none());
+    let submit = |submission_id: &str| {
+        client
+            .post(format!("{}/v1/prompts", h.base_url))
+            .bearer_auth(&h.token)
+            .json(&json!({
+                "session_id": "sess-test-1",
+                "submission_id": submission_id,
+                "text": draft["text"],
+                "selected_skills": draft["selected_skills"],
+                "attachment_ids": [ticket],
+            }))
+            .send()
+    };
+    assert_eq!(
+        submit("draft").await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    assert!(matches!(h.engine.recv_control().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::Prompt(prompt)) if prompt.content == content));
+    assert_eq!(
+        submit("again").await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
 async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
     let mut h = TestHarness::start(Vec::new(), false, 5).await;
     let client = h.client();
@@ -1373,6 +1493,15 @@ async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
             event: TranscriptEvent::UserMessage {
                 content: UserMessageContent::new("Original continuation", vec![image.clone()])
                     .with_selected_skills(vec!["zh-tech-writing".to_string()]),
+            },
+        },
+        TranscriptRecord {
+            session_id: "sess-test-1".into(),
+            sequence: 4,
+            timestamp_ms: 400,
+            context_branch_id: None,
+            event: TranscriptEvent::UserMessage {
+                content: UserMessageContent::default().with_selected_skills(vec!["review".into()]),
             },
         },
     ];
@@ -1460,6 +1589,21 @@ async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
         .unwrap();
     assert_eq!(duplicate.status(), StatusCode::ACCEPTED);
     assert!(h.engine.try_recv_control().is_err());
+
+    let skill = client
+        .post(format!(
+            "{}/v1/sessions/current/messages/seq-4/retry",
+            h.base_url
+        ))
+        .bearer_auth(&h.token)
+        .json(&json!({ "submission_id": "retry-skill" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(skill.status(), StatusCode::ACCEPTED);
+    assert!(matches!(h.engine.recv_control().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::SubmitPromptFromHistory { prompt, .. })
+            if prompt.content.selected_skills == ["review"] && prompt.content.text.is_empty()));
 }
 
 #[tokio::test]
@@ -1529,6 +1673,9 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
     h.event_tx
         .send(SessionTransportEvent::SessionResumed {
             session_id: "sess-resumed".to_string(),
+            source: crate::session::SessionResumeSource::History {
+                draft: Some("local draft only".into()),
+            },
             branch_id: "main".to_string(),
             records: vec![
                 TranscriptRecord {
@@ -1622,6 +1769,7 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
     assert_eq!(envelope["payload"]["messages"][0]["id"], "seq-2");
     assert_eq!(envelope["payload"]["messages"][0]["text"], "Earlier prompt");
     assert_eq!(envelope["payload"]["next_before"], Value::Null);
+    assert!(!envelope.to_string().contains("local draft only"));
 }
 
 #[tokio::test]
@@ -1824,6 +1972,14 @@ async fn history_tree_preserves_branches_and_messages_follow_checkout() {
     assert_eq!(shell["id"], "entry-8");
     assert_eq!(shell["parent_id"], "entry-6");
     assert_eq!(shell["label"], "User shell: printf ok");
+    assert_eq!(shell["navigable"], true);
+    assert_eq!(shell["details"][0]["kind"], "shell");
+    assert!(
+        shell["details"][0]["output"]
+            .as_str()
+            .unwrap()
+            .contains("test shell failure")
+    );
     assert_eq!(history["entries"][2]["parent_id"], "entry-2");
     assert_eq!(history["entries"][3]["parent_id"], "entry-2");
     assert_eq!(history["entries"][3]["branch_id"], "alternate");

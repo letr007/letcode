@@ -1940,7 +1940,9 @@ fn repl_command_from_session_command(command: SessionCommand) -> ReplCommand {
         SessionCommand::ShowHistoryTree => ReplCommand::ShowHistoryTree,
         SessionCommand::Undo => ReplCommand::Undo,
         SessionCommand::Redo => ReplCommand::Redo,
-        SessionCommand::NavigateHistory { .. } | SessionCommand::SubmitPromptFromHistory { .. } => {
+        SessionCommand::NavigateHistory { .. }
+        | SessionCommand::SelectHistoryEntry { .. }
+        | SessionCommand::SubmitPromptFromHistory { .. } => {
             ReplCommand::Unsupported("cli.unsupported_history".into())
         }
         SessionCommand::ViewChild { .. } | SessionCommand::ViewParent => {

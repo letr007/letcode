@@ -2,7 +2,7 @@ import { Match, Show, Switch, createEffect, createSignal, onCleanup, onMount } f
 import { setCommandOrigin } from "./components/commandOrigin";
 import { useModalExit } from "./components/useModalExit";
 import { AgentsModal } from "./components/AgentsModal";
-import { Composer } from "./components/Composer";
+import { Composer, type ComposerRecall } from "./components/Composer";
 import { HelpModal } from "./components/HelpModal";
 import { UsageModal } from "./components/UsageModal";
 import { HistoryTree } from "./components/HistoryTree";
@@ -75,7 +75,10 @@ export function App() {
     if (id) setHistorySessionId(id);
   };
   createEffect(() => {
-    if (store.snapshot?.session.id !== historySessionId() || store.snapshot?.session.status !== "idle") {
+    if (
+      store.workspaceTransition || store.sessionTransition ||
+      store.snapshot?.session.id !== historySessionId() || store.snapshot?.session.status !== "idle"
+    ) {
       setHistorySessionId(null);
     }
   });
@@ -155,7 +158,7 @@ export function App() {
     onCleanup(() => window.clearTimeout(timer));
   });
 
-  let composerRecall: ((text: string) => void) | null = null;
+  let composerRecall: ComposerRecall | null = null;
   const sessionStatus = () => store.snapshot?.session.status ?? "idle";
   const hasDockedTray = () =>
     (store.snapshot?.pending_permissions.length ?? 0) > 0 ||
@@ -587,7 +590,15 @@ export function App() {
         </div>
 
         <Show when={historySessionId()} keyed>
-          {(sessionId) => <HistoryTree sessionId={sessionId} onClose={() => setHistorySessionId(null)} />}
+          {(sessionId) => (
+            <HistoryTree
+              sessionId={sessionId}
+              onClose={(draft) => {
+                setHistorySessionId(null);
+                if (draft) composerRecall?.(draft);
+              }}
+            />
+          )}
         </Show>
         <Show when={store.workspaces.find((ws) => ws.id === store.activeWorkspaceId)?.remote_url ?? "local"} keyed>
           {(_client) => <>

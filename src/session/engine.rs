@@ -104,6 +104,21 @@ impl SessionEngineIngress {
         ))
     }
 
+    pub(crate) async fn select_history_entry(
+        &self,
+        session_id: String,
+        entry_id: String,
+    ) -> Result<Option<crate::user_content::UserMessageContent>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.send_control(SessionEngineControl::Command(
+            SessionEngineCommand::SelectHistoryEntry {
+                entry_id,
+                reply: Some((session_id, tx)),
+            },
+        ))?;
+        rx.await.map_err(|_| SessionEngineIngressError)?
+    }
+
     pub fn cancel_prompt(
         &self,
         submission_id: impl Into<String>,
@@ -1777,6 +1792,20 @@ async fn run_engine_loop(
                     continue;
                 }
 
+                if let SessionEngineCommand::SelectHistoryEntry {
+                    entry_id,
+                    reply: Some((session_id, reply)),
+                } = command {
+                    let result = crate::session::SessionCoordinator::select_history_entry(
+                        &mut agent, &transcript, &session_transport_tx, &session_id, entry_id,
+                    );
+                    if result.is_ok() {
+                        close_shell_deliveries(&mut background_deliveries, &session_id);
+                    }
+                    let _ = reply.send(result);
+                    continue;
+                }
+
                 if let Some(session_command) = session_engine_command_as_idle_session_command(&command) {
                     if let SessionEngineCommand::ViewChild { navigation, anchor_child_session_id } = &command {
                         apply_engine_view_child(
@@ -1790,14 +1819,6 @@ async fn run_engine_loop(
                             &child_live_text,
                         );
                     } else {
-                        let history_navigation = matches!(
-                            command,
-                            SessionEngineCommand::Undo
-                                | SessionEngineCommand::Redo
-                                | SessionEngineCommand::NavigateHistory { .. }
-                        );
-                        if history_navigation
-                            && let Some(historian) = &agent.historian_runtime { historian.cancel(); }
                         let dispatch_result = crate::session::SessionCoordinator::dispatch_idle_command(
                             session_command,
                             &mut agent,
@@ -2008,7 +2029,6 @@ async fn run_engine_loop(
                     | SessionEngineCommand::CancelShell { .. }
                     | SessionEngineCommand::UserShellFinished { .. } => unreachable!("user shell handled above"),
                     SessionEngineCommand::SubmitPromptFromHistory { target_entry_id, prompt } => {
-                        if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
                         match crate::session::SessionCoordinator::dispatch_idle_command(
                             crate::session::SessionCommand::NavigateHistory { target_entry_id },
                             &mut agent,
@@ -2084,6 +2104,7 @@ async fn run_engine_loop(
                     | SessionEngineCommand::Undo
                     | SessionEngineCommand::Redo
                     | SessionEngineCommand::NavigateHistory { .. }
+                    | SessionEngineCommand::SelectHistoryEntry { .. }
                     | SessionEngineCommand::SetPermissionMode(_)
                     | SessionEngineCommand::SetModel(_)
                     | SessionEngineCommand::SetExpertAllowedModels { .. }
@@ -2213,6 +2234,7 @@ async fn run_engine_loop(
                                 runner.prepare_subagent_runtime(&mut agent)?;
                                 auto_review_service.clear_sticky();
                                 Ok(SessionTransportEvent::SessionResumed {
+                                    source: crate::session::SessionResumeSource::Loaded,
                                     session_id: session_id.clone(), branch_id: snapshot.branch_id,
                                     messages: restored_redacted_messages(
                                         &session_id,
@@ -2378,6 +2400,7 @@ async fn run_engine_loop(
                             break;
                         }
                         let _ = session_transport_tx.send(SessionTransportEvent::SessionResumed {
+                            source: crate::session::SessionResumeSource::Loaded,
                             session_id: resumed_event_session_id,
                             branch_id: resumed_event_branch_id,
                             messages: resumed_event_messages,

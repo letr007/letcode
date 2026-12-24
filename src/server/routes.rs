@@ -48,13 +48,14 @@ use super::manager::SessionManager;
 use super::protocol::{
     AgentsCatalogResponse, ApiError, AttachmentUploadResponse, ChildSessionMessagesResponse,
     ChildSessionView, ChildSessionsResponse, ConfigEntryView, ConfigSnapshotResponse,
-    ExpertAgentView, HealthResponse, HistoryAttachmentView, HistoryEntryView, HistoryMessageView,
-    HistoryToolView, LoginRequest, NavigateHistoryRequest, PROTOCOL_VERSION, PairExchangeRequest,
-    PermissionDecisionRequest, ProviderConfigView, ProviderModelConfigView, ProviderModelsResponse,
-    PushSubscriptionRequest, PushUnsubscribeRequest, QuestionAnswerRequest, RemoteModelView,
-    RenameSessionRequest, RetryMessageRequest, SessionHistoryResponse, SessionListResponse,
-    SessionMessagesResponse, SessionRunStatus, SessionSummaryView, ShellListResponse, ShellStatus,
-    ShellView, SubagentResultView, SubmitPromptRequest, SubmitShellRequest, UpdateConfigRequest,
+    ExpertAgentView, HealthResponse, HistoryAttachmentView, HistoryDraft, HistoryEntryView,
+    HistoryMessageView, HistoryToolView, LoginRequest, NavigateHistoryRequest, PROTOCOL_VERSION,
+    PairExchangeRequest, PermissionDecisionRequest, ProviderConfigView, ProviderModelConfigView,
+    ProviderModelsResponse, PushSubscriptionRequest, PushUnsubscribeRequest, QuestionAnswerRequest,
+    RemoteModelView, RenameSessionRequest, RetryMessageRequest, SelectHistoryRequest,
+    SelectHistoryResponse, SessionHistoryResponse, SessionListResponse, SessionMessagesResponse,
+    SessionRunStatus, SessionSummaryView, ShellListResponse, ShellStatus, ShellView,
+    SubagentResultView, SubmitPromptRequest, SubmitShellRequest, UpdateConfigRequest,
     UpdateExpertModelsRequest, UpdateSettingsRequest, UpsertProviderRequest,
     VapidPublicKeyResponse,
 };
@@ -81,6 +82,7 @@ pub(crate) struct AppState {
 }
 
 struct StoredAttachment {
+    session_id: Option<String>,
     attachment: UserAttachment,
     created_at: Instant,
 }
@@ -90,37 +92,60 @@ pub(crate) struct AttachmentStore {
     items: Mutex<HashMap<String, StoredAttachment>>,
 }
 
+struct PreparedAttachment {
+    attachment: UserAttachment,
+    upload: AttachmentUploadResponse,
+}
+
+impl PreparedAttachment {
+    fn new(attachment: UserAttachment, size_bytes: usize) -> Result<Self, ApiError> {
+        let token = random_token(12).map_err(|error| ApiError::internal(error.to_string()))?;
+        Ok(Self {
+            upload: AttachmentUploadResponse {
+                attachment_id: format!("att-{token}"),
+                label: attachment.label.clone(),
+                mime: attachment.mime.clone(),
+                size_bytes,
+            },
+            attachment,
+        })
+    }
+}
+
 impl AttachmentStore {
-    fn insert(&self, attachment: UserAttachment) -> Result<String, ApiError> {
-        let id = format!(
-            "att-{}",
-            random_token(12).map_err(|error| ApiError::internal(error.to_string()))?
-        );
-        let now = Instant::now();
+    fn install(
+        &self,
+        session_id: Option<&str>,
+        prepared: Vec<PreparedAttachment>,
+    ) -> Vec<AttachmentUploadResponse> {
         let mut items = self.items.lock().expect("attachments lock poisoned");
+        let now = Instant::now();
         items.retain(|_, item| now.saturating_duration_since(item.created_at) <= ATTACHMENT_TTL);
-        while items.len() >= MAX_STORED_ATTACHMENTS {
+        while items.len() + prepared.len() > MAX_STORED_ATTACHMENTS {
             if let Some(oldest) = items
                 .iter()
                 .min_by_key(|(_, item)| item.created_at)
                 .map(|(k, _)| k.clone())
             {
                 items.remove(&oldest);
-            } else {
-                break;
             }
         }
-        items.insert(
-            id.clone(),
-            StoredAttachment {
-                attachment,
-                created_at: now,
-            },
-        );
-        Ok(id)
+        let mut uploads = Vec::with_capacity(prepared.len());
+        for PreparedAttachment { upload, attachment } in prepared {
+            items.insert(
+                upload.attachment_id.clone(),
+                StoredAttachment {
+                    session_id: session_id.map(str::to_owned),
+                    attachment,
+                    created_at: now,
+                },
+            );
+            uploads.push(upload);
+        }
+        uploads
     }
 
-    fn take_many(&self, ids: &[String]) -> Result<Vec<UserAttachment>, ApiError> {
+    fn take_many(&self, session_id: &str, ids: &[String]) -> Result<Vec<UserAttachment>, ApiError> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -128,7 +153,11 @@ impl AttachmentStore {
         let mut items = self.items.lock().expect("attachments lock poisoned");
         items.retain(|_, item| now.saturating_duration_since(item.created_at) <= ATTACHMENT_TTL);
         for id in ids {
-            if !items.contains_key(id) {
+            if items.get(id).is_none_or(|item| {
+                item.session_id
+                    .as_deref()
+                    .is_some_and(|owner| owner != session_id)
+            }) {
                 return Err(ApiError::bad_request(format!(
                     "attachment '{id}' not found or expired"
                 )));
@@ -236,6 +265,10 @@ fn worker_routes(settings: MethodRouter<AppState>) -> Router<AppState> {
             get(get_child_session_messages),
         )
         .route("/v1/sessions/{id}/history", get(get_session_history))
+        .route(
+            "/v1/sessions/{id}/history/select",
+            post(select_history_entry),
+        )
         .route("/v1/sessions/{id}/navigate", post(navigate_history))
         .route("/v1/sessions/{id}/undo", post(undo_turn))
         .route("/v1/sessions/{id}/redo", post(redo_turn))
@@ -816,17 +849,10 @@ async fn upload_attachment(
         let attachment = media
             .into_attachment(&bytes)
             .map_err(|rejection| ApiError::bad_request(rejection.to_string()))?;
-        let label = attachment.label.clone();
-        let mime = attachment.mime.clone();
-        let attachment_id = state.attachments.insert(attachment)?;
+        let upload = PreparedAttachment::new(attachment, size_bytes)?;
         return Ok((
             StatusCode::CREATED,
-            Json(AttachmentUploadResponse {
-                attachment_id,
-                label,
-                mime,
-                size_bytes,
-            }),
+            Json(state.attachments.install(None, vec![upload]).remove(0)),
         ));
     }
     Err(ApiError::bad_request("multipart form contained no file"))
@@ -837,7 +863,9 @@ async fn submit_prompt(
     Json(payload): Json<SubmitPromptRequest>,
 ) -> Result<StatusCode, ApiError> {
     let bridge = state.sessions.bridge_for(payload.session_id.as_deref())?;
-    let attachments = state.attachments.take_many(&payload.attachment_ids)?;
+    let attachments = state
+        .attachments
+        .take_many(&bridge.current_session_id(), &payload.attachment_ids)?;
     bridge.submit_prompt(
         payload.submission_id,
         payload.text,
@@ -1304,24 +1332,20 @@ async fn get_session_history(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
 ) -> Result<Json<SessionHistoryResponse>, ApiError> {
-    let resolved_id = state.sessions.resolve_session_id(Some(&session_id));
+    let session_id = state.sessions.resolve_session_id(Some(&session_id));
     let sessions_dir = state.sessions_dir.clone();
-    let id_for_task = resolved_id.clone();
     let history = tokio::task::spawn_blocking(move || {
-        let records = load_session_records(&sessions_dir, &id_for_task)?;
-        let selected = selected_source_records(
-            &records,
-            SessionContextCursor {
-                branch_id: None,
-                leaf_sequence: None,
-            },
-        )?;
-        let current_entry_id = project_session_history_tree(&selected)
-            .last()
+        let records = load_session_records(&sessions_dir, &session_id)?;
+        let entries = project_session_history_tree(&records);
+        let current_entry_id = entries
+            .iter()
+            .find(|entry| entry.is_current)
             .map(|entry| entry.id.clone());
-        let entries = project_session_history_tree(&records)
+        let entries = entries
             .into_iter()
             .map(|entry| HistoryEntryView {
+                navigable: entry.tree_target_id().is_some(),
+                details: entry.details,
                 id: entry.id,
                 parent_id: entry.parent_id,
                 sequence: entry.sequence,
@@ -1335,7 +1359,7 @@ async fn get_session_history(
             })
             .collect();
         Ok::<_, anyhow::Error>(SessionHistoryResponse {
-            session_id: id_for_task,
+            session_id,
             entries,
             current_entry_id,
         })
@@ -1346,17 +1370,94 @@ async fn get_session_history(
     Ok(Json(history))
 }
 
+fn prepare_history_attachments(
+    sessions_dir: &Path,
+    session_id: &str,
+    entry_id: &str,
+) -> Result<Vec<PreparedAttachment>, ApiError> {
+    let Some(sequence) = entry_id
+        .strip_prefix("entry-")
+        .and_then(|id| id.parse::<u64>().ok())
+        .filter(|&id| id != 0)
+    else {
+        return Ok(Vec::new());
+    };
+    let records = load_session_records(sessions_dir, session_id).map_err(map_session_load_error)?;
+    let Some(record) = records
+        .into_iter()
+        .find(|record| record.sequence == sequence)
+    else {
+        return Ok(Vec::new());
+    };
+    if record.session_id != session_id {
+        return Err(ApiError::conflict("the active session has changed"));
+    }
+    let TranscriptEvent::UserMessage { content } = record.event else {
+        return Ok(Vec::new());
+    };
+    if content.attachments.len() > MAX_STORED_ATTACHMENTS {
+        return Err(ApiError::bad_request("too many attachments for one draft"));
+    }
+    content
+        .attachments
+        .into_iter()
+        .map(|attachment| {
+            let size_bytes = decode_attachment(&attachment)?.len();
+            PreparedAttachment::new(attachment, size_bytes)
+        })
+        .collect()
+}
+
+async fn select_history_entry(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    Json(payload): Json<SelectHistoryRequest>,
+) -> Result<Json<SelectHistoryResponse>, ApiError> {
+    if payload.entry_id.trim().is_empty() {
+        return Err(ApiError::bad_request("entry_id must not be empty"));
+    }
+    let session_id = state.sessions.resolve_session_id(Some(&session_id));
+    let bridge = state.sessions.loaded_bridge_for_mutation(&session_id)?;
+    let sessions_dir = state.sessions_dir.clone();
+    let owner = session_id.clone();
+    let entry_id = payload.entry_id;
+    let prepared = tokio::task::spawn_blocking(move || {
+        prepare_history_attachments(&sessions_dir, &owner, &entry_id)
+            .map(|attachments| (entry_id, attachments))
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("history draft join failed: {error}")))??;
+    let (entry_id, attachments) = prepared;
+    let content = bridge
+        .select_history_entry(session_id.clone(), entry_id)
+        .await?;
+    let draft = content.map(|mut content| {
+        if let Some(redactor) = crate::redact::installed()
+            && let Some(values) = crate::redact::session_restore_map(&redactor, Some(&session_id))
+        {
+            restore_user_message(&values, &mut content);
+        }
+        HistoryDraft {
+            text: content.text,
+            selected_skills: content.selected_skills,
+            attachments: state.attachments.install(Some(&session_id), attachments),
+        }
+    });
+    Ok(Json(SelectHistoryResponse { session_id, draft }))
+}
+
 async fn retry_message(
     State(state): State<AppState>,
     AxumPath((session_id, message_id)): AxumPath<(String, String)>,
     Json(payload): Json<RetryMessageRequest>,
 ) -> Result<StatusCode, ApiError> {
+    let session_id = state.sessions.resolve_session_id(Some(&session_id));
     let bridge = state.sessions.loaded_bridge_for_mutation(&session_id)?;
     let RetryMessageRequest {
         submission_id,
         text,
     } = payload;
-    let resolved_id = state.sessions.resolve_session_id(Some(&session_id));
+    let resolved_id = session_id.clone();
     let sessions_dir = state.sessions_dir.clone();
     let (target_entry_id, content) = tokio::task::spawn_blocking(move || {
         let sequence = parse_history_message_sequence(&message_id)?;
@@ -1376,17 +1477,17 @@ async fn retry_message(
                 .with_selected_skills(content.selected_skills.clone()),
             None => content.clone(),
         };
-        if content.text.trim().is_empty() && content.attachments.is_empty() {
+        if content.is_empty() {
             return Err(ApiError::bad_request(
-                "retried message must include non-empty text or at least one attachment",
+                "retried message must include text, attachments or skills",
             ));
         }
         let entry_id = format!("entry-{sequence}");
         let target_entry_id = project_session_history_tree(&records)
             .into_iter()
             .find(|entry| entry.id == entry_id)
-            .and_then(|entry| entry.parent_id)
-            .unwrap_or_else(|| "entry-0".to_string());
+            .and_then(|entry| entry.tree_target_id())
+            .ok_or_else(|| ApiError::conflict("history entry is not navigable"))?;
         Ok::<_, ApiError>((target_entry_id, content))
     })
     .await
@@ -3724,6 +3825,17 @@ fn map_session_load_error(error: anyhow::Error) -> ApiError {
     ApiError::internal(error.to_string())
 }
 
+fn decode_attachment(attachment: &UserAttachment) -> Result<Vec<u8>, ApiError> {
+    let prefix = format!("data:{};base64,", attachment.mime);
+    let encoded = attachment
+        .data_url
+        .strip_prefix(&prefix)
+        .ok_or_else(|| ApiError::internal("attachment data URL is invalid"))?;
+    STANDARD
+        .decode(encoded)
+        .map_err(|error| ApiError::internal(error.to_string()))
+}
+
 async fn get_session_attachment(
     State(state): State<AppState>,
     AxumPath((session_id, attachment_id)): AxumPath<(String, String)>,
@@ -3755,14 +3867,7 @@ async fn get_session_attachment(
         }
     })?;
 
-    let prefix = format!("data:{};base64,", attachment.mime);
-    let encoded = attachment
-        .data_url
-        .strip_prefix(&prefix)
-        .ok_or_else(|| ApiError::internal("attachment data URL is invalid"))?;
-    let bytes = STANDARD
-        .decode(encoded)
-        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let bytes = decode_attachment(&attachment)?;
     let content_type = HeaderValue::from_str(&attachment.mime)
         .map_err(|error| ApiError::internal(error.to_string()))?;
     let mut headers = HeaderMap::new();
@@ -3836,25 +3941,29 @@ fn restore_transcript_records_for_session(records: &mut [TranscriptRecord], sess
     }
 }
 
+fn restore_user_message(values: &crate::redact::RestoreMap, content: &mut UserMessageContent) {
+    use crate::user_content::UserMessagePart;
+
+    for part in &mut content.parts {
+        if let UserMessagePart::Text { text } = part {
+            *text = crate::redact::restore_text(values, text);
+        }
+    }
+    content.text = content
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            UserMessagePart::Text { text } => Some(text.as_str()),
+            UserMessagePart::Attachment { .. } => None,
+        })
+        .collect();
+}
+
 fn restore_transcript_event(values: &crate::redact::RestoreMap, event: &mut TranscriptEvent) {
     use crate::redact::{restore_text, restore_value};
-    use crate::user_content::{UserMessageContent, UserMessagePart};
 
     match event {
-        TranscriptEvent::UserMessage { content } => {
-            let skills = content.selected_skills.clone();
-            let parts = content
-                .parts()
-                .into_iter()
-                .map(|part| match part {
-                    UserMessagePart::Text { text } => UserMessagePart::Text {
-                        text: restore_text(values, &text),
-                    },
-                    part => part,
-                })
-                .collect();
-            *content = UserMessageContent::from_parts(parts).with_selected_skills(skills);
-        }
+        TranscriptEvent::UserMessage { content } => restore_user_message(values, content),
         TranscriptEvent::AssistantMessage { content } => {
             *content = restore_text(values, content);
         }

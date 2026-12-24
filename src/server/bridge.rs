@@ -510,7 +510,7 @@ impl ServerBridge {
         }
         if content.is_empty() {
             return Err(ApiError::bad_request(
-                "prompt must include non-empty text or at least one attachment",
+                "prompt must include text, attachments or skills",
             ));
         }
         if !self.mark_submission_seen(&submission_id) {
@@ -952,6 +952,18 @@ impl ServerBridge {
             return Err(ApiError::conflict("the active session has changed"));
         }
         self.submit_command(SessionCommand::NavigateHistory { target_entry_id })
+    }
+
+    pub(crate) async fn select_history_entry(
+        &self,
+        session_id: String,
+        entry_id: String,
+    ) -> Result<Option<UserMessageContent>, ApiError> {
+        self.ensure_idle()?;
+        self.ingress
+            .select_history_entry(session_id, entry_id)
+            .await
+            .map_err(|error| ApiError::conflict(error.to_string()))
     }
 
     pub(crate) fn undo(&self) -> Result<(), ApiError> {
@@ -2081,6 +2093,7 @@ impl ServerBridge {
                 self.notify_global_status();
             }
             SessionTransportEvent::SessionResumed {
+                source,
                 session_id,
                 branch_id,
                 records,
@@ -2088,7 +2101,10 @@ impl ServerBridge {
                 token_usage,
                 ..
             } => {
-                self.clear_pending_interactions();
+                let loaded = matches!(source, crate::session::SessionResumeSource::Loaded);
+                if loaded {
+                    self.clear_pending_interactions();
+                }
                 let restored_title = records.iter().rev().find_map(|record| match &record.event {
                     crate::event_store::TranscriptEvent::SessionTitle { title } => {
                         let restored = crate::redact::restore_session_text(&session_id, title);
@@ -2143,16 +2159,21 @@ impl ServerBridge {
                         prompt_composition: prompt_composition_views(&u.prompt_composition),
                     });
                     state.active_turn = None;
-                    state.child_turns.clear();
-                    state.queued_prompts.clear();
+                    if loaded {
+                        state.child_turns.clear();
+                        state.queued_prompts.clear();
+                        state.pending_shells.clear();
+                        state.projected_user_submissions.clear();
+                        state.pending_permissions.clear();
+                        state.pending_questions.clear();
+                    }
                     let live_shells = state
                         .shells
                         .iter()
-                        .filter(|shell| shell.status == ShellStatus::Running)
+                        .filter(|shell| !loaded && shell.status == ShellStatus::Running)
                         .cloned()
                         .collect::<Vec<_>>();
                     state.shells = projected_shells;
-                    state.pending_shells.clear();
                     for live in live_shells {
                         if let Some(existing) =
                             state.shells.iter_mut().find(|shell| shell.id == live.id)
@@ -2162,9 +2183,6 @@ impl ServerBridge {
                             state.shells.push(live);
                         }
                     }
-                    state.projected_user_submissions.clear();
-                    state.pending_permissions.clear();
-                    state.pending_questions.clear();
                     let mut snapshot = state.snapshot();
                     snapshot.latest_seq = state.latest_seq + 1;
                     state.push_event(

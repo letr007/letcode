@@ -178,9 +178,12 @@ impl TuiRuntime {
             DialogKind::HistoryTree,
             self.state.t("runtime.session_history"),
             Some(self.state.t("runtime.select_entry")),
-            history_tree_dialog_items(entries),
+            history_tree_dialog_items(&self.state, entries),
         );
-        dialog.selected = dialog.items.len().saturating_sub(1);
+        dialog.selected = entries
+            .iter()
+            .position(|entry| entry.is_current)
+            .unwrap_or(0);
         self.state.open_dialog(dialog);
     }
 

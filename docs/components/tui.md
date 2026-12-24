@@ -70,6 +70,8 @@ TUI 在进程内按[工作区和会话](../architecture.md#消息提交与草稿
 | `/agents` | — | 配置专家模型 |
 | `/reasoning` | `/think` | 查看或切换推理强度 |
 | `/display` | — | 调整思考和工具的显示方式 |
+| `/tree` | — | 浏览历史树，查看节点详情或回到选中的位置 |
+| `/undo`、`/redo` | — | 撤销或恢复一次回合或独立的 Shell 交互 |
 | `/compact` | — | 整理会话历史并压缩上下文 |
 | `/language` | `/lang` | 查看或切换界面语言 |
 | `/theme` | — | 查看或切换配色主题 |
@@ -80,6 +82,12 @@ TUI 在进程内按[工作区和会话](../architecture.md#消息提交与草稿
 `/status` 打开用量统计面板，展示 token 总量、每日热力图、近 30 天柱状图、模型和工具排行。
 按 `←` / `→` 在全部工作区和当前工作区之间切换，按 `Esc` 关闭。
 TUI 直接向 [Observability](observability.md#用量与缓存) 查询用量报告。统计包含子会话和已归档会话。
+
+## 历史树
+
+输入 `/tree` 打开历史树。按 `→` 展开选中节点的推理、工具调用或整理详情，按 `↑` 和 `↓` 滚动，按 `Esc` 返回列表。
+
+按 `Enter` 选择用户消息后，游标回到发送前，输入框恢复原消息的文本、附件和技能。撤销这次输入编辑可找回原草稿。按 `Enter` 选择含工具调用的助手回复时，游标落在整批工具结果之后。详见[分支导航与子视图](session.md#分支导航与子视图)。
 
 ## 界面语言与主题
 
@@ -102,6 +110,7 @@ TUI 内置英文和简体中文。
 
 - `src/tui/terminal.rs` 管理终端初始化、原始输入模式和终端恢复。
 - `src/tui/runtime.rs` 处理事件、输入动作、弹窗和视图切换。
+- `src/tui/runtime/history_tree_dialog.rs` 展示历史树条目和节点详情。
 - `src/tui/timeline.rs` 管理时间线条目和事件投影。
 - `src/tui/components/transcript.rs` 负责时间线排版、卡片渲染和虚拟滚动。
 - `src/tui/components/composer.rs` 渲染输入面板和模型、权限信息。

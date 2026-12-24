@@ -327,6 +327,8 @@ pub struct DialogItem {
     pub description: Option<String>,
     pub section: Option<String>,
     pub right_detail: Option<String>,
+    pub(crate) history_detail: Option<std::sync::Arc<str>>,
+    pub(crate) detail_only: bool,
     pub checked: bool,
     pub modified: bool,
 }
@@ -340,6 +342,8 @@ impl DialogItem {
             description: None,
             section: None,
             right_detail: None,
+            history_detail: None,
+            detail_only: false,
             checked: false,
             modified: false,
         }
@@ -2524,6 +2528,8 @@ impl TuiState {
     }
 
     pub fn set_composer_content(&mut self, content: UserMessageContent) {
+        self.record_composer_undo(ComposerUndoGroup::Discrete);
+        self.shell_mode = false;
         let mut parts = content.parts().into_iter().peekable();
         self.input_buffer.clear();
         self.composer_tokens.clear();
@@ -2551,7 +2557,6 @@ impl TuiState {
             }
         }
         self.input_cursor = self.input_buffer.len();
-        self.clear_composer_undo();
         self.assert_composer_token_invariant();
         self.sync_input_phase();
         self.sync_slash_panel();
@@ -2993,7 +2998,7 @@ impl TuiState {
         self.latest_todo = None;
         self.retry = None;
         self.transcript_view = TranscriptViewState::Parent;
-        self.reset_after_session_timeline_replace();
+        self.reset_after_session_timeline_replace(false);
     }
 
     #[cfg(test)]
@@ -3021,7 +3026,7 @@ impl TuiState {
             });
         self.retry = None;
         self.transcript_view = TranscriptViewState::Parent;
-        self.reset_after_session_timeline_replace();
+        self.reset_after_session_timeline_replace(false);
         Ok(())
     }
 
@@ -3033,7 +3038,8 @@ impl TuiState {
         &mut self,
         records: &[TranscriptRecord],
         runtime_context: RuntimeActiveContext,
-    ) -> Result<()> {
+        same_instance: bool,
+    ) -> Result<Timeline> {
         validate_lifecycle_records(records, &runtime_context)?;
         let timeline = Timeline::from_transcript_records(records);
         let mut context = ContextPaneState::default();
@@ -3052,14 +3058,14 @@ impl TuiState {
 
         self.cache_active_child_timeline();
         self.active_session = true;
-        self.timeline = timeline;
+        let previous = std::mem::replace(&mut self.timeline, timeline);
         self.context = context;
         self.latest_auto_continue = latest_auto_continue;
         self.latest_todo = latest_todo;
         self.retry = None;
         self.transcript_view = TranscriptViewState::Parent;
-        self.reset_after_session_timeline_replace();
-        Ok(())
+        self.reset_after_session_timeline_replace(same_instance);
+        Ok(previous)
     }
 
     #[cfg(test)]
@@ -3474,14 +3480,20 @@ impl TuiState {
         self.reproject_pending_permission();
     }
 
-    fn reset_after_session_timeline_replace(&mut self) {
+    fn reset_after_session_timeline_replace(&mut self, same_instance: bool) {
         self.retry = None;
         self.retry_toast_scope = None;
-        self.pending_permission = None;
-        self.pending_question = None;
+        if !same_instance {
+            self.pending_permission = None;
+            self.pending_question = None;
+        }
         self.active_tool_call_id = None;
         self.ignore_late_tool_events = false;
-        self.phase = AppPhase::Completed;
+        self.phase = if self.pending_question.is_some() || self.pending_permission.is_some() {
+            AppPhase::WaitingForPermission
+        } else {
+            AppPhase::Completed
+        };
         self.model_token_usage = None;
         self.sidebar_model_token_usage = None;
         self.output_token_rate = None;

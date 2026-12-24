@@ -12,9 +12,12 @@ use crate::event_store::{
 };
 #[cfg(test)]
 use crate::event_store::{JournalSink, RecorderHealth, TurnStartedEvent, transcript_records_match};
+use crate::projection::{BranchTurn, TurnProjection};
 use crate::user_content::UserMessageContent;
 use crate::workflow_state::{AutoContinueState, TodoItem};
-use anyhow::{Result, anyhow, ensure};
+#[cfg(test)]
+use anyhow::anyhow;
+use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
@@ -33,85 +36,12 @@ pub struct ContextScopeState {
     pub active_experiment: Option<ActiveContextExperiment>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ActiveTurnTracker {
-    pub(crate) turn_id: Option<u64>,
-    pub(crate) unfinished_tool_calls: Vec<(String, String)>,
-}
-
-impl ActiveTurnTracker {
-    fn apply(&mut self, event: &TranscriptEvent) {
-        match event {
-            TranscriptEvent::TurnStarted(event) => {
-                self.turn_id = Some(event.turn_id);
-                self.unfinished_tool_calls.clear();
-            }
-            TranscriptEvent::TurnInterrupted { turn_id }
-                if self.turn_id.is_none() || turn_id.is_none() || *turn_id == self.turn_id =>
-            {
-                self.turn_id = None;
-                self.unfinished_tool_calls.clear();
-            }
-            TranscriptEvent::TurnFinalized(event) if self.turn_id == Some(event.turn_id) => {
-                self.turn_id = None;
-                self.unfinished_tool_calls.clear();
-            }
-            TranscriptEvent::AssistantTurn(turn) => {
-                for call in turn.calls() {
-                    if !self
-                        .unfinished_tool_calls
-                        .iter()
-                        .any(|(id, _)| id == &call.call_id)
-                    {
-                        self.unfinished_tool_calls
-                            .push((call.call_id.clone(), call.name.clone()));
-                    }
-                }
-            }
-            TranscriptEvent::AssistantToolCallBatch { calls, .. } => {
-                for call in calls {
-                    if !self
-                        .unfinished_tool_calls
-                        .iter()
-                        .any(|(id, _)| id == &call.call_id)
-                    {
-                        self.unfinished_tool_calls
-                            .push((call.call_id.clone(), call.name.clone()));
-                    }
-                }
-            }
-            TranscriptEvent::ToolCallStarted { call_id, name, .. }
-                if !self
-                    .unfinished_tool_calls
-                    .iter()
-                    .any(|(id, _)| id == call_id) =>
-            {
-                self.unfinished_tool_calls
-                    .push((call_id.clone(), name.clone()));
-            }
-            TranscriptEvent::ToolCallFinished { call_id, .. }
-            | TranscriptEvent::ToolCallCancelled { call_id, .. } => {
-                self.unfinished_tool_calls.retain(|(id, _)| id != call_id);
-            }
-            _ => {}
-        }
-    }
-
-    fn from_records(records: &[TranscriptRecord]) -> Self {
-        let mut tracker = Self::default();
-        for record in records {
-            tracker.apply(&record.event);
-        }
-        tracker
-    }
-}
-
 pub struct TranscriptRecorder {
     writer: EventWriter,
     current_context_branch_id: Option<String>,
     context_scope_state: Arc<Mutex<ContextScopeState>>,
     reasoning_started_at: std::collections::HashMap<String, std::time::Instant>,
-    pub(crate) active_turn_trackers: HashMap<String, ActiveTurnTracker>,
+    pub(super) turns: TurnProjection,
 }
 
 impl TranscriptRecorder {
@@ -125,10 +55,7 @@ impl TranscriptRecorder {
             current_context_branch_id: None,
             context_scope_state: Arc::new(Mutex::new(ContextScopeState::default())),
             reasoning_started_at: std::collections::HashMap::new(),
-            active_turn_trackers: HashMap::from([(
-                ROOT_CONTEXT_BRANCH_ID.to_string(),
-                ActiveTurnTracker::default(),
-            )]),
+            turns: TurnProjection::new(),
         }
     }
 
@@ -171,10 +98,14 @@ impl TranscriptRecorder {
         session_id: &str,
         repair_partial_tail: bool,
     ) -> Result<Self> {
-        let (writer, (context, current_context_branch_id, active_turn_trackers)) =
+        let (writer, (context, current_context_branch_id, turns)) =
             EventWriter::open(base_dir, session_id, repair_partial_tail, |records| {
                 let context = reconstruct_context_scope_state(records)?;
-                let (branch, turns) = reconstruct_active_turn_trackers(session_id, records)?;
+                let turns = TurnProjection::restore(session_id, records)?;
+                let branch = crate::projection::latest_checkout(records)
+                    .map(|(branch, _)| branch)
+                    .filter(|branch| *branch != ROOT_CONTEXT_BRANCH_ID)
+                    .map(str::to_owned);
                 Ok((context, branch, turns))
             })?;
         Ok(Self {
@@ -182,7 +113,7 @@ impl TranscriptRecorder {
             current_context_branch_id,
             context_scope_state: Arc::new(Mutex::new(context)),
             reasoning_started_at: HashMap::new(),
-            active_turn_trackers,
+            turns,
         })
     }
 
@@ -258,43 +189,29 @@ impl TranscriptRecorder {
     }
 
     pub(crate) fn active_turn_id(&self) -> anyhow::Result<Option<u64>> {
-        Ok(self.current_active_turn_tracker()?.turn_id)
+        Ok(self.turns.branch(self.current_context_branch_id())?.turn_id)
     }
 
     pub(crate) fn unfinished_tool_calls_in_active_turn(
         &self,
     ) -> anyhow::Result<Vec<(String, String)>> {
-        Ok(self.current_active_turn_tracker()?.unfinished_tool_calls)
+        Ok(self
+            .turns
+            .branch(self.current_context_branch_id())?
+            .unfinished_tool_calls
+            .clone())
     }
 
     pub(crate) fn interrupt_transcript_plan(
         &self,
     ) -> anyhow::Result<(u64, Option<String>, Option<u64>, Vec<(String, String)>)> {
+        let turn = self.turns.branch(self.current_context_branch_id())?;
         Ok((
             self.sequence(),
             self.current_context_branch_id.clone(),
-            self.active_turn_id()?,
-            self.unfinished_tool_calls_in_active_turn()?,
+            turn.turn_id,
+            turn.unfinished_tool_calls.clone(),
         ))
-    }
-
-    fn active_branch_key(&self) -> String {
-        self.current_context_branch_id
-            .as_deref()
-            .unwrap_or(ROOT_CONTEXT_BRANCH_ID)
-            .to_string()
-    }
-
-    fn current_active_turn_tracker(&self) -> anyhow::Result<ActiveTurnTracker> {
-        self.active_turn_trackers
-            .get(&self.active_branch_key())
-            .cloned()
-            .ok_or_else(|| {
-                anyhow!(
-                    "active-turn tracker is unavailable for branch '{}'",
-                    self.active_branch_key()
-                )
-            })
     }
 
     /// Adopts a projected legacy branch as the ordinary append scope when a
@@ -933,8 +850,9 @@ impl TranscriptRecorder {
         event: TranscriptEvent,
         context_branch_id: Option<String>,
     ) -> Result<&TranscriptRecord> {
+        let forks = TurnProjection::prepare_forks(self.records(), [&event])?;
         let record = self.writer.append_record(event, context_branch_id)?;
-        apply_active_turn_record(&mut self.active_turn_trackers, record);
+        self.turns.apply(forks, std::slice::from_ref(record));
         Ok(record)
     }
 
@@ -942,9 +860,12 @@ impl TranscriptRecorder {
         &mut self,
         events: Vec<(TranscriptEvent, Option<String>)>,
     ) -> Result<PreparedTransaction<'_>> {
+        let forks =
+            TurnProjection::prepare_forks(self.records(), events.iter().map(|(event, _)| event))?;
         Ok(PreparedTransaction {
             transaction: self.writer.prepare_transaction(events)?,
-            turns: &mut self.active_turn_trackers,
+            turns: &mut self.turns,
+            forks,
         })
     }
 
@@ -958,7 +879,8 @@ impl TranscriptRecorder {
 
 pub(crate) struct PreparedTransaction<'a> {
     transaction: EventTransaction<'a>,
-    turns: &'a mut HashMap<String, ActiveTurnTracker>,
+    turns: &'a mut TurnProjection,
+    forks: Vec<(String, BranchTurn)>,
 }
 
 impl<'a> PreparedTransaction<'a> {
@@ -968,34 +890,9 @@ impl<'a> PreparedTransaction<'a> {
 
     pub(crate) fn commit(self) -> Result<&'a [TranscriptRecord]> {
         let records = self.transaction.commit()?;
-        for record in records {
-            apply_active_turn_record(self.turns, record);
-        }
+        self.turns.apply(self.forks, records);
         Ok(records)
     }
-}
-
-fn apply_active_turn_record(
-    turns: &mut HashMap<String, ActiveTurnTracker>,
-    record: &TranscriptRecord,
-) {
-    if let TranscriptEvent::ContextBranchCreated {
-        branch_id,
-        parent_branch_id,
-        ..
-    } = &record.event
-    {
-        let parent_tracker = turns.get(parent_branch_id).cloned().unwrap_or_default();
-        turns.entry(branch_id.clone()).or_insert(parent_tracker);
-        return;
-    }
-
-    let branch_id = record
-        .context_branch_id
-        .as_deref()
-        .unwrap_or(ROOT_CONTEXT_BRANCH_ID)
-        .to_string();
-    turns.entry(branch_id).or_default().apply(&record.event);
 }
 
 pub fn sync_recorder_branch(recorder: &mut TranscriptRecorder, branch_id: &str) {
@@ -1004,30 +901,6 @@ pub fn sync_recorder_branch(recorder: &mut TranscriptRecorder, branch_id: &str) 
     } else {
         recorder.set_current_context_branch_id(Some(branch_id.to_string()));
     }
-}
-
-fn reconstruct_active_turn_trackers(
-    session_id: &str,
-    records: &[TranscriptRecord],
-) -> Result<(Option<String>, HashMap<String, ActiveTurnTracker>)> {
-    let mut trackers = HashMap::new();
-    let mut branches = vec![ROOT_CONTEXT_BRANCH_ID.to_string()];
-    for record in records {
-        if let TranscriptEvent::ContextBranchCreated { branch_id, .. } = &record.event {
-            branches.push(branch_id.clone());
-        }
-    }
-    branches.sort();
-    branches.dedup();
-    let branch_records =
-        crate::projection::validated_branch_tip_records(session_id, records, &branches)?;
-    for (branch, branch_records) in branches.into_iter().zip(branch_records) {
-        trackers.insert(branch, ActiveTurnTracker::from_records(&branch_records));
-    }
-    let current_branch = crate::projection::effective_branch_id_at_frontier(records)?;
-    let current_context_branch_id =
-        (current_branch != ROOT_CONTEXT_BRANCH_ID).then_some(current_branch);
-    Ok((current_context_branch_id, trackers))
 }
 
 fn reconstruct_context_scope_state(records: &[TranscriptRecord]) -> Result<ContextScopeState> {

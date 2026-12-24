@@ -219,7 +219,9 @@ Projection 根据分支创建事件重建分支拓扑。会话级事件对所有
 - `ReasoningEffortChanged` 按 `provider/model` 分组，每条路由取最后一次记录的思考深度。
 - 快速模式变更按 `provider/model` 分组，每条路由取最后一次记录的档位或关闭状态。
 
-主分支名为 `main`。`ContextBranchCreated` 用 `base_sequence` 标记派生位置。`ContextCheckout` 选择分支，显式指定 `leaf_sequence` 时固定读取位置。`HistoryNavigation` 记录目标序号和重做栈。同一会话的分支共用日志序号。
+主分支名为 `main`。同一会话的分支共用日志序号。`ContextBranchCreated` 用 `base_sequence` 标记派生位置。
+
+历史导航在同一事务中提交 `ContextCheckout` 和 `HistoryNavigation`。前者记录分支与实际读取位置 `leaf_sequence`，后者记录目标节点的序号和重做栈。例如，助手在第 5 条记录里发起工具调用，整批调用在第 9 条记录结束。选择 `entry-5` 时，读取位置为 9。
 
 ### 任务与上下文投影
 
@@ -242,6 +244,7 @@ Projection 根据分支创建事件重建分支拓扑。会话级事件对所有
 - `src/projection/snapshot.rs` 根据可见记录构建会话快照。
 - `src/projection/history.rs` 规范化对话历史与工具调用记录。
 - `src/projection/session_tree.rs` 生成会话分支历史导航树。
+- `src/projection/turn.rs` 按分支跟踪活动回合和待完成的工具调用。
 - `src/projection/job_board.rs` 按委派标识重建任务看板，按子会话标识汇总摘要。
 - `src/session/restore.rs` 校验恢复数据包、检查路由可用性并执行记录器切换。
 - `src/protocol_frames.rs` 定义可用于状态恢复的协议历史项。

@@ -576,6 +576,8 @@ pub(crate) struct HistoryEntryView {
     pub branch_id: String,
     pub kind: &'static str,
     pub label: String,
+    pub navigable: bool,
+    pub details: Vec<crate::projection::SessionHistoryDetail>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -583,6 +585,24 @@ pub(crate) struct SessionHistoryResponse {
     pub session_id: String,
     pub entries: Vec<HistoryEntryView>,
     pub current_entry_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SelectHistoryRequest {
+    pub entry_id: String,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct HistoryDraft {
+    pub text: String,
+    pub selected_skills: Vec<String>,
+    pub attachments: Vec<AttachmentUploadResponse>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SelectHistoryResponse {
+    pub session_id: String,
+    pub draft: Option<HistoryDraft>,
 }
 
 #[derive(Debug, Deserialize)]

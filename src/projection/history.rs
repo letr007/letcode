@@ -21,6 +21,7 @@ pub(super) struct HistoryProjectionEntry {
 pub(super) enum HistoryProjectionOrigin {
     RawTranscript,
     ToolCallStart,
+    ToolCallCancellation,
     CompactionSummary,
     CompactionContinuation,
     LogicalCheckpointSummary,
@@ -55,6 +56,7 @@ pub(super) fn normalize_compaction_tail_start(
     boundary
 }
 
+#[cfg(test)]
 pub(crate) fn restore_session_history_projection(records: &[TranscriptRecord]) -> Vec<HistoryItem> {
     restore_history_projection(records)
         .into_iter()
@@ -69,7 +71,7 @@ pub(super) struct HistoryProjectionState {
     active_turn_id: Option<u64>,
     active_segment_id: Option<u64>,
     archive: crate::event_store::HistoryArchive,
-    cancelled_call_ids: BTreeSet<String>,
+    cancellation_sources: BTreeSet<String>,
 }
 
 impl HistoryProjectionState {
@@ -78,14 +80,23 @@ impl HistoryProjectionState {
             self.redaction_enabled = *enabled;
             return;
         }
-        if let TranscriptEvent::ToolCallCancelled { call_id, .. } = &record.event {
-            self.cancelled_call_ids.insert(call_id.clone());
-        }
         let mut history = std::mem::take(&mut self.history);
         let mut active_turn_id = self.active_turn_id;
         let mut active_segment_id = self.active_segment_id;
         let archive = &mut self.archive;
         match &record.event {
+            TranscriptEvent::ToolCallCancelled { call_id, .. } => {
+                if pending_call(&history, active_turn_id, call_id) {
+                    let mut output = cancelled_output(call_id);
+                    output.source_spans = source_spans_for_history_record(record);
+                    output.turn_id = active_turn_id;
+                    output.segment_id = active_segment_id;
+                    if !self.cancellation_sources.insert(call_id.clone()) {
+                        output.stable_key = format!("raw:{}", record.sequence);
+                    }
+                    history.push(output);
+                }
+            }
             TranscriptEvent::TurnStarted(event) => {
                 if let Some(previous) = history.last_mut()
                     && matches!(
@@ -343,35 +354,14 @@ impl HistoryProjectionState {
         crate::event_store::HistoryArchive,
         Vec<HistoryProjectionEntry>,
     ) {
-        let mut history = self.history.clone();
-        place_interleaved_entries_after_their_group(&mut history);
-        let cancelled_call_ids = self
-            .cancelled_call_ids
-            .iter()
-            .map(String::as_str)
-            .collect::<BTreeSet<_>>();
-        normalize_incomplete_tool_call_groups(
-            &mut history,
-            self.active_turn_id,
-            &cancelled_call_ids,
-        );
-        (self.archive.clone(), history)
+        (
+            self.archive.clone(),
+            normalized_history(self.history.clone(), self.active_turn_id),
+        )
     }
 
     fn finish(self) -> Vec<HistoryProjectionEntry> {
-        let mut history = self.history;
-        place_interleaved_entries_after_their_group(&mut history);
-        let cancelled_call_ids = self
-            .cancelled_call_ids
-            .iter()
-            .map(String::as_str)
-            .collect::<BTreeSet<_>>();
-        normalize_incomplete_tool_call_groups(
-            &mut history,
-            self.active_turn_id,
-            &cancelled_call_ids,
-        );
-        history
+        normalized_history(self.history, self.active_turn_id)
     }
 }
 
@@ -450,155 +440,121 @@ pub(super) fn checkpoint_spans_from_history(
     merged
 }
 
-/// A provider rejects a tool call answered after another item, so a frame the
-/// transcript recorded while the group was open moves behind the group.
 fn place_interleaved_entries_after_their_group(history: &mut Vec<HistoryProjectionEntry>) {
-    let mut pending: BTreeSet<String> = BTreeSet::new();
-    let mut deferred: Vec<HistoryProjectionEntry> = Vec::new();
-    let mut placed: Vec<HistoryProjectionEntry> = Vec::with_capacity(history.len());
+    let mut pending = BTreeSet::new();
+    let mut deferred = Vec::new();
+    let mut placed = Vec::with_capacity(history.len());
     for entry in history.drain(..) {
-        let calls = entry
-            .item
-            .assistant_calls()
-            .map(|call| call.call_id.clone())
-            .collect::<Vec<_>>();
-        let declaration = (!calls.is_empty()).then_some(calls);
-        let closes_group = match &entry.item {
-            HistoryItem::ToolOutput { call_id, .. } => pending.remove(call_id.as_str()),
-            _ => false,
-        };
-        if let Some(calls) = declaration {
-            // The replaced group can no longer receive an output.
-            placed.append(&mut deferred);
-            pending.clear();
-            pending.extend(calls);
-            placed.push(entry);
-            continue;
-        }
-        if matches!(&entry.item, HistoryItem::ToolOutput { .. }) {
-            // An undeclared output stays put for the protocol analysis.
-            placed.push(entry);
-            if closes_group && pending.is_empty() {
-                if !deferred.is_empty() {
-                    tracing::warn!(
-                        frames = deferred.len(),
-                        "placed history frames recorded inside an open tool call group after it closed"
-                    );
+        match &entry.item {
+            HistoryItem::ToolOutput { call_id, .. } => {
+                pending.remove(call_id);
+                placed.push(entry);
+                if pending.is_empty() {
+                    placed.append(&mut deferred);
                 }
-                placed.append(&mut deferred);
             }
-            continue;
-        }
-        if pending.is_empty() {
-            placed.push(entry);
-        } else {
-            deferred.push(entry);
+            HistoryItem::InternalContinuation { .. } | HistoryItem::UserShell { .. }
+                if !pending.is_empty() =>
+            {
+                deferred.push(entry);
+            }
+            _ => {
+                placed.append(&mut deferred);
+                pending.clear();
+                pending.extend(
+                    entry
+                        .item
+                        .assistant_calls()
+                        .map(|call| call.call_id.clone()),
+                );
+                placed.push(entry);
+            }
         }
     }
     placed.append(&mut deferred);
     *history = placed;
 }
 
-/// Historical tool calls cannot be resumed after a process restart. Remove an
-/// incomplete group from the *projection* (never from the append-only
-/// transcript), retaining any assistant text as a normal assistant message.
-fn normalize_incomplete_tool_call_groups(
-    history: &mut Vec<HistoryProjectionEntry>,
+fn cancelled_output(call_id: &str) -> HistoryProjectionEntry {
+    HistoryProjectionEntry {
+        item: HistoryItem::ToolOutput {
+            call_id: call_id.to_owned(),
+            output_json: r#"{"status":"cancelled","summary":"user cancelled"}"#.into(),
+            attachments: Vec::new(),
+        },
+        source_spans: Vec::new(),
+        turn_id: None,
+        segment_id: None,
+        origin: HistoryProjectionOrigin::ToolCallCancellation,
+        redaction_eligible: false,
+        stable_key: format!("cancelled:{call_id}"),
+    }
+}
+
+fn normalized_history(
+    mut history: Vec<HistoryProjectionEntry>,
     active_turn_id: Option<u64>,
-    cancelled_call_ids: &BTreeSet<&str>,
-) {
+) -> Vec<HistoryProjectionEntry> {
+    place_interleaved_entries_after_their_group(&mut history);
     let items = history
         .iter()
         .map(|entry| entry.item.clone())
         .collect::<Vec<_>>();
     let Ok(protocol) = analyze_history_items(&items, None) else {
-        return;
+        return history;
     };
-    let incomplete_indexes = protocol
-        .tool_call_groups
-        .iter()
-        .filter(|group| {
-            let retains_active_group = active_turn_id.is_some()
-                && history[group.assistant_index].turn_id == active_turn_id;
-            group.status == crate::protocol_frames::ToolCallGroupStatus::Incomplete
-                && !retains_active_group
-                && !group
-                    .call_ids
-                    .iter()
-                    .any(|call_id| cancelled_call_ids.contains(call_id.as_str()))
-        })
-        .flat_map(|group| {
-            std::iter::once(group.assistant_index).chain(group.tool_output_indexes.iter().copied())
-        })
-        .collect::<BTreeSet<_>>();
-    let cancelled_group_outputs = protocol
-        .tool_call_groups
-        .iter()
-        .filter(|group| {
-            group.status == crate::protocol_frames::ToolCallGroupStatus::Incomplete
-                && group
-                    .call_ids
-                    .iter()
-                    .any(|call_id| cancelled_call_ids.contains(call_id.as_str()))
-        })
-        .map(|group| {
-            let output_call_ids = group
+    let mut incomplete_indexes = BTreeSet::new();
+    let mut cancelled_group_outputs = BTreeMap::new();
+    for group in protocol.tool_call_groups {
+        if group.status != crate::protocol_frames::ToolCallGroupStatus::Incomplete
+            || (active_turn_id.is_some()
+                && history[group.assistant_index].turn_id == active_turn_id)
+        {
+            continue;
+        }
+        if group
+            .tool_output_indexes
+            .iter()
+            .any(|&index| history[index].origin == HistoryProjectionOrigin::ToolCallCancellation)
+        {
+            let output_ids = group
                 .tool_output_indexes
                 .iter()
-                .filter_map(|index| match &history[*index].item {
+                .filter_map(|&index| match &history[index].item {
                     HistoryItem::ToolOutput { call_id, .. } => Some(call_id.as_str()),
                     _ => None,
                 })
                 .collect::<BTreeSet<_>>();
-            (
-                group.assistant_index,
-                group
-                    .call_ids
-                    .iter()
-                    .filter(|call_id| !output_call_ids.contains(call_id.as_str()))
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    if incomplete_indexes.is_empty() && cancelled_group_outputs.is_empty() {
-        return;
+            let missing = group
+                .call_ids
+                .iter()
+                .filter(|id| !output_ids.contains(id.as_str()))
+                .map(|id| cancelled_output(id))
+                .collect::<Vec<_>>();
+            cancelled_group_outputs.insert(group.assistant_index, missing);
+        } else {
+            incomplete_indexes.insert(group.assistant_index);
+            incomplete_indexes.extend(group.tool_output_indexes);
+        }
     }
-
+    if incomplete_indexes.is_empty() && cancelled_group_outputs.is_empty() {
+        return history;
+    }
     let mut normalized = Vec::with_capacity(history.len());
-    for (index, entry) in history.drain(..).enumerate() {
+    for (index, entry) in history.into_iter().enumerate() {
         if !incomplete_indexes.contains(&index) {
             normalized.push(entry);
         } else if let Some(text) = entry.item.assistant_text() {
             normalized.push(HistoryProjectionEntry {
                 item: HistoryItem::assistant(text),
-                source_spans: entry.source_spans,
-                turn_id: entry.turn_id,
-                segment_id: entry.segment_id,
-                origin: entry.origin,
-                redaction_eligible: entry.redaction_eligible,
-                stable_key: entry.stable_key,
+                ..entry
             });
         }
-        if let Some(call_ids) = cancelled_group_outputs.get(&index) {
-            for call_id in call_ids {
-                normalized.push(HistoryProjectionEntry {
-                    item: HistoryItem::ToolOutput {
-                        call_id: call_id.clone(),
-                        output_json: r#"{"status":"cancelled","summary":"user cancelled"}"#.into(),
-                        attachments: Vec::new(),
-                    },
-                    source_spans: Vec::new(),
-                    turn_id: None,
-                    segment_id: None,
-                    origin: HistoryProjectionOrigin::RawTranscript,
-                    redaction_eligible: false,
-                    stable_key: format!("cancelled:{call_id}"),
-                });
-            }
+        if let Some(outputs) = cancelled_group_outputs.remove(&index) {
+            normalized.extend(outputs);
         }
     }
-    *history = normalized;
+    normalized
 }
 
 fn close_interrupted_turn(history: &mut Vec<HistoryProjectionEntry>, sequence: u64) {
@@ -624,7 +580,9 @@ fn close_interrupted_turn(history: &mut Vec<HistoryProjectionEntry>, sequence: u
     {
         history.push(HistoryProjectionEntry {
             item: HistoryItem::assistant(String::new()),
-            source_spans: Vec::new(),
+            source_spans: vec![
+                SourceSpan::new(sequence, sequence).expect("single interruption record"),
+            ],
             turn_id: None,
             segment_id: None,
             origin: HistoryProjectionOrigin::RawTranscript,
@@ -641,59 +599,47 @@ fn append_history_projection_entry_from_transcript_record(
     active_segment_id: Option<u64>,
     redaction_enabled: bool,
 ) {
-    // Committed batches are the protocol authority. Their subsequent lifecycle
-    // starts are audit records only and must not create a second group.
     if let TranscriptEvent::ToolCallStarted { call_id, .. } = &record.event
-        && tool_call_is_declared_by_incomplete_group(history, call_id)
+        && pending_call(history, active_turn_id, call_id)
     {
         return;
     }
     if let Some(item) = super::restore::append_history_item_from_transcript_record(record) {
-        // Early execution emits lifecycle starts before the complete assistant
-        // batch. Promote that provisional group instead of declaring its calls twice.
-        if matches!(
-            record.event,
-            TranscriptEvent::AssistantTurn(_) | TranscriptEvent::AssistantToolCallBatch { .. }
-        ) && item.assistant_has_calls()
-            && let Some(previous) = history.last_mut()
+        if item.assistant_has_calls()
+            && let Some(previous) = history.iter_mut().rfind(|entry| {
+                !matches!(
+                    entry.item,
+                    HistoryItem::UserShell { .. } | HistoryItem::InternalContinuation { .. }
+                )
+            })
+            && previous.turn_id == active_turn_id
             && previous.origin == HistoryProjectionOrigin::ToolCallStart
-            && matches!(&previous.item, HistoryItem::AssistantTurn { .. })
-            && previous.item.assistant_has_calls()
-            && previous.item.assistant_calls().all(|start| {
+        {
+            if matches!(record.event, TranscriptEvent::ToolCallStarted { .. }) {
+                if let HistoryItem::AssistantTurn { parts } = &mut previous.item {
+                    parts.extend(
+                        item.assistant_calls()
+                            .cloned()
+                            .map(crate::protocol_frames::AssistantPart::ToolCall),
+                    );
+                }
+                previous
+                    .source_spans
+                    .extend(source_spans_for_history_record(record));
+                return;
+            }
+            if previous.item.assistant_calls().all(|start| {
                 item.assistant_calls()
                     .any(|call| call.call_id == start.call_id)
-            })
-        {
-            previous.item = item;
-            previous
-                .source_spans
-                .extend(source_spans_for_history_record(record));
-            previous.origin = HistoryProjectionOrigin::RawTranscript;
-            previous.stable_key = format!("raw:{}", record.sequence);
-            return;
-        }
-        // Legacy transcripts have one start record per call. Consecutive starts
-        // are one assistant response until a result is appended.
-        if matches!(record.event, TranscriptEvent::ToolCallStarted { .. })
-            && item.assistant_has_calls()
-            && let Some(previous) = history.last_mut()
-            && let HistoryItem::AssistantTurn {
-                parts: previous_parts,
-            } = &mut previous.item
-            && previous_parts
-                .iter()
-                .any(|part| matches!(part, crate::protocol_frames::AssistantPart::ToolCall(_)))
-        {
-            let calls = item.assistant_calls().cloned().collect::<Vec<_>>();
-            previous_parts.extend(
-                calls
-                    .into_iter()
-                    .map(crate::protocol_frames::AssistantPart::ToolCall),
-            );
-            previous
-                .source_spans
-                .extend(source_spans_for_history_record(record));
-            return;
+            }) {
+                previous.item = item;
+                previous
+                    .source_spans
+                    .extend(source_spans_for_history_record(record));
+                previous.origin = HistoryProjectionOrigin::RawTranscript;
+                previous.stable_key = format!("raw:{}", record.sequence);
+                return;
+            }
         }
         history.push(HistoryProjectionEntry {
             item,
@@ -711,26 +657,29 @@ fn append_history_projection_entry_from_transcript_record(
     }
 }
 
-fn tool_call_is_declared_by_incomplete_group(
+fn pending_call(
     history: &[HistoryProjectionEntry],
+    active_turn_id: Option<u64>,
     call_id: &str,
 ) -> bool {
-    let Some(assistant_index) = history
-        .iter()
-        .rposition(|entry| entry.item.assistant_has_calls())
-    else {
-        return false;
-    };
-    if !history[assistant_index]
-        .item
-        .assistant_calls()
-        .any(|call| call.call_id == call_id)
-    {
-        return false;
+    for entry in history.iter().rev() {
+        match &entry.item {
+            HistoryItem::ToolOutput {
+                call_id: completed, ..
+            } if completed == call_id => return false,
+            HistoryItem::UserShell { .. }
+            | HistoryItem::InternalContinuation { .. }
+            | HistoryItem::ToolOutput { .. } => continue,
+            _ => {
+                return entry.turn_id == active_turn_id
+                    && entry
+                        .item
+                        .assistant_calls()
+                        .any(|call| call.call_id == call_id);
+            }
+        }
     }
-    !history[assistant_index + 1..].iter().any(|entry| {
-        matches!(&entry.item, HistoryItem::ToolOutput { call_id: output_call_id, .. } if output_call_id == call_id)
-    })
+    false
 }
 
 fn source_spans_for_history_record(record: &TranscriptRecord) -> Vec<SourceSpan> {
@@ -742,6 +691,7 @@ fn source_spans_for_history_record(record: &TranscriptRecord) -> Vec<SourceSpan>
         | TranscriptEvent::InternalContinuation { .. }
         | TranscriptEvent::ToolCallStarted { .. }
         | TranscriptEvent::ToolCallFinished { .. }
+        | TranscriptEvent::ToolCallCancelled { .. }
         | TranscriptEvent::UserShellFinished { .. }
         | TranscriptEvent::ContextExperimentReturned { .. } => {
             vec![

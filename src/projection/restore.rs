@@ -1,3 +1,4 @@
+#[cfg(test)]
 use crate::event_store::{ConversationMessage, ConversationRole};
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::request_builder::{HistoryItem, HistoryToolCall};
@@ -310,6 +311,7 @@ fn optional_metadata_u64(metadata: &Value, field: &str) -> Result<Option<u64>> {
         .map(|value| value.flatten())
 }
 
+#[cfg(test)]
 pub(crate) fn history_item_to_conversation_message(
     item: HistoryItem,
 ) -> Option<ConversationMessage> {

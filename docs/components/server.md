@@ -150,6 +150,7 @@ Web Server 用 `request_id` 标识[发起交互的实例](session.md#审批与�
 | 附件上传 | `POST /v1/attachments`、`GET /v1/sessions/{id}/attachments/{attachment_id}` | 上传图片、音频、视频或 PDF（单文件上限 20 MB，暂存 30 分钟，最多 32 份）；读取历史附件 |
 | 会话管理 | `GET/POST /v1/sessions`、`POST /v1/sessions/{id}/resume`、`PATCH/DELETE /v1/sessions/{id}`、`GET /v1/sessions/{id}/messages` | 列举、新建、恢复、重命名、删除会话与分页拉取消息（默认 50 条，上限 200 条） |
 | 子会话与历史 | `GET /v1/sessions/{id}/children`、`GET /v1/sessions/{id}/children/{child_id}/messages`、`GET /v1/sessions/{id}/history`、`POST /v1/sessions/{id}/navigate\|undo\|redo\|compact` | 查看子代理成员与对话、浏览历史树、分支导航、撤销、重做与上下文压缩 |
+| 历史树选择 | `POST /v1/sessions/{id}/history/select` | 按 `entry_id` 选择节点，提交成功后向发起请求的标签页返回草稿 |
 | 设置与配置 | `PATCH /v1/settings`、`GET /v1/agents`、`PATCH /v1/agents/{name}/models`、`GET/PATCH /v1/config`、`POST /v1/config/provider-models` | 调整当前会话设置、编辑专家可用模型列表、读写 `letcode.toml` 配置、按未保存的提供商表单请求上游 `/models` |
 | 用量统计 | `GET /v1/usage?utc_offset_minutes=` | 返回近 53 周的 token 用量统计，包含全部工作区和当前工作区两份，按请求方的 UTC 偏移划分日期（范围 ±14 小时） |
 | Web Push | `GET /v1/push/vapid-public-key`、`POST/DELETE /v1/push/subscriptions` | 获取 VAPID 公钥、注册与注销浏览器推送订阅 |
@@ -163,6 +164,10 @@ Web Server 用 `request_id` 标识[发起交互的实例](session.md#审批与�
 ## Web / PWA 前端功能
 
 ### 多标签页草稿
+
+`GET /v1/sessions/{id}/history` 返回当前节点标识和历史树。每个条目的 `navigable` 表示能否选择该节点，`details` 包含可展开的执行详情。
+
+选中用户消息时，`history/select` 将游标移到父节点。响应中的 `draft` 包含文本、所选技能和新分配的附件票据。其他标签页同步导航位置，各自保留原草稿。选择其他可导航节点时，`draft` 为 `null`。消息气泡的“从这里继续”通过 `navigate` 直接定位到指定消息。
 
 Web UI 按工作区和会话分别保存草稿。浏览器本地存储保留最近 100 份草稿的文本、所选技能和 Shell 模式。每次保存只更新对应工作区和会话的草稿。
 

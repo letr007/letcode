@@ -6,19 +6,13 @@ use crate::session::TranscriptRecorder;
 pub(super) fn recovery_events(
     recorder: &TranscriptRecorder,
 ) -> Vec<(TranscriptEvent, Option<String>)> {
-    let mut turns = recorder
-        .active_turn_trackers
-        .iter()
-        .filter_map(|(branch, tracker)| {
-            Some((tracker.turn_id?, branch, &tracker.unfinished_tool_calls))
-        })
-        .collect::<Vec<_>>();
+    let mut turns = recorder.turns.active().collect::<Vec<_>>();
     turns.sort_unstable_by_key(|(id, branch, _)| (*id, *branch));
 
     let mut events = Vec::new();
     let mut interrupted = Vec::new();
     for (turn_id, branch, calls) in turns {
-        let branch = (branch != ROOT_CONTEXT_BRANCH_ID).then(|| branch.clone());
+        let branch = (branch != ROOT_CONTEXT_BRANCH_ID).then(|| branch.to_owned());
         for (call_id, name) in calls {
             events.push((
                 TranscriptEvent::ToolCallCancelled {

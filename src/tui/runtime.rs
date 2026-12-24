@@ -11,7 +11,7 @@ use crate::command::{
     ChildNavigation as SharedChildNavigation, CommandIntent, DisplayMode, FakeCommand, PanelMode,
     ThemeCommand, TranscriptScrollbarMode, parse_command,
 };
-use crate::event_store::{SessionSummary, read_records};
+use crate::event_store::SessionSummary;
 use crate::mcp;
 use crate::permission::PermissionMode;
 use crate::request_builder::ModelReasoningEffort;
@@ -47,7 +47,8 @@ use super::theme_file::{
 use crate::session::RunnerPermissionRequest;
 use crate::session::runner::ModelCatalogUpdatedEvent;
 use crate::session::{
-    RunnerQuestionRequest, SessionEngine, SessionEngineIngress, SessionTransportEvent,
+    RunnerQuestionRequest, SessionEngine, SessionEngineIngress, SessionResumeSource,
+    SessionTransportEvent,
 };
 use assistant::{
     AssistantDeltaStream, AssistantTypewriter, assistant_delta_event, assistant_delta_parts,
@@ -1369,58 +1370,63 @@ impl TuiRuntime {
             SessionTransportEvent::SessionResumed {
                 session_id,
                 branch_id,
-                messages,
+                source,
                 records,
                 model_id,
                 token_usage,
                 runtime_context,
                 expert_models,
+                ..
             } => {
-                self.state.background_shells.clear();
-                let _message_count = messages.len();
-                if let Err(error) = self
+                let navigating = matches!(source, SessionResumeSource::History { .. });
+                let previous = match self
                     .state
                     .try_replace_session_timeline_from_records_with_runtime_context(
                         records,
                         runtime_context.clone(),
-                    )
-                {
-                    self.session_resume_pending = false;
-                    self.state.show_toast(
-                        self.state.t_fmt(
-                            "runtime.context_projection_failed",
-                            &[("error", &error.to_string())],
-                        ),
-                        ToastKind::Error,
-                    );
-                    return;
-                }
-                self.state.clear_child_timeline_cache();
+                        navigating,
+                    ) {
+                    Ok(previous) => previous,
+                    Err(error) => {
+                        self.session_resume_pending = false;
+                        self.state.show_toast(
+                            self.state.t_fmt(
+                                "runtime.context_projection_failed",
+                                &[("error", &error.to_string())],
+                            ),
+                            ToastKind::Error,
+                        );
+                        return;
+                    }
+                };
                 self.session_resume_pending = false;
-                self.output_rate_samples.clear();
-                self.state.clear_all_output_token_rates();
-                self.state.clear_pending_composer_settings();
                 self.state.session_id = Some(session_id.clone());
                 self.session_title = session_title_from_records(records);
-                self.active_user_shells.clear();
-                self.permission_lifecycle.clear_if_parent();
-                self.queued_prompts.clear();
-                self.queued_prompt_lifecycle.reset();
-                self.session_turn_active = false;
-                self.last_turn_outcome = None;
-                self.current_turn_output_tokens = 0;
-                self.state.timeline.remove_queued_user_message_previews();
-                if let Some(model_id) = model_id {
-                    self.apply_restored_model(model_id.clone());
-                    self.state.set_provider_label_from_model_route(model_id);
-                }
-                for expert in &mut self.available_experts {
-                    expert.route_id = expert_models
-                        .get(&expert.agent_name)
-                        .cloned()
-                        .unwrap_or_else(|| self.state.model_id.clone());
-                }
                 self.state.set_current_context_branch(branch_id.clone());
+                match source {
+                    SessionResumeSource::Loaded => {
+                        self.clear_replaced_session_state();
+                        if let Some(model_id) = model_id {
+                            self.apply_restored_model(model_id.clone());
+                            self.state.set_provider_label_from_model_route(model_id);
+                        }
+                        for expert in &mut self.available_experts {
+                            expert.route_id = expert_models
+                                .get(&expert.agent_name)
+                                .cloned()
+                                .unwrap_or_else(|| self.state.model_id.clone());
+                        }
+                    }
+                    SessionResumeSource::History { draft } => {
+                        self.state
+                            .timeline
+                            .inherit_live_tasks(previous, &self.active_user_shells);
+                        if let Some(content) = draft {
+                            self.reset_history_navigation();
+                            self.state.set_composer_content(content.clone());
+                        }
+                    }
+                }
                 let resuming_message = self.state.t("runtime.resuming_session");
                 if self
                     .state
@@ -1441,13 +1447,6 @@ impl TuiRuntime {
                 token_usage,
                 runtime_context,
             } => {
-                // Pure view navigation, symmetrical to ChildSessionViewed: the parent
-                // timeline is reprojected from transcript records, but the session is
-                // still live, so queued submissions and in-flight runtime state are
-                // preserved (unlike SessionResumed, which resets them). The timeline
-                // projection clears the question dialog, so keep it aside first and
-                // restore it when the in-flight handle is still live.
-                let pending_question = self.state.pending_question.take();
                 let parent_token_usage = self.state.model_token_usage.clone();
                 let parent_output_token_rate = self.state.output_token_rate;
                 let preserve_live_parent = self.session_turn_active
@@ -1465,10 +1464,15 @@ impl TuiRuntime {
                         .try_replace_session_timeline_from_records_with_runtime_context(
                             records,
                             runtime_context.clone(),
+                            true,
                         )
+                        .map(|previous| {
+                            self.state
+                                .timeline
+                                .inherit_live_tasks(previous, &self.active_user_shells)
+                        })
                 };
                 if let Err(error) = result {
-                    self.state.pending_question = pending_question;
                     self.state.show_toast(
                         self.state.t_fmt(
                             "runtime.context_projection_failed",
@@ -1484,12 +1488,6 @@ impl TuiRuntime {
                 // their previews so they remain visible and dispatchable.
                 for prompt in &self.queued_prompts {
                     self.state.push_queued_user_message_preview(prompt.clone());
-                }
-                if self.pending_question_handle.is_some()
-                    && let Some(question) = pending_question
-                {
-                    self.state.pending_question = Some(question);
-                    self.state.phase = super::state::AppPhase::WaitingForPermission;
                 }
                 if let Some(model_id) = model_id {
                     let reasoning_effort_label = self.state.reasoning_effort_label.clone();
@@ -1550,14 +1548,12 @@ impl TuiRuntime {
                 runtime_context,
                 expert_models,
             } => {
-                self.state.background_shells.clear();
-                self.output_rate_samples.clear();
-                self.state.clear_all_output_token_rates();
                 if let Err(error) = self
                     .state
                     .try_replace_session_timeline_from_records_with_runtime_context(
                         records,
                         runtime_context.clone(),
+                        false,
                     )
                 {
                     self.state.show_toast(
@@ -1569,18 +1565,9 @@ impl TuiRuntime {
                     );
                     return;
                 }
-                self.state.clear_child_timeline_cache();
-                self.state.clear_pending_composer_settings();
+                self.clear_replaced_session_state();
                 self.state.session_id = Some(session_id.clone());
                 self.session_title = session_title_from_records(records);
-                self.active_user_shells.clear();
-                self.permission_lifecycle.clear();
-                self.queued_prompts.clear();
-                self.queued_prompt_lifecycle.reset();
-                self.session_turn_active = false;
-                self.last_turn_outcome = None;
-                self.current_turn_output_tokens = 0;
-                self.state.timeline.remove_queued_user_message_previews();
                 for expert in &mut self.available_experts {
                     expert.route_id = expert_models
                         .get(&expert.agent_name)
@@ -1666,6 +1653,24 @@ impl TuiRuntime {
 
 // ── 输入、命令分派与主题 ────────────────────────
 impl TuiRuntime {
+    fn clear_replaced_session_state(&mut self) {
+        self.state.background_shells.clear();
+        self.output_rate_samples.clear();
+        self.state.clear_all_output_token_rates();
+        self.state.clear_child_timeline_cache();
+        self.state.clear_pending_composer_settings();
+        self.active_user_shells.clear();
+        self.permission_lifecycle.clear();
+        self.pending_question_handle = None;
+        self.pending_question_child_session_id = None;
+        self.queued_prompts.clear();
+        self.queued_prompt_lifecycle.reset();
+        self.session_turn_active = false;
+        self.last_turn_outcome = None;
+        self.current_turn_output_tokens = 0;
+        self.state.timeline.remove_queued_user_message_previews();
+    }
+
     fn reproject_pending_permission(&mut self) {
         self.state
             .set_pending_permission_projection(self.permission_lifecycle.projection());
@@ -2048,7 +2053,7 @@ impl TuiRuntime {
                         let last = dialog.config_detail_items.len().saturating_sub(1);
                         dialog.config_detail_selected =
                             dialog.config_detail_selected.saturating_add(1).min(last);
-                    } else if dialog.kind == DialogKind::ContextPicker && dialog.detail_focused {
+                    } else if dialog.detail_focused {
                         dialog.scroll_detail_next();
                     } else {
                         dialog.select_next();
@@ -2068,7 +2073,7 @@ impl TuiRuntime {
                     {
                         dialog.config_detail_selected =
                             dialog.config_detail_selected.saturating_sub(1);
-                    } else if dialog.kind == DialogKind::ContextPicker && dialog.detail_focused {
+                    } else if dialog.detail_focused {
                         dialog.scroll_detail_previous();
                     } else {
                         dialog.select_previous();
@@ -2087,6 +2092,14 @@ impl TuiRuntime {
             InputAction::DialogAccept => self.handle_dialog_accept(),
             InputAction::DialogDelete => self.show_session_delete_confirm(),
             InputAction::DialogToggle => {
+                if let Some(dialog) = self
+                    .state
+                    .dialog_mut()
+                    .filter(|dialog| dialog.kind == DialogKind::HistoryTree)
+                {
+                    dialog.detail_focused = true;
+                    return Ok(None);
+                }
                 if self
                     .state
                     .dialog()
@@ -2280,14 +2293,12 @@ impl TuiRuntime {
                     self.show_agents_dialog_with_state(query, selected_agent);
                     return Ok(None);
                 }
-                let detail_focused = self.state.dialog().is_some_and(|dialog| {
-                    dialog.kind == DialogKind::ContextPicker && dialog.detail_focused
-                });
-                if detail_focused {
-                    if let Some(dialog) = self.state.dialog_mut() {
-                        dialog.detail_focused = false;
-                        dialog.detail_scroll = 0;
-                    }
+                if let Some(dialog) = self
+                    .state
+                    .dialog_mut()
+                    .filter(|dialog| dialog.detail_focused)
+                {
+                    dialog.reset_detail_focus();
                 } else {
                     self.state.close_dialog();
                 }
@@ -2507,6 +2518,7 @@ impl TuiRuntime {
             | crate::session::SessionCommand::Undo
             | crate::session::SessionCommand::Redo
             | crate::session::SessionCommand::NavigateHistory { .. }
+            | crate::session::SessionCommand::SelectHistoryEntry { .. }
             | crate::session::SessionCommand::ViewChild { .. }
             | crate::session::SessionCommand::ViewParent
             | crate::session::SessionCommand::ResumeSession(_)
@@ -2559,6 +2571,7 @@ impl TuiRuntime {
             | crate::session::SessionCommand::Undo
             | crate::session::SessionCommand::Redo
             | crate::session::SessionCommand::NavigateHistory { .. }
+            | crate::session::SessionCommand::SelectHistoryEntry { .. }
             | crate::session::SessionCommand::ViewChild { .. }
             | crate::session::SessionCommand::ViewParent
             | crate::session::SessionCommand::ResumeSession(_)
@@ -2598,13 +2611,13 @@ impl TuiRuntime {
                 | crate::session::SessionCommand::Undo
                 | crate::session::SessionCommand::Redo
                 | crate::session::SessionCommand::NavigateHistory { .. }
+                | crate::session::SessionCommand::SelectHistoryEntry { .. }
                 | crate::session::SessionCommand::SubmitPromptFromHistory { .. }
         ) && self.history_navigation_is_unavailable()
     }
 
     fn history_navigation_is_unavailable(&self) -> bool {
         self.engine_turn_is_active()
-            || self.state.has_running_child_session()
             || self.permission_lifecycle.is_pending()
             || self.state.pending_permission.is_some()
             || self.state.pending_question.is_some()
@@ -3082,9 +3095,10 @@ impl TuiRuntime {
             ))),
             SessionCommand::Undo => Ok(Some(SubmittedCommand::Runtime(RuntimeCommand::Undo))),
             SessionCommand::Redo => Ok(Some(SubmittedCommand::Runtime(RuntimeCommand::Redo))),
-            SessionCommand::NavigateHistory { target_entry_id } => Ok(Some(
-                SubmittedCommand::Runtime(RuntimeCommand::NavigateHistory { target_entry_id }),
-            )),
+            command @ (SessionCommand::NavigateHistory { .. }
+            | SessionCommand::SelectHistoryEntry { .. }) => {
+                Ok(Some(SubmittedCommand::Runtime(command)))
+            }
             SessionCommand::ResumeSession(session_id) => {
                 self.session_resume_pending = true;
                 self.state
@@ -3759,6 +3773,12 @@ impl TuiRuntime {
                 Ok(None)
             }
             DialogKind::HistoryTree => {
+                if selected.detail_only {
+                    if let Some(dialog) = self.state.dialog_mut() {
+                        dialog.detail_focused = selected.history_detail.is_some();
+                    }
+                    return Ok(None);
+                }
                 if self.history_navigation_is_unavailable() {
                     self.state.close_dialog();
                     self.state.show_toast(
@@ -3768,24 +3788,9 @@ impl TuiRuntime {
                     return Ok(None);
                 }
                 self.state.close_dialog();
-                let records = read_records(self.sessions_dir.join(format!(
-                    "{}.jsonl",
-                    self.state.session_id.as_deref().unwrap_or_default()
-                )))?;
-                let entries = crate::projection::project_session_history_tree(&records);
-                let Some(entry) = entries.into_iter().find(|entry| entry.id == selected.id) else {
-                    return Ok(None);
-                };
-                let target_id = if entry.kind == crate::projection::SessionHistoryEntryKind::User {
-                    entry.parent_id.clone().or_else(|| Some("entry-0".into()))
-                } else {
-                    Some(entry.id.clone())
-                };
-                if let Some(content) = entry.user_content {
-                    self.state.set_composer_content(content);
-                }
-                Ok(target_id
-                    .map(|target_entry_id| RuntimeCommand::NavigateHistory { target_entry_id }))
+                Ok(Some(RuntimeCommand::SelectHistoryEntry {
+                    entry_id: selected.id,
+                }))
             }
             DialogKind::ContextPicker => {
                 let detail_focused = self

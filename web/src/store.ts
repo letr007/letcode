@@ -2393,26 +2393,26 @@ function generateSubmissionId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+export function setAttachedSkills(skills: string[]): void {
+  setStore("attachedSkills", skills);
+  composerDrafts.patch(currentDraftKey(), { skills });
+}
+
 export function attachSkill(name: string): boolean {
   const trimmed = name.trim();
   if (!trimmed || store.attachedSkills.includes(trimmed)) {
     return false;
   }
-  const next = [...store.attachedSkills, trimmed];
-  setStore("attachedSkills", next);
-  composerDrafts.patch(currentDraftKey(), { skills: next });
+  setAttachedSkills([...store.attachedSkills, trimmed]);
   return true;
 }
 
 export function detachSkill(name: string): void {
-  const next = store.attachedSkills.filter((item) => item !== name);
-  setStore("attachedSkills", next);
-  composerDrafts.patch(currentDraftKey(), { skills: next });
+  setAttachedSkills(store.attachedSkills.filter((item) => item !== name));
 }
 
 export function clearAttachedSkills(): void {
-  setStore("attachedSkills", []);
-  composerDrafts.patch(currentDraftKey(), { skills: [] });
+  setAttachedSkills([]);
 }
 
 export async function sendPrompt(
@@ -2486,6 +2486,17 @@ async function actOnMessage(
 export function retryMessage(messageId: string, text?: string): Promise<boolean> {
   return actOnMessage(messageId, (sessionId, requestId) =>
     api.retryMessage(sessionId, messageId, requestId, text));
+}
+
+export async function selectHistoryEntry(sessionId: string, entryId: string) {
+  if (currentSessionId() !== sessionId || store.sessionTransition) return null;
+  const revision = workspaceRevision;
+  const result = await api.selectHistoryEntry(sessionId, entryId);
+  if (
+    revision !== workspaceRevision || store.sessionTransition ||
+    currentSessionId() !== sessionId || result.session_id !== sessionId
+  ) return null;
+  return result.draft;
 }
 
 export function continueFromMessage(messageId: string): Promise<boolean> {
