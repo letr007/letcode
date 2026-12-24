@@ -77,7 +77,7 @@ mod integration_tests {
             session_id: Some("background-test".into()),
             ..ToolExecutionContext::default()
         };
-        let result = RunCommandTool
+        let result = RunCommandTool(crate::tool::test_workspace())
             .execute_streaming(
                 json!({"command": "echo hi", "background": true}),
                 context,
@@ -124,7 +124,7 @@ mod integration_tests {
             session_id: Some("child-session".into()),
             ..ToolExecutionContext::default()
         };
-        let error = RunCommandTool
+        let error = RunCommandTool(crate::tool::test_workspace())
             .execute_streaming(
                 json!({"command": "echo hi", "background": true}),
                 context,
@@ -147,7 +147,7 @@ mod integration_tests {
             session_id: Some("background-test".into()),
             ..ToolExecutionContext::default()
         };
-        let result = RunCommandTool
+        let result = RunCommandTool(crate::tool::test_workspace())
             .execute_streaming(
                 json!({"command": "sleep 30", "timeout_secs": 1}),
                 context,
@@ -181,7 +181,7 @@ mod integration_tests {
             session_id: Some("child-session".into()),
             ..ToolExecutionContext::default()
         };
-        let result = RunCommandTool
+        let result = RunCommandTool(crate::tool::test_workspace())
             .execute_streaming(
                 json!({"command": "sleep 30", "timeout_secs": 1}),
                 context,
@@ -222,6 +222,7 @@ mod integration_tests {
                 Ok(())
             };
             run_shell(
+                crate::tool::test_workspace().root(),
                 "sleep 30 & printf '%s %s\\n' \"$$\" \"$!\"; wait",
                 30,
                 false,
@@ -322,7 +323,7 @@ mod output {
             use crate::tool::ToolHandler;
 
             let mut emit = |_stream, _chunk| Ok(());
-            let result = RunCommandTool
+            let result = RunCommandTool(crate::tool::test_workspace())
                 .execute_streaming(
                     json!({"command": "yes x | head -c 70000", "timeout_secs": 30}),
                     ToolExecutionContext::default(),

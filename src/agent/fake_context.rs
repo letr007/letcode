@@ -20,11 +20,7 @@ impl FakeIdentity {
     /// Resolves the per-turn Codex context. Identity stays frozen for the
     /// session; declared and host-derived values are re-resolved on every turn
     /// so a configuration reload takes effect without rebuilding the session.
-    pub(crate) fn turn_context(
-        &self,
-        config: &FakeConfig,
-        cwd: Option<&Path>,
-    ) -> CodexRequestContext {
+    pub(crate) fn turn_context(&self, config: &FakeConfig, cwd: &Path) -> CodexRequestContext {
         CodexRequestContext::resolve(self, config, cwd)
     }
 
@@ -77,11 +73,7 @@ impl AntigravityRequestContext {
 }
 
 impl CodexRequestContext {
-    fn resolve(identity: &FakeIdentity, config: &FakeConfig, cwd: Option<&Path>) -> Self {
-        let cwd = cwd
-            .map(Path::to_path_buf)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| std::path::PathBuf::from("/"));
+    fn resolve(identity: &FakeIdentity, config: &FakeConfig, cwd: &Path) -> Self {
         let cwd_text = cwd.to_string_lossy().to_string();
         let workspace = config
             .codex
@@ -100,7 +92,7 @@ impl CodexRequestContext {
             || config.codex.git_remote_url.is_none()
             || config.codex.git_has_changes.is_none()
         {
-            probe_git(&cwd)
+            probe_git(cwd)
         } else {
             GitFacts::default()
         };

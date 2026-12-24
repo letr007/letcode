@@ -1663,10 +1663,10 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
         .unwrap();
     h.event_tx
         .send(SessionTransportEvent::McpToolsDiscovered(vec![
-            crate::mcp::McpServerCatalogEntry {
+            crate::tool::mcp::McpServerCatalogEntry {
                 name: "docs".to_string(),
                 enabled: true,
-                status: crate::mcp::McpServerStatus::Online { tool_count: 3 },
+                status: crate::tool::mcp::McpServerStatus::Online { tool_count: 3 },
             },
         ]))
         .unwrap();
@@ -2088,17 +2088,17 @@ async fn delete_session_selected_skills_mcp_tools_and_missing_history_404() {
 
     h.event_tx
         .send(SessionTransportEvent::McpToolsDiscovered(vec![
-            crate::mcp::McpServerCatalogEntry {
+            crate::tool::mcp::McpServerCatalogEntry {
                 name: "docs".to_string(),
                 enabled: true,
-                status: crate::mcp::McpServerStatus::Online { tool_count: 1 },
+                status: crate::tool::mcp::McpServerStatus::Online { tool_count: 1 },
             },
         ]))
         .unwrap();
     h.event_tx
         .send(SessionTransportEvent::McpServerToolsUpdated {
             name: "docs".to_string(),
-            tools: vec![crate::mcp::McpToolCatalogEntry {
+            tools: vec![crate::tool::mcp::McpToolCatalogEntry {
                 name: "search".to_string(),
                 description: "Search docs".to_string(),
             }],

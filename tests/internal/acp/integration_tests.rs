@@ -153,7 +153,7 @@ fn start_engine(
 
     let reasoning_effort = agent.reasoning_effort();
     let engine_config =
-        crate::session_engine_config(config, Default::default(), String::new(), None);
+        crate::session_engine_config(config, Default::default(), String::new(), Vec::new());
     let (engine, projection) = SessionEngine::start(
         agent,
         Arc::clone(&transcript),

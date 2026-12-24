@@ -28,7 +28,6 @@ use crate::configuration::{
     AppConfig, ConfigSnapshot, ConfigSubscription, ConfigUpdate, ModelRoute, ProviderConfig,
     SubmitWhileRunning,
 };
-use crate::mcp;
 use crate::runtime_context::RuntimeActiveContext;
 use crate::session::journal::persist_agent_event;
 use crate::session::runner::{ModelCatalogEntry, ModelCatalogReasoning, ModelCatalogUpdatedEvent};
@@ -39,6 +38,7 @@ use crate::session::{
 };
 use crate::subagent::{SubagentJob, SubagentPool, SubagentStatus};
 use crate::tool::ToolHandler;
+use crate::tool::mcp;
 
 mod config_reload;
 mod control;
@@ -187,7 +187,7 @@ pub struct SessionEngine {
 #[derive(Debug, Clone)]
 pub struct SessionEngineConfig {
     pub sessions_dir: PathBuf,
-    pub workspace_dir: Option<PathBuf>,
+    pub startup_notices: Vec<String>,
     pub submit_while_running: crate::configuration::SubmitWhileRunning,
     /// Routes keyed by their provider-qualified display name (`provider/model`).
     pub model_routes: indexmap::IndexMap<String, ModelRoute>,
@@ -288,7 +288,7 @@ impl SessionEngine {
         mut agent: Agent,
         transcript: Arc<StdMutex<TranscriptRecorder>>,
         model_label: String,
-        config: SessionEngineConfig,
+        mut config: SessionEngineConfig,
         snapshot: &ConfigSnapshot,
     ) -> Result<(Self, SessionEngineProjection)> {
         // Bind the initial session before any turn can prepare history work.
@@ -312,6 +312,7 @@ impl SessionEngine {
         };
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
+        report_load_errors(&event_tx, std::mem::take(&mut config.startup_notices));
         register_background_shell_notifier(
             Some(projection.session_id.as_str()),
             &control_tx,
@@ -331,8 +332,9 @@ impl SessionEngine {
         });
         let (mcp_tools_tx, mcp_tools_rx) = mpsc::unbounded_channel();
         let discovery_config = config.mcp_config.clone();
+        let workspace = Arc::clone(agent.workspace());
         let mcp_discovery_task = tokio::spawn(async move {
-            let result = mcp::discover_servers(&discovery_config).await;
+            let result = mcp::discover_servers(&discovery_config, workspace.root()).await;
             let _ = mcp_tools_tx.send(result);
         });
         let child_live_text = crate::session::child_view::ChildLiveText::default();
@@ -517,6 +519,15 @@ fn send_missing_api_key_error(
     let _ = session_transport_tx.send(SessionTransportEvent::TurnFinished {
         outcome: TurnOutcome::Aborted,
     });
+}
+
+fn report_load_errors(tx: &mpsc::UnboundedSender<SessionTransportEvent>, errors: Vec<String>) {
+    for message in errors {
+        let _ = tx.send(SessionTransportEvent::Notice(NoticeEvent::new(
+            message,
+            NoticeKind::RecoverableError,
+        )));
+    }
 }
 
 fn current_runtime_context(
@@ -1401,6 +1412,7 @@ async fn run_engine_loop(
 ) {
     let transcript = transcript;
     let mut agent = agent;
+    let workspace = Arc::clone(agent.workspace());
     let peer_control_tx = control_tx.clone();
     let peer_runtime = match async {
         let (session_id, title) = initial_session_metadata(&transcript)?;
@@ -1410,7 +1422,7 @@ async fn run_engine_loop(
             .ok_or_else(|| anyhow!("configuration path has no parent directory"))?;
         let runtime = crate::peer::PeerRuntime::start(
             config_dir,
-            config.workspace_dir.clone(),
+            Some(workspace.root().to_owned()),
             session_id,
             title,
             move |message| {
@@ -1563,7 +1575,7 @@ async fn run_engine_loop(
 
                 match &command {
                     SessionEngineCommand::RunShell { id, command } => {
-                        match user_shells.start(id.clone(), command.clone(), config.workspace_dir.as_deref(), &transcript, &session_transport_tx, &control_tx) {
+                        match user_shells.start(id.clone(), command.clone(), workspace.root(), &transcript, &session_transport_tx, &control_tx) {
                             Ok(Some((branch, revision))) => agent.adopt_fork(branch, revision),
                             Ok(None) => {}
                             Err(error) => {
@@ -1969,7 +1981,7 @@ async fn run_engine_loop(
                             mut server,
                             session,
                             tools,
-                        } = mcp::discover_servers(&one_server)
+                        } = mcp::discover_servers(&one_server, workspace.root())
                             .await
                             .into_iter()
                             .next()
@@ -2259,15 +2271,9 @@ async fn run_engine_loop(
                             continue;
                         }
                         if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
-                        let memory_snapshot = match crate::memory::read_configured_snapshot() {
-                            Ok(snapshot) => snapshot,
-                            Err(error) => {
-                                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!(
-                                    "failed to read memory: {error:#}"
-                                ))));
-                                continue;
-                            }
-                        };
+                        let (memory_snapshot, memory_errors) = agent.guidance()
+                            .map(|guidance| guidance.memory_snapshot())
+                            .unwrap_or_default();
                         let prepared = match crate::session::prepare_resume_package(
                             &config.sessions_dir,
                             session_id,
@@ -2296,6 +2302,7 @@ async fn run_engine_loop(
                                 &transcript,
                                 prepared,
                                 Some(&config.new_session_default_route),
+                                memory_snapshot,
                             ) {
                                 Ok(prepared) => prepared,
                                 Err(error) => {
@@ -2335,7 +2342,6 @@ async fn run_engine_loop(
                             }
                             prepared_install.commit(&mut agent, &transcript, config.new_session_permission_mode).1
                         };
-                        agent.install_memory_snapshot(memory_snapshot);
                         register_background_shell_notifier(
                             agent.session_id(),
                             &control_tx,
@@ -2400,6 +2406,7 @@ async fn run_engine_loop(
                                 .map(|(name, route)| (name.clone(), route.display_name()))
                                 .collect(),
                         });
+                        report_load_errors(&session_transport_tx, memory_errors);
                         if let Some(effort) = agent.reasoning_effort() {
                             let _ = session_transport_tx
                                 .send(SessionTransportEvent::ReasoningEffortChanged { effort });
@@ -2436,19 +2443,13 @@ async fn run_engine_loop(
                                 continue;
                             }
                         };
-                        let memory_snapshot = match crate::memory::read_configured_snapshot() {
-                            Ok(snapshot) => snapshot,
-                            Err(error) => {
-                                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!(
-                                    "failed to read memory: {error:#}"
-                                ))));
-                                continue;
-                            }
-                        };
+                        let (memory_snapshot, memory_errors) = agent.guidance()
+                            .map(|guidance| guidance.memory_snapshot())
+                            .unwrap_or_default();
                         let prepared = match crate::session::prepare_new_session_package(
                             &config.sessions_dir,
                             new_session_route.display_name(),
-                            config.workspace_dir.as_deref(),
+                            Some(workspace.root()),
                             &config.new_session_subagents_policy,
                         ) {
                             Ok(prepared) => prepared,
@@ -2465,6 +2466,7 @@ async fn run_engine_loop(
                                 &transcript,
                                 prepared,
                                 Some(prepared_route),
+                                memory_snapshot,
                             ) {
                                 Ok(prepared) => prepared,
                                 Err(error) => {
@@ -2505,7 +2507,6 @@ async fn run_engine_loop(
                         }
                         let new_session_fake_client = agent.fake_client();
                         prepared_install.commit(&mut agent, &transcript);
-                        agent.install_memory_snapshot(memory_snapshot);
                         register_background_shell_notifier(
                             agent.session_id(),
                             &control_tx,
@@ -2546,6 +2547,7 @@ async fn run_engine_loop(
                             break;
                         }
                         let _ = session_transport_tx.send(started_event);
+                        report_load_errors(&session_transport_tx, memory_errors);
                         let _ = session_transport_tx.send(SessionTransportEvent::ModelChanged {
                             model_id: new_session_model_id,
                         });
@@ -2769,7 +2771,7 @@ async fn run_engine_loop(
                             }
                             ActiveSessionOperation::Command(command) => match command {
                                 Some(SessionEngineCommand::RunShell { id, command }) => {
-                                    if let Err(error) = user_shells.start(id.clone(), command, config.workspace_dir.as_deref(), &transcript, &session_transport_tx, &control_tx) {
+                                    if let Err(error) = user_shells.start(id.clone(), command, workspace.root(), &transcript, &session_transport_tx, &control_tx) {
                                         let _ = session_transport_tx.send(SessionTransportEvent::UserShellRejected { id: id.clone(), session_id: peer_client.info().address.session_id.clone(), error: error.to_string() });
                                     }
                                 }

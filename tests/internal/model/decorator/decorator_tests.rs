@@ -19,10 +19,10 @@ fn request(protocol: &str, body: Value) -> PreparedHttpRequest {
 }
 
 fn codex_context() -> FakeRequestContext {
-    FakeRequestContext::Codex(
-        FakeIdentity::new("fake-installation")
-            .turn_context(&crate::configuration::FakeConfig::default(), None),
-    )
+    FakeRequestContext::Codex(FakeIdentity::new("fake-installation").turn_context(
+        &crate::configuration::FakeConfig::default(),
+        &std::env::current_dir().unwrap(),
+    ))
 }
 
 fn claude_context() -> FakeRequestContext {

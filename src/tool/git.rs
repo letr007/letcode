@@ -1,16 +1,18 @@
+use crate::workspace::Workspace;
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use super::args::{optional_bool, optional_string, optional_usize, required_string};
 use super::paths::safe_relative_path_arg;
 use super::{COMMAND_TIMEOUT_SECS, ToolHandler, ToolParallelism, ToolRegistry};
 
 pub(super) fn register(registry: &mut ToolRegistry) {
-    registry.register(GitTool);
+    registry.register(GitTool(Arc::clone(registry.workspace())));
 }
 
-struct GitTool;
+struct GitTool(Arc<Workspace>);
 
 #[async_trait]
 impl ToolHandler for GitTool {
@@ -112,7 +114,8 @@ impl ToolHandler for GitTool {
             other => bail!("unsupported git action: {other}"),
         }
 
-        super::command::run_workspace_command("git", &git_args, COMMAND_TIMEOUT_SECS).await
+        super::command::run_workspace_command(self.0.root(), "git", &git_args, COMMAND_TIMEOUT_SECS)
+            .await
     }
 }
 

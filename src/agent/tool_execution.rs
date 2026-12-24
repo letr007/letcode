@@ -123,7 +123,7 @@ fn prepare_parallel_tool_call(
     if agent.tools.parallelism(&call.name) != ToolParallelism::Parallel
         || !is_executable_tool(agent, &call.name)
         || !tool_scope_allows(agent, &call.name)
-        || external_workspace_access_for_tool(&call.name, &args).is_some()
+        || external_workspace_access_for_tool(agent.workspace().root(), &call.name, &args).is_some()
     {
         return Err(anyhow::anyhow!(
             "parallel tool preflight changed for '{}'",
@@ -136,7 +136,8 @@ fn prepare_parallel_tool_call(
         .lock()
         .map_err(|_| anyhow::anyhow!("permission session poisoned"))?;
     let (mode, permission_generation, decision, grant_allowed) = state.approval_snapshot(
-        crate::tool::permission_resource_for_tool(&call.name, &args).as_ref(),
+        crate::tool::permission_resource_for_tool(agent.workspace().root(), &call.name, &args)
+            .as_ref(),
         &call.name,
         &args,
         permission_class,
@@ -191,7 +192,12 @@ fn parallel_tool_call_permission_is_current(
         .lock()
         .map_err(|_| anyhow::anyhow!("permission session poisoned"))?;
     let (mode, generation, decision, grant_allowed) = state.approval_snapshot(
-        crate::tool::permission_resource_for_tool(&prepared.call.name, &prepared.args).as_ref(),
+        crate::tool::permission_resource_for_tool(
+            agent.workspace().root(),
+            &prepared.call.name,
+            &prepared.args,
+        )
+        .as_ref(),
         &prepared.call.name,
         &prepared.args,
         prepared.permission_class,
@@ -358,7 +364,12 @@ where
             .map_err(|_| anyhow::anyhow!("permission session poisoned"))?;
         prepared.iter().find_map(|call| {
             let (mode, generation, decision, grant_allowed) = state.approval_snapshot(
-                crate::tool::permission_resource_for_tool(&call.call.name, &call.args).as_ref(),
+                crate::tool::permission_resource_for_tool(
+                    agent.workspace().root(),
+                    &call.call.name,
+                    &call.args,
+                )
+                .as_ref(),
                 &call.call.name,
                 &call.args,
                 call.permission_class,
@@ -768,7 +779,8 @@ where
         );
         return Ok(SubagentPreflight::Rejected(record));
     }
-    let external_workspace_access = external_workspace_access_for_tool(&call.name, &args);
+    let external_workspace_access =
+        external_workspace_access_for_tool(agent.workspace().root(), &call.name, &args);
     let needs_external_approval = requires_external_approval(external_workspace_access.as_ref());
     let (mode, _generation, decision, grant_allowed) = {
         let state = agent
@@ -920,7 +932,7 @@ where
         && args.get("content").and_then(Value::as_str).is_some()
     {
         let path = args.get("path").and_then(Value::as_str).expect("checked");
-        match crate::tool::prepare_writable_leaf(path) {
+        match crate::tool::prepare_writable_leaf(agent.workspace().root(), path) {
             Ok(prepared) => Some(prepared),
             Err(error) => {
                 let mut record = ToolExecutionRecord::new(
@@ -940,8 +952,9 @@ where
     };
     let prepared_apply_patch = if call.name == tool_names::TOOL_EDIT_APPLY_PATCH {
         let prepare_args = args.clone();
+        let workspace = Arc::clone(agent.workspace());
         match tokio::task::spawn_blocking(move || {
-            crate::tool::prepare_apply_patch_targets(&prepare_args)
+            crate::tool::prepare_apply_patch_targets(workspace.root(), &prepare_args)
         })
         .await?
         {
@@ -966,6 +979,7 @@ where
     let mut delegation_scope_authorized = false;
     if let Some(scope) = agent.subagent_path_scope.as_deref() {
         if let Some(message) = crate::tool::delegation_scope_denial(
+            agent.workspace().root(),
             scope,
             &call.name,
             &args,
@@ -1001,13 +1015,25 @@ where
                 .or_else(|| {
                     prepared_writable_leaf
                         .is_none()
-                        .then(|| external_workspace_access_for_tool(&call.name, &args))
+                        .then(|| {
+                            external_workspace_access_for_tool(
+                                agent.workspace().root(),
+                                &call.name,
+                                &args,
+                            )
+                        })
                         .flatten()
                 }),
             prepared_writable_leaf
                 .as_ref()
                 .map(|prepared| prepared.permission_resource(&call.name))
-                .or_else(|| crate::tool::permission_resource_for_tool(&call.name, &args)),
+                .or_else(|| {
+                    crate::tool::permission_resource_for_tool(
+                        agent.workspace().root(),
+                        &call.name,
+                        &args,
+                    )
+                }),
         )
     };
     let needs_external_approval = requires_external_approval(external_workspace_access.as_ref());

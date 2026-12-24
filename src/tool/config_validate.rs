@@ -1,6 +1,8 @@
+use crate::workspace::Workspace;
 use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use super::args::optional_string;
 use super::{ToolHandler, ToolParallelism, ToolRegistry};
@@ -9,10 +11,10 @@ use crate::permission::ToolPermissionClass;
 use crate::tool_names;
 
 pub(super) fn register(registry: &mut ToolRegistry) {
-    registry.register(ConfigValidateTool);
+    registry.register(ConfigValidateTool(Arc::clone(registry.workspace())));
 }
 
-struct ConfigValidateTool;
+struct ConfigValidateTool(Arc<Workspace>);
 
 #[async_trait]
 impl ToolHandler for ConfigValidateTool {
@@ -48,7 +50,7 @@ impl ToolHandler for ConfigValidateTool {
 
     async fn execute(&self, args: Value) -> Result<Value> {
         let path = match optional_string(&args, "path").filter(|value| !value.trim().is_empty()) {
-            Some(path) => std::path::PathBuf::from(path),
+            Some(path) => self.0.root().join(path),
             None => configuration::default_config_path()?,
         };
         let report = validate_config_file(&path);

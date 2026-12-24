@@ -31,15 +31,17 @@ pub(crate) async fn run() -> Result<()> {
     let configuration = crate::configuration::Configuration::watch(config)?;
     let config = configuration.snapshot().config;
     let _tracing = crate::init_tracing(&config.global.log_file);
-    let workspace = std::env::current_dir()?.canonicalize()?;
+    let root = Arc::new(crate::workspace::Workspace::open(std::env::current_dir()?)?);
+    let workspace = root.root().to_owned();
     crate::redact::install(&config.config_dir, &config.global.sessions_dir);
     crate::session::set_sessions_dir(config.global.sessions_dir.clone());
-    crate::configure_memory(&config, &workspace)?;
-    let skills = Arc::new(crate::skills::SkillRegistry::load(
+    let guidance = Arc::new(crate::guidance::Guidance::load(
+        root,
         &config.config_dir,
-        &workspace,
+        &config.memory,
     )?);
-    let cards = skills
+    let cards = guidance
+        .skills
         .cards()
         .into_iter()
         .map(|card| super::SkillCardView {
@@ -49,15 +51,13 @@ pub(crate) async fn run() -> Result<()> {
         })
         .collect();
     let sessions_dir = config.global.sessions_dir.clone();
-    let factory_workspace = workspace.clone();
     let installation_id = bootstrap.installation_id;
     let factory: super::ServerSessionFactory = Arc::new(move |resume| {
         crate::spawn_server_session(
             configuration.snapshot(),
             &sessions_dir,
-            &factory_workspace,
+            &guidance,
             &installation_id,
-            skills.clone(),
             resume,
         )
     });

@@ -2,10 +2,11 @@ use super::apply_patch::ApplyPatchWorkerPoint;
 use super::{
     ToolExecutionContext, ToolRegistry, external_workspace_access_for_tool,
     permission_resource_for_tool, prepare_apply_patch_targets, prepare_writable_leaf,
-    secure_write_writable_leaf,
+    secure_write_writable_leaf, test_workspace,
 };
+use crate::guidance::skills::{SkillEntry, SkillRegistry};
 use crate::permission::ToolScope;
-use crate::skills::{SkillEntry, SkillRegistry, SkillTool};
+use crate::tool::skill::SkillTool;
 use base64::Engine as _;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -23,6 +24,55 @@ mod reads {
     mod integration_tests {
         use super::*;
 
+        #[cfg(any(unix, windows))]
+        #[tokio::test]
+        async fn workspaces_keep_relative_paths_and_permissions_separate() {
+            let a = tempfile::tempdir().unwrap();
+            let b = tempfile::tempdir().unwrap();
+            let tools = |dir: &tempfile::TempDir| {
+                ToolRegistry::for_workspace(Arc::new(
+                    crate::workspace::Workspace::open(dir.path()).unwrap(),
+                ))
+            };
+            let left = tools(&a);
+            let right = tools(&b);
+            let path = "shared.txt";
+            for (registry, text) in [(&left, "first"), (&right, "second")] {
+                let prepared = prepare_writable_leaf(registry.workspace().root(), path).unwrap();
+                let mut context = ToolExecutionContext::default();
+                context.attach_prepared_writable_leaf(prepared);
+                let written = registry
+                    .call_with_context("fs__write", json!({"path":path, "content":text}), context)
+                    .await;
+                assert_eq!(written.data.unwrap()["path"], path);
+            }
+            let args = json!({"path": path});
+            assert_ne!(
+                permission_resource_for_tool(left.workspace().root(), "fs__read", &args),
+                permission_resource_for_tool(right.workspace().root(), "fs__read", &args),
+            );
+            let child = left.scoped(ToolScope::ReadOnlyExplorer);
+            let (first, second) = tokio::join!(
+                child.call("fs__read", args.clone()),
+                right.call("fs__read", args)
+            );
+            for (result, text) in [(first, "first"), (second, "second")] {
+                let data = result.data.unwrap();
+                assert_eq!(data["path"], path);
+                assert_eq!(data["content"].as_str().unwrap().trim_end(), text);
+            }
+            #[cfg(unix)]
+            {
+                let command = json!({"command": "cat shared.txt"});
+                let (first, second) = tokio::join!(
+                    left.call("shell__exec", command.clone()),
+                    right.call("shell__exec", command)
+                );
+                assert_eq!(first.data.unwrap()["stdout"], "first");
+                assert_eq!(second.data.unwrap()["stdout"], "second");
+            }
+        }
+
         #[tokio::test]
         async fn external_workspace_read_requires_explicit_grant() {
             let outside_path = std::env::temp_dir().join(format!(
@@ -39,8 +89,9 @@ mod reads {
                 "limit": 10,
             });
 
-            let access = external_workspace_access_for_tool("fs__read", &args)
-                .expect("outside path should require approval");
+            let access =
+                external_workspace_access_for_tool(test_workspace().root(), "fs__read", &args)
+                    .expect("outside path should require approval");
             assert_eq!(access.paths.len(), 1);
 
             let registry = ToolRegistry::default_tools();
@@ -300,12 +351,16 @@ mod reads {
                 let link = links.join(name);
                 symlink(&target, &link).expect("create leaf symlink");
                 let args = json!({"path": link.to_string_lossy(), "content": "written"});
-                let prepared = prepare_writable_leaf(args["path"].as_str().expect("path"))
-                    .expect("prepare resolved leaf");
+                let prepared = prepare_writable_leaf(
+                    test_workspace().root(),
+                    args["path"].as_str().expect("path"),
+                )
+                .expect("prepare resolved leaf");
                 assert_eq!(prepared.destination, target);
                 assert_eq!(
                     prepared.permission_resource("fs__write"),
-                    permission_resource_for_tool("fs__write", &args).expect("resource")
+                    permission_resource_for_tool(test_workspace().root(), "fs__write", &args)
+                        .expect("resource")
                 );
                 assert!(
                     prepared
@@ -370,11 +425,14 @@ fn writable_leaf_loop_and_missing_parent_fail_before_execution() {
     let second = PathBuf::from("target").join(format!("letcode-loop-b-{unique}"));
     symlink(second.file_name().expect("second sibling"), &first).expect("create first loop link");
     symlink(first.file_name().expect("first sibling"), &second).expect("create second loop link");
-    let loop_error =
-        prepare_writable_leaf(&first.to_string_lossy()).expect_err("a -> b -> a must loop");
+    let loop_error = prepare_writable_leaf(test_workspace().root(), &first.to_string_lossy())
+        .expect_err("a -> b -> a must loop");
     assert!(loop_error.to_string().contains("too many symlink levels"));
-    let missing_error = prepare_writable_leaf(&format!("target/letcode-missing-{unique}/child"))
-        .expect_err("missing ultimate parent must fail independently");
+    let missing_error = prepare_writable_leaf(
+        test_workspace().root(),
+        &format!("target/letcode-missing-{unique}/child"),
+    )
+    .expect_err("missing ultimate parent must fail independently");
     assert!(
         missing_error
             .to_string()
@@ -399,7 +457,8 @@ async fn secure_writable_leaf_openat_nofollow_rejects_leaf_swapped_after_prepara
     std::fs::create_dir_all(&parent).unwrap();
     std::fs::write(&leaf, "authorized regular leaf").unwrap();
     std::fs::write(&target, "must stay unchanged").unwrap();
-    let prepared = prepare_writable_leaf(leaf.to_str().unwrap()).expect("authorize regular leaf");
+    let prepared = prepare_writable_leaf(test_workspace().root(), leaf.to_str().unwrap())
+        .expect("authorize regular leaf");
     std::fs::remove_file(&leaf).unwrap();
     symlink(&target, &leaf).unwrap();
 
@@ -434,8 +493,11 @@ mod writes {
             let retired = PathBuf::from("target").join(format!("letcode-parent-retired-{unique}"));
             let raw = parent.join("leaf.txt");
             std::fs::create_dir_all(&parent).expect("create initial parent");
-            let prepared = prepare_writable_leaf(raw.to_str().expect("UTF-8 fixture path"))
-                .expect("prepare writable leaf");
+            let prepared = prepare_writable_leaf(
+                test_workspace().root(),
+                raw.to_str().expect("UTF-8 fixture path"),
+            )
+            .expect("prepare writable leaf");
             std::fs::rename(&parent, &retired).expect("replace authorized parent");
             std::fs::create_dir(&parent).expect("create replacement parent");
             let mut context = ToolExecutionContext::default();
@@ -523,7 +585,7 @@ async fn windows_missing_writable_leaf_rejects_intervening_file_creation() {
     let parent = PathBuf::from("target").join(format!("letcode-windows-create-{unique}"));
     let leaf = parent.join("leaf.txt");
     std::fs::create_dir_all(&parent).unwrap();
-    let prepared = prepare_writable_leaf(leaf.to_str().unwrap()).unwrap();
+    let prepared = prepare_writable_leaf(test_workspace().root(), leaf.to_str().unwrap()).unwrap();
     std::fs::write(&leaf, "must stay unchanged").unwrap();
 
     let error = secure_write_writable_leaf(&prepared, b"must not write", false)
@@ -554,7 +616,7 @@ async fn windows_existing_writable_leaf_prevents_path_replacement() {
     std::fs::create_dir_all(&parent).unwrap();
     std::fs::write(&leaf, "original").unwrap();
     std::fs::write(&replacement, "replacement").unwrap();
-    let prepared = prepare_writable_leaf(leaf.to_str().unwrap()).unwrap();
+    let prepared = prepare_writable_leaf(test_workspace().root(), leaf.to_str().unwrap()).unwrap();
 
     assert!(std::fs::remove_file(&leaf).is_err());
     assert!(std::fs::rename(&replacement, &leaf).is_err());
@@ -586,7 +648,7 @@ fn windows_writable_leaf_rejects_existing_symlink() {
     std::fs::write(&target, "unchanged").unwrap();
     symlink_file(&target, &leaf).expect("create fixture symlink");
 
-    let error = prepare_writable_leaf(leaf.to_str().unwrap())
+    let error = prepare_writable_leaf(test_workspace().root(), leaf.to_str().unwrap())
         .expect_err("link destination must be rejected");
     assert!(error.to_string().contains("cannot be a link"));
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "unchanged");
@@ -785,8 +847,8 @@ mod integration_tests {
                 json!({"path": path, "find": "old", "replace": "new", "replace_all": false})
             })
             .collect();
-        let error =
-            prepare_apply_patch_targets(&json!({"edits": edits})).expect_err("cap must reject");
+        let error = prepare_apply_patch_targets(test_workspace().root(), &json!({"edits": edits}))
+            .expect_err("cap must reject");
         assert_eq!(
             error.to_string(),
             "apply patch accepts at most 64 unique target files"
@@ -806,10 +868,13 @@ mod integration_tests {
         let second = fixture.join("second.txt");
         std::fs::write(&first, "old").expect("fixture file");
         std::fs::hard_link(&first, &second).expect("hardlink");
-        let error = prepare_apply_patch_targets(&json!({"edits": [
-            {"path": first, "find": "old", "replace": "new", "replace_all": false},
-            {"path": second, "find": "old", "replace": "new", "replace_all": false}
-        ]}))
+        let error = prepare_apply_patch_targets(
+            test_workspace().root(),
+            &json!({"edits": [
+                {"path": first, "find": "old", "replace": "new", "replace_all": false},
+                {"path": second, "find": "old", "replace": "new", "replace_all": false}
+            ]}),
+        )
         .expect_err("hardlink aliases must reject");
         assert_eq!(
             error.to_string(),
@@ -830,7 +895,8 @@ mod integration_tests {
         let replacement = fixture.join("replacement.txt");
         std::fs::write(&file, "old").expect("fixture file");
         let args = json!({"edits": [{"path": file, "find": "old", "replace": "new", "replace_all": false}]});
-        let prepared = prepare_apply_patch_targets(&args).expect("prepare binding");
+        let prepared =
+            prepare_apply_patch_targets(test_workspace().root(), &args).expect("prepare binding");
         std::fs::write(&replacement, "replacement").expect("replacement file");
         std::fs::rename(&replacement, &file).expect("replace leaf");
         let mut context = ToolExecutionContext::outside_workspace_granted();
@@ -857,7 +923,8 @@ mod integration_tests {
         let file = fixture.join("file.txt");
         std::fs::write(&file, "old").expect("fixture file");
         let authorized = json!({"edits": [{"path": file, "find": "old", "replace": "new", "replace_all": false}]});
-        let prepared = prepare_apply_patch_targets(&authorized).expect("prepare binding");
+        let prepared = prepare_apply_patch_targets(test_workspace().root(), &authorized)
+            .expect("prepare binding");
         let mut context = ToolExecutionContext::outside_workspace_granted();
         context.attach_prepared_apply_patch(prepared);
         let result = ToolRegistry::default_tools()
@@ -895,7 +962,8 @@ mod integration_tests {
         let file = fixture.join("file.txt");
         std::fs::write(&file, "old").expect("fixture file");
         let args = json!({"edits": [{"path": file, "find": "old", "replace": "new", "replace_all": false}]});
-        let prepared = prepare_apply_patch_targets(&args).expect("prepare binding");
+        let prepared =
+            prepare_apply_patch_targets(test_workspace().root(), &args).expect("prepare binding");
         std::fs::remove_file(&file).expect("remove approved leaf");
         let fifo = CString::new(file.as_os_str().as_bytes()).expect("fifo path");
         assert_eq!(
@@ -980,7 +1048,7 @@ mod integration_tests {
                 {"path": first, "find": "old", "replace": "new", "replace_all": false},
                 {"path": second, "find": "old", "replace": "new", "replace_all": false}
             ]});
-            let prepared = prepare_apply_patch_targets(&args).unwrap();
+            let prepared = prepare_apply_patch_targets(test_workspace().root(), &args).unwrap();
             let mutate = second.clone();
             prepared.set_worker_hook(point, move || {
                 std::fs::write(mutate, "second mutated").unwrap();
@@ -1010,7 +1078,7 @@ mod integration_tests {
         let fifo = fixture.join("fifo.txt");
         std::fs::write(&fifo, "old").unwrap();
         let fifo_args = json!({"edits": [{"path": fifo, "find": "old", "replace": "new", "replace_all": false}]});
-        let prepared = prepare_apply_patch_targets(&fifo_args).unwrap();
+        let prepared = prepare_apply_patch_targets(test_workspace().root(), &fifo_args).unwrap();
         let fifo_for_hook = fifo.clone();
         prepared.set_worker_hook(
             ApplyPatchWorkerPoint::BeforeCommitOpen {
@@ -1036,7 +1104,8 @@ mod integration_tests {
         let directory = fixture.join("directory.txt");
         std::fs::write(&directory, "old").unwrap();
         let directory_args = json!({"edits": [{"path": directory, "find": "old", "replace": "new", "replace_all": false}]});
-        let prepared = prepare_apply_patch_targets(&directory_args).unwrap();
+        let prepared =
+            prepare_apply_patch_targets(test_workspace().root(), &directory_args).unwrap();
         let directory_for_hook = directory.clone();
         prepared.set_worker_hook(
             ApplyPatchWorkerPoint::BeforeCommitOpen {
@@ -1066,7 +1135,7 @@ mod integration_tests {
             {"path": first, "find": "old", "replace": "new", "replace_all": false},
             {"path": later, "find": "old", "replace": "new", "replace_all": false}
         ]});
-        let prepared = prepare_apply_patch_targets(&args).unwrap();
+        let prepared = prepare_apply_patch_targets(test_workspace().root(), &args).unwrap();
         let later_for_hook = later.clone();
         prepared.set_worker_hook(
             ApplyPatchWorkerPoint::BeforeCommitOpen {

@@ -86,8 +86,10 @@ pub async fn run_child_prompt(
     child_session_id: String,
     permission_origin: Option<String>,
 ) -> Result<String> {
-    if let Some(message) = agent.take_initial_member_message()? {
-        prompt = message;
+    if agent.starts_from_member_message() {
+        prompt = agent
+            .take_member_message()?
+            .ok_or_else(|| anyhow!("member message run has no pending work"))?;
     }
     if let Some(sender) = sender {
         return sender
@@ -152,6 +154,9 @@ pub async fn run_child_prompt(
         })
     })?;
 
+    if agent.starts_from_member_message() {
+        crate::session::runner::load_turn_instructions(&mut agent).await?;
+    }
     let response = agent
         .run_prepared_stream_content_with_interactions_async(
             prompt,

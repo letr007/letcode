@@ -280,7 +280,7 @@ mod integration_tests {
                 &configuration::SubagentsConfig::default(),
             )?;
             let prepared = session::lifecycle::prepare_new_session_install_with_route(
-                &agent, &recorder, prepared, None,
+                &agent, &recorder, prepared, None, None,
             )?;
             prepared.commit(&mut agent, &recorder);
             Ok::<(), anyhow::Error>(())

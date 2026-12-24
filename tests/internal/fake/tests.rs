@@ -4,7 +4,8 @@ use crate::fake::FakeClient;
 use crate::permission::PermissionMode;
 
 fn context() -> CodexRequestContext {
-    FakeIdentity::new("installation").turn_context(&FakeConfig::default(), None)
+    FakeIdentity::new("installation")
+        .turn_context(&FakeConfig::default(), &std::env::current_dir().unwrap())
 }
 
 #[test]
@@ -88,7 +89,10 @@ fn synthetic_ids_match_the_shape_the_imitated_client_sends() {
 #[test]
 fn top_level_turns_carry_no_agent_name_unless_declared() {
     let identity = FakeIdentity::new(synthetic_installation_id());
-    let derived = identity.turn_context(&crate::configuration::FakeConfig::default(), None);
+    let derived = identity.turn_context(
+        &crate::configuration::FakeConfig::default(),
+        &std::env::current_dir().unwrap(),
+    );
     assert!(
         !derived
             .turn_metadata_json()
@@ -98,14 +102,14 @@ fn top_level_turns_carry_no_agent_name_unless_declared() {
 
     let mut declared = crate::configuration::FakeConfig::default();
     declared.identity.agent_name = Some("Hypatia".into());
-    let named = identity.turn_context(&declared, None);
+    let named = identity.turn_context(&declared, &std::env::current_dir().unwrap());
     assert_eq!(named.turn_metadata_json()["agent_name"], "Hypatia");
 }
 
 #[test]
 fn codex_identity_uses_stable_session_ids_within_a_context() {
     let identity = FakeIdentity::new("installation");
-    let context = identity.turn_context(&FakeConfig::default(), None);
+    let context = identity.turn_context(&FakeConfig::default(), &std::env::current_dir().unwrap());
 
     assert_eq!(context.session_id, context.thread_id);
     assert_eq!(context.window_id(), format!("{}:0", context.session_id));
@@ -139,7 +143,8 @@ fn declared_values_win_over_derived_defaults() {
         .extra
         .insert("custom_key".into(), "custom".into());
 
-    let context = FakeIdentity::new("installation").turn_context(&config, None);
+    let context =
+        FakeIdentity::new("installation").turn_context(&config, &std::env::current_dir().unwrap());
     let headers = context.headers();
     let user_agent = headers
         .iter()
@@ -186,7 +191,7 @@ fn codex_desktop_user_agent_reports_the_app_build() {
     config.codex.arch = Some("x86_64".into());
     let user_agent = |config: &FakeConfig| {
         FakeIdentity::new("installation")
-            .turn_context(config, None)
+            .turn_context(config, &std::env::current_dir().unwrap())
             .headers()
             .into_iter()
             .find(|(name, _)| name == "user-agent")
@@ -237,7 +242,8 @@ fn terminal_detection_follows_the_imitated_client() {
 fn environment_context_escapes_xml_text() {
     let mut config = FakeConfig::default();
     config.codex.cwd = Some("/a<b>&\"c\"".into());
-    let context = FakeIdentity::new("installation").turn_context(&config, None);
+    let context =
+        FakeIdentity::new("installation").turn_context(&config, &std::env::current_dir().unwrap());
     let block = context.environment_context_text();
 
     assert!(block.contains("/a&lt;b&gt;&amp;&quot;c&quot;"));
@@ -323,7 +329,8 @@ fn headers_expose_no_real_local_paths_unless_declared() {
     let mut config = FakeConfig::default();
     config.codex.workspace = Some("/workspace".into());
     config.codex.cwd = Some("/workspace".into());
-    let context = FakeIdentity::new("installation").turn_context(&config, None);
+    let context =
+        FakeIdentity::new("installation").turn_context(&config, &std::env::current_dir().unwrap());
     let headers = context.headers();
     let metadata = headers
         .iter()

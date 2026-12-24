@@ -12,7 +12,7 @@ use crate::command::{
 };
 use crate::configuration::{AppConfig, ModelRoute};
 use crate::fake::FakeClient;
-use crate::mcp::{McpServerCatalogEntry, McpServerStatus};
+use crate::guidance::skills::SkillCard;
 use crate::permission::{PermissionApproval, PermissionMode};
 use crate::request_builder::{ModelReasoningEffort, ModelRequestMetadata};
 use crate::session::archive::merged_session_summaries;
@@ -20,7 +20,7 @@ use crate::session::{
     PermissionRequestEvent, SessionCommand, SessionEngine, SessionEngineIngress,
     SessionEngineProjection, SessionTransportEvent,
 };
-use crate::skills::SkillCard;
+use crate::tool::mcp::{McpServerCatalogEntry, McpServerStatus};
 use crate::tool::{QuestionRequest, QuestionResponse};
 use crate::tui::i18n::{Language, Translator, system_language};
 use crate::tui::preferences::TuiPreferences;

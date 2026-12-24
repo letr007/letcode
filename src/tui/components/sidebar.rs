@@ -838,7 +838,7 @@ fn render_mcp_status(
     row_limit: usize,
     theme: Theme,
 ) {
-    use crate::mcp::McpServerStatus;
+    use crate::tool::mcp::McpServerStatus;
     use crate::tui::state::McpDiscoveryState;
 
     if row_limit == 0 {

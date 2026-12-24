@@ -7,6 +7,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::workspace::Workspace;
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 use crate::permission::{PermissionResource, path_preview};
 
 use super::args::required_string;
-use super::paths::{join_workspace_path, workspace_root};
+use super::paths::join_workspace_path;
 use super::{ExternalWorkspaceAccess, ToolExecutionContext, ToolHandler, ToolRegistry};
 
 /// An opaque, authorization-time binding for an ApplyPatch batch.
@@ -129,21 +130,23 @@ fn parse_apply_patch(args: &Value) -> Result<Vec<ParsedApplyPatchEdit>> {
         .collect()
 }
 
-pub(crate) fn prepare_apply_patch_targets(args: &Value) -> Result<PreparedApplyPatch> {
+pub(crate) fn prepare_apply_patch_targets(root: &Path, args: &Value) -> Result<PreparedApplyPatch> {
     let edits = parse_apply_patch(args)?;
-    prepare_apply_patch_edits(&edits)
+    prepare_apply_patch_edits(root, &edits)
 }
 
 #[cfg(unix)]
-fn prepare_apply_patch_edits(edits: &[ParsedApplyPatchEdit]) -> Result<PreparedApplyPatch> {
+fn prepare_apply_patch_edits(
+    root: &Path,
+    edits: &[ParsedApplyPatchEdit],
+) -> Result<PreparedApplyPatch> {
     use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 
-    let workspace_root = workspace_root()?;
     let edit_paths = edits.iter().map(|edit| edit.path.clone()).collect();
     let mut edit_targets = Vec::with_capacity(edits.len());
     let mut canonical = BTreeSet::new();
     for edit in edits {
-        let candidate = join_workspace_path(&workspace_root, &edit.path);
+        let candidate = join_workspace_path(root, &edit.path);
         let target = candidate
             .canonicalize()
             .with_context(|| format!("path does not exist: {}", candidate.display()))?;
@@ -239,7 +242,7 @@ fn prepare_apply_patch_edits(edits: &[ParsedApplyPatchEdit]) -> Result<PreparedA
     }
     Ok(PreparedApplyPatch {
         inner: Arc::new(PreparedApplyPatchInner {
-            workspace_root,
+            workspace_root: root.to_owned(),
             edit_paths,
             edit_targets,
             targets,
@@ -251,13 +254,15 @@ fn prepare_apply_patch_edits(edits: &[ParsedApplyPatchEdit]) -> Result<PreparedA
 }
 
 #[cfg(windows)]
-fn prepare_apply_patch_edits(edits: &[ParsedApplyPatchEdit]) -> Result<PreparedApplyPatch> {
-    let workspace_root = workspace_root()?;
+fn prepare_apply_patch_edits(
+    root: &Path,
+    edits: &[ParsedApplyPatchEdit],
+) -> Result<PreparedApplyPatch> {
     let edit_paths = edits.iter().map(|edit| edit.path.clone()).collect();
     let mut edit_targets = Vec::with_capacity(edits.len());
     let mut canonical = BTreeSet::new();
     for edit in edits {
-        let candidate = join_workspace_path(&workspace_root, &edit.path);
+        let candidate = join_workspace_path(root, &edit.path);
         let target = candidate
             .canonicalize()
             .with_context(|| format!("path does not exist: {}", candidate.display()))?;
@@ -322,7 +327,7 @@ fn prepare_apply_patch_edits(edits: &[ParsedApplyPatchEdit]) -> Result<PreparedA
     }
     Ok(PreparedApplyPatch {
         inner: Arc::new(PreparedApplyPatchInner {
-            workspace_root,
+            workspace_root: root.to_owned(),
             edit_paths,
             edit_targets,
             targets,
@@ -333,7 +338,10 @@ fn prepare_apply_patch_edits(edits: &[ParsedApplyPatchEdit]) -> Result<PreparedA
 }
 
 #[cfg(not(any(unix, windows)))]
-fn prepare_apply_patch_edits(_edits: &[ParsedApplyPatchEdit]) -> Result<PreparedApplyPatch> {
+fn prepare_apply_patch_edits(
+    _root: &Path,
+    _edits: &[ParsedApplyPatchEdit],
+) -> Result<PreparedApplyPatch> {
     bail!("secure apply patch authorization is unsupported on this platform")
 }
 
@@ -384,13 +392,14 @@ impl PreparedApplyPatch {
 }
 
 fn prepared_apply_patch_for_execution(
+    root: &Path,
     args: &Value,
     context: &ToolExecutionContext,
 ) -> Result<(Vec<ParsedApplyPatchEdit>, PreparedApplyPatch)> {
     let edits = parse_apply_patch(args)?;
     let prepared = match context.prepared_apply_patch() {
         Some(prepared) => prepared.clone(),
-        None => prepare_apply_patch_edits(&edits)?,
+        None => prepare_apply_patch_edits(root, &edits)?,
     };
     if !context.allow_outside_workspace
         && prepared
@@ -621,8 +630,12 @@ fn apply_patch_read(
     Ok(bytes)
 }
 
-pub(crate) async fn apply_patch(args: Value, context: ToolExecutionContext) -> Result<Value> {
-    tokio::task::spawn_blocking(move || apply_patch_worker(args, context)).await?
+async fn apply_patch(
+    workspace: Arc<Workspace>,
+    args: Value,
+    context: ToolExecutionContext,
+) -> Result<Value> {
+    tokio::task::spawn_blocking(move || apply_patch_worker(workspace.root(), args, context)).await?
 }
 
 #[cfg(windows)]
@@ -706,9 +719,9 @@ fn windows_read_patch_file(file: &mut File, target: &PreparedApplyPatchTarget) -
 }
 
 #[cfg(unix)]
-fn apply_patch_worker(args: Value, context: ToolExecutionContext) -> Result<Value> {
+fn apply_patch_worker(root: &Path, args: Value, context: ToolExecutionContext) -> Result<Value> {
     use std::io::{Seek, SeekFrom, Write};
-    let (edits, prepared) = prepared_apply_patch_for_execution(&args, &context)?;
+    let (edits, prepared) = prepared_apply_patch_for_execution(root, &args, &context)?;
     let mut contents = BTreeMap::new();
     let mut originals = BTreeMap::new();
     for path in prepared.inner.targets.keys() {
@@ -795,9 +808,9 @@ fn apply_patch_worker(args: Value, context: ToolExecutionContext) -> Result<Valu
 }
 
 #[cfg(windows)]
-fn apply_patch_worker(args: Value, context: ToolExecutionContext) -> Result<Value> {
+fn apply_patch_worker(root: &Path, args: Value, context: ToolExecutionContext) -> Result<Value> {
     use std::io::{Read, Seek, SeekFrom, Write};
-    let (edits, prepared) = prepared_apply_patch_for_execution(&args, &context)?;
+    let (edits, prepared) = prepared_apply_patch_for_execution(root, &args, &context)?;
     let mut contents = BTreeMap::new();
     let mut originals = BTreeMap::new();
     for (path, target) in &prepared.inner.targets {
@@ -874,8 +887,8 @@ fn apply_patch_worker(args: Value, context: ToolExecutionContext) -> Result<Valu
 }
 
 #[cfg(not(any(unix, windows)))]
-fn apply_patch_worker(args: Value, context: ToolExecutionContext) -> Result<Value> {
-    let _ = prepared_apply_patch_for_execution(&args, &context)?;
+fn apply_patch_worker(root: &Path, args: Value, context: ToolExecutionContext) -> Result<Value> {
+    let _ = prepared_apply_patch_for_execution(root, &args, &context)?;
     bail!("secure apply patch authorization is unsupported on this platform")
 }
 
@@ -886,7 +899,7 @@ fn bound_display(root: &Path, path: &Path) -> String {
         .to_string()
 }
 
-struct ApplyPatchTool;
+struct ApplyPatchTool(Arc<Workspace>);
 
 #[async_trait]
 impl ToolHandler for ApplyPatchTool {
@@ -936,7 +949,7 @@ impl ToolHandler for ApplyPatchTool {
     }
 
     async fn execute(&self, args: Value) -> Result<Value> {
-        apply_patch(args, ToolExecutionContext::default()).await
+        apply_patch(Arc::clone(&self.0), args, ToolExecutionContext::default()).await
     }
 
     async fn execute_with_context(
@@ -944,10 +957,10 @@ impl ToolHandler for ApplyPatchTool {
         args: Value,
         context: ToolExecutionContext,
     ) -> Result<Value> {
-        apply_patch(args, context).await
+        apply_patch(Arc::clone(&self.0), args, context).await
     }
 }
 
 pub(super) fn register(registry: &mut ToolRegistry) {
-    registry.register(ApplyPatchTool);
+    registry.register(ApplyPatchTool(Arc::clone(registry.workspace())));
 }

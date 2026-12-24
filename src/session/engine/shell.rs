@@ -41,7 +41,7 @@ impl UserShells {
         &mut self,
         id: String,
         command: String,
-        root: Option<&Path>,
+        root: &Path,
         transcript: &Arc<Mutex<TranscriptRecorder>>,
         events: &mpsc::UnboundedSender<SessionTransportEvent>,
         controls: &mpsc::UnboundedSender<SessionEngineControl>,
@@ -86,12 +86,7 @@ impl UserShells {
                     .map(|(id, sequence)| (id.to_owned(), sequence)),
             )
         };
-        let process = match root {
-            Some(root) => ShellProcess::spawn(&command, root),
-            None => std::env::current_dir()
-                .map_err(Into::into)
-                .and_then(|root| ShellProcess::spawn(&command, &root)),
-        };
+        let process = ShellProcess::spawn(&command, root);
         let _ = events.send(SessionTransportEvent::UserShellStarted {
             id: id.clone(),
             session_id: session_id.clone(),

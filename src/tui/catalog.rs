@@ -1,6 +1,6 @@
 use crate::{
-    mcp::{McpServerCatalogEntry, McpServerStatus},
-    skills::SkillCard,
+    guidance::skills::SkillCard,
+    tool::mcp::{McpServerCatalogEntry, McpServerStatus},
     tui::{i18n::Language, state::DialogItem},
 };
 
@@ -40,7 +40,7 @@ pub fn skill_dialog_items(skills: &[SkillCard]) -> Vec<DialogItem> {
         .collect()
 }
 
-pub fn mcp_tool_dialog_items(tools: &[crate::mcp::McpToolCatalogEntry]) -> Vec<DialogItem> {
+pub fn mcp_tool_dialog_items(tools: &[crate::tool::mcp::McpToolCatalogEntry]) -> Vec<DialogItem> {
     tools
         .iter()
         .map(|tool| {

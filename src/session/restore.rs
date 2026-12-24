@@ -11,6 +11,7 @@ use anyhow::{Result, bail};
 use crate::agent::Agent;
 use crate::configuration::ModelRoute;
 use crate::event_store::TranscriptRecord;
+use crate::guidance::memory::MemorySnapshot;
 use crate::permission::PermissionMode;
 use crate::projection::{
     RuntimeRestoreSnapshot, SessionContextCursor, project_recorded_runtime_restore_snapshot,
@@ -195,17 +196,22 @@ impl PreparedRestoredRoute {
         &self,
         agent: &Agent,
         runtime_snapshot: &crate::runtime_context::RuntimeSnapshot,
+        memory_snapshot: Option<&MemorySnapshot>,
     ) -> Result<(
         crate::agent::TokenUsageEstimate,
         Vec<crate::agent::PromptCompositionEntry>,
     )> {
         match self {
-            Self::Prepared { route, .. } => {
-                route.candidate_session_usage_with_composition(agent, runtime_snapshot)
-            }
-            Self::ModelOnly(model) => {
-                agent.candidate_session_usage_with_composition(model, runtime_snapshot)
-            }
+            Self::Prepared { route, .. } => route.candidate_session_usage_with_composition(
+                agent,
+                runtime_snapshot,
+                memory_snapshot,
+            ),
+            Self::ModelOnly(model) => agent.candidate_session_usage_with_composition(
+                model,
+                runtime_snapshot,
+                memory_snapshot,
+            ),
         }
     }
 
@@ -326,6 +332,7 @@ pub struct PreparedRoutedResumeInstall {
     prepared: PreparedResume,
     route: Option<PreparedRestoredRoute>,
     runtime_snapshot: crate::runtime_context::RuntimeSnapshot,
+    memory_snapshot: Option<MemorySnapshot>,
     token_usage: crate::session::event::TokenUsageEvent,
     prepared_scope: crate::session::context_scope::PreparedContextScope,
     prepared_fast_mode_disable: Option<crate::fast_mode::PreparedFastModeDisable>,
@@ -338,6 +345,7 @@ pub fn prepare_routed_resume_install(
     live: &Arc<Mutex<TranscriptRecorder>>,
     prepared: PreparedResume,
     fallback_route: Option<&ModelRoute>,
+    memory_snapshot: Option<MemorySnapshot>,
 ) -> std::result::Result<PreparedRoutedResumeInstall, ResumeInstallError> {
     let route = prepare_restored_model_route(
         agent,
@@ -350,23 +358,19 @@ pub fn prepare_routed_resume_install(
     let runtime_snapshot = agent
         .validate_runtime_snapshot_restore(prepared.snapshot.snapshot.clone())
         .map_err(ResumeInstallError::new)?;
-    let token_usage = match route.as_ref() {
-        Some(route) => {
-            let (usage, prompt_composition) = route
-                .candidate_session_usage_with_composition(agent, &runtime_snapshot)
-                .map_err(ResumeInstallError::new)?;
-            crate::session::event::TokenUsageEvent::with_breakdown(
-                usage.used_tokens,
-                usage.context_window_tokens,
-                usage.input_tokens,
-                0,
-                0,
-            )
-            .with_prompt_composition(prompt_composition)
-        }
-        None => restored_session_token_usage(agent, target_model, &runtime_snapshot)
-            .map_err(ResumeInstallError::new)?,
-    };
+    let (usage, prompt_composition) = match route.as_ref() {
+        Some(route) => route.candidate_session_usage_with_composition(
+            agent,
+            &runtime_snapshot,
+            memory_snapshot.as_ref(),
+        ),
+        None => agent.candidate_session_usage_with_composition(
+            target_model,
+            &runtime_snapshot,
+            memory_snapshot.as_ref(),
+        ),
+    }
+    .map_err(ResumeInstallError::new)?;
     let prepared_scope =
         prepare_context_scope(&prepared.recorder).map_err(ResumeInstallError::new)?;
     agent
@@ -383,7 +387,8 @@ pub fn prepare_routed_resume_install(
         prepared,
         route,
         runtime_snapshot,
-        token_usage,
+        memory_snapshot,
+        token_usage: restored_usage_event(usage, prompt_composition),
         prepared_scope,
         prepared_fast_mode_disable,
         old_path,
@@ -410,6 +415,7 @@ impl PreparedRoutedResumeInstall {
             prepared,
             route,
             runtime_snapshot,
+            memory_snapshot,
             token_usage,
             prepared_scope,
             prepared_fast_mode_disable,
@@ -429,6 +435,7 @@ impl PreparedRoutedResumeInstall {
         let _ = apply_restored_reasoning_effort(agent, &prepared.snapshot.records);
         agent.set_subagents_policy(prepared.subagents_policy);
         agent.install_new_session_runtime_snapshot(runtime_snapshot, prepared.snapshot.max_turn_id);
+        agent.install_memory_snapshot(memory_snapshot);
         apply_prepared_context_scope(agent, prepared_scope);
         let _ = cleanup_replaced_empty_session(old_path, &new_path);
         (fast_mode_auto_disabled, token_usage)
@@ -441,7 +448,7 @@ pub fn install_prepared_routed_resume_for_agent(
     live: &Arc<Mutex<TranscriptRecorder>>,
     prepared: PreparedResume,
 ) -> std::result::Result<(bool, crate::session::event::TokenUsageEvent), ResumeInstallError> {
-    let prepared = prepare_routed_resume_install(agent, live, prepared, None)?;
+    let prepared = prepare_routed_resume_install(agent, live, prepared, None, None)?;
     Ok(prepared.commit(agent, live, PermissionMode::Default))
 }
 
@@ -490,16 +497,26 @@ pub fn restored_session_token_usage(
     model_id: &str,
     runtime_snapshot: &crate::runtime_context::RuntimeSnapshot,
 ) -> Result<crate::session::event::TokenUsageEvent> {
-    let (usage, prompt_composition) =
-        agent.candidate_session_usage_with_composition(model_id, runtime_snapshot)?;
-    Ok(crate::session::event::TokenUsageEvent::with_breakdown(
+    let (usage, prompt_composition) = agent.candidate_session_usage_with_composition(
+        model_id,
+        runtime_snapshot,
+        agent.memory_snapshot(),
+    )?;
+    Ok(restored_usage_event(usage, prompt_composition))
+}
+
+fn restored_usage_event(
+    usage: crate::agent::TokenUsageEstimate,
+    prompt_composition: Vec<crate::agent::PromptCompositionEntry>,
+) -> crate::session::event::TokenUsageEvent {
+    crate::session::event::TokenUsageEvent::with_breakdown(
         usage.used_tokens,
         usage.context_window_tokens,
         usage.input_tokens,
         0,
         0,
     )
-    .with_prompt_composition(prompt_composition))
+    .with_prompt_composition(prompt_composition)
 }
 
 #[cfg(test)]

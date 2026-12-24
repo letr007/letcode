@@ -23,7 +23,7 @@ async fn discovery_reports_the_server_startup_error() {
         },
     )]);
 
-    let discovered = discover_servers(&config).await;
+    let discovered = discover_servers(&config, dir.path()).await;
     let McpServerStatus::Offline { message } = &discovered[0].server.status else {
         panic!("a missing server command must be reported as offline");
     };
@@ -49,7 +49,11 @@ async fn read_only_scope_exposes_only_mcp_tools_declared_read_only() {
         let discovered = discovered_tool_from_value("web", &tool).expect("tool parses");
         let tool = McpTool::from_discovered(
             "web",
-            McpSession::new(McpTransportConfig::Local(server.clone()), 5_000),
+            McpSession::new(
+                McpTransportConfig::Local(server.clone()),
+                5_000,
+                Path::new("."),
+            ),
             discovered,
         )
         .expect("tool maps");
@@ -76,7 +80,11 @@ async fn mcp_tool_names_use_the_context_prefix() {
     for tool_name in ["checkpoint", "return"] {
         let tool = McpTool::from_discovered(
             "context",
-            McpSession::new(McpTransportConfig::Local(server.clone()), 5_000),
+            McpSession::new(
+                McpTransportConfig::Local(server.clone()),
+                5_000,
+                Path::new("."),
+            ),
             DiscoveredTool {
                 name: tool_name.into(),
                 description: "name probe".into(),
@@ -147,7 +155,7 @@ while IFS= read -r line; do
 done
 "#,
     );
-    let session = McpSession::new(McpTransportConfig::Local(server), 5_000);
+    let session = McpSession::new(McpTransportConfig::Local(server), 5_000, &dir);
 
     let first = session
         .request("tools/call", json!({"name": "bump", "arguments": {}}))
@@ -170,42 +178,70 @@ async fn local_stdio_session_reconnects_after_the_server_exits() {
     let (server, dir) = fake_local_server(
         "session-reconnect",
         r#"
+IFS= read -r workspace < workspace || exit 1
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}}\n' "$id"
       ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"probe","inputSchema":{"type":"object"}}]}}\n' "$id"
+      ;;
     *'"method":"tools/call"'*)
       case "$line" in
         *'"die":true'*) exit 0 ;;
       esac
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"alive"}]}}\n' "$id"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}]}}\n' "$id" "$workspace"
       ;;
   esac
 done
 "#,
     );
-    let session = McpSession::new(McpTransportConfig::Local(server), 5_000);
-
-    let error = session
-        .request(
-            "tools/call",
-            json!({"name": "probe", "arguments": {"die": true}}),
-        )
-        .await
-        .expect_err("a call whose server exits must fail");
-    assert!(
-        error.to_string().contains("closed stdout"),
-        "unexpected error: {error}"
+    let config = IndexMap::from([(
+        "local".into(),
+        McpServerConfig {
+            enabled: true,
+            timeout_ms: 5_000,
+            transport: McpTransportConfig::Local(server),
+        },
+    )]);
+    let [first, second] = ["first", "second"].map(|name| {
+        let root = dir.join(name);
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("workspace"), format!("{name}\n")).unwrap();
+        root
+    });
+    let (left, right) = tokio::join!(
+        discover_servers(&config, &first),
+        discover_servers(&config, &second),
     );
-
-    let recovered = session
-        .request("tools/call", json!({"name": "probe", "arguments": {}}))
-        .await
-        .expect("the next call should reconnect");
-    assert_eq!(recovered["content"][0]["text"], "alive");
-    session.shutdown().await;
+    for (discovery, expected) in [(&left[0], "first"), (&right[0], "second")] {
+        let session = discovery
+            .session
+            .as_ref()
+            .expect("connected during discovery");
+        let tool = &discovery.tools[0];
+        let initial = tool.execute(json!({})).await.unwrap();
+        assert_eq!(initial["content"][0]["text"], expected);
+        let error = session
+            .request(
+                "tools/call",
+                json!({"name": "probe", "arguments": {"die": true}}),
+            )
+            .await
+            .expect_err("a call whose server exits must fail");
+        assert!(
+            error.to_string().contains("closed stdout"),
+            "unexpected error: {error}"
+        );
+        let recovered = tool
+            .execute(json!({}))
+            .await
+            .expect("the next call should reconnect");
+        assert_eq!(recovered["content"][0]["text"], expected);
+        session.shutdown().await;
+    }
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -308,6 +344,7 @@ async fn remote_http_negotiates_protocol_before_sending_version_header() {
             oauth: false,
         }),
         5_000,
+        Path::new("."),
     );
     let result = list_tools("test", &session).await;
     server.await.unwrap();
@@ -332,6 +369,7 @@ async fn remote_http_live_tool_discovery() {
                 oauth: false,
             }),
         },
+        Path::new("."),
     )
     .await
     .expect("live MCP discovery should succeed");

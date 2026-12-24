@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use futures_util::stream::{self, StreamExt};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -68,6 +69,7 @@ pub struct McpTool {
 /// tools found from other servers. Disabled servers are never contacted.
 pub async fn discover_servers(
     config: &IndexMap<String, McpServerConfig>,
+    workspace_dir: &Path,
 ) -> Vec<McpServerDiscovery> {
     let configured = config
         .iter()
@@ -90,7 +92,7 @@ pub async fn discover_servers(
                     },
                 );
             }
-            let result = discover_server_tools(name.clone(), server).await;
+            let result = discover_server_tools(name.clone(), server, workspace_dir).await;
             let (status, session, tools) = match result {
                 Ok((session, tools)) => (
                     McpServerStatus::Online {
@@ -130,8 +132,13 @@ pub async fn discover_servers(
 async fn discover_server_tools(
     server_name: String,
     server_config: McpServerConfig,
+    workspace_dir: &Path,
 ) -> Result<(McpSession, Vec<McpTool>)> {
-    let session = McpSession::new(server_config.transport, server_config.timeout_ms);
+    let session = McpSession::new(
+        server_config.transport,
+        server_config.timeout_ms,
+        workspace_dir,
+    );
     let discovered = list_tools(&server_name, &session)
         .await
         .with_context(|| format!("failed to discover MCP tools from '{server_name}'"))?;
@@ -345,6 +352,7 @@ pub struct McpSession {
 struct McpSessionState {
     transport: McpTransportConfig,
     timeout_ms: u64,
+    workspace_dir: PathBuf,
     active: Option<ActiveSession>,
 }
 
@@ -354,11 +362,12 @@ enum ActiveSession {
 }
 
 impl McpSession {
-    fn new(transport: McpTransportConfig, timeout_ms: u64) -> Self {
+    fn new(transport: McpTransportConfig, timeout_ms: u64, workspace_dir: &Path) -> Self {
         Self {
             inner: Arc::new(Mutex::new(McpSessionState {
                 transport,
                 timeout_ms,
+                workspace_dir: workspace_dir.to_owned(),
                 active: None,
             })),
         }
@@ -369,8 +378,7 @@ impl McpSession {
         let mut active = match state.active.take() {
             Some(active) => active,
             None => {
-                let transport = state.transport.clone();
-                connect_session(&transport, state.timeout_ms).await?
+                connect_session(&state.transport, state.timeout_ms, &state.workspace_dir).await?
             }
         };
         let outcome = active.request(method, params).await;
@@ -391,10 +399,14 @@ impl McpSession {
     }
 }
 
-async fn connect_session(transport: &McpTransportConfig, timeout_ms: u64) -> Result<ActiveSession> {
+async fn connect_session(
+    transport: &McpTransportConfig,
+    timeout_ms: u64,
+    workspace_dir: &Path,
+) -> Result<ActiveSession> {
     match transport {
         McpTransportConfig::Local(local) => {
-            let mut session = LocalMcpSession::start(local, timeout_ms).await?;
+            let mut session = LocalMcpSession::start(local, timeout_ms, workspace_dir).await?;
             session.initialize().await?;
             Ok(ActiveSession::Local(session))
         }
@@ -438,12 +450,17 @@ struct LocalMcpSession {
 }
 
 impl LocalMcpSession {
-    async fn start(server: &McpLocalServerConfig, timeout_ms: u64) -> Result<Self> {
+    async fn start(
+        server: &McpLocalServerConfig,
+        timeout_ms: u64,
+        workspace_dir: &Path,
+    ) -> Result<Self> {
         let Some(program) = server.command.first() else {
             bail!("MCP local command cannot be empty");
         };
         let mut command = Command::new(program);
         command
+            .current_dir(workspace_dir)
             .args(server.command.iter().skip(1))
             .envs(server.environment.iter())
             .stdin(Stdio::piped())
@@ -901,5 +918,5 @@ fn sanitize_tool_name_component(value: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../tests/internal/mcp/integration_tests.rs"]
+#[path = "../../tests/internal/tool/mcp/mcp_integration_tests.rs"]
 mod integration_tests;

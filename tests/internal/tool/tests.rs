@@ -3,6 +3,8 @@ use serde_json::json;
 
 #[test]
 fn subagent_path_scope_authorizes_missing_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
     let empty = NormalizedSubagentInput {
         objective: "x".into(),
         owned_paths: Vec::new(),
@@ -13,13 +15,11 @@ fn subagent_path_scope_authorizes_missing_roots() {
         background: false,
     };
     assert!(
-        SubagentPathScope::from_input(&empty)
+        SubagentPathScope::from_input(&root, &empty)
             .expect("empty scope")
             .is_none()
     );
 
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
     let leaf = root.join("new.txt");
     let tree = root.join("new-tree");
     let input = NormalizedSubagentInput {
@@ -29,13 +29,16 @@ fn subagent_path_scope_authorizes_missing_roots() {
         ],
         ..empty
     };
-    let scope = SubagentPathScope::from_input(&input).unwrap().unwrap();
+    let scope = SubagentPathScope::from_input(&root, &input)
+        .unwrap()
+        .unwrap();
     assert!(!scope.permits_write([root.join("readable/child").as_path()]));
     for (path, permitted) in [(&leaf, true), (&root.join("neighbor.txt"), false)] {
         let path = path.to_str().unwrap();
-        let prepared = super::prepare_writable_leaf(path).unwrap();
+        let prepared = super::prepare_writable_leaf(&root, path).unwrap();
         assert_eq!(
             super::delegation_scope_denial(
+                &root,
                 &scope,
                 "fs__write",
                 &json!({"path": path}),
@@ -52,6 +55,7 @@ fn subagent_path_scope_authorizes_missing_roots() {
     ] {
         assert_eq!(
             super::delegation_scope_denial(
+                &root,
                 &scope,
                 "fs__mkdir",
                 &json!({"path": path}),
@@ -76,13 +80,15 @@ fn subagent_path_scope_narrows_missing_roots_within_parent() {
         &json!({"task": "edit", "owned_paths": [owned]}),
     )
     .unwrap();
-    let parent = SubagentPathScope::from_input(&input).unwrap().unwrap();
+    let parent = SubagentPathScope::from_input(&root, &input)
+        .unwrap()
+        .unwrap();
     let child_input = normalize_subagent_input(
         "agent__fixer",
         &json!({"task": "edit", "owned_paths": [owned.join("child")]}),
     )
     .unwrap();
-    let child = SubagentPathScope::from_input(&child_input)
+    let child = SubagentPathScope::from_input(&root, &child_input)
         .unwrap()
         .unwrap()
         .narrowed_from(&parent)
@@ -95,7 +101,7 @@ fn subagent_path_scope_narrows_missing_roots_within_parent() {
             &json!({"task": "edit", "owned_paths": [outside]}),
         )
         .unwrap();
-        let error = SubagentPathScope::from_input(&input)
+        let error = SubagentPathScope::from_input(&root, &input)
             .unwrap()
             .unwrap()
             .narrowed_from(&parent)
@@ -140,7 +146,7 @@ fn subagent_path_scope_uses_platform_path_identity() {
             &json!({"task": "edit", "owned_paths": [path]}),
         )
         .unwrap();
-        let result = SubagentPathScope::from_input(&input);
+        let result = SubagentPathScope::from_input(&root, &input);
         if let Some(target) = &expected {
             let scope = result
                 .unwrap_or_else(|error| {
@@ -188,12 +194,12 @@ fn subagent_path_scope_resolves_symlink_targets_with_missing_components() {
         &json!({"task": "edit", "owned_paths": [dangling]}),
     )
     .unwrap();
-    let owned_scope = SubagentPathScope::from_input(&owned_input)
+    let owned_scope = SubagentPathScope::from_input(&root, &owned_input)
         .unwrap()
         .unwrap();
     for path in [&dangling, &absolute, &target] {
         let path = path.to_str().unwrap();
-        let prepared = super::prepare_writable_leaf(path).unwrap();
+        let prepared = super::prepare_writable_leaf(&root, path).unwrap();
         assert_eq!(prepared.destination(), target);
         assert!(owned_scope.permits_write([prepared.destination()]));
     }
@@ -224,7 +230,9 @@ fn subagent_path_scope_resolves_symlink_targets_with_missing_components() {
             &json!({"task": "edit", "owned_paths": [path]}),
         )
         .unwrap();
-        let scope = SubagentPathScope::from_input(&input).unwrap().unwrap();
+        let scope = SubagentPathScope::from_input(&root, &input)
+            .unwrap()
+            .unwrap();
         assert_eq!(scope.owned_roots(), std::slice::from_ref(&expected));
     }
     let nested = root.join("nested-alias");
@@ -242,7 +250,9 @@ fn subagent_path_scope_resolves_symlink_targets_with_missing_components() {
             &json!({"task": "edit", "owned_paths": [path]}),
         )
         .unwrap();
-        let scope = SubagentPathScope::from_input(&input).unwrap().unwrap();
+        let scope = SubagentPathScope::from_input(&root, &input)
+            .unwrap()
+            .unwrap();
         assert_eq!(scope.owned_roots(), std::slice::from_ref(&expected));
         assert!(scope.permits_write([expected.join("child").as_path()]));
         assert!(!scope.permits_write([root.join("new/child").as_path()]));
@@ -254,7 +264,7 @@ fn subagent_path_scope_resolves_symlink_targets_with_missing_components() {
         &json!({"task": "edit", "owned_paths": [cycle]}),
     )
     .unwrap();
-    let error = SubagentPathScope::from_input(&input).unwrap_err();
+    let error = SubagentPathScope::from_input(&root, &input).unwrap_err();
     assert!(format!("{error:#}").contains("too many symlink levels"));
 }
 
@@ -348,15 +358,21 @@ fn normalized_subagent_input_enforces_write_scope_paths() {
                 .expect("scope should normalize");
 
         assert!(input.has_write_scope());
-        assert!(input.permits_write_path("src/fixes/mod.rs"));
-        assert!(!input.permits_write_path("src/lib.rs"));
-        assert!(!input.permits_write_path("tests/outside.rs"));
+        let workspace = super::test_workspace();
+        let root = workspace.root();
+        let scope = SubagentPathScope::from_input(root, &input)
+            .unwrap()
+            .unwrap();
+        assert!(scope.permits_write([root.join("src/fixes/mod.rs").as_path()]));
+        assert!(!scope.permits_write([root.join("src/lib.rs").as_path()]));
+        assert!(!scope.permits_write([root.join("tests/outside.rs").as_path()]));
     }
 }
 
 #[test]
 fn subagent_external_workspace_access_allows_canonical_in_workspace_paths() {
-    let root = super::paths::workspace_root().expect("workspace root");
+    let workspace = super::test_workspace();
+    let root = workspace.root();
     let dir_name = root
         .file_name()
         .and_then(|name| name.to_str())
@@ -365,6 +381,7 @@ fn subagent_external_workspace_access_allows_canonical_in_workspace_paths() {
     let missing_parent_roundtrip = format!("../{dir_name}/src/nonexistent_future_file.rs");
     assert!(
         super::external_workspace_access_for_tool(
+            root,
             crate::tool_names::TOOL_AGENT_EXPLORE,
             &json!({
                 "task": "inspect workspace",
@@ -385,6 +402,7 @@ fn subagent_external_workspace_access_allows_canonical_in_workspace_paths() {
         std::os::unix::fs::symlink(root.join("src"), &alias).expect("symlink to workspace");
         assert!(
             super::external_workspace_access_for_tool(
+                root,
                 crate::tool_names::TOOL_AGENT_EXPLORE,
                 &json!({
                     "task": "inspect via alias",
@@ -398,6 +416,7 @@ fn subagent_external_workspace_access_allows_canonical_in_workspace_paths() {
     let outside = tempfile::tempdir().expect("outside tempdir");
     let missing_outside = outside.path().join("future.txt");
     let access = super::external_workspace_access_for_tool(
+        root,
         crate::tool_names::TOOL_AGENT_FIXER,
         &json!({
             "task": "write outside",
@@ -409,6 +428,7 @@ fn subagent_external_workspace_access_allows_canonical_in_workspace_paths() {
 
     assert!(
         super::external_workspace_access_for_tool(
+            root,
             crate::tool_names::TOOL_AGENT_FIXER,
             &json!({
                 "task": "escape via missing dir",

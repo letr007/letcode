@@ -81,7 +81,10 @@ fn current_input_usage_and_limit(agent: &Agent) -> (u64, u64) {
     {
         return (projected.input_tokens, total_input_limit);
     }
-    let prelude_tokens = crate::request_builder::estimate_prelude_tokens(&agent.prelude);
+    let prelude_tokens: u64 = agent
+        .static_messages()
+        .map(crate::request_builder::estimate_prompt_message_tokens)
+        .sum();
     let history_tokens: u64 = agent
         .active_history_items()
         .iter()
@@ -262,7 +265,7 @@ fn work_for_route(
     }
     // Use the configured Historian route's actual preparation budget. Never
     // retire a message which did not fit into the producer input.
-    let mut prelude = helper.prelude.clone();
+    let mut prelude = helper.static_prelude();
     super::prepend_fake_claude_client_blocks(&helper, &route.protocol_id, &mut prelude);
     let decorator = protocol_stream::fake_request_decorator(&helper, route);
     while end > start {
@@ -302,9 +305,7 @@ fn work_for_route(
                     uncovered_tokens,
                     chunk_tokens,
                     input,
-                    project_path: crate::tool::workspace_root_for_subagent_lock()?
-                        .to_string_lossy()
-                        .into_owned(),
+                    project_path: parent.workspace().root().to_string_lossy().into_owned(),
                     external_fact_ids: external_fact_ids.clone(),
                     route: helper.primary_route().cloned(),
                     fallback: None,

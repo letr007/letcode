@@ -12,13 +12,13 @@ use crate::command::{
     ThemeCommand, TranscriptScrollbarMode, parse_command,
 };
 use crate::event_store::SessionSummary;
-use crate::mcp;
+use crate::guidance::skills::SkillCard;
 use crate::permission::PermissionMode;
 use crate::request_builder::ModelReasoningEffort;
 use crate::session::archive::{
     self, ArchiveBudget, ArchiveRunReport, delete_session_family, merged_session_summaries,
 };
-use crate::skills::SkillCard;
+use crate::tool::mcp;
 use crate::user_content::{UserAttachment, UserMessageSubmission};
 
 #[cfg(test)]

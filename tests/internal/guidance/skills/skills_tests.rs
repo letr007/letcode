@@ -46,7 +46,11 @@ fn write_skill(base: &Path, root: &str, dir: &str, content: &str) -> PathBuf {
 }
 
 fn load_test_registry(config_dir: &Path, workspace_root: &Path) -> Result<SkillRegistry> {
-    SkillRegistry::load_from_roots(skill_roots(config_dir, workspace_root, false))
+    SkillRegistry::load_from_roots(skill_roots(
+        config_dir,
+        &crate::workspace::Workspace::open(workspace_root)?,
+        false,
+    ))
 }
 
 fn skill_call_frame(call_id: &str, sequence: u64, visibility: FrameVisibility) -> RuntimeFrame {
@@ -286,34 +290,43 @@ fn parser_rejects_invalid_skill_markdown() {
 }
 
 #[test]
-fn registry_rejects_non_kebab_case_skill_name() {
+fn registry_reports_individual_skill_errors_and_keeps_loading() {
     let temp = TempDir::new();
-    write_skill(
+    let bad_name = write_skill(
         temp.path(),
         "config/skills",
-        "rust-audit",
+        "bad-name",
         "---\nname: Rust Audit\ndescription: Inspect Rust code\n---\n# Rust\n",
     );
-
-    let error = load_test_registry(&temp.path().join("config"), temp.path())
-        .expect_err("invalid name should fail");
-    assert!(error.to_string().contains("lowercase kebab-case"));
-}
-
-#[test]
-fn registry_rejects_oversized_skill_file() {
-    let temp = TempDir::new();
+    let unreadable = write_skill(temp.path(), "config/skills", "bad-text", "");
+    fs::write(&unreadable, [0xff]).unwrap();
     let large_body = "x".repeat(MAX_SKILL_MD_BYTES as usize + 1);
-    write_skill(
+    let oversized = write_skill(
         temp.path(),
         "config/skills",
         "large-skill",
         &format!("---\nname: large-skill\ndescription: Large\n---\n{large_body}"),
     );
+    write_skill(
+        temp.path(),
+        "config/skills",
+        "rust-audit",
+        "---\nname: rust-audit\ndescription: Inspect Rust code\n---\n# Rust\n",
+    );
 
-    let error = load_test_registry(&temp.path().join("config"), temp.path())
-        .expect_err("oversized skill should fail");
-    assert!(error.to_string().contains("is too large"));
+    let registry = load_test_registry(&temp.path().join("config"), temp.path()).unwrap();
+    assert_eq!(registry.get("rust-audit").unwrap().body, "# Rust");
+    assert_eq!(registry.cards().len(), BUILTIN_SKILL_CONTENTS.len() + 1);
+    let errors = registry.errors();
+    assert_eq!(errors.len(), 3);
+    for (path, reason) in [
+        (bad_name, "lowercase kebab-case"),
+        (unreadable, "failed to read skill file"),
+        (oversized, "is too large"),
+    ] {
+        let error = errors.iter().find(|error| error.path == path).unwrap();
+        assert!(error.reason.contains(reason), "{error:?}");
+    }
 }
 
 #[test]
@@ -374,28 +387,46 @@ fn disk_skill_overrides_same_named_builtin() {
 }
 
 #[test]
-fn registry_rejects_directory_name_mismatch() {
+fn invalid_project_skill_preserves_the_valid_user_definition() {
     let temp = TempDir::new();
-    write_skill(
+    let user = write_skill(
         temp.path(),
         "config/skills",
-        "wrong-name",
-        "---\nname: correct-name\ndescription: Desc\n---\nBody\n",
+        "git",
+        "---\nname: git\ndescription: Local Git workflow\n---\n# Local Git\n",
+    );
+    let project = write_skill(
+        temp.path(),
+        ".letcode/skills",
+        "git",
+        "---\nname: wrong-name\ndescription: Desc\n---\nBody\n",
     );
 
-    let error = load_test_registry(&temp.path().join("config"), temp.path())
-        .expect_err("mismatch should fail");
-    assert!(error.to_string().contains("must match name 'correct-name'"));
-    let rendered = error.to_string();
-    assert!(rendered.ends_with(&format!(
-        "wrong-name{}{}",
-        std::path::MAIN_SEPARATOR,
-        SKILL_FILE_NAME
-    )));
+    let registry = load_test_registry(&temp.path().join("config"), temp.path()).unwrap();
+    assert_eq!(registry.get("git").unwrap().path, user);
+    let [error] = registry.errors() else {
+        panic!("expected one invalid project skill");
+    };
+    assert_eq!(error.path, project.canonicalize().unwrap());
+    assert!(error.reason.contains("must match name 'wrong-name'"));
+}
+
+#[test]
+fn registry_reports_a_non_directory_skill_root_as_a_load_failure() {
+    let temp = TempDir::new();
+    fs::write(temp.path().join("skills"), "file").unwrap();
+    let error = load_test_registry(temp.path(), temp.path()).unwrap_err();
+    assert!(error.to_string().contains("skills root is not a directory"));
 }
 
 mod integration_tests {
     use super::*;
+    use crate::tool::{
+        ToolHandler,
+        skill::{SkillResourceReadTool, SkillTool},
+    };
+    use serde_json::json;
+    use std::sync::Arc;
 
     #[tokio::test]
     async fn skill_tool_rejects_unknown_skill() {

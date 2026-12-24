@@ -34,7 +34,7 @@ fn path_rejects_traversal_and_absolute_paths() {
 
 #[tokio::test]
 async fn blame_requires_a_path() {
-    let error = GitTool
+    let error = GitTool(crate::tool::test_workspace())
         .execute(json!({ "action": "blame" }))
         .await
         .unwrap_err();
@@ -43,7 +43,7 @@ async fn blame_requires_a_path() {
 
 #[tokio::test]
 async fn unknown_action_is_rejected() {
-    let error = GitTool
+    let error = GitTool(crate::tool::test_workspace())
         .execute(json!({ "action": "commit" }))
         .await
         .unwrap_err();
@@ -52,7 +52,7 @@ async fn unknown_action_is_rejected() {
 
 #[tokio::test]
 async fn blame_runs_on_tracked_file() {
-    let result = GitTool
+    let result = GitTool(crate::tool::test_workspace())
         .execute(json!({ "action": "blame", "path": "Cargo.toml" }))
         .await
         .unwrap();

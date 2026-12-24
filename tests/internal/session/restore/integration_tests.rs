@@ -265,7 +265,7 @@ input_images = {supports_images}
             let live = Arc::new(Mutex::new(TranscriptRecorder::create(dir.path()).unwrap()));
             let prepared = prepare_resume_package(dir.path(), &id).unwrap();
             let original_frames = prepared.snapshot.snapshot.active_protocol_frames();
-            let install = prepare_routed_resume_install(&agent, &live, prepared, None)
+            let install = prepare_routed_resume_install(&agent, &live, prepared, None, None)
                 .expect("restoring history does not decode image payloads");
             let (_, usage) = install.commit(&mut agent, &live, config.permissions.mode);
             assert_eq!(live.lock().unwrap().session_id(), id);
@@ -278,6 +278,58 @@ input_images = {supports_images}
             assert!(usage.used_tokens > 0);
         }
     }
+}
+
+#[test]
+fn session_install_estimates_target_memory_before_swapping_snapshots() {
+    use crate::session::lifecycle::{
+        prepare_new_session_install_with_route, prepare_new_session_package,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = test_agent();
+    let live = Arc::new(Mutex::new(TranscriptRecorder::create(dir.path()).unwrap()));
+    let workspace = crate::workspace::Workspace::open(dir.path()).unwrap();
+    let files =
+        crate::guidance::memory::MemoryFiles::new(dir.path(), &workspace, 1000, 2000).unwrap();
+    let (initial, errors) = files.snapshot();
+    assert!(errors.is_empty());
+    let new =
+        prepare_new_session_package(dir.path(), agent.model(), None, agent.subagents_policy())
+            .unwrap();
+    let install =
+        prepare_new_session_install_with_route(&agent, &live, new, None, Some(initial.clone()))
+            .unwrap();
+    assert!(agent.memory_snapshot().is_none());
+    install.commit(&mut agent, &live);
+    assert_eq!(agent.memory_snapshot(), Some(&initial));
+
+    let mut target = TranscriptRecorder::create(dir.path()).unwrap();
+    target.record_session_started(agent.model()).unwrap();
+    target.record_user_message("question").unwrap();
+    let id = target.session_id().to_owned();
+    drop(target);
+    std::fs::write(
+        files.path(crate::guidance::memory::MemoryScope::User),
+        "updated memory\n".repeat(40),
+    )
+    .unwrap();
+    let (updated, errors) = files.snapshot();
+    assert!(errors.is_empty());
+    let resume = prepare_resume_package(dir.path(), id).unwrap();
+    let previous =
+        restored_session_token_usage(&agent, agent.model(), &resume.snapshot.snapshot).unwrap();
+    let install =
+        prepare_routed_resume_install(&agent, &live, resume, None, Some(updated.clone())).unwrap();
+    assert_eq!(agent.memory_snapshot(), Some(&initial));
+    let (_, usage) = install.commit(&mut agent, &live, PermissionMode::Default);
+    assert_eq!(agent.memory_snapshot(), Some(&updated));
+    assert!(usage.used_tokens > previous.used_tokens);
+    assert_eq!(
+        usage,
+        restored_session_token_usage(&agent, agent.model(), agent.runtime_snapshot_for_test())
+            .unwrap()
+    );
 }
 
 #[test]
@@ -383,8 +435,9 @@ fn assert_unavailable_recorded_model_resume(
     let prepared =
         prepare_resume_package(&sessions_dir, target_session_id).expect("prepare resume");
 
-    let install = prepare_routed_resume_install(&agent, &live, prepared, fallback_route.as_ref())
-        .expect("unavailable recorded model resumes");
+    let install =
+        prepare_routed_resume_install(&agent, &live, prepared, fallback_route.as_ref(), None)
+            .expect("unavailable recorded model resumes");
     install.commit(&mut agent, &live, PermissionMode::Default);
 
     assert_eq!(agent.primary_route(), Some(&expected_route));
@@ -864,7 +917,7 @@ fn subagents_policy_resumes_saved_values_and_defaults_legacy_sessions() {
         });
         let live = Arc::new(Mutex::new(TranscriptRecorder::create(dir.path()).unwrap()));
         let prepared = prepare_resume_package(dir.path(), &target_id).unwrap();
-        let install = prepare_routed_resume_install(&agent, &live, prepared, None).unwrap();
+        let install = prepare_routed_resume_install(&agent, &live, prepared, None, None).unwrap();
         assert_eq!(agent.subagents_policy().max_depth, 2);
         install.commit(&mut agent, &live, PermissionMode::Default);
         assert_eq!(agent.subagents_policy(), &policy.unwrap_or_default());

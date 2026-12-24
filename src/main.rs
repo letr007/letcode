@@ -13,7 +13,6 @@
 mod acp;
 mod agent;
 mod cli;
-mod code_analysis;
 mod command;
 mod configuration;
 mod context_history;
@@ -23,10 +22,9 @@ mod delegation;
 mod event_store;
 mod fake;
 mod fast_mode;
+mod guidance;
 mod historian;
 mod langfuse_trace;
-mod mcp;
-mod memory;
 pub(crate) mod model;
 mod peer;
 mod permission;
@@ -37,7 +35,6 @@ mod request_builder;
 mod runtime_context;
 mod server;
 mod session;
-mod skills;
 mod subagent;
 mod tagged_text;
 mod tool;
@@ -47,6 +44,7 @@ mod tui;
 mod updater;
 mod user_content;
 mod workflow_state;
+mod workspace;
 
 use agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory as _};
 use anyhow::{Context, Result, anyhow, bail};
@@ -54,6 +52,7 @@ use configuration::AppConfig;
 use delegation::supported_agent_names;
 use event_store::read_records;
 use fast_mode::FastMode;
+use guidance::Guidance;
 use indexmap::IndexMap;
 use opentelemetry::KeyValue;
 use opentelemetry::trace::TracerProvider as _;
@@ -64,7 +63,6 @@ use opentelemetry_sdk::trace::{
     SdkTracerProvider, span_processor_with_async_runtime::BatchSpanProcessor,
 };
 use session::TranscriptRecorder;
-use skills::SkillRegistry;
 use std::collections::HashMap;
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -79,6 +77,7 @@ use tracing_subscriber::{
     util::SubscriberInitExt,
 };
 use tui::runtime::{AvailableExpert, AvailableModel};
+use workspace::Workspace;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -171,11 +170,15 @@ async fn main() -> Result<()> {
         })
         .collect::<Vec<_>>();
     session::set_sessions_dir(config.global.sessions_dir.clone());
-    let mut agent = Agent::new(
-        active_route.model.clone(),
-        config.global.max_iterations,
-        config.global.max_tool_calls,
-    );
+    let workspace = Arc::new(Workspace::open(env::current_dir()?)?);
+    let workspace_dir = workspace.root().to_owned();
+    let guidance = Arc::new(Guidance::load(
+        workspace,
+        &config.config_dir,
+        &config.memory,
+    )?);
+    let skill_registry = Arc::clone(&guidance.skills);
+    let (mut agent, startup_notices) = primary_agent(&config, guidance)?;
     let mut startup_preferences =
         tui::preferences::TuiPreferences::load_from_dir(&config.config_dir);
     agent.set_fast_mode(FastMode::restore(
@@ -185,10 +188,6 @@ async fn main() -> Result<()> {
             .runtime_catalog
             .route(&active_route.provider, &active_route.model),
     ));
-    let workspace_dir = env::current_dir()?;
-    configure_memory(&config, &workspace_dir)?;
-    agent.load_instruction_files_from(&config.config_dir, &workspace_dir)?;
-    agent.load_memory()?;
     agent.set_default_protocol(active_provider.protocol);
     let model_catalog = active_provider
         .models
@@ -252,8 +251,6 @@ async fn main() -> Result<()> {
     agent.set_fake_installation_id(installation_id.clone());
     agent.set_primary_route_factory(primary_route_factory);
     install_expert_route_factory(&mut agent, &config)?;
-    let skill_registry = Arc::new(SkillRegistry::load(&config.config_dir, &workspace_dir)?);
-    agent.register_skill_registry(skill_registry.clone())?;
     let recorder = Arc::new(Mutex::new(TranscriptRecorder::create(
         &config.global.sessions_dir,
     )?));
@@ -281,7 +278,7 @@ async fn main() -> Result<()> {
         &config,
         provider_api_key_hints,
         api_key_hint,
-        Some(workspace_dir.clone()),
+        startup_notices,
     );
     let initial_reasoning = agent.reasoning_effort();
     let (engine, projection) =
@@ -439,27 +436,30 @@ fn server_model_options(config: &AppConfig) -> Vec<server::ModelOptionView> {
         .collect()
 }
 
-pub(crate) fn configure_memory(config: &AppConfig, workspace: &Path) -> Result<()> {
-    let files = if config.memory.enabled {
-        Some(memory::MemoryFiles::new(
-            &config.config_dir,
-            workspace,
-            config.memory.user_limit,
-            config.memory.project_limit,
-        )?)
-    } else {
-        None
-    };
-    memory::configure(files);
-    Ok(())
+fn primary_agent(config: &AppConfig, guidance: Arc<Guidance>) -> Result<(Agent, Vec<String>)> {
+    let (memory, mut notices) = guidance.memory_snapshot();
+    notices.extend(
+        guidance
+            .skills
+            .errors()
+            .iter()
+            .map(|error| format!("{}: {}", error.path.display(), error.reason)),
+    );
+    let mut agent = Agent::with_guidance(
+        config.active_route().model,
+        config.global.max_iterations,
+        config.global.max_tool_calls,
+        guidance,
+    )?;
+    agent.install_memory_snapshot(memory);
+    Ok((agent, notices))
 }
 
 fn spawn_server_session(
     snapshot: configuration::ConfigSnapshot,
     sessions_dir: &std::path::Path,
-    workspace_dir: &std::path::Path,
+    guidance: &Arc<Guidance>,
     installation_id: &str,
-    skill_registry: Arc<SkillRegistry>,
     resume_session_id: Option<String>,
 ) -> Result<server::SpawnedServerSession> {
     let config = Arc::clone(&snapshot.config);
@@ -480,11 +480,7 @@ fn spawn_server_session(
         })
         .collect::<IndexMap<_, _>>();
 
-    let mut agent = Agent::new(
-        active_route.model.clone(),
-        config.global.max_iterations,
-        config.global.max_tool_calls,
-    );
+    let (mut agent, startup_notices) = primary_agent(&config, Arc::clone(guidance))?;
     let startup_preferences = tui::preferences::TuiPreferences::load_from_dir(&config.config_dir);
     agent.set_fast_mode(FastMode::restore(
         startup_preferences.fast_mode_tier.as_deref(),
@@ -493,8 +489,6 @@ fn spawn_server_session(
             .runtime_catalog
             .route(&active_route.provider, &active_route.model),
     ));
-    agent.load_instruction_files_from(&config.config_dir, workspace_dir)?;
-    agent.load_memory()?;
     agent.set_default_protocol(active_provider.protocol);
     let model_catalog = active_provider
         .models
@@ -542,13 +536,12 @@ fn spawn_server_session(
     agent.set_fake_installation_id(installation_id.to_string());
     agent.set_primary_route_factory(primary_route_factory);
     install_expert_route_factory(&mut agent, &config)?;
-    agent.register_skill_registry(skill_registry)?;
 
     let mut engine_config = session_engine_config(
         &config,
         provider_api_key_hints,
         api_key_hint,
-        Some(workspace_dir.to_path_buf()),
+        startup_notices,
     );
 
     engine_config.sessions_dir = sessions_dir.to_path_buf();
@@ -567,7 +560,9 @@ fn spawn_server_session(
                 let mut recorder = recorder.lock().expect("transcript recorder poisoned");
                 recorder.record_session_started(active_route.display_name())?;
                 recorder.record_subagents_policy(agent.subagents_policy())?;
-                recorder.record_session_workspace(event_store::workspace_root(workspace_dir))?;
+                recorder.record_session_workspace(event_store::workspace_root(
+                    guidance.workspace.root(),
+                ))?;
                 sync_agent_context_scope_from_recorder(&mut agent, &recorder)?;
             }
             let model_label = active_provider.model_label(&active_route.model);
@@ -703,11 +698,11 @@ fn session_engine_config(
     config: &AppConfig,
     provider_api_key_hints: IndexMap<String, String>,
     api_key_hint: String,
-    workspace_dir: Option<std::path::PathBuf>,
+    startup_notices: Vec<String>,
 ) -> session::SessionEngineConfig {
     session::SessionEngineConfig {
         sessions_dir: config.global.sessions_dir.clone(),
-        workspace_dir,
+        startup_notices,
         submit_while_running: config.global.submit_while_running,
         model_routes: config
             .providers

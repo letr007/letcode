@@ -1,3 +1,4 @@
+use crate::workspace::Workspace;
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -23,7 +24,7 @@ use super::fold_artifact::{
 };
 use super::{
     ToolExecutionContext, ToolHandler, ToolOutputEmitter, ToolOutputStream, ToolRegistry,
-    ToolResult, workspace_root,
+    ToolResult,
 };
 
 mod shell;
@@ -35,13 +36,13 @@ const SHELL_TIMEOUT_SECS: u64 = 120;
 const MAX_OUTPUT_CHUNK_BYTES: usize = 64 * 1024;
 
 pub(super) fn register(registry: &mut ToolRegistry) {
-    registry.register(RunCommandTool);
+    registry.register(RunCommandTool(Arc::clone(registry.workspace())));
     registry.register(ShellOutputTool);
     registry.register(ShellWaitTool);
     registry.register(ShellCancelTool);
 }
 
-struct RunCommandTool;
+struct RunCommandTool(Arc<Workspace>);
 
 #[async_trait]
 impl ToolHandler for RunCommandTool {
@@ -85,7 +86,7 @@ impl ToolHandler for RunCommandTool {
     }
 
     async fn execute(&self, args: Value) -> Result<Value> {
-        run_command(args).await
+        run_command(self.0.root(), args).await
     }
 
     async fn execute_streaming(
@@ -105,6 +106,7 @@ impl ToolHandler for RunCommandTool {
             ));
         }
         run_shell(
+            self.0.root(),
             command,
             timeout_secs,
             background,
@@ -134,10 +136,10 @@ fn command_timeout_secs(args: &Value) -> Result<u64> {
     Ok(timeout_secs)
 }
 
-async fn run_command(args: Value) -> Result<Value> {
+async fn run_command(root: &Path, args: Value) -> Result<Value> {
     let command = required_string(&args, "command")?;
     let timeout_secs = command_timeout_secs(&args)?;
-    run_workspace_shell_command(command, timeout_secs).await
+    run_workspace_shell_command(root, command, timeout_secs).await
 }
 
 struct CommandOutput {
@@ -156,11 +158,11 @@ where
 }
 
 pub(super) async fn run_workspace_command(
+    root: &Path,
     command: &str,
     args: &[String],
     timeout_secs: u64,
 ) -> Result<Value> {
-    let root = workspace_root()?;
     debug!(command = %command, args = ?args, "running workspace command");
 
     let mut command = Command::new(command);
@@ -220,9 +222,12 @@ pub(super) async fn run_workspace_command(
     }))
 }
 
-async fn run_workspace_shell_command(command: &str, timeout_secs: u64) -> Result<Value> {
-    let root = workspace_root()?;
-    let (shell, mut child) = spawn_workspace_shell(command, &root)?;
+async fn run_workspace_shell_command(
+    root: &Path,
+    command: &str,
+    timeout_secs: u64,
+) -> Result<Value> {
+    let (shell, mut child) = spawn_workspace_shell(command, root)?;
     debug!(command = %command, shell = %shell, "running workspace shell command");
     let stdout = child
         .take_stdout()
@@ -302,6 +307,7 @@ fn lock_sink(sink: &Arc<Mutex<OutputSink>>) -> MutexGuard<'_, OutputSink> {
 }
 
 async fn run_shell(
+    root: &Path,
     command: &str,
     timeout_secs: u64,
     background: bool,
@@ -310,8 +316,7 @@ async fn run_shell(
     session_id: Option<&str>,
     emit: ToolOutputEmitter<'_>,
 ) -> Result<ToolResult> {
-    let root = workspace_root()?;
-    let (shell, mut child) = spawn_workspace_shell(command, &root)
+    let (shell, mut child) = spawn_workspace_shell(command, root)
         .with_context(|| format!("failed to spawn shell command: {command}"))?;
     debug!(command = %command, shell = %shell, "running streaming workspace shell command");
     let stdout = child

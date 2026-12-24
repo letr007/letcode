@@ -19,8 +19,8 @@ use crate::context_tree::{ContextNodeStatus, ContextTreeState};
 use crate::context_view::{
     ContextBlock, ContextBlockSource, ContextViewProjection, ContextViewStatus,
 };
+use crate::guidance::skills::SkillCard;
 use crate::runtime_context::RuntimeActiveContext;
-use crate::skills::SkillCard;
 use crate::tool::{QuestionOption, QuestionRequest, QuestionResponse, QuestionSpec};
 
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
@@ -1500,8 +1500,8 @@ pub struct TuiState {
     pub slash_panel_query: String,
     pub phase: AppPhase,
     pub dialog: Option<DialogState>,
-    pub mcp_servers: Vec<crate::mcp::McpServerCatalogEntry>,
-    pub mcp_server_tools: HashMap<String, Vec<crate::mcp::McpToolCatalogEntry>>,
+    pub mcp_servers: Vec<crate::tool::mcp::McpServerCatalogEntry>,
+    pub mcp_server_tools: HashMap<String, Vec<crate::tool::mcp::McpToolCatalogEntry>>,
     pub mcp_updating: HashSet<String>,
     pub mcp_discovery: McpDiscoveryState,
     pub skill_cards: Vec<SkillCard>,
@@ -2471,12 +2471,12 @@ impl TuiState {
         self.skill_cards = cards;
     }
 
-    pub fn set_mcp_servers(&mut self, servers: Vec<crate::mcp::McpServerCatalogEntry>) {
+    pub fn set_mcp_servers(&mut self, servers: Vec<crate::tool::mcp::McpServerCatalogEntry>) {
         self.mcp_servers = servers;
         self.mcp_discovery = McpDiscoveryState::Ready;
     }
 
-    pub fn update_mcp_server(&mut self, server: crate::mcp::McpServerCatalogEntry) {
+    pub fn update_mcp_server(&mut self, server: crate::tool::mcp::McpServerCatalogEntry) {
         if let Some(existing) = self
             .mcp_servers
             .iter_mut()
@@ -2499,7 +2499,7 @@ impl TuiState {
     pub fn set_mcp_server_tools(
         &mut self,
         name: String,
-        tools: Vec<crate::mcp::McpToolCatalogEntry>,
+        tools: Vec<crate::tool::mcp::McpToolCatalogEntry>,
     ) {
         self.mcp_server_tools.insert(name, tools);
     }

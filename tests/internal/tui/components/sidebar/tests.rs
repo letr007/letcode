@@ -269,10 +269,10 @@ fn sidebar_wraps_long_context_summary_and_todo_content() {
 fn context_details_leave_room_for_mcp_and_todos() {
     let mut state = TuiState::default();
     state.set_language(Some(crate::tui::i18n::Language::En));
-    state.set_mcp_servers(vec![crate::mcp::McpServerCatalogEntry {
+    state.set_mcp_servers(vec![crate::tool::mcp::McpServerCatalogEntry {
         name: "docs".into(),
         enabled: true,
-        status: crate::mcp::McpServerStatus::Online { tool_count: 2 },
+        status: crate::tool::mcp::McpServerStatus::Online { tool_count: 2 },
     }]);
     state.set_token_usage(crate::tui::state::ModelTokenUsage {
         used_tokens: 10_000,
@@ -356,10 +356,10 @@ fn mcp_list_respects_width_and_height_limits() {
     state.set_language(Some(crate::tui::i18n::Language::En));
     state.set_mcp_servers(
         (0..6)
-            .map(|index| crate::mcp::McpServerCatalogEntry {
+            .map(|index| crate::tool::mcp::McpServerCatalogEntry {
                 name: format!("very-long-mcp-server-name-{index}"),
                 enabled: true,
-                status: crate::mcp::McpServerStatus::Online { tool_count: 12 },
+                status: crate::tool::mcp::McpServerStatus::Online { tool_count: 12 },
             })
             .collect(),
     );
@@ -414,10 +414,10 @@ fn sidebar_collapses_context_mcp_and_todo_sections() {
             segments: 1,
         }],
     });
-    state.set_mcp_servers(vec![crate::mcp::McpServerCatalogEntry {
+    state.set_mcp_servers(vec![crate::tool::mcp::McpServerCatalogEntry {
         name: "docs".into(),
         enabled: true,
-        status: crate::mcp::McpServerStatus::Online { tool_count: 2 },
+        status: crate::tool::mcp::McpServerStatus::Online { tool_count: 2 },
     }]);
     state.latest_todo = Some(crate::tui::timeline::TodoView {
         items: vec![crate::agent::TodoItem {
@@ -455,10 +455,10 @@ fn sidebar_scroll_reveals_overflow_content() {
     state.sidebar_scroll = 3;
     state.set_mcp_servers(
         (0..8)
-            .map(|index| crate::mcp::McpServerCatalogEntry {
+            .map(|index| crate::tool::mcp::McpServerCatalogEntry {
                 name: format!("server-{index}"),
                 enabled: true,
-                status: crate::mcp::McpServerStatus::Online {
+                status: crate::tool::mcp::McpServerStatus::Online {
                     tool_count: index + 1,
                 },
             })
@@ -489,15 +489,15 @@ fn sidebar_renders_mcp_server_list() {
     let mut state = TuiState::default();
     state.set_language(Some(crate::tui::i18n::Language::En));
     state.set_mcp_servers(vec![
-        crate::mcp::McpServerCatalogEntry {
+        crate::tool::mcp::McpServerCatalogEntry {
             name: "docs".into(),
             enabled: true,
-            status: crate::mcp::McpServerStatus::Online { tool_count: 3 },
+            status: crate::tool::mcp::McpServerStatus::Online { tool_count: 3 },
         },
-        crate::mcp::McpServerCatalogEntry {
+        crate::tool::mcp::McpServerCatalogEntry {
             name: "broken".into(),
             enabled: true,
-            status: crate::mcp::McpServerStatus::Offline {
+            status: crate::tool::mcp::McpServerStatus::Offline {
                 message: "unreachable".into(),
             },
         },

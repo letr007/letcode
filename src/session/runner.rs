@@ -111,6 +111,14 @@ pub(crate) struct AgentRunner {
     child_live_text: Option<ChildLiveText>,
 }
 
+pub(crate) async fn load_turn_instructions(agent: &mut Agent) -> Result<()> {
+    if let Some(guidance) = agent.guidance().cloned() {
+        let files = tokio::task::spawn_blocking(move || guidance.instructions()).await??;
+        agent.install_instructions(&files);
+    }
+    Ok(())
+}
+
 impl AgentRunner {
     pub fn with_subagent_runtime(
         self,
@@ -204,6 +212,15 @@ impl AgentRunner {
             agent.set_subagent_delegate(delegate);
         }
         agent.prepare_subagent_runtime()
+    }
+
+    async fn prepare_turn_runtime(&self, agent: &mut Agent) -> Result<()> {
+        if self.child_session_id.is_none() || agent.starts_from_member_message() {
+            load_turn_instructions(agent).await?;
+        }
+        self.prepare_subagent_runtime(agent)?;
+        self.install_member_message_recorder(agent);
+        Ok(())
     }
 
     #[cfg(test)]
@@ -396,9 +413,6 @@ where {
                 )
             }));
         }
-        self.prepare_subagent_runtime(agent)
-            .or_else(|error| self.finish_with_error(error))?;
-        self.install_member_message_recorder(agent);
         let redaction_enabled = agent.redaction_enabled();
         self.record(|recorder| recorder.record_session_redaction(redaction_enabled))
             .or_else(|error| self.finish_with_error(error))?;
@@ -424,6 +438,9 @@ where {
         agent: &mut Agent,
         turn_continuation_queue: Arc<Mutex<crate::agent::TurnContinuationQueue>>,
     ) -> Result<String> {
+        self.prepare_turn_runtime(agent)
+            .await
+            .or_else(|error| self.finish_with_error(error))?;
         let continuation_queue = Arc::clone(&turn_continuation_queue);
         let mut continuation_guard = agent.turn_continuation_provider_guard(Arc::new(move || {
             let mut queue = continuation_queue
@@ -628,11 +645,6 @@ where {
             agent.clear_runtime_snapshot_provider();
             agent.clear_logical_checkpoint_candidate_provider();
         }
-        if let Some(delegate) = self.subagent_delegate.clone() {
-            agent.set_subagent_delegate(delegate);
-        }
-        agent.prepare_subagent_runtime()?;
-        self.install_member_message_recorder(agent);
         let prompt_content = agent
             .prepare_user_content(prompt_content)
             .await
@@ -660,6 +672,16 @@ where {
         let mut user_event = UserMessageEvent::from_submission(prompt.clone());
         user_event.message_id = recorded_user_sequence.map(|sequence| format!("seq-{sequence}"));
         self.emit(SessionTransportEvent::UserMessage(user_event))?;
+        if let Err(error) = self.prepare_turn_runtime(agent).await {
+            if self.transcript.is_some()
+                && let Err(reload) = agent.reload_runtime_snapshot_from_provider()
+            {
+                return self.finish_with_error(anyhow!(
+                    "{error:#} (failed to reload committed input: {reload:#})"
+                ));
+            }
+            return self.finish_with_error(error);
+        }
         if let Some((session_id, mut title_agent)) = pending_title {
             if let Err(error) = self
                 .record_initial_session_title(&session_id, &prompt.content.text, redaction_enabled)

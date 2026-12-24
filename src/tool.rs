@@ -18,10 +18,10 @@ use tokio::io::AsyncWriteExt;
 use crate::permission::{PermissionResource, ToolPermissionClass, classify_tool, path_preview};
 use crate::request_builder::ToolSpec;
 use crate::tool_names;
+use crate::workspace::Workspace;
 use paths::{
     canonical_destination_path, canonical_existing_path, ensure_inside_workspace,
     join_workspace_path, outside_existing_workspace_path, outside_new_workspace_path,
-    workspace_root,
 };
 
 pub use crate::configuration::ToolParallelism;
@@ -38,6 +38,7 @@ pub(crate) use fold_artifact::is_trusted_artifact_path;
 mod context_history;
 mod fs;
 mod git;
+pub(crate) mod mcp;
 pub(crate) mod memory;
 mod paths;
 pub(crate) mod peer;
@@ -46,6 +47,7 @@ mod question;
 pub(crate) use question::validate_question_answers;
 mod registry;
 mod search;
+pub(crate) mod skill;
 mod web_fetch;
 mod workflow;
 
@@ -57,13 +59,13 @@ pub(crate) use delegation::{
     normalize_subagent_input, subagent_parameters_schema,
 };
 
-pub(crate) fn workspace_root_for_subagent_lock() -> Result<PathBuf> {
-    workspace_root()
+#[cfg(test)]
+fn test_workspace() -> Arc<Workspace> {
+    Arc::new(Workspace::open(".").unwrap())
 }
 
-pub(crate) fn canonical_subagent_observed_path(path: &str) -> Result<PathBuf> {
-    let root = workspace_root()?;
-    let candidate = join_workspace_path(&root, path);
+pub(crate) fn canonical_subagent_observed_path(root: &Path, path: &str) -> Result<PathBuf> {
+    let candidate = join_workspace_path(root, path);
     if let Ok(canonical) = candidate.canonicalize() {
         return Ok(canonical);
     }
@@ -449,9 +451,8 @@ impl PreparedWritableLeaf {
         }
     }
 
-    fn validate_current_path(&self, raw_path: &str) -> Result<()> {
-        let workspace_root = workspace_root()?;
-        let candidate = join_workspace_path(&workspace_root, raw_path);
+    fn validate_current_path(&self, workspace_root: &Path, raw_path: &str) -> Result<()> {
+        let candidate = join_workspace_path(workspace_root, raw_path);
         let destination = current_writable_destination(&candidate)?;
         if workspace_root != self.workspace_root
             || destination != self.destination
@@ -510,8 +511,13 @@ impl ExternalWorkspaceAccess {
 }
 
 impl ToolRegistry {
+    #[cfg(test)]
     pub fn default_tools() -> Self {
-        let mut registry = Self::new();
+        Self::for_workspace(test_workspace())
+    }
+
+    pub(crate) fn for_workspace(workspace: Arc<Workspace>) -> Self {
+        let mut registry = Self::empty(workspace);
         registry.register(EchoTool);
         question::register(&mut registry);
         workflow::register(&mut registry);
@@ -536,6 +542,7 @@ impl ToolRegistry {
 }
 
 pub fn external_workspace_access_for_tool(
+    root: &Path,
     name: &str,
     args: &Value,
 ) -> Option<ExternalWorkspaceAccess> {
@@ -544,20 +551,20 @@ pub fn external_workspace_access_for_tool(
     match name {
         "fs__list" | "fs__read" => {
             if let Some(path) = args.get("path").and_then(Value::as_str)
-                && let Some(path) = outside_existing_workspace_path(path)
+                && let Some(path) = outside_existing_workspace_path(root, path)
             {
                 paths.insert(path);
             }
         }
         "search__rg" => {
             let path = args.get("path").and_then(Value::as_str).unwrap_or(".");
-            if let Some(path) = outside_existing_workspace_path(path) {
+            if let Some(path) = outside_existing_workspace_path(root, path) {
                 paths.insert(path);
             }
         }
         "fs__write" | "fs__append" => {
             if let Some(path) = args.get("path").and_then(Value::as_str)
-                && let Ok(prepared) = prepare_writable_leaf(path)
+                && let Ok(prepared) = prepare_writable_leaf(root, path)
                 && let Some(access) = prepared.external_workspace_access()
             {
                 paths.extend(access.paths);
@@ -565,7 +572,7 @@ pub fn external_workspace_access_for_tool(
         }
         "fs__mkdir" => {
             if let Some(path) = args.get("path").and_then(Value::as_str)
-                && let Some(path) = outside_new_workspace_path(path)
+                && let Some(path) = outside_new_workspace_path(root, path)
             {
                 paths.insert(path);
             }
@@ -574,7 +581,7 @@ pub fn external_workspace_access_for_tool(
             if let Some(edits) = args.get("edits").and_then(Value::as_array) {
                 for edit in edits {
                     if let Some(path) = edit.get("path").and_then(Value::as_str)
-                        && let Some(path) = outside_existing_workspace_path(path)
+                        && let Some(path) = outside_existing_workspace_path(root, path)
                     {
                         paths.insert(path);
                     }
@@ -583,7 +590,7 @@ pub fn external_workspace_access_for_tool(
         }
         "code__ast_search" | "code__ast_replace_preview" => {
             if let Some(path) = args.get("path").and_then(Value::as_str)
-                && let Some(path) = outside_existing_workspace_path(path)
+                && let Some(path) = outside_existing_workspace_path(root, path)
             {
                 paths.insert(path);
             }
@@ -597,7 +604,8 @@ pub fn external_workspace_access_for_tool(
             if let Some(entries) = args.get("owned_paths").and_then(Value::as_array) {
                 for entry in entries {
                     if let Some(path) = entry.as_str()
-                        && let Some(outside) = delegation::outside_delegation_workspace_path(path)
+                        && let Some(outside) =
+                            delegation::outside_delegation_workspace_path(root, path)
                     {
                         paths.insert(outside);
                     }
@@ -618,13 +626,17 @@ pub fn external_workspace_access_for_tool(
 
 /// Build the narrowest stable resource identity used by session Allow Always grants.
 /// Paths are canonicalized before comparison so spelling tricks and symlinks cannot widen a grant.
-pub fn permission_resource_for_tool(name: &str, args: &Value) -> Option<PermissionResource> {
-    let exact_path = |path: &str| canonical_destination_path(path);
-    let directory_path = |path: &str| canonical_existing_path(path);
+pub fn permission_resource_for_tool(
+    root: &Path,
+    name: &str,
+    args: &Value,
+) -> Option<PermissionResource> {
+    let exact_path = |path: &str| canonical_destination_path(root, path);
+    let directory_path = |path: &str| canonical_existing_path(root, path);
     match name {
         tool_names::TOOL_FS_READ => {
             let path = args.get("path")?.as_str()?;
-            let canonical = canonical_existing_path(path)?;
+            let canonical = canonical_existing_path(root, path)?;
             if canonical.is_dir() {
                 Some(PermissionResource::Directory {
                     tool: name.into(),
@@ -649,7 +661,11 @@ pub fn permission_resource_for_tool(name: &str, args: &Value) -> Option<Permissi
         }
         tool_names::TOOL_FS_WRITE | tool_names::TOOL_FS_APPEND => {
             let path = args.get("path")?.as_str()?;
-            Some(prepare_writable_leaf(path).ok()?.permission_resource(name))
+            Some(
+                prepare_writable_leaf(root, path)
+                    .ok()?
+                    .permission_resource(name),
+            )
         }
         tool_names::TOOL_FS_MKDIR => {
             let path = args.get("path")?.as_str()?;
@@ -755,16 +771,15 @@ impl ToolHandler for EchoTool {
     }
 }
 
-pub(crate) fn prepare_writable_leaf(path: &str) -> Result<PreparedWritableLeaf> {
-    prepare_writable_leaf_platform(path)
+pub(crate) fn prepare_writable_leaf(root: &Path, path: &str) -> Result<PreparedWritableLeaf> {
+    prepare_writable_leaf_platform(root, path)
 }
 
 #[cfg(unix)]
-fn prepare_writable_leaf_platform(path: &str) -> Result<PreparedWritableLeaf> {
+fn prepare_writable_leaf_platform(root: &Path, path: &str) -> Result<PreparedWritableLeaf> {
     use std::os::unix::fs::MetadataExt;
 
-    let workspace_root = workspace_root()?;
-    let candidate = join_workspace_path(&workspace_root, path);
+    let candidate = join_workspace_path(root, path);
     let destination = resolve_writable_leaf_destination(&candidate)?;
     let parent = destination
         .parent()
@@ -780,7 +795,7 @@ fn prepare_writable_leaf_platform(path: &str) -> Result<PreparedWritableLeaf> {
         bail!("parent is not a directory: {}", parent.display());
     }
     Ok(PreparedWritableLeaf {
-        workspace_root,
+        workspace_root: root.to_owned(),
         destination,
         parent,
         leaf,
@@ -790,13 +805,12 @@ fn prepare_writable_leaf_platform(path: &str) -> Result<PreparedWritableLeaf> {
 }
 
 #[cfg(windows)]
-fn prepare_writable_leaf_platform(path: &str) -> Result<PreparedWritableLeaf> {
+fn prepare_writable_leaf_platform(root: &Path, path: &str) -> Result<PreparedWritableLeaf> {
     use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
     use cap_std::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
-    let workspace_root = workspace_root()?;
-    let candidate = join_workspace_path(&workspace_root, path);
+    let candidate = join_workspace_path(root, path);
     let destination = resolve_writable_leaf_destination_windows(&candidate)?;
     let parent = destination
         .parent()
@@ -858,7 +872,7 @@ fn prepare_writable_leaf_platform(path: &str) -> Result<PreparedWritableLeaf> {
         }
     };
     Ok(PreparedWritableLeaf {
-        workspace_root,
+        workspace_root: root.to_owned(),
         destination,
         parent,
         parent_dir,
@@ -867,7 +881,7 @@ fn prepare_writable_leaf_platform(path: &str) -> Result<PreparedWritableLeaf> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn prepare_writable_leaf_platform(_path: &str) -> Result<PreparedWritableLeaf> {
+fn prepare_writable_leaf_platform(_root: &Path, _path: &str) -> Result<PreparedWritableLeaf> {
     bail!("secure writable leaf authorization is unsupported on this platform")
 }
 
@@ -975,16 +989,17 @@ fn resolve_writable_leaf_destination(candidate: &Path) -> Result<PathBuf> {
 }
 
 fn writable_leaf_for_execution(
+    root: &Path,
     raw_path: &str,
     context: &ToolExecutionContext,
 ) -> Result<PreparedWritableLeaf> {
     let prepared = if let Some(prepared) = context.prepared_writable_leaf.clone() {
         prepared
-            .validate_current_path(raw_path)
+            .validate_current_path(root, raw_path)
             .map_err(|_| anyhow!(WRITABLE_DESTINATION_CHANGED))?;
         prepared
     } else {
-        prepare_writable_leaf(raw_path)?
+        prepare_writable_leaf(root, raw_path)?
     };
     if !context.allow_outside_workspace {
         ensure_inside_workspace(&prepared.workspace_root, &prepared.destination)?;

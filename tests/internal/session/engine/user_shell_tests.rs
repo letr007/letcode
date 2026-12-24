@@ -180,7 +180,15 @@ max_output_tokens = 4096
         config.global.retry.clone(),
         config.runtime_catalog.clone(),
     ));
-    let mut agent = Agent::new("model", None, None);
+    let guidance = Arc::new(
+        crate::guidance::Guidance::load(
+            Arc::new(crate::workspace::Workspace::open(&workspace).unwrap()),
+            &config.config_dir,
+            &config.memory,
+        )
+        .unwrap(),
+    );
+    let mut agent = Agent::with_guidance("model", None, None, guidance).unwrap();
     agent.apply_prepared_route(
         factory
             .prepare_route(ModelRoute::new("test", "model"))
@@ -196,12 +204,8 @@ max_output_tokens = 4096
     }
     crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
 
-    let settings = crate::session_engine_config(
-        &config,
-        Default::default(),
-        String::new(),
-        Some(workspace.clone()),
-    );
+    let settings =
+        crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
     let (mut engine, _) = SessionEngine::start(
         agent,
         Arc::clone(&transcript),
@@ -223,6 +227,96 @@ max_output_tokens = 4096
         events,
         workspace,
     }
+}
+
+#[tokio::test]
+async fn instruction_errors_preserve_input_and_each_turn_uses_one_snapshot() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut harness = harness(FirstResponse::ToolCall, Some(Arc::clone(&release))).await;
+        let path = harness.workspace.join("AGENTS.md");
+        fs::write(&path, [0xff]).unwrap();
+        let read_error = fs::read_to_string(&path).unwrap_err();
+        let submit = |id: &str, text: &str| {
+            harness
+                .ingress
+                .submit(SessionCommand::SubmitPrompt(UserMessageSubmission::new(
+                    id,
+                    UserMessageContent::from(text),
+                )))
+                .unwrap();
+        };
+        let original = "retain-input-729";
+        submit("broken", original);
+        let mut message_id = None;
+        let mut error = None;
+        loop {
+            match harness.events.recv().await.unwrap() {
+                SessionTransportEvent::UserMessage(message) if message.submission_id == "broken" => {
+                    message_id = message.message_id;
+                }
+                SessionTransportEvent::Error(event) => error = Some(observed_error(&event)),
+                SessionTransportEvent::TurnFinished { outcome } => {
+                    assert_eq!(outcome, TurnOutcome::Failed);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let error = error.unwrap();
+        assert!(error.contains(&path.canonicalize().unwrap().display().to_string()));
+        assert!(error.contains(&read_error.to_string()));
+        assert!(harness.requests.lock().unwrap().is_empty());
+        {
+            let recorder = harness.transcript.lock().unwrap();
+            assert_initial_turn_transaction(&recorder, "user_message");
+            let input = recorder.records().iter().find(|record| {
+                matches!(&record.event, TranscriptEvent::UserMessage { content } if content.text == original)
+            }).unwrap();
+            assert_eq!(message_id.unwrap(), format!("seq-{}", input.sequence));
+        }
+
+        fs::write(&path, "instructions-before-tool-729").unwrap();
+        for id in ["retry", "next"] {
+            submit(id, id);
+            loop {
+                match harness.events.recv().await.unwrap() {
+                    SessionTransportEvent::ToolStarted(tool) if tool.name == "test__hold" => {
+                        fs::write(&path, "instructions-after-tool-729").unwrap();
+                        release.notify_one();
+                    }
+                    SessionTransportEvent::Error(event) => panic!("{}", observed_error(&event)),
+                    SessionTransportEvent::TurnFinished { outcome } => {
+                        assert_eq!(outcome, TurnOutcome::Completed);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        assert!(harness.transcript.lock().unwrap().records().iter().any(|record| {
+            matches!(record.event, TranscriptEvent::TurnInterrupted { turn_id: Some(1) })
+        }));
+        {
+            let requests = harness.requests.lock().unwrap();
+            assert_eq!(requests.len(), 3);
+            assert!(requests[0]["input"].to_string().contains(original));
+            for request in &requests[..2] {
+                let instructions = request["instructions"].as_str().unwrap();
+                assert!(instructions.contains("instructions-before-tool-729"));
+                assert!(!instructions.contains("instructions-after-tool-729"));
+            }
+            let instructions = requests[2]["instructions"].as_str().unwrap();
+            assert!(instructions.contains("instructions-after-tool-729"));
+            assert!(!instructions.contains("instructions-before-tool-729"));
+        }
+        harness.ingress.shutdown().unwrap();
+        harness.engine.join().await.unwrap();
+        harness.stub.abort();
+    })
+    .await
+    .expect("instruction reload timed out");
 }
 
 #[cfg(unix)]

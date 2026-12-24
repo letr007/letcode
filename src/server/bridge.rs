@@ -11,7 +11,6 @@ use tokio::time::{Instant, Sleep};
 
 use crate::fake::FakeClient;
 use crate::fast_mode::FastModeTier;
-use crate::mcp::{McpServerCatalogEntry, McpServerStatus};
 use crate::permission::PermissionMode;
 use crate::projection::restore_latest_todo_snapshot;
 use crate::request_builder::ModelReasoningEffort;
@@ -20,6 +19,7 @@ use crate::session::{
     PermissionRequestEvent, RunnerPermissionRequest, RunnerQuestionRequest, SessionCommand,
     SessionEngineIngress, SessionEvent, SessionTransportEvent, ToolOutcome, TurnOutcome,
 };
+use crate::tool::mcp::{McpServerCatalogEntry, McpServerStatus};
 use crate::tool::{QuestionRequest, QuestionResponse};
 use crate::user_content::{UserAttachment, UserMessageContent, UserMessageSubmission};
 use crate::workflow_state::TodoStatus;

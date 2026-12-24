@@ -1481,7 +1481,8 @@ impl SubagentPool {
             };
             template.system_prompt = format!("{}\n\n{reply_contract}", template.system_prompt);
         }
-        if swarm_parent.is_some()
+        let workspace_root = parent.workspace().root();
+        let mut scope = if swarm_parent.is_some()
             && let Some(target) = &takeover_child_session_id
         {
             let snapshot = swarm_snapshot
@@ -1503,17 +1504,19 @@ impl SubagentPool {
                     _ => None,
                 })
                 .ok_or_else(|| anyhow!("takeover failed: missing original delegation scope"))?;
-            let supplied = &governance.input;
-            if !supplied.owned_paths.is_empty() {
+            let original_scope = SubagentPathScope::from_input(workspace_root, original)?;
+            if governance.input.has_write_scope() {
                 anyhow::ensure!(
-                    SubagentPathScope::from_input(supplied)?
-                        == SubagentPathScope::from_input(original)?,
+                    SubagentPathScope::from_input(workspace_root, &governance.input)?
+                        == original_scope,
                     "takeover cannot change the original delegation scope"
                 );
             }
             governance.input.owned_paths = original.owned_paths.clone();
-        }
-        let mut scope = SubagentPathScope::from_input(&governance.input)?;
+            original_scope
+        } else {
+            SubagentPathScope::from_input(workspace_root, &governance.input)?
+        };
         if swarm_parent.is_some()
             && let Some(parent_scope) = parent.delegation_scope()
         {
@@ -2009,7 +2012,7 @@ fn run_path_access(
     scope: Option<&SubagentPathScope>,
 ) -> Result<RunPathAccess> {
     if template.can_write {
-        if input.owned_paths.is_empty() {
+        if !input.has_write_scope() {
             bail!(
                 "writable subagent `{}` requires non-empty owned_paths for concurrent file locking",
                 template.name
@@ -2024,6 +2027,7 @@ fn run_path_access(
 }
 
 fn validate_write_lock_coverage(
+    root: &Path,
     requested: &RunPathAccess,
     observed_changed_paths: &[String],
 ) -> Vec<String> {
@@ -2033,7 +2037,7 @@ fn validate_write_lock_coverage(
     observed_changed_paths
         .iter()
         .filter(|path| {
-            crate::tool::canonical_subagent_observed_path(path)
+            crate::tool::canonical_subagent_observed_path(root, path)
                 .map(|path| {
                     !roots
                         .iter()
@@ -2188,9 +2192,8 @@ where
         && crate::delegation::DELEGATION_EXPERTS
             .iter()
             .any(|expert| expert.agent_name == agent_name);
-    let effective_scope = swarm
-        .then(|| child_agent.delegation_scope().cloned())
-        .flatten();
+    let workspace = Arc::clone(child_agent.workspace());
+    let effective_scope = child_agent.delegation_scope().cloned();
     let cancellation_requested = cancel_rx.try_recv().is_ok();
     let summary = if cancellation_requested {
         build_runtime_summary(
@@ -2288,13 +2291,16 @@ where
             .ok_or_else(|| anyhow!("subagent run ended without a terminal result: {run_id}"));
     }
     let observed_changed_paths = observed_changed_paths_from_child_transcript(&child_transcript);
-    enforce_write_scope(
-        &mut summary,
-        &governance,
-        effective_scope.as_ref(),
-        &observed_changed_paths,
-    );
-    let unlocked_changes = validate_write_lock_coverage(&path_access, &observed_changed_paths);
+    if let Some(scope) = &effective_scope {
+        enforce_write_scope(
+            workspace.root(),
+            &mut summary,
+            scope,
+            &observed_changed_paths,
+        );
+    }
+    let unlocked_changes =
+        validate_write_lock_coverage(workspace.root(), &path_access, &observed_changed_paths);
     if !unlocked_changes.is_empty() {
         let message = format!(
             "changes outside acquired file locks detected: {}",
@@ -2492,14 +2498,12 @@ fn current_timestamp_ms() -> u128 {
 }
 
 fn enforce_write_scope(
+    root: &Path,
     summary: &mut SubagentRunSummary,
-    governance: &SubagentRunGovernance,
-    effective_scope: Option<&SubagentPathScope>,
+    scope: &SubagentPathScope,
     observed_changed_paths: &[String],
 ) {
-    if !matches!(summary.agent_name.as_str(), "fixer" | "general")
-        || !governance.input.has_write_scope()
-    {
+    if !matches!(summary.agent_name.as_str(), "fixer" | "general") {
         return;
     }
 
@@ -2512,11 +2516,10 @@ fn enforce_write_scope(
 
     let offenders = changed_paths
         .iter()
-        .filter(|path| match effective_scope {
-            Some(scope) => crate::tool::canonical_subagent_observed_path(path)
+        .filter(|path| {
+            crate::tool::canonical_subagent_observed_path(root, path)
                 .map(|path| !scope.permits_write([path.as_path()]))
-                .unwrap_or(true),
-            None => !governance.input.permits_write_path(path),
+                .unwrap_or(true)
         })
         .cloned()
         .collect::<Vec<_>>();

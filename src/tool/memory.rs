@@ -1,23 +1,26 @@
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use crate::memory::{MemoryEdit, MemoryFiles, MemoryScope, configured_files};
+use crate::guidance::memory::{MemoryEdit, MemoryFiles, MemoryScope};
 use crate::tool::{ToolHandler, ToolParallelism, ToolRegistry};
 use crate::tool_names;
 
-struct MemoryEditTool;
-struct MemoryReadTool;
-
-pub(crate) fn register(registry: &mut ToolRegistry) {
-    registry.register(MemoryEditTool);
-    registry.register(MemoryReadTool);
+struct MemoryEditTool(Arc<MemoryFiles>);
+struct MemoryReadTool {
+    files: Arc<MemoryFiles>,
+    workspace: Arc<crate::workspace::Workspace>,
 }
 
-fn files() -> Result<MemoryFiles> {
-    configured_files().ok_or_else(|| anyhow!("memory is not configured"))
+pub(crate) fn register(registry: &mut ToolRegistry, files: Arc<MemoryFiles>) {
+    registry.register(MemoryEditTool(Arc::clone(&files)));
+    registry.register(MemoryReadTool {
+        files,
+        workspace: Arc::clone(registry.workspace()),
+    });
 }
 
 #[derive(Deserialize)]
@@ -69,7 +72,7 @@ impl ToolHandler for MemoryEditTool {
 
     async fn execute(&self, args: Value) -> Result<Value> {
         let args: EditArgs = serde_json::from_value(args)?;
-        let files = files()?;
+        let files = Arc::clone(&self.0);
         tokio::task::spawn_blocking(move || {
             let chars = files.edit(args.scope, &args.edits)?;
             Ok(json!({
@@ -89,7 +92,7 @@ impl ToolHandler for MemoryReadTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read another project's MEMORY.md by its workspace path. Worktrees of one repository share a memory. The current project's memory is already in context."
+        "Read another project's MEMORY.md by its workspace path. Worktrees of one repository share a memory. Use the project_memory block when available for the current project."
     }
 
     fn parameters(&self) -> Value {
@@ -109,9 +112,10 @@ impl ToolHandler for MemoryReadTool {
 
     async fn execute(&self, args: Value) -> Result<Value> {
         let args: ReadArgs = serde_json::from_value(args)?;
-        let files = files()?;
+        let files = Arc::clone(&self.files);
+        let workspace = self.workspace.root().join(args.workspace);
         tokio::task::spawn_blocking(move || {
-            let memory = files.read_project(&args.workspace)?;
+            let memory = files.read_project(&workspace)?;
             let content = memory.content.unwrap_or_default();
             Ok(json!({
                 "workspace": memory.identity,
@@ -123,3 +127,7 @@ impl ToolHandler for MemoryReadTool {
         .await?
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/internal/tool/memory/memory_tests.rs"]
+mod tests;

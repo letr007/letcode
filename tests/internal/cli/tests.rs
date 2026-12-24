@@ -297,10 +297,10 @@ fn session_setting_and_title_events_update_cli_state() {
 
     let mcp = project_cli_event(
         &mut view,
-        SessionTransportEvent::McpServerUpdated(crate::mcp::McpServerCatalogEntry {
+        SessionTransportEvent::McpServerUpdated(crate::tool::mcp::McpServerCatalogEntry {
             name: "docs".into(),
             enabled: true,
-            status: crate::mcp::McpServerStatus::Online { tool_count: 2 },
+            status: crate::tool::mcp::McpServerStatus::Online { tool_count: 2 },
         }),
     );
     assert!(mcp.mcp_server_changed);

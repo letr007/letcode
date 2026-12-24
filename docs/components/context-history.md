@@ -103,5 +103,5 @@ Guidance 按顺序应用本次调用中的编辑。`find` 为空时，将 `repla
 - `src/agent/history_runtime.rs`：负责前缀准备、请求边界应用与预算控制。
 - `src/session/historian.rs`：管理内部专家任务派发、取消处理与产物发布。
 - `src/projection/` 处理分支状态恢复、来源校验与活跃上下文投影。
-- `src/memory.rs`、`src/tool/memory.rs`：定义历史项目记忆的查询参数和检索工具。
+- `src/guidance/memory.rs`、`src/tool/memory.rs`：定义历史项目记忆的查询参数和检索工具。
 - `src/tool/context_history.rs`、`src/tool/fold_artifact.rs`：提供历史原文检索工具与大文本折叠保存逻辑。

@@ -1,3 +1,4 @@
+use crate::workspace::Workspace;
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -63,9 +64,9 @@ impl CodeAnalysisRegistry {
         Self::default()
     }
 
-    pub fn default_backends() -> Self {
+    pub fn default_backends(workspace: Arc<Workspace>) -> Self {
         let mut registry = Self::new();
-        registry.register(AstGrepCliBackend);
+        registry.register(AstGrepCliBackend(workspace));
         registry
     }
 
@@ -97,7 +98,7 @@ impl CodeAnalysisRegistry {
     }
 }
 
-struct AstGrepCliBackend;
+struct AstGrepCliBackend(Arc<Workspace>);
 
 #[async_trait]
 impl CodeAnalysisBackend for AstGrepCliBackend {
@@ -113,8 +114,8 @@ impl CodeAnalysisBackend for AstGrepCliBackend {
     }
 
     async fn ast_search(&self, request: AstSearchRequest) -> Result<Value> {
-        let root = workspace_root()?;
-        let path = analysis_path(&root, &request.path, request.allow_outside_workspace)?;
+        let root = self.0.root();
+        let path = analysis_path(root, &request.path, request.allow_outside_workspace)?;
         let max_results = request.max_results.clamp(1, 1000);
 
         let mut args = vec![
@@ -127,7 +128,7 @@ impl CodeAnalysisBackend for AstGrepCliBackend {
         args.push("--".to_string());
         args.push(path.clone());
 
-        let output = run_ast_grep(&root, &args).await?;
+        let output = run_ast_grep(root, &args).await?;
         let mut matches = Vec::new();
         let mut parse_errors = Vec::new();
         let mut truncated = output.stdout_truncated;
@@ -164,8 +165,8 @@ impl CodeAnalysisBackend for AstGrepCliBackend {
     }
 
     async fn ast_replace_preview(&self, request: AstReplacePreviewRequest) -> Result<Value> {
-        let root = workspace_root()?;
-        let path = analysis_path(&root, &request.path, request.allow_outside_workspace)?;
+        let root = self.0.root();
+        let path = analysis_path(root, &request.path, request.allow_outside_workspace)?;
 
         let mut args = vec![
             "run".to_string(),
@@ -178,7 +179,7 @@ impl CodeAnalysisBackend for AstGrepCliBackend {
         args.push("--".to_string());
         args.push(path.clone());
 
-        let output = run_ast_grep(&root, &args).await?;
+        let output = run_ast_grep(root, &args).await?;
 
         Ok(json!({
             "backend": self.name(),
@@ -258,12 +259,6 @@ fn normalized_language(language: Option<&str>) -> String {
         .filter(|language| !language.trim().is_empty())
         .unwrap_or("auto")
         .to_string()
-}
-
-fn workspace_root() -> Result<PathBuf> {
-    std::env::current_dir()?
-        .canonicalize()
-        .context("failed to canonicalize current workspace")
 }
 
 fn workspace_relative_path(root: &Path, path: &str) -> Result<String> {

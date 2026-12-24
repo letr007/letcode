@@ -8,9 +8,7 @@ use serde_json::{Value, json};
 use crate::permission::path_preview;
 use crate::tool_names;
 
-use super::paths::{
-    join_workspace_path, outside_new_workspace_path, outside_workspace_label, workspace_root,
-};
+use super::paths::{join_workspace_path, outside_new_workspace_path, outside_workspace_label};
 use super::{
     MAX_SUBAGENT_LIST_ITEMS, MAX_SUBAGENT_TEXT_FIELD_CHARS, PreparedApplyPatch,
     PreparedWritableLeaf,
@@ -62,27 +60,6 @@ impl NormalizedSubagentInput {
     pub fn has_write_scope(&self) -> bool {
         !self.owned_paths.is_empty()
     }
-
-    pub fn permits_write_path(&self, path: &str) -> bool {
-        let normalized = normalize_delegation_path(path);
-        !normalized.is_empty()
-            && self
-                .owned_paths
-                .iter()
-                .any(|prefix| path_matches_scope(&normalized, prefix))
-    }
-}
-
-fn normalize_delegation_path(path: &str) -> String {
-    path.trim()
-        .trim_start_matches("./")
-        .trim_matches('/')
-        .to_string()
-}
-
-fn path_matches_scope(path: &str, scope: &str) -> bool {
-    let scope = normalize_delegation_path(scope);
-    !scope.is_empty() && (path == scope || path.starts_with(&format!("{scope}/")))
 }
 
 /// Run-local directory authorization for a delegated child agent.
@@ -93,12 +70,12 @@ pub(crate) struct SubagentPathScope {
 }
 
 impl SubagentPathScope {
-    pub(crate) fn from_input(input: &NormalizedSubagentInput) -> Result<Option<Self>> {
+    pub(crate) fn from_input(root: &Path, input: &NormalizedSubagentInput) -> Result<Option<Self>> {
         if input.owned_paths.is_empty() {
             return Ok(None);
         }
         Ok(Some(Self {
-            owned_roots: canonicalize_scope_roots(&input.owned_paths)?,
+            owned_roots: canonicalize_scope_roots(root, &input.owned_paths)?,
         }))
     }
 
@@ -123,10 +100,10 @@ impl SubagentPathScope {
     }
 }
 
-fn canonicalize_scope_roots(paths: &[String]) -> Result<Vec<PathBuf>> {
+fn canonicalize_scope_roots(root: &Path, paths: &[String]) -> Result<Vec<PathBuf>> {
     let mut roots = Vec::with_capacity(paths.len());
     for path in paths {
-        let canonical = resolve_scope_destination(path)
+        let canonical = resolve_scope_destination(root, path)
             .with_context(|| format!("delegated path scope root cannot be resolved: {path}"))?;
         roots.push(canonical);
     }
@@ -150,6 +127,7 @@ pub(crate) fn is_delegation_path_scoped_tool(name: &str) -> bool {
 /// Returns an error message when a structured tool target is outside the
 /// delegated path scope. `None` means either no check applied or permitted.
 pub(crate) fn delegation_scope_denial(
+    root: &Path,
     scope: &SubagentPathScope,
     tool: &str,
     args: &Value,
@@ -204,7 +182,7 @@ pub(crate) fn delegation_scope_denial(
     let Some(path) = args.get("path").and_then(Value::as_str) else {
         return Some("delegated path scope denied: fs__mkdir missing path".into());
     };
-    let destination = match resolve_scope_destination(path) {
+    let destination = match resolve_scope_destination(root, path) {
         Ok(path) => path,
         Err(error) => {
             return Some(format!(
@@ -221,18 +199,16 @@ pub(crate) fn delegation_scope_denial(
     None
 }
 
-pub(crate) fn outside_delegation_workspace_path(path: &str) -> Option<String> {
-    let root = workspace_root().ok()?;
-    if let Ok(resolved) = resolve_scope_destination(path) {
-        return outside_workspace_label(&root, &resolved);
+pub(crate) fn outside_delegation_workspace_path(root: &Path, path: &str) -> Option<String> {
+    if let Ok(resolved) = resolve_scope_destination(root, path) {
+        return outside_workspace_label(root, &resolved);
     }
 
-    outside_new_workspace_path(path)
+    outside_new_workspace_path(root, path)
 }
 
-fn resolve_scope_destination(path: &str) -> Result<PathBuf> {
-    let root = workspace_root()?;
-    let candidate = join_workspace_path(&root, path);
+fn resolve_scope_destination(root: &Path, path: &str) -> Result<PathBuf> {
+    let candidate = join_workspace_path(root, path);
     if candidate.as_os_str().is_empty() {
         bail!("path cannot be empty");
     }

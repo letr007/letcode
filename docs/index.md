@@ -29,8 +29,8 @@
 | --- | --- |
 | 命令行与启动 | `src/main.rs`、`src/cli.rs` |
 | Configuration | `src/configuration.rs`、`src/configuration/` |
-| Workspace | `src/server/workspace.rs`、`src/tool/paths.rs` |
-| Guidance | `src/agent.rs`（`load_workspace_instructions`）、`src/skills.rs`、`src/memory.rs` |
+| Workspace | `src/workspace.rs`、`src/workspace/paths.rs` |
+| Guidance | `src/guidance.rs`、`src/guidance/` |
 | Session | `src/session/engine.rs`、`src/session/runner.rs` |
 | Agent | `src/agent.rs`、`src/agent/protocol_stream.rs` |
 | Model | `src/model.rs`、`src/model/` |
@@ -38,10 +38,10 @@
 | EventStore | `src/event_store.rs`、`src/event_store/writer.rs` |
 | Projection | `src/projection.rs`、`src/protocol_frames.rs` |
 | 存储与持久化 | `src/event_store/writer.rs`、`src/tool/fold_artifact.rs` |
-| 历史与记忆 | `src/context_history.rs`、`src/memory.rs`、`src/tool/memory.rs` |
+| 历史与记忆 | `src/context_history.rs`、`src/guidance/memory.rs`、`src/tool/memory.rs` |
 | 工具系统 | `src/tool.rs`、`src/tool/registry.rs` |
 | 权限系统 | `src/permission.rs` |
-| 技能系统 | `src/skills.rs` |
+| 技能系统 | `src/guidance/skills.rs` |
 | 子代理 | `src/subagent.rs`、`src/subagent/pool.rs` |
 | ACP 协议 | `src/acp/` |
 | HTTP / Web 服务 | `src/server.rs`、`src/server/`、`web/src/` |

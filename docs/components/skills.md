@@ -88,6 +88,7 @@ Agent 将技能名称、用途和来源路径放入前言。加载技能时，Se
 
 ## 源码索引
 
-- `src/skills.rs` 负责解析和注册技能，提供 `skill`、`skill__resource_list` 和 `skill__resource_read` 工具。
+- `src/guidance/skills.rs` 负责解析和注册技能。
+- `src/tool/skill.rs` 提供 `skill`、`skill__resource_list` 和 `skill__resource_read` 工具。
 - `src/runtime_context.rs`：将技能轻量卡片转换为面向服务商的回合前言帧。
 - `src/request_builder/prompt_plan.rs` 负责组装请求中的技能材料。

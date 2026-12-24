@@ -10,7 +10,10 @@ fn fixture(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let runtime = SubagentPool::new();
-    let mut parent = Agent::new("gpt-test", 2, 4);
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let workspace = Arc::new(crate::workspace::Workspace::open(project).unwrap());
+    let mut parent = Agent::for_workspace("gpt-test", 2, 4, workspace);
     parent.set_primary_route(ModelRoute::new("test", "model"));
     parent.set_subagents_policy(policy.clone());
     let mut recorder = TranscriptRecorder::create(dir.path()).unwrap();
@@ -357,46 +360,73 @@ fn shared_admission_reserves_the_last_slot_atomically() {
 mod integration_tests {
     use super::*;
 
-    #[test]
-    fn missing_owned_leaf_locks_conflict_only_with_overlapping_runs() {
-        let (dir, runtime, parent, recorder) = fixture(crate::configuration::SubagentsConfig {
-            mode: crate::configuration::SubagentMode::Swarm,
-            ..Default::default()
-        });
-        let root = recorder.lock().unwrap().session_id().to_string();
-        let leaf = dir.path().join("new.txt");
-        let start_writer = |path: &Path| {
-            runtime.start_named_governed(
-                &parent,
-                "fixer",
-                invocation(serde_json::json!({"task":"edit", "owned_paths":[path]})),
-                dir.path(),
-                root.clone(),
-                "turn-1".into(),
-                Some(recorder.clone()),
-                None,
-            )
-        };
-        let first = start_writer(&leaf).unwrap();
-        let expected = dir.path().canonicalize().unwrap().join("new.txt");
-        assert_eq!(
-            first
-                .run
-                .child_agent
-                .delegation_scope()
-                .unwrap()
-                .owned_roots(),
-            &[expected]
-        );
-        for overlapping in [&leaf, dir.path()] {
-            let error = start_writer(overlapping).err().unwrap();
-            assert!(error.to_string().contains("path lock conflict"), "{error}");
+    #[tokio::test]
+    async fn missing_owned_leaf_locks_conflict_only_with_overlapping_runs() {
+        use crate::configuration::SubagentMode;
+        for mode in [SubagentMode::Expert, SubagentMode::Swarm] {
+            let (dir, runtime, parent, recorder) = fixture(crate::configuration::SubagentsConfig {
+                mode,
+                ..Default::default()
+            });
+            let root = recorder.lock().unwrap().session_id().to_string();
+            let project = parent.workspace().root();
+            let leaf = project.join("new.txt");
+            let start_writer = |path: &Path| {
+                runtime.start_named_governed(
+                    &parent,
+                    "fixer",
+                    invocation(serde_json::json!({"task":"edit", "owned_paths":[path]})),
+                    dir.path(),
+                    root.clone(),
+                    "turn-1".into(),
+                    Some(recorder.clone()),
+                    None,
+                )
+            };
+            let first = start_writer(Path::new("new.txt")).unwrap();
+            assert_eq!(
+                first
+                    .run
+                    .child_agent
+                    .delegation_scope()
+                    .unwrap()
+                    .owned_roots(),
+                std::slice::from_ref(&leaf)
+            );
+            for overlapping in [leaf.as_path(), project] {
+                let error = start_writer(overlapping).err().unwrap();
+                assert!(error.to_string().contains("path lock conflict"), "{error}");
+            }
+            let neighbor = start_writer(&project.join("neighbor.txt")).unwrap();
+            drop(neighbor);
+            assert!(!leaf.exists());
+            drop(first);
+            let next = start_writer(&leaf).unwrap();
+            let result = runtime
+                .complete_started_run_with_executor(next, |_, _, transcript, _, _, _| {
+                    async move {
+                        transcript.lock().unwrap().record_tool_call_finished(
+                            "write",
+                            "fs__write",
+                            true,
+                            crate::tool::ToolResult::ok(
+                                "fs__write",
+                                serde_json::json!({"path":"new.txt"}),
+                            ),
+                        )?;
+                        Ok("done".into())
+                    }
+                    .boxed()
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                result.status,
+                SubagentStatus::Completed,
+                "{}",
+                result.summary
+            );
         }
-        let neighbor = start_writer(&dir.path().join("neighbor.txt")).unwrap();
-        drop(neighbor);
-        assert!(!leaf.exists());
-        drop(first);
-        drop(start_writer(&leaf).unwrap());
     }
 
     #[test]
@@ -579,11 +609,12 @@ mod integration_tests {
     }
 
     #[tokio::test]
-    async fn message_wake_inherits_the_current_parent_permission_mode() {
+    async fn message_wake_inherits_parent_permissions_and_ancestor_scope() {
         use crate::permission::PermissionMode;
 
         let (dir, runtime, mut parent, recorder) = fixture(crate::configuration::SubagentsConfig {
             mode: crate::configuration::SubagentMode::Swarm,
+            max_depth: 2,
             ..Default::default()
         });
         let root = recorder.lock().unwrap().session_id().to_string();
@@ -591,11 +622,19 @@ mod integration_tests {
             .message_host
             .clone()
             .unwrap();
-        let initial = start(
+        let ancestor = start(
             &runtime,
             &parent,
             dir.path(),
             &recorder,
+            serde_json::json!({"task": "inspect", "owned_paths": ["src"]}),
+        )
+        .unwrap();
+        let initial = start(
+            &runtime,
+            &ancestor.run.child_agent,
+            dir.path(),
+            &ancestor.run.child_transcript,
             serde_json::json!({"task": "initial task"}),
         )
         .unwrap();
@@ -611,6 +650,15 @@ mod integration_tests {
             parent.set_permission_mode(mode);
             let resumed = runtime.start_message_run(&root, &target, &host).unwrap();
             assert_eq!(resumed.run.child_agent.permission_mode(), mode);
+            assert_eq!(
+                resumed
+                    .run
+                    .child_agent
+                    .delegation_scope()
+                    .unwrap()
+                    .owned_roots(),
+                &[parent.workspace().root().join("src")]
+            );
             runtime
                 .complete_started_run_with_executor(resumed, |_, _, _, _, _, _| {
                     Box::pin(async { Ok("done".into()) })

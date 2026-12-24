@@ -348,10 +348,13 @@ impl SubagentPool {
             .expect("frozen policy");
         parent_agent.set_subagents_policy(policy);
         parent_agent.set_permission_mode((host.current_permission_mode)());
-        parent_agent.set_subagent_path_scope(
-            self.restored_member_scope(&host.sessions_dir, &member.parent_session_id, root)?
-                .map(Arc::new),
-        );
+        let scope = self.restored_member_scope(
+            parent_agent.workspace().root(),
+            &host.sessions_dir,
+            &member.parent_session_id,
+            root,
+        )?;
+        parent_agent.set_subagent_path_scope(scope.map(Arc::new));
         parent_agent
             .set_subagent_delegate((host.delegate)(self.clone(), parent_transcript.clone())?);
         let original = records
@@ -436,13 +439,14 @@ impl SubagentPool {
 
     fn restored_member_scope(
         &self,
+        root: &Path,
         sessions_dir: &Path,
         target: &str,
-        root: &str,
+        root_session_id: &str,
     ) -> Result<Option<SubagentPathScope>> {
         let mut chain = Vec::new();
         let mut current = target.to_string();
-        while current != root {
+        while current != root_session_id {
             let records = super::super::swarm::read_session(sessions_dir, &current, true)?;
             let member = super::super::swarm::caller_identity(&records)?
                 .ok_or_else(|| anyhow!("missing scope ancestry"))?;
@@ -453,7 +457,7 @@ impl SubagentPool {
                     _ => None,
                 })
                 .ok_or_else(|| anyhow!("missing original scope"))?;
-            chain.push(SubagentPathScope::from_input(input)?);
+            chain.push(SubagentPathScope::from_input(root, input)?);
             current = member.parent_session_id;
         }
         let mut scope = None;

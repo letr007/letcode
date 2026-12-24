@@ -6,34 +6,26 @@ use anyhow::{Context, Result, bail};
 
 use super::ToolExecutionContext;
 
-pub(crate) fn workspace_root() -> Result<PathBuf> {
-    std::env::current_dir()?
-        .canonicalize()
-        .context("failed to canonicalize current workspace")
-}
-
-pub(crate) fn outside_existing_workspace_path(path: &str) -> Option<String> {
-    let root = workspace_root().ok()?;
-    let candidate = join_workspace_path(&root, path);
+pub(crate) fn outside_existing_workspace_path(root: &Path, path: &str) -> Option<String> {
+    let candidate = join_workspace_path(root, path);
 
     if let Ok(canonical) = candidate.canonicalize() {
-        return outside_workspace_label(&root, &canonical);
+        return outside_workspace_label(root, &canonical);
     }
 
-    syntactic_outside_workspace_label(&root, path, &candidate)
+    syntactic_outside_workspace_label(root, path, &candidate)
 }
 
-pub(crate) fn outside_new_workspace_path(path: &str) -> Option<String> {
-    let root = workspace_root().ok()?;
-    let candidate = join_workspace_path(&root, path);
+pub(crate) fn outside_new_workspace_path(root: &Path, path: &str) -> Option<String> {
+    let candidate = join_workspace_path(root, path);
 
     if let Some(canonical_ancestor) = canonical_existing_ancestor(&candidate)
-        && let Some(label) = outside_workspace_label(&root, &canonical_ancestor)
+        && let Some(label) = outside_workspace_label(root, &canonical_ancestor)
     {
         return Some(label);
     }
 
-    syntactic_outside_workspace_label(&root, path, &candidate)
+    syntactic_outside_workspace_label(root, path, &candidate)
 }
 
 pub(crate) fn canonical_existing_ancestor(path: &Path) -> Option<PathBuf> {
@@ -87,33 +79,36 @@ pub(crate) fn relative_path_escapes_workspace(path: &Path) -> bool {
 }
 
 pub(crate) fn existing_workspace_path(
+    root: &Path,
     path: &str,
     context: &ToolExecutionContext,
 ) -> Result<PathBuf> {
-    let root = workspace_root()?;
-    let candidate = join_workspace_path(&root, path);
+    let candidate = join_workspace_path(root, path);
     let canonical = candidate
         .canonicalize()
         .with_context(|| format!("path does not exist: {}", candidate.display()))?;
     if !context.allow_outside_workspace {
-        ensure_inside_workspace(&root, &canonical)?;
+        ensure_inside_workspace(root, &canonical)?;
     }
     Ok(canonical)
 }
 
-pub(crate) fn new_workspace_path(path: &str, context: &ToolExecutionContext) -> Result<PathBuf> {
-    let root = workspace_root()?;
+pub(crate) fn new_workspace_path(
+    root: &Path,
+    path: &str,
+    context: &ToolExecutionContext,
+) -> Result<PathBuf> {
     if context.allow_outside_workspace {
         if Path::new(path).as_os_str().is_empty() {
             bail!("path cannot be empty");
         }
-        let candidate = join_workspace_path(&root, path);
+        let candidate = join_workspace_path(root, path);
         return Ok(candidate);
     }
     let relative = safe_relative_path_arg(path)?;
     let candidate = root.join(relative);
     if let Some(canonical_ancestor) = canonical_existing_ancestor(&candidate) {
-        ensure_inside_workspace(&root, &canonical_ancestor)?;
+        ensure_inside_workspace(root, &canonical_ancestor)?;
     }
     Ok(candidate)
 }
@@ -162,8 +157,7 @@ pub(crate) fn ensure_inside_workspace(root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn display_workspace_relative(path: &Path) -> Result<String> {
-    let root = workspace_root()?;
+pub(crate) fn display_workspace_relative(root: &Path, path: &Path) -> Result<String> {
     let absolute = if path.exists() {
         path.canonicalize()?
     } else {
@@ -177,15 +171,12 @@ pub(crate) fn display_workspace_relative(path: &Path) -> Result<String> {
         .to_string())
 }
 
-pub(crate) fn canonical_existing_path(path: &str) -> Option<PathBuf> {
-    join_workspace_path(&workspace_root().ok()?, path)
-        .canonicalize()
-        .ok()
+pub(crate) fn canonical_existing_path(root: &Path, path: &str) -> Option<PathBuf> {
+    join_workspace_path(root, path).canonicalize().ok()
 }
 
-pub(crate) fn canonical_destination_path(path: &str) -> Option<PathBuf> {
-    let root = workspace_root().ok()?;
-    let candidate = join_workspace_path(&root, path);
+pub(crate) fn canonical_destination_path(root: &Path, path: &str) -> Option<PathBuf> {
+    let candidate = join_workspace_path(root, path);
     if let Ok(path) = candidate.canonicalize() {
         return Some(path);
     }

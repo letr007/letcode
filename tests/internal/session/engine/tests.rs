@@ -330,7 +330,7 @@ fn test_engine_config(
 ) -> SessionEngineConfig {
     SessionEngineConfig {
         sessions_dir: std::path::PathBuf::new(),
-        workspace_dir: None,
+        startup_notices: Vec::new(),
         submit_while_running: crate::configuration::SubmitWhileRunning::default(),
         model_routes,
         route_api_key_configured,
@@ -796,7 +796,7 @@ max_depth = 4
                 "Current".into(),
                 SessionEngineConfig {
                     sessions_dir: config.global.sessions_dir.clone(),
-                    workspace_dir: None,
+                    startup_notices: Vec::new(),
                     submit_while_running: crate::configuration::SubmitWhileRunning::default(),
                     model_routes: indexmap::IndexMap::from([
                         ("test/current".into(), current_route.clone()),
@@ -918,8 +918,12 @@ base_url = "http://127.0.0.1:1"
                     .clone(),
             )));
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
-            let settings =
-                crate::session_engine_config(&config, Default::default(), String::new(), None);
+            let settings = crate::session_engine_config(
+                &config,
+                Default::default(),
+                String::new(),
+                Vec::new(),
+            );
             let (mut engine, _) = SessionEngine::start(
                 agent,
                 transcript,
@@ -1000,7 +1004,7 @@ base_url = "http://{address}"
             agent.set_primary_route_factory(factory);
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
             let settings =
-                crate::session_engine_config(&config, Default::default(), String::new(), None);
+                crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
             let (mut engine, _) =
                 SessionEngine::start(agent, transcript.clone(), "model".into(), settings, &watched(&config)).unwrap();
             let ingress = engine.take_ingress();
@@ -1250,8 +1254,12 @@ base_url = "http://{address}"
             );
             agent.set_primary_route_factory(factory);
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
-            let settings =
-                crate::session_engine_config(&config, Default::default(), String::new(), None);
+            let settings = crate::session_engine_config(
+                &config,
+                Default::default(),
+                String::new(),
+                Vec::new(),
+            );
             let (mut engine, _) = SessionEngine::start(
                 agent,
                 transcript,
@@ -1331,8 +1339,12 @@ base_url = "http://127.0.0.1:1"
                     .clone(),
             )));
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
-            let settings =
-                crate::session_engine_config(&config, Default::default(), String::new(), None);
+            let settings = crate::session_engine_config(
+                &config,
+                Default::default(),
+                String::new(),
+                Vec::new(),
+            );
             let (mut engine, _) = SessionEngine::start(
                 agent,
                 transcript,
@@ -1419,7 +1431,7 @@ base_url = "http://127.0.0.1:1"
             agent.set_permission_mode(config.permissions.mode);
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
             let settings =
-                crate::session_engine_config(&config, Default::default(), String::new(), None);
+                crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
             let (mut engine, projection) =
                 SessionEngine::start(agent, transcript, "model".into(), settings, &watched(&config)).unwrap();
             let ingress = engine.take_ingress();
@@ -1766,7 +1778,7 @@ base_url = "http://127.0.0.1:1/v1"
         .unwrap();
         let initial = AppConfig::load_from_path(&path).unwrap();
         let mut engine_config =
-            crate::session_engine_config(&initial, Default::default(), String::new(), None);
+            crate::session_engine_config(&initial, Default::default(), String::new(), Vec::new());
         let mut agent = Agent::new("model", 1, 1);
         agent.set_primary_route(initial.active_route());
         let mut keys = std::mem::take(&mut engine_config.route_api_key_configured);
@@ -1844,13 +1856,13 @@ base_url = "http://127.0.0.1:1/v1"
             expected
         );
         crate::session::lifecycle::prepare_new_session_install_with_route(
-            &agent, &live, prepared, None,
+            &agent, &live, prepared, None, None,
         )
         .unwrap()
         .commit(&mut agent, &live);
         assert_eq!(agent.subagents_policy(), &expected);
         let resumed = crate::session::prepare_resume_package(dir.path(), &original_id).unwrap();
-        crate::session::restore::prepare_routed_resume_install(&agent, &live, resumed, None)
+        crate::session::restore::prepare_routed_resume_install(&agent, &live, resumed, None, None)
             .unwrap()
             .commit(&mut agent, &live, engine_config.new_session_permission_mode);
         assert_eq!(
@@ -2961,7 +2973,7 @@ max_output_tokens = 4096
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
 
             let settings =
-                crate::session_engine_config(&config, Default::default(), String::new(), None);
+                crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
             let (mut engine, _) =
                 SessionEngine::start(agent, transcript.clone(), "model".into(), settings, &watched(&config)).unwrap();
             let ingress = engine.take_ingress();
@@ -3178,7 +3190,7 @@ max_output_tokens = 4096
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
 
             let settings =
-                crate::session_engine_config(&config, Default::default(), String::new(), None);
+                crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
             let (mut engine, _) =
                 SessionEngine::start(agent, transcript.clone(), "model".into(), settings, &watched(&config)).unwrap();
             let ingress = engine.take_ingress();
@@ -3447,7 +3459,7 @@ max_output_tokens = 4096
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
 
             let settings =
-                crate::session_engine_config(&config, Default::default(), String::new(), None);
+                crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
             let (mut engine, _) =
                 SessionEngine::start(agent, transcript.clone(), "model".into(), settings, &watched(&config)).unwrap();
             let ingress = engine.take_ingress();
@@ -3688,8 +3700,12 @@ max_output_tokens = 4096
                 .expect("register the holding tool");
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
 
-            let settings =
-                crate::session_engine_config(&config, Default::default(), String::new(), None);
+            let settings = crate::session_engine_config(
+                &config,
+                Default::default(),
+                String::new(),
+                Vec::new(),
+            );
             let (mut engine, _) = SessionEngine::start(
                 agent,
                 transcript.clone(),
@@ -3856,8 +3872,12 @@ max_output_tokens = 4096
                 .expect("register the holding tool");
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
 
-            let settings =
-                crate::session_engine_config(&config, Default::default(), String::new(), None);
+            let settings = crate::session_engine_config(
+                &config,
+                Default::default(),
+                String::new(),
+                Vec::new(),
+            );
             let (mut engine, _) = SessionEngine::start(
                 agent,
                 transcript.clone(),
@@ -4015,7 +4035,7 @@ max_output_tokens = 4096
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
 
             let settings =
-                crate::session_engine_config(&config, Default::default(), String::new(), None);
+                crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
             let (mut engine, _) =
                 SessionEngine::start(agent, transcript.clone(), "model".into(), settings, &watched(&config)).unwrap();
             let ingress = engine.take_ingress();
@@ -4300,7 +4320,7 @@ effective_input_limit_tokens = 16
                 agent.set_resolved_runtime_catalog(Some(config.runtime_catalog.clone()));
 
                 let settings =
-                    crate::session_engine_config(&config, Default::default(), String::new(), None);
+                    crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
                 let (mut engine, _) =
                     SessionEngine::start(agent, transcript, "model-a".into(), settings, &watched(&config)).unwrap();
                 let ingress = engine.take_ingress();
@@ -4359,7 +4379,7 @@ effective_input_limit_tokens = 16
                 rehydrate_agent_from_transcript(&mut agent, &transcript).unwrap();
 
                 let settings =
-                    crate::session_engine_config(&config, Default::default(), String::new(), None);
+                    crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
                 let (mut engine, _) =
                     SessionEngine::start(agent, transcript, "model-a".into(), settings, &watched(&config)).unwrap();
                 let ingress = engine.take_ingress();

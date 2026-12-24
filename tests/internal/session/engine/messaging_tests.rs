@@ -72,7 +72,7 @@ tools = true
         agent.set_primary_route_factory(factory);
         agent.set_subagents_policy(config.subagents.clone());
         crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
-        let mut settings = crate::session_engine_config(&config, Default::default(), String::new(), None);
+        let mut settings = crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
         settings.route_api_key_configured.insert("test/model".into(), true);
         let runtime = SubagentPool::new();
         let (_mcp, mcp_rx) = mpsc::unbounded_channel();

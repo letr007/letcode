@@ -300,15 +300,15 @@ pub(crate) enum SessionTransportEvent {
     CompactionFailed,
     CompactionCancelled,
     RuntimeContextUpdated(RuntimeContextUpdatedEvent),
-    McpToolsDiscovered(Vec<crate::mcp::McpServerCatalogEntry>),
-    McpServerUpdated(crate::mcp::McpServerCatalogEntry),
+    McpToolsDiscovered(Vec<crate::tool::mcp::McpServerCatalogEntry>),
+    McpServerUpdated(crate::tool::mcp::McpServerCatalogEntry),
     McpServerUpdating {
         name: String,
         updating: bool,
     },
     McpServerToolsUpdated {
         name: String,
-        tools: Vec<crate::mcp::McpToolCatalogEntry>,
+        tools: Vec<crate::tool::mcp::McpToolCatalogEntry>,
     },
     McpDiagnostic(NoticeEvent),
     SessionTitleUpdated {

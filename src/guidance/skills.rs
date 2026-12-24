@@ -1,20 +1,16 @@
 use anyhow::{Context, Result, anyhow, bail};
-use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use tracing::warn;
 
-use crate::permission::ToolPermissionClass;
 use crate::protocol_frames::ProtocolFrameItem;
 use crate::runtime_context::{
     FrameVisibility, PromptContributorKind, PromptContributorPlaceholder, RuntimeFrame,
     RuntimeFrameIdSeed, RuntimeFrameKind, RuntimeFrameProvenance, RuntimePromptPayload,
     RuntimePromptRole, RuntimeSnapshot, RuntimeSource,
 };
-use crate::tool::{ToolHandler, ToolParallelism};
 
 const SKILL_FILE_NAME: &str = "SKILL.md";
 const MAX_SKILL_FILE_SAMPLES: usize = 32;
@@ -26,15 +22,15 @@ const BUILTIN_SKILL_LOCATION: &str = "<built-in>";
 const BUILTIN_SKILL_CONTENTS: [(&str, &str); 5] = [
     (
         "customize-letcode",
-        include_str!("../skills/customize-letcode/SKILL.md"),
+        include_str!("../../skills/customize-letcode/SKILL.md"),
     ),
-    ("git", include_str!("../skills/git/SKILL.md")),
+    ("git", include_str!("../../skills/git/SKILL.md")),
     (
         "verification-planning",
-        include_str!("../skills/verification-planning/SKILL.md"),
+        include_str!("../../skills/verification-planning/SKILL.md"),
     ),
-    ("worktrees", include_str!("../skills/worktrees/SKILL.md")),
-    ("simplify", include_str!("../skills/simplify/SKILL.md")),
+    ("worktrees", include_str!("../../skills/worktrees/SKILL.md")),
+    ("simplify", include_str!("../../skills/simplify/SKILL.md")),
 ];
 
 /// Extract persisted successful skill material without consulting the registry.
@@ -264,39 +260,59 @@ pub struct SkillEntry {
     pub base_dir: PathBuf,
 }
 
+impl SkillEntry {
+    pub(crate) fn sample_files(&self) -> Result<Vec<String>> {
+        sample_relative_files(&self.base_dir, MAX_SKILL_FILE_SAMPLES)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SkillLoadError {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SkillRegistry {
     skills: BTreeMap<String, SkillEntry>,
+    errors: Vec<SkillLoadError>,
 }
 
 impl SkillRegistry {
-    pub fn load(config_dir: &Path, workspace_root: &Path) -> Result<Self> {
-        Self::load_from_roots(skill_roots(config_dir, workspace_root, true))
+    pub fn load(config_dir: &Path, workspace: &crate::workspace::Workspace) -> Result<Self> {
+        Self::load_from_roots(skill_roots(config_dir, workspace, true))
     }
 
     fn load_from_roots(roots: Vec<(PathBuf, String)>) -> Result<Self> {
-        // Built-ins first so same-named disk skills can override them.
-        let mut entries = builtin_skills();
+        let mut registry = Self::from_entries(builtin_skills())?;
         for (root, location) in roots {
-            entries.extend(discover_skill_entries(&root, &location)?);
+            discover_skill_entries(&root, &location, &mut registry)?;
         }
-
-        Self::from_entries(entries)
+        Ok(registry)
     }
 
     pub fn from_entries(entries: Vec<SkillEntry>) -> Result<Self> {
-        let mut skills = BTreeMap::new();
+        let mut registry = Self::default();
         for entry in entries {
-            if let Some(existing) = skills.insert(entry.name.clone(), entry.clone()) {
-                warn!(
-                    skill = %entry.name,
-                    previous = %existing.path.display(),
-                    replacement = %entry.path.display(),
-                    "replacing lower-priority skill with later discovered skill"
-                );
-            }
+            registry.insert(entry);
         }
-        Ok(Self { skills })
+        Ok(registry)
+    }
+
+    fn insert(&mut self, entry: SkillEntry) {
+        if let Some(existing) = self.skills.get(&entry.name) {
+            warn!(
+                skill = %entry.name,
+                previous = %existing.path.display(),
+                replacement = %entry.path.display(),
+                "replacing lower-priority skill with later discovered skill"
+            );
+        }
+        self.skills.insert(entry.name.clone(), entry);
+    }
+
+    pub(crate) fn errors(&self) -> &[SkillLoadError] {
+        &self.errors
     }
 
     pub fn is_empty(&self) -> bool {
@@ -348,214 +364,9 @@ impl SkillRegistry {
     }
 }
 
-pub struct SkillTool {
-    registry: Arc<SkillRegistry>,
-}
-
-impl SkillTool {
-    pub fn new(registry: Arc<SkillRegistry>) -> Self {
-        Self { registry }
-    }
-}
-
-pub struct SkillResourceListTool {
-    registry: Arc<SkillRegistry>,
-}
-
-impl SkillResourceListTool {
-    pub fn new(registry: Arc<SkillRegistry>) -> Self {
-        Self { registry }
-    }
-}
-
-pub struct SkillResourceReadTool {
-    registry: Arc<SkillRegistry>,
-}
-
-impl SkillResourceReadTool {
-    pub fn new(registry: Arc<SkillRegistry>) -> Self {
-        Self { registry }
-    }
-}
-
-#[async_trait]
-impl ToolHandler for SkillTool {
-    fn name(&self) -> &str {
-        "skill"
-    }
-
-    fn description(&self) -> &str {
-        "Load a registered local skill by name and return its full SKILL.md content plus metadata."
-    }
-
-    fn parameters(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "name": {
-                    "type": "string",
-                    "description": "Registered skill name from the injected skill cards"
-                }
-            },
-            "required": ["name"],
-            "additionalProperties": false
-        })
-    }
-
-    fn permission_class(&self) -> ToolPermissionClass {
-        ToolPermissionClass::Read
-    }
-
-    fn parallelism(&self) -> ToolParallelism {
-        ToolParallelism::Parallel
-    }
-
-    async fn execute(&self, args: Value) -> Result<Value> {
-        let name = args
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| anyhow!("missing or invalid string argument: name"))?;
-        let entry = self
-            .registry
-            .get(name)
-            .ok_or_else(|| anyhow!("unknown skill: {name}"))?;
-
-        Ok(json!({
-            "name": entry.name.clone(),
-            "description": entry.description.clone(),
-            "content": entry.content.clone(),
-            "base_dir": entry.base_dir.display().to_string(),
-            "location": entry.location.clone(),
-            "path": entry.path.display().to_string(),
-            "files": sample_relative_files(&entry.base_dir, MAX_SKILL_FILE_SAMPLES)?,
-        }))
-    }
-}
-
-#[async_trait]
-impl ToolHandler for SkillResourceListTool {
-    fn name(&self) -> &str {
-        "skill__resource_list"
-    }
-
-    fn description(&self) -> &str {
-        "List relative resource file paths for a registered local skill."
-    }
-
-    fn parameters(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "name": {
-                    "type": "string",
-                    "description": "Registered skill name from the injected skill cards"
-                }
-            },
-            "required": ["name"],
-            "additionalProperties": false
-        })
-    }
-
-    fn permission_class(&self) -> ToolPermissionClass {
-        ToolPermissionClass::Read
-    }
-
-    fn parallelism(&self) -> ToolParallelism {
-        ToolParallelism::Parallel
-    }
-
-    async fn execute(&self, args: Value) -> Result<Value> {
-        let name = args
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| anyhow!("missing or invalid string argument: name"))?;
-
-        let files = self.registry.list_resource_paths(name)?;
-        let resolved_name = self
-            .registry
-            .get(name)
-            .map(|entry| entry.name.clone())
-            .ok_or_else(|| anyhow!("unknown skill: {name}"))?;
-
-        Ok(json!({
-            "name": resolved_name,
-            "files": files,
-        }))
-    }
-}
-
-#[async_trait]
-impl ToolHandler for SkillResourceReadTool {
-    fn name(&self) -> &str {
-        "skill__resource_read"
-    }
-
-    fn description(&self) -> &str {
-        "Read a UTF-8 resource file from a registered local skill by relative path."
-    }
-
-    fn parameters(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "name": {
-                    "type": "string",
-                    "description": "Registered skill name from the injected skill cards"
-                },
-                "path": {
-                    "type": "string",
-                    "description": "Relative resource path within the skill directory"
-                }
-            },
-            "required": ["name", "path"],
-            "additionalProperties": false
-        })
-    }
-
-    fn permission_class(&self) -> ToolPermissionClass {
-        ToolPermissionClass::Read
-    }
-
-    fn parallelism(&self) -> ToolParallelism {
-        ToolParallelism::Parallel
-    }
-
-    async fn execute(&self, args: Value) -> Result<Value> {
-        let name = args
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| anyhow!("missing or invalid string argument: name"))?;
-        let path = args
-            .get("path")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| anyhow!("missing or invalid string argument: path"))?;
-
-        let content = self.registry.read_resource(name, path)?;
-        let resolved_name = self
-            .registry
-            .get(name)
-            .map(|entry| entry.name.clone())
-            .ok_or_else(|| anyhow!("unknown skill: {name}"))?;
-
-        Ok(json!({
-            "name": resolved_name,
-            "path": path,
-            "content": content,
-        }))
-    }
-}
-
-fn discover_skill_entries(root: &Path, location: &str) -> Result<Vec<SkillEntry>> {
+fn discover_skill_entries(root: &Path, location: &str, registry: &mut SkillRegistry) -> Result<()> {
     if !root.exists() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     if !root.is_dir() {
         bail!("skills root is not a directory: {}", root.display());
@@ -567,85 +378,68 @@ fn discover_skill_entries(root: &Path, location: &str) -> Result<Vec<SkillEntry>
         .with_context(|| format!("failed to enumerate skills directory {}", root.display()))?;
     skill_dirs.sort_by_key(|entry| entry.file_name());
 
-    let mut skills = Vec::new();
     for entry in skill_dirs {
-        let skill_dir = entry.path();
-        if !skill_dir.is_dir() {
-            continue;
+        let path = entry.path().join(SKILL_FILE_NAME);
+        match parse_skill_entry(&path, location) {
+            Ok(Some(skill)) => registry.insert(skill),
+            Ok(None) => {}
+            Err(error) => registry.errors.push(SkillLoadError {
+                path,
+                reason: format!("{error:#}"),
+            }),
         }
-
-        let skill_file = skill_dir.join(SKILL_FILE_NAME);
-        if !skill_file.exists() {
-            continue;
-        }
-
-        skills.push(parse_skill_entry(&skill_file, location)?);
     }
-
-    Ok(skills)
+    Ok(())
 }
 
-fn parse_skill_entry(skill_file: &Path, location: &str) -> Result<SkillEntry> {
-    let metadata = fs::symlink_metadata(skill_file)
-        .with_context(|| format!("failed to stat {}", skill_file.display()))?;
+fn parse_skill_entry(skill_file: &Path, location: &str) -> Result<Option<SkillEntry>> {
+    let metadata = match fs::symlink_metadata(skill_file) {
+        Ok(metadata) => metadata,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error).context("failed to inspect skill file"),
+    };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        bail!(
-            "skill file must be a regular file: {}",
-            skill_file.display()
-        );
+        bail!("skill file must be a regular file");
     }
     let size = metadata.len();
     if size > MAX_SKILL_MD_BYTES {
-        bail!(
-            "skill file {} is too large: {} bytes exceeds {} bytes",
-            skill_file.display(),
-            size,
-            MAX_SKILL_MD_BYTES
-        );
+        bail!("skill file is too large ({size} bytes, limit {MAX_SKILL_MD_BYTES} bytes)");
     }
 
-    let content = fs::read_to_string(skill_file)
-        .with_context(|| format!("failed to read {}", skill_file.display()))?;
-    let parsed = parse_skill_markdown(&content)
-        .with_context(|| format!("invalid skill file {}", skill_file.display()))?;
+    let content = fs::read_to_string(skill_file).context("failed to read skill file")?;
+    let parsed = parse_skill_markdown(&content)?;
 
     let base_dir = skill_file
         .parent()
-        .ok_or_else(|| {
-            anyhow!(
-                "skill file has no parent directory: {}",
-                skill_file.display()
-            )
-        })?
-        .to_path_buf();
+        .ok_or_else(|| anyhow!("skill file has no parent directory"))?;
     let dir_name = base_dir
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| {
-            anyhow!(
-                "skill directory name is not valid UTF-8: {}",
-                base_dir.display()
-            )
-        })?;
+        .ok_or_else(|| anyhow!("skill directory name is not valid UTF-8"))?;
     validate_skill_name(&parsed.name)?;
     if dir_name != parsed.name {
         bail!(
-            "skill directory '{}' must match name '{}' for {}",
-            dir_name,
-            parsed.name,
-            skill_file.display()
+            "skill directory '{dir_name}' must match name '{}'",
+            parsed.name
         );
     }
 
-    Ok(SkillEntry {
+    Ok(Some(SkillEntry {
         name: parsed.name,
         description: parsed.description,
         body: parsed.body,
         content,
         location: location.to_string(),
         path: skill_file.to_path_buf(),
-        base_dir,
-    })
+        base_dir: base_dir.to_path_buf(),
+    }))
 }
 
 #[derive(Debug)]
@@ -815,7 +609,7 @@ fn validate_skill_name(name: &str) -> Result<()> {
 
 fn skill_roots(
     config_dir: &Path,
-    workspace_root: &Path,
+    workspace: &crate::workspace::Workspace,
     include_user_roots: bool,
 ) -> Vec<(PathBuf, String)> {
     let mut roots = Vec::new();
@@ -849,7 +643,7 @@ fn skill_roots(
         "letcode config skills",
     );
 
-    for ancestor in workspace_skill_ancestors(workspace_root).into_iter().rev() {
+    for ancestor in workspace.project_directories() {
         push_skill_root(
             &mut roots,
             &mut seen,
@@ -877,24 +671,6 @@ fn skill_roots(
     }
 
     roots
-}
-
-fn workspace_skill_ancestors(workspace_root: &Path) -> Vec<&Path> {
-    let mut ancestors = Vec::new();
-    for ancestor in workspace_root.ancestors() {
-        ancestors.push(ancestor);
-        if ancestor.join(".git").exists() {
-            break;
-        }
-    }
-    if ancestors
-        .last()
-        .is_some_and(|ancestor| ancestor.join(".git").exists())
-    {
-        ancestors
-    } else {
-        vec![workspace_root]
-    }
 }
 
 fn push_skill_root(
@@ -1100,5 +876,5 @@ fn read_utf8_resource_file(path: &Path) -> Result<String> {
 }
 
 #[cfg(test)]
-#[path = "../tests/internal/skills/tests.rs"]
+#[path = "../../tests/internal/guidance/skills/skills_tests.rs"]
 mod tests;

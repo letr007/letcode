@@ -149,7 +149,7 @@ fn assert_request_telemetry_is_terminal_once(events: &[LlmRequestTelemetry]) {
 
 fn test_skill_registry() -> Arc<SkillRegistry> {
     Arc::new(
-        SkillRegistry::from_entries(vec![crate::skills::SkillEntry {
+        SkillRegistry::from_entries(vec![crate::guidance::skills::SkillEntry {
             name: "rust-audit".into(),
             description: "Inspect Rust code".into(),
             body: "# Private body".into(),
@@ -2215,7 +2215,7 @@ fn uncatalogued_candidate_session_usage_keeps_tools_enabled() {
     );
 
     let (usage, composition) = agent
-        .candidate_session_usage_with_composition("uncatalogued-model", &snapshot)
+        .candidate_session_usage_with_composition("uncatalogued-model", &snapshot, None)
         .expect("uncatalogued model uses backward-compatible defaults");
 
     assert!(usage.used_tokens > 0);
@@ -4560,19 +4560,21 @@ mod integration_tests {
             let owned_file = owned.join("ok.txt");
             let outside_file = outside.join("no.txt");
 
-            let scope = crate::tool::SubagentPathScope::from_input(&NormalizedSubagentInput {
-                objective: "scoped write".into(),
-                owned_paths: vec![owned.to_string_lossy().into()],
-                timeout_secs: None,
-                max_tool_calls: None,
-                model: None,
-                target_child_session_id: None,
-                background: false,
-            })
+            let mut child = AgentFactory::create_child(&test_agent(), &template);
+            let scope = crate::tool::SubagentPathScope::from_input(
+                child.workspace().root(),
+                &NormalizedSubagentInput {
+                    objective: "scoped write".into(),
+                    owned_paths: vec![owned.to_string_lossy().into()],
+                    timeout_secs: None,
+                    max_tool_calls: None,
+                    model: None,
+                    target_child_session_id: None,
+                    background: false,
+                },
+            )
             .expect("scope")
             .expect("non-empty scope");
-
-            let mut child = AgentFactory::create_child(&test_agent(), &template);
             child.set_permission_mode(PermissionMode::Default);
             child.set_subagent_path_scope(Some(Arc::new(scope)));
 
@@ -4642,19 +4644,21 @@ mod integration_tests {
         fs::write(&owned_file, "old-a").expect("seed a");
         fs::write(&other_file, "old-b").expect("seed b");
 
-        let scope = crate::tool::SubagentPathScope::from_input(&NormalizedSubagentInput {
-            objective: "scoped patch".into(),
-            owned_paths: vec![owned.to_string_lossy().into()],
-            timeout_secs: None,
-            max_tool_calls: None,
-            model: None,
-            target_child_session_id: None,
-            background: false,
-        })
+        let mut child = AgentFactory::create_child(&test_agent(), &AgentTemplate::fixer());
+        let scope = crate::tool::SubagentPathScope::from_input(
+            child.workspace().root(),
+            &NormalizedSubagentInput {
+                objective: "scoped patch".into(),
+                owned_paths: vec![owned.to_string_lossy().into()],
+                timeout_secs: None,
+                max_tool_calls: None,
+                model: None,
+                target_child_session_id: None,
+                background: false,
+            },
+        )
         .expect("scope")
         .expect("non-empty scope");
-
-        let mut child = AgentFactory::create_child(&test_agent(), &AgentTemplate::fixer());
         child.set_permission_mode(PermissionMode::Default);
         child.set_subagent_path_scope(Some(Arc::new(scope)));
 
@@ -4885,19 +4889,21 @@ mod integration_tests {
         fs::create_dir_all(&outside).expect("outside dir");
         let owned_file = owned.join("ok.txt");
         let outside_file = outside.join("no.txt");
-        let scope = crate::tool::SubagentPathScope::from_input(&NormalizedSubagentInput {
-            objective: "scoped auto write".into(),
-            owned_paths: vec![owned.to_string_lossy().into()],
-            timeout_secs: None,
-            max_tool_calls: None,
-            model: None,
-            target_child_session_id: None,
-            background: false,
-        })
+        let mut child = AgentFactory::create_child(&test_agent(), &AgentTemplate::fixer());
+        let scope = crate::tool::SubagentPathScope::from_input(
+            child.workspace().root(),
+            &NormalizedSubagentInput {
+                objective: "scoped auto write".into(),
+                owned_paths: vec![owned.to_string_lossy().into()],
+                timeout_secs: None,
+                max_tool_calls: None,
+                model: None,
+                target_child_session_id: None,
+                background: false,
+            },
+        )
         .expect("scope")
         .expect("non-empty scope");
-
-        let mut child = AgentFactory::create_child(&test_agent(), &AgentTemplate::fixer());
         child.set_permission_mode(PermissionMode::Auto);
         child.set_subagent_path_scope(Some(Arc::new(scope)));
         let service = Arc::new(MockAutoReviewService {
@@ -5487,10 +5493,11 @@ mod integration_tests {
         .expect("project file");
         fs::write(current_dir.join("AGENTS.md"), "nested instructions").expect("nested file");
 
+        fs::create_dir(workspace_root.join(".git")).expect("repo marker");
+        let workspace = crate::workspace::Workspace::open(&current_dir).unwrap();
+        let files = crate::guidance::instructions::load(&workspace_root, &workspace).unwrap();
         let mut agent = test_agent();
-        agent
-            .load_workspace_instructions(&workspace_root, &current_dir)
-            .expect("workspace instructions load");
+        agent.install_instructions(&files);
 
         let prelude = agent.prepare_turn_prelude();
         let instructions = prelude
@@ -5527,16 +5534,14 @@ mod integration_tests {
         fs::write(workspace_root.join("AGENTS.md"), "workspace instructions")
             .expect("workspace file");
 
+        let workspace = crate::workspace::Workspace::open(&current_dir).unwrap();
+        let files = crate::guidance::instructions::load(&config_dir, &workspace).unwrap();
         let mut agent = test_agent();
-        agent
-            .load_instruction_files_from(&config_dir, &current_dir)
-            .expect("instruction files load");
-        agent
-            .load_instruction_files_from(&config_dir, &current_dir)
-            .expect("reloading is idempotent");
+        agent.install_instructions(&files);
+        agent.install_instructions(&files);
 
-        let instructions = agent
-            .prelude
+        let prelude = agent.static_prelude();
+        let instructions = prelude
             .iter()
             .filter(|message| message.text.starts_with("来自 "))
             .collect::<Vec<_>>();
@@ -5550,6 +5555,54 @@ mod integration_tests {
         assert!(instructions[1].text.ends_with("workspace instructions"));
 
         fs::remove_dir_all(root).expect("test directory should be removed");
+    }
+
+    #[test]
+    fn instruction_reload_keeps_delegated_snapshots_and_preserves_expert_roles() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let nested = dir.path().join("project/nested");
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        fs::create_dir_all(&nested).unwrap();
+        let root_file = dir.path().join("AGENTS.md");
+        let nested_file = nested.join("AGENTS.md");
+        fs::write(&root_file, "original").unwrap();
+        fs::write(&nested_file, "nested").unwrap();
+        let workspace = crate::workspace::Workspace::open(&nested).unwrap();
+        let load = || crate::guidance::instructions::load(&config, &workspace);
+        let mut parent = test_agent();
+        parent.install_instructions(&load().unwrap());
+        let template = AgentTemplate::explorer();
+        let mut child = AgentFactory::create_child(&parent, &template);
+        fs::remove_file(&root_file).unwrap();
+        fs::write(&nested_file, [0xff]).unwrap();
+        let error = load().unwrap_err();
+        assert!(error.to_string().contains("AGENTS.md"));
+        assert!(error.downcast_ref::<std::io::Error>().is_some());
+
+        fs::write(&nested_file, "replacement").unwrap();
+        let refreshed = load().unwrap();
+        parent.install_instructions(&refreshed);
+        let child_prelude = child.static_prelude();
+        assert!(
+            child_prelude
+                .iter()
+                .any(|message| message.text.ends_with("original"))
+        );
+        assert!(
+            child_prelude
+                .iter()
+                .any(|message| message.text.ends_with("nested"))
+        );
+        child.install_instructions(&refreshed);
+        let mut expected = default_agent_prelude();
+        expected.push(PromptMessage::system(format!(
+            "来自 {} 的指令：\nreplacement",
+            nested_file.canonicalize().unwrap().display()
+        )));
+        assert_eq!(parent.static_prelude(), expected);
+        expected.push(PromptMessage::system(template.system_prompt));
+        assert_eq!(child.static_prelude(), expected);
     }
 
     #[tokio::test]

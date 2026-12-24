@@ -1,5 +1,8 @@
 use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Arc;
 
+use crate::workspace::Workspace;
 use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
@@ -17,10 +20,10 @@ const SEARCH_TEXT_PREVIEW_CHARS: usize = 120;
 const SEARCH_MAX_CONTEXT_LINES: usize = 20;
 
 pub(super) fn register(registry: &mut ToolRegistry) {
-    registry.register(RgTool);
+    registry.register(RgTool(Arc::clone(registry.workspace())));
 }
 
-struct RgTool;
+struct RgTool(Arc<Workspace>);
 
 #[async_trait]
 impl ToolHandler for RgTool {
@@ -83,7 +86,7 @@ impl ToolHandler for RgTool {
     }
 
     async fn execute(&self, args: Value) -> Result<Value> {
-        rg(args, ToolExecutionContext::default()).await
+        rg(self.0.root(), args, ToolExecutionContext::default()).await
     }
 
     async fn execute_with_context(
@@ -91,14 +94,14 @@ impl ToolHandler for RgTool {
         args: Value,
         context: ToolExecutionContext,
     ) -> Result<Value> {
-        rg(args, context).await
+        rg(self.0.root(), args, context).await
     }
 }
 
-async fn rg(args: Value, context: ToolExecutionContext) -> Result<Value> {
+async fn rg(root: &Path, args: Value, context: ToolExecutionContext) -> Result<Value> {
     let pattern = required_string(&args, "pattern")?;
     let raw_path = optional_string(&args, "path").unwrap_or(".");
-    let path = existing_workspace_path(raw_path, &context)?;
+    let path = existing_workspace_path(root, raw_path, &context)?;
     let include = optional_string(&args, "include");
     let case_sensitive = optional_bool(&args, "case_sensitive").unwrap_or(false);
     let context_lines = optional_usize(&args, "context")
@@ -144,7 +147,7 @@ async fn rg(args: Value, context: ToolExecutionContext) -> Result<Value> {
         command_args.push(format!("--glob={include}"));
     }
 
-    let mut target_path = display_workspace_relative(&path)?;
+    let mut target_path = display_workspace_relative(root, &path)?;
     if target_path.is_empty() {
         target_path = ".".to_string();
     }
@@ -152,7 +155,8 @@ async fn rg(args: Value, context: ToolExecutionContext) -> Result<Value> {
     command_args.extend(pattern_arguments(pattern, &target_path));
 
     let output =
-        super::command::run_workspace_command("rg", &command_args, COMMAND_TIMEOUT_SECS).await?;
+        super::command::run_workspace_command(root, "rg", &command_args, COMMAND_TIMEOUT_SECS)
+            .await?;
     let stdout = output
         .get("stdout")
         .and_then(Value::as_str)

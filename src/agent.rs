@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
-use std::path::Path;
 use std::pin::Pin;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -14,6 +13,9 @@ use crate::configuration::{
     ApiProtocol, CompactionConfig, ModelRoute, ProviderConfig, RetryConfig,
 };
 use crate::event_store::ROOT_CONTEXT_BRANCH_ID;
+use crate::guidance::skills::{
+    SkillCard, SkillRegistry, reconcile_loaded_skill_material as reconcile_snapshot_skill_material,
+};
 use crate::model::{ResolvedModelRoute, ResolvedRuntimeCatalog};
 #[cfg(test)]
 use crate::permission::ToolScope;
@@ -32,10 +34,7 @@ use crate::runtime_context::{
     RuntimeSnapshot, RuntimeSource, SourceSpan,
 };
 use crate::session::ContextScopeState;
-use crate::skills::{
-    SkillCard, SkillRegistry, SkillResourceListTool, SkillResourceReadTool, SkillTool,
-    reconcile_loaded_skill_material as reconcile_snapshot_skill_material,
-};
+use crate::tool::skill::{SkillResourceListTool, SkillResourceReadTool, SkillTool};
 use crate::tool::{
     NormalizedSubagentInput, QuestionCallback, QuestionRequest, QuestionResponse,
     SubagentPathScope, ToolExecutionContext, ToolHandler, ToolParallelism, ToolRegistry,
@@ -60,6 +59,8 @@ mod fake_context;
 #[path = "agent/history_compact.rs"]
 mod history_compact;
 pub(crate) mod history_runtime;
+mod instructions;
+mod memory;
 pub(crate) mod model_request;
 pub(crate) use history_runtime::{HistorianFailure, HistoryCoordinator, HistoryWork};
 #[path = "agent/protocol_stream.rs"]
@@ -453,12 +454,14 @@ impl PreparedPrimaryRoute {
         &self,
         agent: &Agent,
         runtime_snapshot: &RuntimeSnapshot,
+        memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
     ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
         agent.candidate_session_usage_with_route(
             &self.route,
             &self.model_catalog,
             self.runtime_route.as_deref(),
             runtime_snapshot,
+            memory_snapshot,
         )
     }
 
@@ -643,10 +646,13 @@ pub struct Agent {
     model_catalog: HashMap<String, ModelRequestMetadata>,
     session_reasoning_efforts: HashMap<String, ModelReasoningEffort>,
     prelude: Vec<PromptMessage>,
-    memory_snapshot: Option<crate::memory::MemorySnapshot>,
+    instructions: Arc<[PromptMessage]>,
+    expert_prompts: Vec<PromptMessage>,
+    memory_snapshot: Option<crate::guidance::memory::MemorySnapshot>,
     runtime_snapshot: RuntimeSnapshot,
     protocol_append_state: crate::protocol_frames::ProtocolAppendState,
     tools: ToolRegistry,
+    guidance: Option<Arc<crate::guidance::Guidance>>,
     skill_registry: Option<Arc<SkillRegistry>>,
     skill_cards: Vec<SkillCard>,
     subagent_delegate: Option<Arc<dyn SubagentDelegate>>,
@@ -718,7 +724,7 @@ impl AgentFactory {
             parent.max_tool_calls,
         );
         seed.primary_route = parent.primary_route.clone();
-        seed.prelude = parent.prelude.clone();
+        seed.expert_prompts = parent.expert_prompts.clone();
         seed
     }
 
@@ -882,8 +888,8 @@ impl AgentFactory {
         runtime_catalog: Option<ResolvedRuntimeCatalog>,
         max_tool_calls_override: Option<usize>,
     ) -> Agent {
-        let mut prelude = parent.prelude.clone();
-        prelude.push(PromptMessage::system(template.system_prompt.clone()));
+        let mut expert_prompts = parent.expert_prompts.clone();
+        expert_prompts.push(PromptMessage::system(template.system_prompt.clone()));
 
         let mut permission_session = parent
             .permission_session
@@ -902,7 +908,9 @@ impl AgentFactory {
             model_protocols,
             model_catalog,
             session_reasoning_efforts: parent.session_reasoning_efforts.clone(),
-            prelude,
+            prelude: parent.prelude.clone(),
+            instructions: Arc::clone(&parent.instructions),
+            expert_prompts,
             memory_snapshot: None,
             runtime_snapshot: Agent::fresh_runtime_snapshot(&model),
             protocol_append_state: crate::protocol_frames::ProtocolAppendState::empty(),
@@ -912,6 +920,7 @@ impl AgentFactory {
                 tool_names::TOOL_PEER_DISCOVER,
                 tool_names::TOOL_PEER_SEND,
             ]),
+            guidance: parent.guidance.clone(),
             skill_registry: parent.skill_registry.clone(),
             skill_cards: parent.skill_cards.clone(),
             subagent_delegate: None,
@@ -1481,10 +1490,45 @@ impl Agent {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn new(
         model: impl Into<String>,
         max_iterations: impl Into<Option<usize>>,
         max_tool_calls: impl Into<Option<usize>>,
+    ) -> Self {
+        Self::for_workspace(
+            model,
+            max_iterations,
+            max_tool_calls,
+            Arc::new(crate::workspace::Workspace::open(".").unwrap()),
+        )
+    }
+
+    pub(crate) fn with_guidance(
+        model: impl Into<String>,
+        max_iterations: impl Into<Option<usize>>,
+        max_tool_calls: impl Into<Option<usize>>,
+        guidance: Arc<crate::guidance::Guidance>,
+    ) -> Result<Self> {
+        let mut agent = Self::for_workspace(
+            model,
+            max_iterations,
+            max_tool_calls,
+            Arc::clone(&guidance.workspace),
+        );
+        if let Some(memory) = &guidance.memory {
+            crate::tool::memory::register(&mut agent.tools, Arc::clone(memory));
+        }
+        agent.register_skill_registry(Arc::clone(&guidance.skills))?;
+        agent.guidance = Some(guidance);
+        Ok(agent)
+    }
+
+    pub(crate) fn for_workspace(
+        model: impl Into<String>,
+        max_iterations: impl Into<Option<usize>>,
+        max_tool_calls: impl Into<Option<usize>>,
+        workspace: Arc<crate::workspace::Workspace>,
     ) -> Self {
         let max_iterations = max_iterations.into();
         let max_tool_calls = max_tool_calls.into();
@@ -1498,10 +1542,13 @@ impl Agent {
             model_catalog: HashMap::new(),
             session_reasoning_efforts: HashMap::new(),
             prelude: default_agent_prelude(),
+            instructions: Arc::default(),
+            expert_prompts: Vec::new(),
             memory_snapshot: None,
             runtime_snapshot: Agent::fresh_runtime_snapshot(&model),
             protocol_append_state: crate::protocol_frames::ProtocolAppendState::empty(),
-            tools: ToolRegistry::default_tools(),
+            tools: ToolRegistry::for_workspace(workspace),
+            guidance: None,
             skill_registry: None,
             skill_cards: Vec::new(),
             subagent_delegate: None,
@@ -1547,107 +1594,22 @@ impl Agent {
         }
     }
 
-    pub(crate) fn load_memory(&mut self) -> Result<()> {
-        if let Some(snapshot) = crate::memory::read_configured_snapshot()? {
-            crate::tool::memory::register(&mut self.tools);
-            self.install_memory_snapshot(Some(snapshot));
-        }
-        Ok(())
+    pub(crate) fn workspace(&self) -> &Arc<crate::workspace::Workspace> {
+        self.tools.workspace()
+    }
+
+    pub(crate) fn guidance(&self) -> Option<&Arc<crate::guidance::Guidance>> {
+        self.guidance.as_ref()
     }
 
     pub(crate) fn install_memory_snapshot(
         &mut self,
-        snapshot: Option<crate::memory::MemorySnapshot>,
+        snapshot: Option<crate::guidance::memory::MemorySnapshot>,
     ) {
         if self.memory_snapshot != snapshot {
             self.memory_snapshot = snapshot;
             self.invalidate_request_projection();
         }
-    }
-
-    /// Loads global configuration instructions, then the nearest repository's
-    /// `AGENTS.md` chain. Project instructions are appended after global ones.
-    pub fn load_instruction_files_from(
-        &mut self,
-        config_dir: &Path,
-        current_dir: &Path,
-    ) -> Result<()> {
-        self.load_instruction_file(&config_dir.join("AGENTS.md"))?;
-        self.load_workspace_instructions_from(current_dir)
-    }
-
-    /// Discovers the nearest repository root and loads its `AGENTS.md` chain.
-    pub fn load_workspace_instructions_from(&mut self, current_dir: &Path) -> Result<()> {
-        let workspace_root = current_dir
-            .ancestors()
-            .find(|ancestor| ancestor.join(".git").exists())
-            .unwrap_or(current_dir);
-        self.load_workspace_instructions(workspace_root, current_dir)
-    }
-
-    /// Loads `AGENTS.md` files from the workspace root through the current directory.
-    /// Later files are appended after earlier files so deeper instructions take precedence.
-    pub fn load_workspace_instructions(
-        &mut self,
-        workspace_root: &Path,
-        current_dir: &Path,
-    ) -> Result<()> {
-        let workspace_root = workspace_root.canonicalize().with_context(|| {
-            format!(
-                "failed to resolve workspace root {}",
-                workspace_root.display()
-            )
-        })?;
-        let current_dir = current_dir.canonicalize().with_context(|| {
-            format!(
-                "failed to resolve current directory {}",
-                current_dir.display()
-            )
-        })?;
-        let relative_current_dir =
-            current_dir.strip_prefix(&workspace_root).with_context(|| {
-                format!(
-                    "current directory {} is outside workspace root {}",
-                    current_dir.display(),
-                    workspace_root.display()
-                )
-            })?;
-
-        let mut directories = vec![workspace_root.clone()];
-        let mut directory = workspace_root;
-        for component in relative_current_dir.components() {
-            directory.push(component);
-            directories.push(directory.clone());
-        }
-
-        for directory in directories {
-            self.load_instruction_file(&directory.join("AGENTS.md"))?;
-        }
-
-        Ok(())
-    }
-
-    fn load_instruction_file(&mut self, path: &Path) -> Result<()> {
-        if !path.is_file() {
-            return Ok(());
-        }
-        let path = path
-            .canonicalize()
-            .with_context(|| format!("failed to resolve {}", path.display()))?;
-        let marker = format!("来自 {} 的指令：\n", path.display());
-        if self
-            .prelude
-            .iter()
-            .any(|message| message.text.starts_with(&marker))
-        {
-            return Ok(());
-        }
-        let content = std::fs::read_to_string(&path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        self.prelude
-            .push(PromptMessage::system(format!("{marker}{content}")));
-        self.invalidate_request_projection();
-        Ok(())
     }
 
     pub fn set_fast_mode(&mut self, fast_mode: Arc<crate::fast_mode::FastMode>) {
@@ -1719,7 +1681,7 @@ impl Agent {
                 identity.claude_turn_context(&self.fake_config, self.permission_mode()),
             ),
             crate::fake::FakeProfile::Codex => crate::fake::FakeRequestContext::Codex(
-                identity.turn_context(&self.fake_config, None),
+                identity.turn_context(&self.fake_config, self.workspace().root()),
             ),
             crate::fake::FakeProfile::Antigravity => crate::fake::FakeRequestContext::Antigravity(
                 identity.antigravity_turn_context(&self.fake_config),
@@ -2069,6 +2031,7 @@ impl Agent {
                 .as_deref()
                 .filter(|route| route.model == self.model),
             &self.runtime_snapshot,
+            self.memory_snapshot.as_ref(),
             false,
         )?;
         let usage = TokenUsageEstimate {
@@ -2090,8 +2053,10 @@ impl Agent {
         &self,
         model_id: &str,
         runtime_snapshot: &RuntimeSnapshot,
+        memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
     ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
-        let build = self.build_candidate_session_request(model_id, runtime_snapshot)?;
+        let build =
+            self.build_candidate_session_request(model_id, runtime_snapshot, memory_snapshot)?;
         let usage = TokenUsageEstimate {
             used_tokens: build.budget.estimated_request_tokens,
             context_window_tokens: build.budget.context_window_tokens,
@@ -2112,8 +2077,12 @@ impl Agent {
         model_id: &str,
         runtime_snapshot: &RuntimeSnapshot,
     ) -> Result<TokenUsageEstimate> {
-        self.candidate_session_usage_with_composition(model_id, runtime_snapshot)
-            .map(|(usage, _)| usage)
+        self.candidate_session_usage_with_composition(
+            model_id,
+            runtime_snapshot,
+            self.memory_snapshot.as_ref(),
+        )
+        .map(|(usage, _)| usage)
     }
 
     fn candidate_session_usage_with_route(
@@ -2122,12 +2091,14 @@ impl Agent {
         model_catalog: &HashMap<String, ModelRequestMetadata>,
         runtime_route: Option<&ResolvedModelRoute>,
         runtime_snapshot: &RuntimeSnapshot,
+        memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
     ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
         let build = self.build_candidate_session_request_with_route(
             &route.model,
             model_catalog,
             runtime_route,
             runtime_snapshot,
+            memory_snapshot,
             true,
         )?;
         let usage = TokenUsageEstimate {
@@ -2147,6 +2118,7 @@ impl Agent {
         &self,
         model_id: &str,
         runtime_snapshot: &RuntimeSnapshot,
+        memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
     ) -> Result<crate::request_builder::BuildResult> {
         self.build_candidate_session_request_with_route(
             model_id,
@@ -2155,6 +2127,7 @@ impl Agent {
                 .as_deref()
                 .filter(|route| route.model == model_id),
             runtime_snapshot,
+            memory_snapshot,
             true,
         )
     }
@@ -2165,6 +2138,7 @@ impl Agent {
         model_catalog: &HashMap<String, ModelRequestMetadata>,
         runtime_route: Option<&ResolvedModelRoute>,
         runtime_snapshot: &RuntimeSnapshot,
+        memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
         enforce_budget: bool,
     ) -> Result<crate::request_builder::BuildResult> {
         let mut model = model_catalog
@@ -2203,11 +2177,14 @@ impl Agent {
                 .as_ref(),
         );
         let skill_message = self.skill_prelude_message();
-        let mut prelude = self.prelude.clone();
+        let mut prelude = self.static_prelude();
         if let Some(protocol) = fake_protocol {
             prepend_fake_claude_client_blocks(self, protocol, &mut prelude);
         }
-        prelude.extend(self.memory_prelude_message());
+        prelude.extend(
+            memory_snapshot
+                .and_then(|memory| memory.prompt_message(runtime_snapshot.session_id.as_deref())),
+        );
         prelude.extend(self.delegation_prelude_message());
         prelude.push(runtime_message);
         if let Some(message) = skill_message {
@@ -2232,13 +2209,8 @@ impl Agent {
         self.member_message_start = true;
     }
 
-    pub(crate) fn take_initial_member_message(&mut self) -> Result<Option<String>> {
-        if !std::mem::take(&mut self.member_message_start) {
-            return Ok(None);
-        }
-        self.take_member_message()?
-            .map(Some)
-            .ok_or_else(|| anyhow!("member message run has no pending work"))
+    pub(crate) fn starts_from_member_message(&self) -> bool {
+        self.member_message_start
     }
 
     pub(crate) fn set_member_message_recorder(
@@ -3142,10 +3114,13 @@ impl Agent {
             model_catalog: self.model_catalog.clone(),
             session_reasoning_efforts: self.session_reasoning_efforts.clone(),
             prelude: vec![PromptMessage::system(SESSION_TITLE_PRELUDE)],
+            instructions: Arc::default(),
+            expert_prompts: Vec::new(),
             memory_snapshot: None,
             runtime_snapshot: Self::fresh_runtime_snapshot(&self.model),
             protocol_append_state: crate::protocol_frames::ProtocolAppendState::empty(),
-            tools: ToolRegistry::new(),
+            tools: ToolRegistry::empty(Arc::clone(self.workspace())),
+            guidance: None,
             skill_registry: None,
             skill_cards: Vec::new(),
             subagent_delegate: None,
@@ -3211,7 +3186,7 @@ impl Agent {
         let route = self
             .resolved_model_route()
             .ok_or_else(|| anyhow!("historian oneshot requires a resolved route"))?;
-        let mut prelude = self.prelude.clone();
+        let mut prelude = self.static_prelude();
         prepend_fake_claude_client_blocks(self, &route.protocol_id, &mut prelude);
         let decorator = protocol_stream::fake_request_decorator(self, route);
         let (_, request) = protocol_stream::prepare_resolved_oneshot_request(
@@ -3237,7 +3212,7 @@ impl Agent {
         let route = self
             .resolved_model_route()
             .ok_or_else(|| anyhow!("helper requires an installed resolved model route"))?;
-        let mut prelude = self.prelude.clone();
+        let mut prelude = self.static_prelude();
         prepend_fake_claude_client_blocks(self, &route.protocol_id, &mut prelude);
         let decorator = protocol_stream::fake_request_decorator(self, route);
         protocol_stream::execute_resolved_text_oneshot(
@@ -3258,7 +3233,7 @@ impl Agent {
         // The title helper shares the session's route, so it shares its
         // disguise while the fake is on.
         let fake_decorator = protocol_stream::fake_request_decorator(self, route);
-        let mut prelude = self.prelude.clone();
+        let mut prelude = self.static_prelude();
         prepend_fake_claude_client_blocks(self, &route.protocol_id, &mut prelude);
         let raw = protocol_stream::execute_resolved_text_oneshot(
             route,
@@ -3587,14 +3562,16 @@ impl Agent {
             return false;
         };
         let permission_class = permission_class_for_tool_call(&self.tools, &call.name);
-        if external_workspace_access_for_tool(&call.name, &args).is_some() {
+        if external_workspace_access_for_tool(self.workspace().root(), &call.name, &args).is_some()
+        {
             return false;
         }
         let Ok(state) = self.permission_session.lock() else {
             return false;
         };
         let (mode, _, decision, grant_allowed) = state.approval_snapshot(
-            crate::tool::permission_resource_for_tool(&call.name, &args).as_ref(),
+            crate::tool::permission_resource_for_tool(self.workspace().root(), &call.name, &args)
+                .as_ref(),
             &call.name,
             &args,
             permission_class,
@@ -3867,7 +3844,7 @@ impl Agent {
         let fake_protocol = self
             .resolved_model_route()
             .map(|route| route.protocol_id.clone());
-        let mut turn_prelude = self.prelude.clone();
+        let mut turn_prelude = self.static_prelude();
         if let Some(protocol) = fake_protocol.as_ref() {
             prepend_fake_claude_client_blocks(self, protocol, &mut turn_prelude);
         }
@@ -3918,7 +3895,7 @@ impl Agent {
     fn memory_prelude_message(&self) -> Option<PromptMessage> {
         self.memory_snapshot
             .as_ref()
-            .map(|snapshot| snapshot.prompt_message(self.session_id()))
+            .and_then(|snapshot| snapshot.prompt_message(self.session_id()))
     }
 
     fn delegation_prelude_message(&self) -> Option<PromptMessage> {

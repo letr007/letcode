@@ -10,17 +10,33 @@ use super::{
 };
 use crate::permission::{ToolPermissionClass, ToolScope, classify_tool};
 use crate::request_builder::ToolSpec;
+use crate::workspace::Workspace;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ToolRegistry {
+    workspace: Arc<Workspace>,
     tools: BTreeMap<String, Arc<dyn ToolHandler>>,
     parallelism_overrides: BTreeMap<String, ToolParallelism>,
     scope: ToolScope,
 }
 
 impl ToolRegistry {
+    #[cfg(test)]
     pub fn new() -> Self {
-        Self::default()
+        Self::empty(super::test_workspace())
+    }
+
+    pub(crate) fn empty(workspace: Arc<Workspace>) -> Self {
+        Self {
+            workspace,
+            tools: BTreeMap::new(),
+            parallelism_overrides: BTreeMap::new(),
+            scope: ToolScope::default(),
+        }
+    }
+
+    pub(crate) fn workspace(&self) -> &Arc<Workspace> {
+        &self.workspace
     }
 
     pub fn register<T>(&mut self, tool: T)
@@ -38,6 +54,7 @@ impl ToolRegistry {
 
     pub fn scoped(&self, scope: ToolScope) -> Self {
         Self {
+            workspace: Arc::clone(&self.workspace),
             tools: self.tools.clone(),
             parallelism_overrides: self.parallelism_overrides.clone(),
             scope,
