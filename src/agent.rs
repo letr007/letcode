@@ -192,7 +192,7 @@ pub(crate) struct AdjacentRequestObservation {
 impl LogicalRequestObservationTracker {
     fn preview(
         &self,
-        current: crate::request_builder::LogicalRequestObservation,
+        current: &crate::request_builder::LogicalRequestObservation,
     ) -> AdjacentRequestObservation {
         let current_unit_count = current.units.len();
         let Some(previous) = &self.previous else {
@@ -989,17 +989,9 @@ impl Agent {
         }
     }
 
-    fn preview_final_logical_request(
-        &self,
-        build: &crate::request_builder::BuildResult,
-    ) -> AdjacentRequestObservation {
-        self.logical_request_observations
-            .preview(crate::request_builder::observe_logical_request(build))
-    }
-
     fn preview_logical_observation(
         &self,
-        observation: crate::request_builder::LogicalRequestObservation,
+        observation: &crate::request_builder::LogicalRequestObservation,
     ) -> AdjacentRequestObservation {
         self.logical_request_observations.preview(observation)
     }
@@ -3220,19 +3212,17 @@ impl Agent {
             .ok_or_else(|| anyhow!("historian oneshot requires a resolved route"))?;
         let mut prelude = self.prelude.clone();
         prepend_fake_claude_client_blocks(self, &route.protocol_id, &mut prelude);
-        let (_, input, _) = protocol_stream::prepare_resolved_oneshot_request(
+        let decorator = protocol_stream::fake_request_decorator(self, route, false);
+        let (_, request) = protocol_stream::prepare_resolved_oneshot_request(
             route,
             self.active_model_metadata(),
             &prelude,
             user_input,
+            decorator.as_ref(),
             false,
         )?;
-        let decorator = protocol_stream::fake_request_decorator(self, route, false);
-        let request = protocol_stream::decorate_oneshot_request(route, &input, decorator.as_ref())?;
         let (text, attempts) = crate::model_runtime::runtime::ModelRuntime::default()
-            .execute_prepared_text_oneshot_with_usage(route, request, None, on_delta, || async {
-                Ok(())
-            })
+            .execute_prepared_text_oneshot_with_usage(request, on_delta, || async { Ok(()) })
             .await;
         usage.extend(
             attempts

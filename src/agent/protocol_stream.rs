@@ -1,13 +1,11 @@
 use super::model_request::{model_request_from_prompt_plan, observe_prepared_model_request};
 use super::*;
 use crate::model_runtime::runtime::{
-    AttemptOutcome, ModelAttemptResult, ModelAttemptSnapshot, ModelRuntime, ModelToolArguments,
-    ModelToolCall, TurnContinuationDecision, TurnDriver, TurnLimits, TurnOrchestrator,
-    failure_with_cleanup,
+    AttemptOutcome, ModelAttemptResult, ModelAttemptSnapshot, ModelPreparedRequest, ModelRuntime,
+    ModelToolArguments, ModelToolCall, TurnContinuationDecision, TurnDriver, TurnLimits,
+    TurnOrchestrator, failure_with_cleanup,
 };
-use crate::model_runtime::{
-    ModelEvent, ModelFailure, ModelMessage, ModelRequestInput, TerminalStatus,
-};
+use crate::model_runtime::{ModelEvent, ModelFailure, ModelMessage, TerminalStatus};
 use crate::user_content::UserMessageContent;
 use std::collections::{BTreeMap, BTreeSet};
 use tokio::time::Instant;
@@ -712,10 +710,11 @@ where
     Efut: Future<Output = Result<()>> + Send,
     Afut: Future<Output = Result<PermissionApproval>> + Send,
 {
-    async fn prepare_iteration(
+    async fn prepare_iteration<'route>(
         &mut self,
+        route: &'route crate::model_runtime::ResolvedModelRoute,
         iteration: usize,
-    ) -> std::result::Result<crate::model_runtime::runtime::PreparedIteration, ModelFailure> {
+    ) -> std::result::Result<ModelPreparedRequest<'route>, ModelFailure> {
         let tools = self.agent.tool_definitions();
         let prepared = prepare_protocol_stream_request(
             self.agent,
@@ -728,48 +727,82 @@ where
         .await
         .map_err(preparation_failure)?;
         self.protected_start_index = prepared.protected_start_index;
-        let input = model_request_from_prompt_plan(
-            &self.route,
-            &self.agent.active_model_metadata(),
-            &prepared.build.prompt_plan,
-            &tools,
-        )
-        .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Prepare, error))?;
+        let model = self.agent.active_model_metadata();
+        let project = |plan: &crate::request_builder::prompt_plan::PromptPlan| {
+            model_request_from_prompt_plan(route, &model, plan, &tools).map_err(|error| {
+                runtime_failure(crate::model_runtime::FailurePhase::Prepare, error)
+            })
+        };
+        let plan = &prepared.build.prompt_plan;
+        let input = project(plan)?;
+        let stable_input = plan
+            .stable_prefix_end
+            .map(|stable_end| {
+                let mut stable = plan.clone();
+                stable.segments.truncate(stable_end + 1);
+                stable.recompute_cache_metadata();
+                project(&stable)
+            })
+            .transpose()?;
         let restore = crate::redact::installed().and_then(|redactor| {
             crate::redact::session_restore_map(&redactor, self.agent.session_id())
         });
-        let planned_observation = self.agent.preview_final_logical_request(&prepared.build);
-        let telemetry = llm_request_telemetry(
+        let request = ModelRuntime::prepare(
+            route,
+            &input,
+            stable_input.as_ref(),
+            self.fake_decorator.as_ref(),
+            restore,
+        )?;
+        let inspection = request.inspection();
+        let observation =
+            observe_prepared_model_request(inspection, plan).map_err(preparation_failure)?;
+        let mut telemetry = llm_request_telemetry(
             &format!("turn-{}-iteration-{iteration}", self.agent.turn.turn_id),
             self.agent.turn.turn_id,
             iteration,
             1,
-            &self.route.model_override,
+            &route.model_override,
             self.protocol,
             &prepared.build,
             self.tool_call_count,
             tools.len(),
-            planned_observation,
+            self.agent.preview_logical_observation(&observation),
         );
-        self.usage = None;
-        self.response_id = None;
-        self.cache_read_tokens = None;
-        self.cache_write_tokens = None;
-        self.cache_details_present = false;
-        self.current_attempt = 1;
+        telemetry.cache_configured = route.cache.enabled;
+        telemetry.cache_hint_serialized = inspection.cache.hint_serialized;
+        telemetry.cache_retention_sent = inspection.cache.retention_sent.map(|value| match value {
+            crate::model_runtime::CacheRetention::InMemory => {
+                crate::config::PromptCacheRetention::InMemory
+            }
+            crate::model_runtime::CacheRetention::TwentyFourHours => {
+                crate::config::PromptCacheRetention::TwentyFourHours
+            }
+        });
+        telemetry.cache_stable_prefix_segments =
+            plan.stable_prefix_end.map_or(0, |index| index + 1);
+        telemetry.local_prefix_fingerprint = inspection.cache.local_prefix_fingerprint.clone();
+        telemetry.routing_key = inspection.cache.routing_key.clone();
+        if let Some(ws_transport) = &self.ws_transport {
+            let boundary = self.ws_previous.as_ref().and_then(|previous| {
+                websocket_incremental_prompt_unit_start(inspection, plan, previous)
+            });
+            if let Some(prompt_unit_start) = boundary {
+                ws_transport
+                    .set_next_prompt_unit_start(prompt_unit_start)
+                    .await;
+            } else {
+                ws_transport.reset_chain().await;
+            }
+        }
         self.prepared = Some(PreparedResolvedIteration {
             build: prepared.build,
             epoch_preview: prepared.epoch_preview,
             telemetry,
-            observation: crate::request_builder::LogicalRequestObservation {
-                cohort: crate::request_builder::LogicalRequestCohort {
-                    request_shape_digest: String::new(),
-                },
-                units: Vec::new(),
-            },
-            inspection: None,
+            observation,
+            inspection: self.ws_transport.as_ref().map(|_| inspection.clone()),
         });
-        Ok(crate::model_runtime::runtime::PreparedIteration { input, restore })
+        Ok(request)
     }
 
     fn bypass_iteration_limit(&self) -> bool {
@@ -780,117 +813,7 @@ where
         self.agent.turn.auto_continue_active
     }
 
-    async fn decorate_request(
-        &mut self,
-        request: crate::model_runtime::PreparedHttpRequest,
-    ) -> std::result::Result<crate::model_runtime::PreparedHttpRequest, ModelFailure> {
-        let request = match &self.fake_decorator {
-            Some(decorator) => decorator.decorate(&self.route.protocol_id, request)?,
-            None => request,
-        };
-        if let Some(prepared) = self.prepared.as_mut() {
-            let stable_request =
-                if let Some(stable_end) = prepared.build.prompt_plan.stable_prefix_end {
-                    let mut stable_plan = prepared.build.prompt_plan.clone();
-                    stable_plan.segments.truncate(stable_end + 1);
-                    stable_plan.recompute_cache_metadata();
-                    let stable_input = model_request_from_prompt_plan(
-                        &self.route,
-                        &self.agent.active_model_metadata(),
-                        &stable_plan,
-                        &self.agent.tool_definitions(),
-                    )
-                    .map_err(|error| {
-                        runtime_failure(crate::model_runtime::FailurePhase::Prepare, error)
-                    })?;
-                    let stable_request = self.route.binding.prepare_request(&stable_input)?;
-                    let stable_request = match &self.fake_decorator {
-                        Some(decorator) => {
-                            decorator.decorate(&self.route.protocol_id, stable_request)?
-                        }
-                        None => stable_request,
-                    };
-                    Some(stable_request)
-                } else {
-                    None
-                };
-            let inspection = self
-                .route
-                .binding
-                .inspect_prepared_request(&request, stable_request.as_ref())?;
-            prepared.observation =
-                observe_prepared_model_request(&inspection, &prepared.build.prompt_plan).map_err(
-                    |error| runtime_failure(crate::model_runtime::FailurePhase::Prepare, error),
-                )?;
-            prepared.inspection = Some(inspection.clone());
-            let adjacent = self
-                .agent
-                .preview_logical_observation(prepared.observation.clone());
-            prepared.telemetry.cache_configured = self.route.cache.enabled;
-            prepared.telemetry.cache_hint_serialized = inspection.cache.hint_serialized;
-            prepared.telemetry.cache_retention_sent =
-                inspection.cache.retention_sent.map(|value| match value {
-                    crate::model_runtime::CacheRetention::InMemory => {
-                        crate::config::PromptCacheRetention::InMemory
-                    }
-                    crate::model_runtime::CacheRetention::TwentyFourHours => {
-                        crate::config::PromptCacheRetention::TwentyFourHours
-                    }
-                });
-            prepared.telemetry.cache_stable_prefix_segments = prepared
-                .build
-                .prompt_plan
-                .stable_prefix_end
-                .map_or(0, |index| index + 1);
-            prepared.telemetry.local_prefix_fingerprint = inspection.cache.local_prefix_fingerprint;
-            prepared.telemetry.routing_key = inspection.cache.routing_key;
-            prepared.telemetry.adjacent_lcp_units =
-                adjacent.cohort_comparable.then_some(adjacent.lcp_units);
-            prepared.telemetry.adjacent_lcp_bytes =
-                adjacent.cohort_comparable.then_some(adjacent.lcp_bytes);
-            prepared.telemetry.adjacent_lcp_estimated_tokens = adjacent
-                .cohort_comparable
-                .then_some(adjacent.lcp_estimated_tokens);
-            prepared.telemetry.current_unit_count = adjacent.current_unit_count;
-            prepared.telemetry.first_breaker = adjacent.first_breaker;
-            prepared.telemetry.cohort_comparable = adjacent.cohort_comparable;
-            prepared.telemetry.cohort_changed = adjacent.cohort_changed;
-        }
-        if let Some(ws_transport) = &self.ws_transport {
-            let current_inspection = self
-                .prepared
-                .as_ref()
-                .and_then(|prepared| prepared.inspection.as_ref());
-            let current_plan = self
-                .prepared
-                .as_ref()
-                .map(|prepared| &prepared.build.prompt_plan);
-            let boundary = match (&self.ws_previous, current_inspection, current_plan) {
-                (Some(previous), Some(current_inspection), Some(current_plan)) => {
-                    websocket_incremental_prompt_unit_start(
-                        current_inspection,
-                        current_plan,
-                        previous,
-                    )
-                }
-                _ => None,
-            };
-            if let Some(prompt_unit_start) = boundary {
-                ws_transport
-                    .set_next_prompt_unit_start(prompt_unit_start)
-                    .await;
-            } else {
-                ws_transport.reset_chain().await;
-            }
-        }
-        Ok(request)
-    }
-
-    async fn attempt_started(
-        &mut self,
-        _iteration: usize,
-        attempt: usize,
-    ) -> std::result::Result<(), ModelFailure> {
+    async fn attempt_started(&mut self, _iteration: usize, attempt: usize) -> Result<()> {
         self.attempt_started_at = Some(Instant::now());
         self.response_finished_at = None;
         let Some(prepared) = &self.prepared else {
@@ -917,24 +840,17 @@ where
             telemetry.adjacent_lcp_estimated_tokens = None;
             telemetry.first_breaker = None;
         }
-        (self.on_event)(AgentEvent::LlmRequestTelemetry(telemetry))
-            .await
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Transport, error))
+        (self.on_event)(AgentEvent::LlmRequestTelemetry(telemetry)).await
     }
 
-    async fn commit_before_first_send(
-        &mut self,
-        _iteration: usize,
-    ) -> std::result::Result<(), ModelFailure> {
+    async fn commit_before_first_send(&mut self, _iteration: usize) -> Result<()> {
         let Some(prepared) = &self.prepared else {
             return Ok(());
         };
-        self.agent
-            .commit_resolved_active_epoch(
-                prepared.epoch_preview.clone(),
-                prepared.observation.clone(),
-            )
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Prepare, error))?;
+        self.agent.commit_resolved_active_epoch(
+            prepared.epoch_preview.clone(),
+            prepared.observation.clone(),
+        )?;
         self.agent
             .commit_logical_observation(prepared.observation.clone());
         Ok(())
@@ -979,7 +895,7 @@ where
         next_attempt: usize,
         delay: std::time::Duration,
         failure: &ModelFailure,
-    ) -> std::result::Result<(), ModelFailure> {
+    ) -> Result<()> {
         if failure.code.as_deref() == Some("previous_response_not_found")
             && let Some(ws_transport) = &self.ws_transport
         {
@@ -996,26 +912,14 @@ where
             delay_secs: delay.as_secs(),
             failure: failure.clone(),
         };
-        (self.on_event)(AgentEvent::LlmRetryScheduled(retry.clone()))
-            .await
-            .map_err(|error| {
-                runtime_failure(crate::model_runtime::FailurePhase::Transport, error)
-            })?;
+        (self.on_event)(AgentEvent::LlmRetryScheduled(retry.clone())).await?;
         self.scheduled_retry = Some(retry);
         Ok(())
     }
 
-    async fn retry_started(
-        &mut self,
-        _iteration: usize,
-        _attempt: usize,
-    ) -> std::result::Result<(), ModelFailure> {
+    async fn retry_started(&mut self, _iteration: usize, _attempt: usize) -> Result<()> {
         if let Some(retry) = self.scheduled_retry.take() {
-            (self.on_event)(AgentEvent::LlmRetryStarted(retry))
-                .await
-                .map_err(|error| {
-                    runtime_failure(crate::model_runtime::FailurePhase::Transport, error)
-                })?;
+            (self.on_event)(AgentEvent::LlmRetryStarted(retry)).await?;
         }
         Ok(())
     }
@@ -1237,13 +1141,16 @@ where
             } else {
                 None
             };
-            if let (Some(prepared), Some(frontier)) = (&self.prepared, frontier) {
-                if let Some(inspection) = &prepared.inspection {
-                    self.ws_previous = Some(WsRequestSnapshot {
-                        inspection: inspection.clone(),
-                        assistant_frontier: frontier,
-                    });
-                }
+            if let Some(assistant_frontier) = frontier
+                && let Some(inspection) = self
+                    .prepared
+                    .as_mut()
+                    .and_then(|prepared| prepared.inspection.take())
+            {
+                self.ws_previous = Some(WsRequestSnapshot {
+                    inspection,
+                    assistant_frontier,
+                });
             } else {
                 self.ws_previous = None;
                 ws_transport.reset_chain().await;
@@ -1831,21 +1738,22 @@ pub(super) fn preflight_resolved_oneshot_text_request(
         model,
         prelude,
         &UserMessageContent::new(user_text, vec![]),
+        None,
         false,
     )
-    .map(|(build, _, _)| build)
+    .map(|(build, _)| build)
 }
 
-pub(super) fn prepare_resolved_oneshot_request(
-    route: &crate::model_runtime::ResolvedModelRoute,
+pub(super) fn prepare_resolved_oneshot_request<'route>(
+    route: &'route crate::model_runtime::ResolvedModelRoute,
     mut model: ModelRequestMetadata,
     prelude: &[PromptMessage],
     user_content: &UserMessageContent,
+    decorator: Option<&crate::model_runtime::decorator::FakeRequestDecorator>,
     redact: bool,
 ) -> Result<(
     crate::request_builder::BuildResult,
-    ModelRequestInput,
-    Option<std::sync::Arc<crate::redact::RestoreMap>>,
+    ModelPreparedRequest<'route>,
 )> {
     model.supports_reasoning = false;
     model.reasoning_effort = None;
@@ -1863,12 +1771,10 @@ pub(super) fn prepare_resolved_oneshot_request(
     )?;
     let input = model_request_from_prompt_plan(route, &model, &build.prompt_plan, &[])
         .map_err(anyhow::Error::msg)?;
-    route
-        .binding
-        .prepare_request(&input)
-        .map_err(anyhow::Error::new)?;
-    Ok((build, input, None))
+    let request = ModelRuntime::prepare(route, &input, None, decorator, None)?;
+    Ok((build, request))
 }
+
 pub(super) async fn stream_resolved_oneshot_text_async<F, Fut, R, Rfut>(
     route: &crate::model_runtime::ResolvedModelRoute,
     model: ModelRequestMetadata,
@@ -1876,8 +1782,8 @@ pub(super) async fn stream_resolved_oneshot_text_async<F, Fut, R, Rfut>(
     user_text: &str,
     decorator: Option<&crate::model_runtime::decorator::FakeRequestDecorator>,
     redact: bool,
-    mut on_delta: F,
-    mut on_retry: R,
+    on_delta: F,
+    on_retry: R,
 ) -> Result<String>
 where
     F: FnMut(&str) -> Fut + Send,
@@ -1885,32 +1791,17 @@ where
     R: FnMut() -> Rfut + Send,
     Rfut: Future<Output = Result<()>> + Send,
 {
-    let (request, restore) =
-        prepare_oneshot_http_request(route, model, prelude, user_text, decorator, redact)?;
+    let (_, request) = prepare_resolved_oneshot_request(
+        route,
+        model,
+        prelude,
+        &UserMessageContent::new(user_text, vec![]),
+        decorator,
+        redact,
+    )?;
     ModelRuntime::default()
-        .execute_prepared_text_oneshot(
-            route,
-            request,
-            restore,
-            move |delta| {
-                let future = on_delta(delta);
-                async move {
-                    future.await.map_err(|error| {
-                        runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
-                    })
-                }
-            },
-            move || {
-                let future = on_retry();
-                async move {
-                    future.await.map_err(|error| {
-                        runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
-                    })
-                }
-            },
-        )
+        .execute_prepared_text_oneshot(request, on_delta, on_retry)
         .await
-        .map_err(anyhow::Error::new)
 }
 
 pub(super) async fn execute_resolved_text_oneshot(
@@ -1932,57 +1823,6 @@ pub(super) async fn execute_resolved_text_oneshot(
         || std::future::ready(Ok(())),
     )
     .await
-}
-
-/// Builds the request a helper oneshot sends, including the fake disguise when
-/// the caller passes one. Prompt shaping and decoration stay together so every
-/// retry replays the same request.
-pub(super) fn prepare_oneshot_http_request(
-    route: &crate::model_runtime::ResolvedModelRoute,
-    mut model: ModelRequestMetadata,
-    prelude: &[PromptMessage],
-    user_text: &str,
-    decorator: Option<&crate::model_runtime::decorator::FakeRequestDecorator>,
-    redact: bool,
-) -> Result<(
-    crate::model_runtime::PreparedHttpRequest,
-    Option<std::sync::Arc<crate::redact::RestoreMap>>,
-)> {
-    model.supports_reasoning = false;
-    model.reasoning_effort = None;
-    model.reasoning_summary = None;
-    model.supports_tools = false;
-    model.parallel_tool_calls = false;
-    model.service_tier = None;
-    model.supports_input_images = route.capabilities.input_images;
-    let build = build_oneshot_request(
-        &route.model_override,
-        model.clone(),
-        prelude,
-        &crate::user_content::UserMessageContent::new(user_text, vec![]),
-        redact,
-    )?;
-    let input = model_request_from_prompt_plan(route, &model, &build.prompt_plan, &[])
-        .map_err(anyhow::Error::msg)?;
-    let request = decorate_oneshot_request(route, &input, decorator)?;
-    Ok((request, None))
-}
-/// Builds the request a caller already shaped, then applies the fake disguise.
-pub(super) fn decorate_oneshot_request(
-    route: &crate::model_runtime::ResolvedModelRoute,
-    input: &crate::model_runtime::ModelRequestInput,
-    decorator: Option<&crate::model_runtime::decorator::FakeRequestDecorator>,
-) -> Result<crate::model_runtime::PreparedHttpRequest> {
-    let request = route
-        .binding
-        .prepare_request(input)
-        .map_err(anyhow::Error::new)?;
-    match decorator {
-        Some(decorator) => decorator
-            .decorate(&route.protocol_id, request)
-            .map_err(anyhow::Error::new),
-        None => Ok(request),
-    }
 }
 
 fn build_stream_interrupt_continuation(

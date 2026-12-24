@@ -71,10 +71,11 @@ max_output_tokens=128
                 metadata.clone(),
                 &prelude,
                 &content,
+                None,
                 false,
             );
             if !input_images {
-                let (build, input, _) = result.unwrap();
+                let (build, request) = result.unwrap();
                 let placeholders = UserMessageContent::from_parts(
                     content
                         .parts()
@@ -89,11 +90,12 @@ max_output_tokens=128
                         })
                         .collect(),
                 );
-                let (text_build, _, _) = protocol_stream::prepare_resolved_oneshot_request(
+                let (text_build, _) = protocol_stream::prepare_resolved_oneshot_request(
                     route,
                     metadata,
                     &prelude,
                     &placeholders,
+                    None,
                     false,
                 )
                 .unwrap();
@@ -101,18 +103,13 @@ max_output_tokens=128
                     build.budget.estimated_request_tokens,
                     text_build.budget.estimated_request_tokens
                 );
-                assert!(
-                    input
-                        .messages
-                        .iter()
-                        .all(|message| message.content.iter().all(|part| {
-                            !matches!(part, crate::model_runtime::ContentPart::Image { .. })
-                        }))
-                );
-                route.binding.prepare_request(&input).unwrap();
+                let body = std::str::from_utf8(&request.wire_for_test().body).unwrap();
+                for attachment in [&image, &tool_image] {
+                    assert!(!body.contains(attachment.data_url.split_once(',').unwrap().1));
+                }
                 continue;
             }
-            let (build, input, _) = result.unwrap();
+            let (build, request) = result.unwrap();
             assert!(!build.budget.truncated);
             assert!(build.budget.estimated_request_tokens < 20_000);
             assert!(
@@ -131,11 +128,12 @@ max_output_tokens=128
                 );
             }
             let larger = crate::historian::history_input(&larger_history, &[], &[]);
-            let (larger_build, _, _) = protocol_stream::prepare_resolved_oneshot_request(
+            let (larger_build, _) = protocol_stream::prepare_resolved_oneshot_request(
                 route,
                 metadata.clone(),
                 &prelude,
                 &larger,
+                None,
                 false,
             )
             .unwrap();
@@ -153,8 +151,7 @@ max_output_tokens=128
                 )
                 .is_err()
             );
-            let prepared = route.binding.prepare_request(&input).unwrap();
-            let body: Value = serde_json::from_slice(&prepared.body).unwrap();
+            let body: Value = serde_json::from_slice(&request.wire_for_test().body).unwrap();
             let messages = if protocol == "responses" {
                 &body["input"]
             } else {

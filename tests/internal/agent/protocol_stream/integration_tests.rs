@@ -1,6 +1,8 @@
 use super::*;
 use crate::model_runtime::runtime::TurnDriver;
-use crate::model_runtime::{ContentPart, MessageRole, ProtocolRegistry, RuntimeConfig};
+use crate::model_runtime::{
+    ContentPart, MessageRole, ModelRequestInput, ProtocolRegistry, RuntimeConfig,
+};
 use crate::permission::PermissionApproval;
 
 fn recovery_route() -> std::sync::Arc<crate::model_runtime::ResolvedModelRoute> {
@@ -122,12 +124,12 @@ async fn output_duration_measures_full_attempt_through_hidden_reasoning_and_shor
     };
     let mut driver = resolved_driver(
         &mut agent,
-        route,
+        route.clone(),
         &mut on_delta,
         &mut on_event,
         &mut approve,
     );
-    driver.prepare_iteration(0).await.unwrap();
+    driver.prepare_iteration(&route, 0).await.unwrap();
     driver.attempt_started(0, 1).await.unwrap();
 
     tokio::time::advance(Duration::from_secs(8)).await;
@@ -202,12 +204,12 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
     };
     let mut driver = resolved_driver(
         &mut agent,
-        route,
+        route.clone(),
         &mut on_delta,
         &mut on_event,
         &mut approve,
     );
-    driver.prepare_iteration(0).await.unwrap();
+    driver.prepare_iteration(&route, 0).await.unwrap();
     driver.attempt_started(0, 1).await.unwrap();
     tokio::time::advance(Duration::from_secs(30)).await;
     driver
@@ -350,6 +352,7 @@ anthropic_thinking = {{ mode = "adaptive" }}
             "model",
             vec![ModelMessage::text(MessageRole::User, "hello")],
         );
+        input.message_origins = vec!["user".into()];
         input.generation.max_output_tokens = Some(1024);
         let attempt = ModelRuntime::default()
             .execute_attempt(&route, &input)
@@ -656,6 +659,7 @@ async fn responses_message_phases_survive_history_replay() {
             "model",
             vec![ModelMessage::text(MessageRole::User, "hello")],
         );
+        input.message_origins = vec!["user".into()];
         input.control.stream = streaming;
         let result = ModelRuntime::default()
             .execute_attempt(&route, &input)

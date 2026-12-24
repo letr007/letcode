@@ -2,6 +2,7 @@ use super::*;
 use crate::context_tree::{ContextNodeStatus, ContextTreeState};
 use crate::context_view::{ContextBlockId, ContextViewProjection};
 use crate::event_store::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord, read_records};
+use crate::model_runtime::runtime::ModelRuntime;
 use crate::projection::{
     SessionContextCursor, project_context_tree, project_context_view,
     project_runtime_restore_snapshot,
@@ -352,25 +353,29 @@ fn session_title_request_follows_the_fake_client_state() {
         .expect("the title helper shares the session route");
     let decorator = super::protocol_stream::fake_request_decorator(&title_agent, route, false)
         .expect("the title request carries the active fake");
-    let (request, _) = super::protocol_stream::prepare_oneshot_http_request(
+    let (_, request) = super::protocol_stream::prepare_resolved_oneshot_request(
         route,
         title_agent.active_model_metadata(),
         &title_agent.prelude,
-        "rename this session",
+        &UserMessageContent::from("rename this session"),
         Some(&decorator),
         false,
     )
     .expect("the title request is prepared");
 
-    let headers = &request.protocol_headers;
+    let headers = &request.wire_for_test().protocol_headers;
     assert!(headers.contains_key("originator"));
     assert!(headers.contains_key("user-agent"));
     assert!(headers.contains_key("x-codex-turn-metadata"));
     let session_id = headers.get("session-id").expect("session id is disguised");
     assert_eq!(headers.get("thread-id"), Some(session_id));
+    assert_eq!(
+        request.inspection().cache.routing_key.as_ref(),
+        Some(session_id)
+    );
 
     let body: serde_json::Value =
-        serde_json::from_slice(&request.body).expect("the prepared body is JSON");
+        serde_json::from_slice(&request.wire_for_test().body).expect("the prepared body is JSON");
     assert_eq!(
         body.get("prompt_cache_key")
             .and_then(serde_json::Value::as_str),
@@ -388,16 +393,17 @@ fn session_title_request_follows_the_fake_client_state() {
     assert!(
         super::protocol_stream::fake_request_decorator(&plain_title, plain_route, false).is_none()
     );
-    let (plain_request, _) = super::protocol_stream::prepare_oneshot_http_request(
+    let (_, plain_request) = super::protocol_stream::prepare_resolved_oneshot_request(
         plain_route,
         plain_title.active_model_metadata(),
         &plain_title.prelude,
-        "rename this session",
+        &UserMessageContent::from("rename this session"),
         None,
         false,
     )
     .expect("the title request is prepared");
 
+    let plain_request = plain_request.wire_for_test();
     assert!(!plain_request.protocol_headers.contains_key("originator"));
     let plain_body: serde_json::Value =
         serde_json::from_slice(&plain_request.body).expect("the prepared body is JSON");
@@ -779,15 +785,12 @@ tools = true
             &tools,
         )
         .unwrap();
-        let request = route.binding.prepare_request(&input).unwrap();
-        let inspection = route
-            .binding
-            .inspect_prepared_request(&request, None)
-            .unwrap();
+        let request = ModelRuntime::prepare(&route, &input, None, None, None).unwrap();
+        let inspection = request.inspection();
         let shape: Value = serde_json::from_slice(&inspection.request_shape).unwrap();
         assert_eq!(shape["service_tier"], "priority");
         crate::agent::model_request::observe_prepared_model_request(
-            &inspection,
+            inspection,
             &preview.build.prompt_plan,
         )
         .unwrap()
@@ -875,8 +878,8 @@ tools = true
                 &tools,
             )
             .unwrap();
-            let request = route.binding.prepare_request(&input).unwrap();
-            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let request = ModelRuntime::prepare(&route, &input, None, None, None).unwrap();
+            let body: Value = serde_json::from_slice(&request.wire_for_test().body).unwrap();
             let wire_output_limit = match protocol_name {
                 "completions" => body["max_completion_tokens"]
                     .as_u64()
@@ -886,12 +889,9 @@ tools = true
                 "google" => body["generationConfig"]["maxOutputTokens"].as_u64(),
                 _ => unreachable!(),
             };
-            let inspection = route
-                .binding
-                .inspect_prepared_request(&request, None)
-                .unwrap();
+            let inspection = request.inspection();
             let observation = crate::agent::model_request::observe_prepared_model_request(
-                &inspection,
+                inspection,
                 &preview.build.prompt_plan,
             )
             .unwrap();
@@ -1096,13 +1096,10 @@ async fn active_epoch_cold_rebuilds_on_provider_identity_changes() {
                     catalog,
                 )
                 .unwrap();
-                let request = route.binding.prepare_request(&request).unwrap();
-                let inspection = route
-                    .binding
-                    .inspect_prepared_request(&request, None)
-                    .unwrap();
+                let request = ModelRuntime::prepare(&route, &request, None, None, None).unwrap();
+                let inspection = request.inspection();
                 crate::agent::model_request::observe_prepared_model_request(
-                    &inspection,
+                    inspection,
                     &preview.build.prompt_plan,
                 )
                 .unwrap()

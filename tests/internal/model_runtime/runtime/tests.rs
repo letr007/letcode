@@ -17,7 +17,7 @@ impl ModelTransport for QueueTransport {
     async fn send_prepared(
         &self,
         _route: &ResolvedModelRoute,
-        _request: PreparedHttpRequest,
+        _request: &PreparedHttpRequest,
     ) -> Result<TransportResponse, ModelFailure> {
         self.responses
             .lock()
@@ -482,30 +482,24 @@ struct TestDriver {
 
 #[async_trait]
 impl TurnDriver for TestDriver {
-    async fn prepare_iteration(
+    async fn prepare_iteration<'route>(
         &mut self,
+        route: &'route ResolvedModelRoute,
         _iteration: usize,
-    ) -> Result<crate::model_runtime::runtime::PreparedIteration, ModelFailure> {
+    ) -> Result<ModelPreparedRequest<'route>, ModelFailure> {
         let input = self
             .requests
             .pop_front()
             .ok_or_else(|| runtime_invalid("missing test request"))?;
-        Ok(crate::model_runtime::runtime::PreparedIteration {
-            input,
-            restore: None,
-        })
+        ModelRuntime::prepare(route, &input, None, None, None)
     }
 
-    async fn attempt_started(
-        &mut self,
-        iteration: usize,
-        attempt: usize,
-    ) -> Result<(), ModelFailure> {
+    async fn attempt_started(&mut self, iteration: usize, attempt: usize) -> anyhow::Result<()> {
         self.attempts_started.push((iteration, attempt));
         Ok(())
     }
 
-    async fn commit_before_first_send(&mut self, iteration: usize) -> Result<(), ModelFailure> {
+    async fn commit_before_first_send(&mut self, iteration: usize) -> anyhow::Result<()> {
         self.commits.push(iteration);
         Ok(())
     }
@@ -528,7 +522,7 @@ impl TurnDriver for TestDriver {
         next_attempt: usize,
         delay: Duration,
         _failure: &ModelFailure,
-    ) -> Result<(), ModelFailure> {
+    ) -> anyhow::Result<()> {
         self.retries.push((iteration, attempt, next_attempt, delay));
         Ok(())
     }
@@ -967,18 +961,12 @@ tools = true
             .protocol_headers
             .insert("x-turn-header".into(), "present".into());
         let transport = TurnLocalResponsesTransport::new();
-        let first = transport
-            .send_prepared(&route, request.clone())
-            .await
-            .unwrap();
+        let first = transport.send_prepared(&route, &request).await.unwrap();
         drain_response(first).await;
         transport.set_next_prompt_unit_start(2).await;
-        let second = transport
-            .send_prepared(&route, request.clone())
-            .await
-            .unwrap();
+        let second = transport.send_prepared(&route, &request).await.unwrap();
         drain_response(second).await;
-        let third = transport.send_prepared(&route, request).await.unwrap();
+        let third = transport.send_prepared(&route, &request).await.unwrap();
         drain_response(third).await;
         assert!(!*transport.force_full.lock().await);
         assert_eq!(*transport.next_prompt_unit_start.lock().await, None);
@@ -1060,13 +1048,14 @@ tools = true
             backoff_multiplier: 1.0,
             jitter_secs: 0,
         });
-        let input = ModelRequestInput::new(
+        let mut input = ModelRequestInput::new(
             "model",
             vec![ModelMessage::text(
                 crate::model_runtime::MessageRole::User,
                 "hello",
             )],
         );
+        input.message_origins = vec!["user".into()];
         let transport = Arc::new(TurnLocalResponsesTransport::new());
         let runtime = ModelRuntime::new(transport.clone());
         let output = runtime
@@ -1111,15 +1100,12 @@ tools = true
         let route = route_for_local_server(address);
         let request = local_responses_request(&route);
         let transport = TurnLocalResponsesTransport::new();
-        let first = transport
-            .send_prepared(&route, request.clone())
-            .await
-            .unwrap();
+        let first = transport.send_prepared(&route, &request).await.unwrap();
         drain_response(first).await;
         assert!(*transport.force_full.lock().await);
         assert_eq!(*transport.previous_response_id.lock().await, None);
         transport.set_next_prompt_unit_start(1).await;
-        let second = transport.send_prepared(&route, request).await.unwrap();
+        let second = transport.send_prepared(&route, &request).await.unwrap();
         drain_response(second).await;
         assert!(!*transport.force_full.lock().await);
         assert_eq!(
@@ -1168,21 +1154,13 @@ tools = true
             2
         );
         let transport = TurnLocalResponsesTransport::new();
-        let first = transport
-            .send_prepared(&route, request.clone())
-            .await
-            .unwrap();
+        let first = transport.send_prepared(&route, &request).await.unwrap();
         drain_response(first).await;
         transport.set_next_prompt_unit_start(99).await;
-        assert!(
-            transport
-                .send_prepared(&route, request.clone())
-                .await
-                .is_err()
-        );
+        assert!(transport.send_prepared(&route, &request).await.is_err());
         assert_eq!(*transport.next_prompt_unit_start.lock().await, Some(99));
         transport.set_next_prompt_unit_start(1).await;
-        let second = transport.send_prepared(&route, request).await.unwrap();
+        let second = transport.send_prepared(&route, &request).await.unwrap();
         drain_response(second).await;
         assert!(!*transport.force_full.lock().await);
         assert_eq!(*transport.next_prompt_unit_start.lock().await, None);
@@ -1224,13 +1202,10 @@ tools = true
         let route = route_for_local_server(address);
         let request = local_responses_request(&route);
         let transport = TurnLocalResponsesTransport::new();
-        let mut partial = transport
-            .send_prepared(&route, request.clone())
-            .await
-            .unwrap();
+        let mut partial = transport.send_prepared(&route, &request).await.unwrap();
         assert!(partial.next_chunk().await.unwrap().is_ok());
         drop(partial);
-        let next = transport.send_prepared(&route, request).await.unwrap();
+        let next = transport.send_prepared(&route, &request).await.unwrap();
         drain_response(next).await;
         server.await.unwrap();
     }
@@ -1299,7 +1274,7 @@ tools = true
                 let client = async {
                     let request = local_responses_request(&route);
                     let transport = TurnLocalResponsesTransport::new();
-                    drain_response(transport.send_prepared(&route, request.clone()).await.unwrap()).await;
+                    drain_response(transport.send_prepared(&route, &request).await.unwrap()).await;
                     transport.set_next_prompt_unit_start(1).await;
                     if close_idle {
                         idle_tx.send(()).unwrap();
@@ -1312,7 +1287,7 @@ tools = true
                             tokio::task::yield_now().await;
                         }
                     } else {
-                        let mut interrupted = transport.send_prepared(&route, request.clone()).await.unwrap();
+                        let mut interrupted = transport.send_prepared(&route, &request).await.unwrap();
                         let chunk = interrupted.next_chunk().await.unwrap();
                         if drop_partial {
                             assert!(chunk.is_ok());
@@ -1323,9 +1298,9 @@ tools = true
                         }
                         drop(interrupted);
                     }
-                    drain_response(transport.send_prepared(&route, request.clone()).await.unwrap()).await;
+                    drain_response(transport.send_prepared(&route, &request).await.unwrap()).await;
                     transport.set_next_prompt_unit_start(1).await;
-                    drain_response(transport.send_prepared(&route, request).await.unwrap()).await;
+                    drain_response(transport.send_prepared(&route, &request).await.unwrap()).await;
                 };
                 tokio::join!(server, client);
             })

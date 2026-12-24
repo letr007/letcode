@@ -264,6 +264,7 @@ fn work_for_route(
     // retire a message which did not fit into the producer input.
     let mut prelude = helper.prelude.clone();
     super::prepend_fake_claude_client_blocks(&helper, &route.protocol_id, &mut prelude);
+    let decorator = protocol_stream::fake_request_decorator(&helper, route, false);
     while end > start {
         let source_ids = frames[start..end]
             .iter()
@@ -280,6 +281,7 @@ fn work_for_route(
             helper.active_model_metadata(),
             &prelude,
             &input,
+            decorator.as_ref(),
             false,
         ) {
             Ok(_) => {

@@ -1,7 +1,8 @@
+use super::decorator::FakeRequestDecorator;
 use super::{
     ContentPart, FailureKind, FailurePhase, ModelEvent, ModelFailure, ModelMessage,
-    ModelRequestInput, PreparedHttpRequest, ResolvedModelRoute, RetryHint, RuntimeRetryConfig,
-    TerminalStatus, TransportResponse,
+    ModelRequestInput, PreparedHttpRequest, PreparedRequestInspection, ResolvedModelRoute,
+    RetryHint, RuntimeRetryConfig, TerminalStatus, TransportResponse,
 };
 use async_trait::async_trait;
 use futures_util::Stream;
@@ -23,7 +24,7 @@ pub trait ModelTransport: Send + Sync {
     async fn send_prepared(
         &self,
         route: &ResolvedModelRoute,
-        request: PreparedHttpRequest,
+        request: &PreparedHttpRequest,
     ) -> Result<super::TransportResponse, ModelFailure>;
 }
 
@@ -67,7 +68,7 @@ impl ModelTransport for TurnLocalResponsesTransport {
     async fn send_prepared(
         &self,
         route: &ResolvedModelRoute,
-        request: PreparedHttpRequest,
+        request: &PreparedHttpRequest,
     ) -> Result<TransportResponse, ModelFailure> {
         if !route.websocket {
             return Err(
@@ -140,7 +141,7 @@ impl ModelTransport for TurnLocalResponsesTransport {
             .then_some(previous_response_id.as_deref())
             .flatten();
         let frame = route.binding.websocket_frame(
-            &request,
+            request,
             frame_previous_response_id,
             incremental_prompt_unit_start,
         )?;
@@ -300,7 +301,7 @@ impl ModelTransport for ResolvedProviderTransport {
     async fn send_prepared(
         &self,
         route: &ResolvedModelRoute,
-        request: PreparedHttpRequest,
+        request: &PreparedHttpRequest,
     ) -> Result<super::TransportResponse, ModelFailure> {
         let method = reqwest::Method::POST;
         let builder = route.transport.request(
@@ -319,7 +320,7 @@ impl ModelTransport for ResolvedProviderTransport {
             });
         route
             .transport
-            .send(builder.body(request.body), &route.auth)
+            .send(builder.body(request.body.clone()), &route.auth)
             .await
     }
 }
@@ -334,18 +335,19 @@ struct TextOneshotObserver<'a, F> {
 }
 
 #[async_trait]
-impl<F, Fut> ModelEventObserver<ModelFailure> for TextOneshotObserver<'_, F>
+impl<F, Fut, E> ModelEventObserver<E> for TextOneshotObserver<'_, F>
 where
+    E: From<ModelFailure> + Send,
     F: FnMut(&str) -> Fut + Send,
-    Fut: std::future::Future<Output = Result<(), ModelFailure>> + Send,
+    Fut: std::future::Future<Output = Result<(), E>> + Send,
 {
-    async fn observe(&mut self, event: &ModelEvent) -> Result<(), ModelFailure> {
+    async fn observe(&mut self, event: &ModelEvent) -> Result<(), E> {
         match event {
             ModelEvent::TextDelta { text } => (self.on_delta)(text).await?,
             ModelEvent::ToolStarted { .. }
             | ModelEvent::ToolArgumentsDelta { .. }
             | ModelEvent::ToolDone { .. } => {
-                return Err(runtime_invalid("oneshot emitted a tool call"));
+                return Err(runtime_invalid("oneshot emitted a tool call").into());
             }
             _ => {}
         }
@@ -451,6 +453,24 @@ impl<E> From<ModelAttemptFailure> for AttemptError<E> {
     }
 }
 
+pub(crate) struct ModelPreparedRequest<'route> {
+    route: &'route ResolvedModelRoute,
+    wire: PreparedHttpRequest,
+    inspection: PreparedRequestInspection,
+    restore: Option<Arc<crate::redact::RestoreMap>>,
+}
+
+impl ModelPreparedRequest<'_> {
+    pub(crate) fn inspection(&self) -> &PreparedRequestInspection {
+        &self.inspection
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wire_for_test(&self) -> &PreparedHttpRequest {
+        &self.wire
+    }
+}
+
 #[derive(Clone)]
 pub struct ModelRuntime {
     transport: Arc<dyn ModelTransport>,
@@ -465,6 +485,33 @@ impl Default for ModelRuntime {
 impl ModelRuntime {
     pub fn new(transport: Arc<dyn ModelTransport>) -> Self {
         Self { transport }
+    }
+
+    pub(crate) fn prepare<'route>(
+        route: &'route ResolvedModelRoute,
+        input: &ModelRequestInput,
+        stable_input: Option<&ModelRequestInput>,
+        decorator: Option<&FakeRequestDecorator>,
+        restore: Option<Arc<crate::redact::RestoreMap>>,
+    ) -> Result<ModelPreparedRequest<'route>, ModelFailure> {
+        let encode = |input: &ModelRequestInput| {
+            let request = route.binding.prepare_request(input)?;
+            match decorator {
+                Some(decorator) => decorator.decorate(&route.protocol_id, request),
+                None => Ok(request),
+            }
+        };
+        let wire = encode(input)?;
+        let stable = stable_input.map(encode).transpose()?;
+        let inspection = route
+            .binding
+            .inspect_prepared_request(&wire, stable.as_ref())?;
+        Ok(ModelPreparedRequest {
+            route,
+            wire,
+            inspection,
+            restore,
+        })
     }
 
     /// Text deltas are provisional until completion. Before retrying, `on_retry`
@@ -503,48 +550,46 @@ impl ModelRuntime {
         R: FnMut() -> Rfut + Send,
         Rfut: std::future::Future<Output = Result<(), ModelFailure>> + Send,
     {
-        let request = match route.binding.prepare_request(input) {
+        let request = match Self::prepare(route, input, None, None, None) {
             Ok(request) => request,
             Err(failure) => return (Err(failure), Vec::new()),
         };
-        self.execute_prepared_text_oneshot_with_usage(route, request, None, on_delta, on_retry)
+        self.execute_prepared_text_oneshot_with_usage(request, on_delta, on_retry)
             .await
     }
 
-    /// Runs a request the caller prepared, and possibly decorated, itself.
-    pub async fn execute_prepared_text_oneshot<F, Fut, R, Rfut>(
+    pub(crate) async fn execute_prepared_text_oneshot<F, Fut, R, Rfut, E>(
         &self,
-        route: &ResolvedModelRoute,
-        request: PreparedHttpRequest,
-        restore: Option<Arc<crate::redact::RestoreMap>>,
+        request: ModelPreparedRequest<'_>,
         on_delta: F,
         on_retry: R,
-    ) -> Result<String, ModelFailure>
+    ) -> Result<String, E>
     where
+        E: From<ModelFailure> + Send,
         F: FnMut(&str) -> Fut + Send,
-        Fut: std::future::Future<Output = Result<(), ModelFailure>> + Send,
+        Fut: std::future::Future<Output = Result<(), E>> + Send,
         R: FnMut() -> Rfut + Send,
-        Rfut: std::future::Future<Output = Result<(), ModelFailure>> + Send,
+        Rfut: std::future::Future<Output = Result<(), E>> + Send,
     {
-        self.execute_prepared_text_oneshot_with_usage(route, request, restore, on_delta, on_retry)
+        self.execute_prepared_text_oneshot_with_usage(request, on_delta, on_retry)
             .await
             .0
     }
 
-    pub async fn execute_prepared_text_oneshot_with_usage<F, Fut, R, Rfut>(
+    pub(crate) async fn execute_prepared_text_oneshot_with_usage<F, Fut, R, Rfut, E>(
         &self,
-        route: &ResolvedModelRoute,
-        request: PreparedHttpRequest,
-        restore: Option<Arc<crate::redact::RestoreMap>>,
+        request: ModelPreparedRequest<'_>,
         mut on_delta: F,
         mut on_retry: R,
-    ) -> (Result<String, ModelFailure>, Vec<ModelAttemptUsage>)
+    ) -> (Result<String, E>, Vec<ModelAttemptUsage>)
     where
+        E: From<ModelFailure> + Send,
         F: FnMut(&str) -> Fut + Send,
-        Fut: std::future::Future<Output = Result<(), ModelFailure>> + Send,
+        Fut: std::future::Future<Output = Result<(), E>> + Send,
         R: FnMut() -> Rfut + Send,
-        Rfut: std::future::Future<Output = Result<(), ModelFailure>> + Send,
+        Rfut: std::future::Future<Output = Result<(), E>> + Send,
     {
+        let route = request.route;
         let mut usage = Vec::new();
         let retry = route.retry.clone().unwrap_or_else(default_retry_config);
         let mut attempt = 1;
@@ -552,9 +597,7 @@ impl ModelRuntime {
             let mut observer = TextOneshotObserver {
                 on_delta: &mut on_delta,
             };
-            let response = self
-                .execute_prepared_attempt(route, request.clone(), &mut observer, restore.clone())
-                .await;
+            let response = self.execute_prepared_attempt(&request, &mut observer).await;
             usage.push(match &response {
                 Ok(result) => result.snapshot.usage,
                 Err(AttemptError::Model(failure)) => failure.partial.usage,
@@ -563,7 +606,7 @@ impl ModelRuntime {
             match response {
                 Ok(result) => {
                     if result.terminal != TerminalStatus::Completed {
-                        break Err(runtime_invalid("oneshot requires text completion"));
+                        break Err(runtime_invalid("oneshot requires text completion").into());
                     }
                     let text = result
                         .snapshot
@@ -607,7 +650,7 @@ impl ModelRuntime {
                     {
                         failure.retry_exhausted_attempts = Some(attempt);
                     }
-                    break Err(failure);
+                    break Err(failure.into());
                 }
             }
         };
@@ -638,36 +681,32 @@ impl ModelRuntime {
         observer: &mut dyn ModelEventObserver<E>,
         restore: Option<Arc<crate::redact::RestoreMap>>,
     ) -> Result<ModelAttemptResult, AttemptError<E>> {
-        let request =
-            route
-                .binding
-                .prepare_request(input)
-                .map_err(|failure| ModelAttemptFailure {
-                    failure,
-                    partial: Box::new(ModelAttemptSnapshot::default()),
-                })?;
-        self.execute_prepared_attempt(route, request, observer, restore)
-            .await
+        let request = Self::prepare(route, input, None, None, restore).map_err(|failure| {
+            ModelAttemptFailure {
+                failure,
+                partial: Box::new(ModelAttemptSnapshot::default()),
+            }
+        })?;
+        self.execute_prepared_attempt(&request, observer).await
     }
 
     async fn execute_prepared_attempt<E: Send>(
         &self,
-        route: &ResolvedModelRoute,
-        request: PreparedHttpRequest,
+        request: &ModelPreparedRequest<'_>,
         observer: &mut dyn ModelEventObserver<E>,
-        restore: Option<Arc<crate::redact::RestoreMap>>,
     ) -> Result<ModelAttemptResult, AttemptError<E>> {
+        let route = request.route;
         let owned_secrets = route_error_secrets(route);
         let secret_refs = owned_secrets.iter().map(String::as_str).collect::<Vec<_>>();
-        let response_mode = request.response_mode;
-        let mut response =
-            self.transport
-                .send_prepared(route, request)
-                .await
-                .map_err(|failure| ModelAttemptFailure {
-                    failure,
-                    partial: Box::new(ModelAttemptSnapshot::default()),
-                })?;
+        let response_mode = request.wire.response_mode;
+        let mut response = self
+            .transport
+            .send_prepared(route, &request.wire)
+            .await
+            .map_err(|failure| ModelAttemptFailure {
+                failure,
+                partial: Box::new(ModelAttemptSnapshot::default()),
+            })?;
         if !(200..300).contains(&response.status) {
             let status = response.status;
             let retry_hint = response.retry_hint();
@@ -692,7 +731,7 @@ impl ModelRuntime {
         };
         let mut decoder = route.binding.new_decoder(response_mode);
         let mut accumulator = AttemptAccumulator {
-            restore,
+            restore: request.restore.clone(),
             ..Default::default()
         };
         while let Some(chunk) = response.next_chunk().await {
@@ -1269,17 +1308,13 @@ pub struct TurnResult {
     pub recovery_attempts: usize,
 }
 
-pub(crate) struct PreparedIteration {
-    pub(crate) input: ModelRequestInput,
-    pub(crate) restore: Option<Arc<crate::redact::RestoreMap>>,
-}
-
 #[async_trait]
 pub(crate) trait TurnDriver: Send {
-    async fn prepare_iteration(
+    async fn prepare_iteration<'route>(
         &mut self,
+        route: &'route ResolvedModelRoute,
         iteration: usize,
-    ) -> Result<PreparedIteration, ModelFailure>;
+    ) -> Result<ModelPreparedRequest<'route>, ModelFailure>;
 
     fn bypass_iteration_limit(&self) -> bool {
         false
@@ -1289,22 +1324,11 @@ pub(crate) trait TurnDriver: Send {
         false
     }
 
-    async fn decorate_request(
-        &mut self,
-        request: PreparedHttpRequest,
-    ) -> Result<PreparedHttpRequest, ModelFailure> {
-        Ok(request)
-    }
-
-    async fn attempt_started(
-        &mut self,
-        _iteration: usize,
-        _attempt: usize,
-    ) -> Result<(), ModelFailure> {
+    async fn attempt_started(&mut self, _iteration: usize, _attempt: usize) -> anyhow::Result<()> {
         Ok(())
     }
 
-    async fn commit_before_first_send(&mut self, _iteration: usize) -> Result<(), ModelFailure> {
+    async fn commit_before_first_send(&mut self, _iteration: usize) -> anyhow::Result<()> {
         Ok(())
     }
 
@@ -1324,15 +1348,11 @@ pub(crate) trait TurnDriver: Send {
         _next_attempt: usize,
         _delay: Duration,
         _failure: &ModelFailure,
-    ) -> Result<(), ModelFailure> {
+    ) -> anyhow::Result<()> {
         Ok(())
     }
 
-    async fn retry_started(
-        &mut self,
-        _iteration: usize,
-        _attempt: usize,
-    ) -> Result<(), ModelFailure> {
+    async fn retry_started(&mut self, _iteration: usize, _attempt: usize) -> anyhow::Result<()> {
         Ok(())
     }
 
@@ -1438,19 +1458,10 @@ impl TurnOrchestrator {
                         .into(),
                 );
             }
-            let prepared = driver.prepare_iteration(iteration).await?;
-            let request = route.binding.prepare_request(&prepared.input)?;
-            let request = driver.decorate_request(request).await?;
-            let result = self
-                .execute_with_physical_retries(
-                    route,
-                    &request,
-                    driver,
-                    &retry,
-                    iteration,
-                    prepared.restore.clone(),
-                )
-                .await;
+            let request = driver.prepare_iteration(route, iteration).await?;
+            driver.attempt_started(iteration, 1).await?;
+            driver.commit_before_first_send(iteration).await?;
+            let result = self.runtime.execute(request, driver, iteration).await;
             let result = match result {
                 Ok(result) => result,
                 Err(AttemptError::Model(error))
@@ -1558,39 +1569,21 @@ impl TurnOrchestrator {
             });
         }
     }
+}
 
-    async fn execute_with_physical_retries(
+impl ModelRuntime {
+    async fn execute(
         &self,
-        route: &ResolvedModelRoute,
-        request: &PreparedHttpRequest,
+        request: ModelPreparedRequest<'_>,
         driver: &mut dyn TurnDriver,
-        retry: &RuntimeRetryConfig,
         iteration: usize,
-        restore: Option<Arc<crate::redact::RestoreMap>>,
     ) -> Result<ModelAttemptResult, AttemptError<anyhow::Error>> {
+        let route = request.route;
+        let retry = route.retry.clone().unwrap_or_else(default_retry_config);
         let mut attempt = 1;
         loop {
-            if let Err(failure) = driver.attempt_started(iteration, attempt).await {
-                return Err(ModelAttemptFailure {
-                    failure,
-                    partial: Box::new(ModelAttemptSnapshot::default()),
-                }
-                .into());
-            }
-            if attempt == 1
-                && let Err(failure) = driver.commit_before_first_send(iteration).await
-            {
-                return Err(ModelAttemptFailure {
-                    failure,
-                    partial: Box::new(ModelAttemptSnapshot::default()),
-                }
-                .into());
-            }
             let mut observer = DriverObserver { driver };
-            let result = self
-                .runtime
-                .execute_prepared_attempt(route, request.clone(), &mut observer, restore.clone())
-                .await;
+            let result = self.execute_prepared_attempt(&request, &mut observer).await;
             let outcome = match &result {
                 Ok(result) => AttemptOutcome::Completed {
                     terminal: result.terminal,
@@ -1622,27 +1615,29 @@ impl TurnOrchestrator {
                         && retry.enabled
                         && attempt < retry.max_attempts =>
                 {
-                    let delay = overload_fixed_retry_delay(route, retry, &error.failure)
-                        .unwrap_or_else(|| retry_delay(retry, attempt, error.failure.retry_hint));
-                    if let Err(failure) = driver
-                        .retry_scheduled(iteration, attempt, attempt + 1, delay, &error.failure)
-                        .await
-                    {
-                        return Err(ModelAttemptFailure {
-                            failure,
-                            partial: error.partial,
-                        }
-                        .into());
+                    let delay = overload_fixed_retry_delay(route, &retry, &error.failure)
+                        .unwrap_or_else(|| retry_delay(&retry, attempt, error.failure.retry_hint));
+                    let next_attempt = attempt + 1;
+                    async {
+                        driver
+                            .retry_scheduled(
+                                iteration,
+                                attempt,
+                                next_attempt,
+                                delay,
+                                &error.failure,
+                            )
+                            .await?;
+                        tokio::time::sleep(delay).await;
+                        driver.retry_started(iteration, next_attempt).await?;
+                        driver.attempt_started(iteration, next_attempt).await
                     }
-                    tokio::time::sleep(delay).await;
-                    attempt += 1;
-                    if let Err(failure) = driver.retry_started(iteration, attempt).await {
-                        return Err(ModelAttemptFailure {
-                            failure,
-                            partial: error.partial,
-                        }
-                        .into());
-                    }
+                    .await
+                    .map_err(|cause| AttemptError::Observer {
+                        error: cause,
+                        partial: error.partial,
+                    })?;
+                    attempt = next_attempt;
                 }
                 Err(AttemptError::Model(mut error)) => {
                     if !error.partial.side_effects.observable()
