@@ -13,6 +13,8 @@ use crate::protocol_frames::analyze_history_items;
 #[cfg(test)]
 use crate::request_builder::HistoryItem;
 use serde::Serialize;
+#[cfg(test)]
+use sha2::{Digest, Sha256};
 
 #[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -287,8 +289,8 @@ pub(crate) fn prepare_logical_checkpoint_candidate(
         previous_checkpoint_id: &previous_checkpoint_id,
     };
     let checkpoint_id = format!(
-        "lcp-v1-{}",
-        crate::request_builder::sha256_hex(&serde_json::to_vec(&id_input)?)
+        "lcp-v1-{:x}",
+        Sha256::digest(serde_json::to_vec(&id_input)?)
     );
     let event = LogicalCheckpointEventV1 {
         schema_version: 1,

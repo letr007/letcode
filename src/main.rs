@@ -15,7 +15,7 @@ mod agent;
 mod cli;
 mod code_analysis;
 mod command;
-mod config;
+mod configuration;
 mod context_history;
 mod context_tree;
 mod context_view;
@@ -27,7 +27,7 @@ mod historian;
 mod langfuse_trace;
 mod mcp;
 mod memory;
-pub(crate) mod model_runtime;
+pub(crate) mod model;
 mod peer;
 mod permission;
 mod projection;
@@ -50,7 +50,7 @@ mod workflow_state;
 
 use agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory as _};
 use anyhow::{Context, Result, anyhow, bail};
-use config::AppConfig;
+use configuration::AppConfig;
 use delegation::supported_agent_names;
 use event_store::read_records;
 use fast_mode::FastMode;
@@ -106,7 +106,7 @@ async fn main() -> Result<()> {
         }
         _ => {}
     }
-    let config_path = config::default_config_path()?;
+    let config_path = configuration::default_config_path()?;
     if let EntryMode::Server(ref cli) = options.entry_mode {
         return run_server(cli, config_path).await;
     }
@@ -130,7 +130,7 @@ async fn main() -> Result<()> {
         }
         Err(error) => return Err(error),
     };
-    let snapshot = config::Configuration::watch(config)?.snapshot();
+    let snapshot = configuration::Configuration::watch(config)?.snapshot();
     let config = Arc::clone(&snapshot.config);
     let _tracing_guards = init_tracing(&config.global.log_file);
     redact::install(&config.config_dir, &config.global.sessions_dir);
@@ -158,7 +158,7 @@ async fn main() -> Result<()> {
         .iter()
         .flat_map(|(provider_name, provider)| {
             provider.models.iter().map(move |(model_id, model)| {
-                let route = config::ModelRoute::new(provider_name, model_id);
+                let route = configuration::ModelRoute::new(provider_name, model_id);
                 let metadata = crate::request_builder::ModelRequestMetadata::from(model);
                 AvailableModel::with_context_window_and_reasoning(
                     route.display_name(),
@@ -353,7 +353,7 @@ async fn main() -> Result<()> {
                             .allowed_models_for(agent_name)
                             .unwrap_or_default()
                             .iter()
-                            .map(config::ModelRoute::display_name)
+                            .map(configuration::ModelRoute::display_name)
                             .collect(),
                     })
                     .collect(),
@@ -378,7 +378,7 @@ async fn main() -> Result<()> {
 }
 
 async fn run_server(cli: &server::ServerCliOptions, config_path: PathBuf) -> Result<()> {
-    let config_dir = config::config_dir_of(&config_path);
+    let config_dir = configuration::config_dir_of(&config_path);
     let (server_config, log_file, installation_id) = if config_path.exists() {
         let config = AppConfig::load_from_path(&config_path)?;
         (
@@ -388,8 +388,8 @@ async fn run_server(cli: &server::ServerCliOptions, config_path: PathBuf) -> Res
         )
     } else {
         (
-            config::ServerConfig::default(),
-            config::default_log_file(&config_dir),
+            configuration::ServerConfig::default(),
+            configuration::default_log_file(&config_dir),
             None,
         )
     };
@@ -419,7 +419,7 @@ fn server_model_options(config: &AppConfig) -> Vec<server::ModelOptionView> {
             provider.models.iter().map(move |(model_id, model)| {
                 let metadata = crate::request_builder::ModelRequestMetadata::from(model);
                 server::ModelOptionView {
-                    id: config::ModelRoute::new(provider_name, model_id).display_name(),
+                    id: configuration::ModelRoute::new(provider_name, model_id).display_name(),
                     label: provider.model_label(model_id),
                     context_window_tokens: model.context_window,
                     supports_input_images: model.supports_input_images,
@@ -455,7 +455,7 @@ pub(crate) fn configure_memory(config: &AppConfig, workspace: &Path) -> Result<(
 }
 
 fn spawn_server_session(
-    snapshot: config::ConfigSnapshot,
+    snapshot: configuration::ConfigSnapshot,
     sessions_dir: &std::path::Path,
     workspace_dir: &std::path::Path,
     installation_id: &str,
@@ -714,7 +714,7 @@ fn session_engine_config(
             .iter()
             .flat_map(|(provider_name, provider)| {
                 provider.models.keys().map(move |model| {
-                    let route = config::ModelRoute::new(provider_name, model);
+                    let route = configuration::ModelRoute::new(provider_name, model);
                     (route.display_name(), route)
                 })
             })
@@ -724,7 +724,7 @@ fn session_engine_config(
             .iter()
             .flat_map(|(provider_name, provider)| {
                 provider.models.keys().map(move |model| {
-                    let route = config::ModelRoute::new(provider_name, model);
+                    let route = configuration::ModelRoute::new(provider_name, model);
                     (route.display_name(), !provider.api_key.trim().is_empty())
                 })
             })
@@ -1022,19 +1022,19 @@ impl CliOptions {
 }
 
 fn run_generate_schema(check: bool) -> Result<()> {
-    config::generate_schema(std::path::Path::new(config::SCHEMA_FILE), check)
+    configuration::generate_schema(std::path::Path::new(configuration::SCHEMA_FILE), check)
 }
 
 async fn run_update_models() -> Result<()> {
     use std::io::{IsTerminal, Write};
 
-    let config_path = config::default_config_path()?;
+    let config_path = configuration::default_config_path()?;
     let directory = config_path
         .parent()
         .context("config directory missing")?
         .to_owned();
     let is_tty = std::io::stderr().is_terminal();
-    let result = model_runtime::catalog::Catalog::update(&directory, |progress| {
+    let result = model::catalog::Catalog::update(&directory, |progress| {
         if !is_tty {
             return;
         }
@@ -1068,9 +1068,9 @@ async fn run_update_models() -> Result<()> {
 fn run_config_validate(path: Option<String>) -> Result<()> {
     let path = match path {
         Some(path) => std::path::PathBuf::from(path),
-        None => config::default_config_path()?,
+        None => configuration::default_config_path()?,
     };
-    let report = config::validate_config_file(&path);
+    let report = configuration::validate_config_file(&path);
     if report.valid {
         println!("valid: {}", report.path);
         if let Some(provider) = &report.active_provider {
@@ -1150,7 +1150,7 @@ fn configure_agent_runtime_snapshot_provider(
 }
 
 fn provider_api_key_env_var(provider_name: &str) -> String {
-    config::provider_api_key_env_var(provider_name)
+    configuration::provider_api_key_env_var(provider_name)
 }
 
 fn provider_api_key_hint(config: &AppConfig, provider_name: &str) -> String {

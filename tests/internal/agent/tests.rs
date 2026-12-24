@@ -2,7 +2,7 @@ use super::*;
 use crate::context_tree::{ContextNodeStatus, ContextTreeState};
 use crate::context_view::{ContextBlockId, ContextViewProjection};
 use crate::event_store::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord, read_records};
-use crate::model_runtime::runtime::ModelRuntime;
+use crate::model::runtime::ModelRuntime;
 use crate::projection::{
     SessionContextCursor, project_context_tree, project_context_view,
     project_runtime_restore_snapshot,
@@ -167,8 +167,8 @@ fn test_agent() -> Agent {
     Agent::new("m1", 4, 4)
 }
 
-fn protocol(id: &str) -> crate::model_runtime::ProtocolId {
-    crate::model_runtime::ProtocolId::new(id).unwrap()
+fn protocol(id: &str) -> crate::model::ProtocolId {
+    crate::model::ProtocolId::new(id).unwrap()
 }
 
 fn codex_context(agent: &Agent) -> crate::fake::CodexRequestContext {
@@ -221,7 +221,7 @@ fn a_child_disguises_a_route_its_parent_model_cannot_use() {
 #[test]
 fn enabling_fake_mid_session_uses_the_declared_config_and_installation_id() {
     let mut agent = test_agent();
-    let mut declared = crate::config::FakeConfig::default();
+    let mut declared = crate::configuration::FakeConfig::default();
     declared.identity.installation_id = Some("declared-installation".into());
     declared.codex.version = Some("9.9.9".into());
     declared.clock.timezone = Some("Asia/Shanghai".into());
@@ -242,7 +242,7 @@ fn enabling_fake_mid_session_uses_the_declared_config_and_installation_id() {
     );
 
     // A reload followed by re-enabling must pick up the new declared id too.
-    let mut reloaded = crate::config::FakeConfig::default();
+    let mut reloaded = crate::configuration::FakeConfig::default();
     reloaded.identity.installation_id = Some("reloaded-installation".into());
     agent.set_fake_config(reloaded);
     agent.set_fake_client(None);
@@ -282,7 +282,7 @@ fn declaring_a_fake_value_refreshes_the_cached_turn_context() {
     let mut agent = test_agent();
     agent.set_fake_client(Some(crate::fake::FakeClient::Codex));
     let derived = codex_context(&agent);
-    let mut declared = crate::config::FakeConfig::default();
+    let mut declared = crate::configuration::FakeConfig::default();
     declared.clock.date = Some("2001-02-03".into());
     agent.set_fake_config(declared);
     let refreshed = codex_context(&agent);
@@ -351,7 +351,7 @@ fn session_title_request_follows_the_fake_client_state() {
     let route = title_agent
         .resolved_model_route()
         .expect("the title helper shares the session route");
-    let decorator = super::protocol_stream::fake_request_decorator(&title_agent, route, false)
+    let decorator = super::protocol_stream::fake_request_decorator(&title_agent, route)
         .expect("the title request carries the active fake");
     let (_, request) = super::protocol_stream::prepare_resolved_oneshot_request(
         route,
@@ -390,9 +390,7 @@ fn session_title_request_follows_the_fake_client_state() {
     let plain_route = plain_title
         .resolved_model_route()
         .expect("the title helper shares the session route");
-    assert!(
-        super::protocol_stream::fake_request_decorator(&plain_title, plain_route, false).is_none()
-    );
+    assert!(super::protocol_stream::fake_request_decorator(&plain_title, plain_route).is_none());
     let (_, plain_request) = super::protocol_stream::prepare_resolved_oneshot_request(
         plain_route,
         plain_title.active_model_metadata(),
@@ -543,7 +541,7 @@ fn install_active_epoch_route_at(
     } else {
         ""
     };
-    let catalog = crate::model_runtime::RuntimeConfig::from_toml(&format!(
+    let catalog = crate::model::RuntimeConfig::from_toml(&format!(
         r#"
 active_provider = "test"
 [providers.test]
@@ -571,7 +569,7 @@ input_images = {supports_images}
         protocol.as_str()
     ))
     .expect("parse active epoch runtime catalog")
-    .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+    .resolve(&crate::model::ProtocolRegistry::builtins())
     .expect("resolve active epoch runtime catalog");
     let route = ModelRoute::new("test", "m1");
     let resolved_route = Arc::new(
@@ -639,7 +637,7 @@ fn active_epoch_history_with_complete_tool_group() -> Vec<HistoryItem> {
 
 #[test]
 fn protocol_switch_rebuilds_request_observation_without_rewriting_history() {
-    use crate::model_runtime::{OpaqueReplayState, ProfileIdentity, ReplayProducer, ReplayScope};
+    use crate::model::{OpaqueReplayState, ProfileIdentity, ReplayProducer, ReplayScope};
 
     let mut history = active_epoch_history_with_complete_tool_group();
     history.insert(1, HistoryItem::AssistantTurn {
@@ -650,7 +648,7 @@ fn protocol_switch_rebuilds_request_observation_without_rewriting_history() {
                 "responses.reasoning", 1,
                 ReplayProducer {
                     scope: ReplayScope::Profile,
-                    protocol_id: crate::model_runtime::ProtocolId::new("responses").unwrap(),
+                    protocol_id: crate::model::ProtocolId::new("responses").unwrap(),
                     profile_identity: Some(ProfileIdentity::new("test").unwrap()),
                     route_identity: None,
                 },
@@ -751,7 +749,7 @@ fn active_epoch_preserves_fast_mode_after_child_request_preparation() {
     use crate::agent::model_request::model_request_from_prompt_plan;
 
     let protocol = ApiProtocol::Responses;
-    let catalog = crate::model_runtime::RuntimeConfig::from_toml(
+    let catalog = crate::model::RuntimeConfig::from_toml(
         r#"active_provider = "test"
 [providers.test]
 protocol = "responses"
@@ -769,7 +767,7 @@ tools = true
 "#,
     )
     .unwrap()
-    .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+    .resolve(&crate::model::ProtocolRegistry::builtins())
     .unwrap();
     let route = Arc::new(catalog.route("test", "gpt-test").unwrap().clone());
     let mut parent = active_epoch_agent(vec![HistoryItem::user("seed")]);
@@ -848,9 +846,9 @@ output_auto = true
 tools = true
 "#
         );
-        let catalog = crate::model_runtime::RuntimeConfig::from_toml(&toml)
+        let catalog = crate::model::RuntimeConfig::from_toml(&toml)
             .unwrap()
-            .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+            .resolve(&crate::model::ProtocolRegistry::builtins())
             .unwrap();
         let route = Arc::new(catalog.route("test", model_name).unwrap().clone());
         let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
@@ -2733,7 +2731,7 @@ mod integration_tests {
         let text = agent
             .run_historian(
                 &crate::user_content::UserMessageContent::new("say ok", vec![]),
-                |_: &str| std::future::ready(Ok::<(), crate::model_runtime::ModelFailure>(())),
+                |_: &str| std::future::ready(Ok::<(), crate::model::ModelFailure>(())),
                 &mut Vec::new(),
             )
             .await

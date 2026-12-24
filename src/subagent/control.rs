@@ -59,7 +59,7 @@ impl SubagentControl {
                 crate::tool_names::TOOL_AGENT_JOBS => {
                     let parent_records = self.parent_records()?;
                     if crate::projection::restore_subagents_policy(&parent_records)?.mode
-                        == crate::config::SubagentMode::Swarm
+                        == crate::configuration::SubagentMode::Swarm
                     {
                         let snapshot = self
                             .runtime
@@ -76,7 +76,7 @@ impl SubagentControl {
                 crate::tool_names::TOOL_AGENT_STATUS => {
                     let records = self.parent_records()?;
                     if crate::projection::restore_subagents_policy(&records)?.mode
-                        == crate::config::SubagentMode::Swarm
+                        == crate::configuration::SubagentMode::Swarm
                     {
                         let (key, value) = swarm_status_selector(args)?;
                         let snapshot = self.runtime.swarm_snapshot(&self.sessions_dir, &records)?;
@@ -219,7 +219,7 @@ impl SubagentControl {
     fn job(&self, run_id: &str) -> Result<Option<SubagentJob>> {
         let parent_records = self.parent_records()?;
         if crate::projection::restore_subagents_policy(&parent_records)?.mode
-            == crate::config::SubagentMode::Swarm
+            == crate::configuration::SubagentMode::Swarm
         {
             let snapshot = self
                 .runtime

@@ -246,13 +246,13 @@ base_url = "http://127.0.0.1:1"
 "#,
             )
             .expect("write config");
-            let config = crate::config::AppConfig::load_from_path(&config_path).expect("config");
+            let config = crate::configuration::AppConfig::load_from_path(&config_path).expect("config");
 
             let sessions = tempfile::tempdir().expect("sessions dir");
             let transcript = Arc::new(Mutex::new(
                 TranscriptRecorder::create(sessions.path()).expect("parent transcript"),
             ));
-            let route = crate::config::ModelRoute::new("test", "current");
+            let route = crate::configuration::ModelRoute::new("test", "current");
             transcript
                 .lock()
                 .expect("transcript")

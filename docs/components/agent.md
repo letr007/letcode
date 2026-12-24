@@ -140,7 +140,7 @@ Session 根据错误类别、剩余预算和输入策略[决定是否恢复](ses
 
 ## 当前源码入口
 
-当前实现由 `src/agent/protocol_stream.rs` 中的 `ResolvedTurnDriver` 与 `src/model_runtime/runtime.rs` 中的 `TurnOrchestrator` 共同驱动回合。目标设计将跨迭代调度交给 Session。
+当前实现由 `src/agent/protocol_stream.rs` 中的 `ResolvedTurnDriver` 与 `src/model/runtime.rs` 中的 `TurnOrchestrator` 共同驱动回合。目标设计将跨迭代调度交给 Session。
 
 - `src/agent.rs` 提供非流式、流式和带交互的执行入口。
 - `src/agent/tool_execution.rs` 处理普通工具和子代理的批次执行。

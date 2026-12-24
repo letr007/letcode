@@ -22,10 +22,10 @@ fn test_agent() -> Agent {
 fn prepared_route(route: ModelRoute) -> crate::agent::PreparedPrimaryRoute {
     crate::agent::PreparedPrimaryRoute::new(
         route,
-        crate::config::ApiProtocol::Responses,
+        crate::configuration::ApiProtocol::Responses,
         std::collections::HashMap::new(),
         std::collections::HashMap::new(),
-        crate::config::RetryConfig::default(),
+        crate::configuration::RetryConfig::default(),
     )
 }
 
@@ -149,10 +149,10 @@ fn model_route_persistence_failure_leaves_live_agent_unchanged() {
 
     let prepared_route = crate::agent::PreparedPrimaryRoute::new(
         ModelRoute::new("expert", "claude-4"),
-        crate::config::ApiProtocol::Responses,
+        crate::configuration::ApiProtocol::Responses,
         std::collections::HashMap::new(),
         std::collections::HashMap::new(),
-        crate::config::RetryConfig::default(),
+        crate::configuration::RetryConfig::default(),
     );
     let error = apply_model_route_with(
         &mut agent,

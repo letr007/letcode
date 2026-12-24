@@ -5,7 +5,7 @@ use crate::request_builder::{HistoryItem, PromptMessage};
 use crate::runtime_context::RuntimeSnapshot;
 
 fn replay_test_route(protocol: &str) -> ResolvedModelRoute {
-    crate::model_runtime::RuntimeConfig::from_toml(&format!(
+    crate::model::RuntimeConfig::from_toml(&format!(
         r#"active_provider = "vendor"
 [providers.vendor]
 protocol = "{protocol}"
@@ -22,7 +22,7 @@ input_images = true
 "#
     ))
     .unwrap()
-    .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+    .resolve(&crate::model::ProtocolRegistry::builtins())
     .unwrap()
     .route("vendor", "model")
     .unwrap()
@@ -31,7 +31,7 @@ input_images = true
 
 #[test]
 fn history_replay_preserves_native_state_and_converts_foreign_messages() {
-    use crate::model_runtime::{OpaqueReplayState, ReplayProducer};
+    use crate::model::{OpaqueReplayState, ReplayProducer};
     use serde_json::{Value, json};
 
     for source in ["responses", "anthropic"] {
@@ -253,7 +253,7 @@ fn image_budget_and_wire_content_follow_route_capabilities() {
     for protocol in ["responses", "completions", "anthropic"] {
         for input_images in [false, true] {
             {
-                let catalog = crate::model_runtime::RuntimeConfig::from_toml(&format!(
+                let catalog = crate::model::RuntimeConfig::from_toml(&format!(
                     r#"
 active_provider = "p"
 [providers.p]
@@ -270,7 +270,7 @@ input_images = {input_images}
 "#
                 ))
                 .unwrap()
-                .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+                .resolve(&crate::model::ProtocolRegistry::builtins())
                 .unwrap();
                 let route = catalog.route("p", "m").unwrap();
                 let model = ModelRequestMetadata {
@@ -360,7 +360,7 @@ input_images = {input_images}
 
 #[test]
 fn projection_preserves_replay_tools_images_and_cache_boundary() {
-    let replay = crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
+    let replay = crate::model::OpaqueReplayState::from_anthropic_thinking_blocks_json(
         r#"[{"type":"thinking","thinking":"plan","signature":"signed"}]"#,
     )
     .unwrap();
@@ -411,13 +411,13 @@ fn projection_preserves_replay_tools_images_and_cache_boundary() {
         supports_reasoning: true,
         reasoning_effort: Some(ModelReasoningEffort::High),
         max_output_tokens: Some(128),
-        prompt_cache: crate::config::PromptCacheConfig {
+        prompt_cache: crate::configuration::PromptCacheConfig {
             enabled: true,
             ..Default::default()
         },
         ..Default::default()
     };
-    let route = crate::model_runtime::RuntimeConfig::from_toml(
+    let route = crate::model::RuntimeConfig::from_toml(
         r#"active_provider = "vendor"
 [providers.vendor]
 protocol = "responses"
@@ -430,7 +430,7 @@ base_url = "https://example.invalid/v1"
 "#,
     )
     .unwrap()
-    .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+    .resolve(&crate::model::ProtocolRegistry::builtins())
     .unwrap()
     .route("vendor", "model")
     .unwrap()
@@ -541,7 +541,7 @@ fn plain_text_attachments_stay_structured_and_inline_at_projection() {
         segment_order_offset: 0,
         protected_suffix_len: 1,
     });
-    let route = crate::model_runtime::RuntimeConfig::from_toml(
+    let route = crate::model::RuntimeConfig::from_toml(
         r#"active_provider = "p"
 [providers.p]
 protocol = "responses"
@@ -556,7 +556,7 @@ input_pdf = false
 "#,
     )
     .unwrap()
-    .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+    .resolve(&crate::model::ProtocolRegistry::builtins())
     .unwrap()
     .route("p", "text-only")
     .unwrap()

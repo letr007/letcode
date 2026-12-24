@@ -52,10 +52,7 @@ impl FakeClient {
         }
     }
 
-    pub(crate) fn resolve(
-        self,
-        protocol: &crate::model_runtime::ProtocolId,
-    ) -> Option<FakeProfile> {
+    pub(crate) fn resolve(self, protocol: &crate::model::ProtocolId) -> Option<FakeProfile> {
         match self {
             Self::Auto => FakeProfile::of_protocol(protocol),
             Self::Codex => Some(FakeProfile::Codex),
@@ -66,7 +63,7 @@ impl FakeClient {
     }
 }
 
-pub(crate) use crate::model_runtime::fixture::synthetic_installation_id;
-pub use crate::model_runtime::fixture::{
+pub(crate) use crate::model::fixture::synthetic_installation_id;
+pub use crate::model::fixture::{
     CodexRequestContext, FakeIdentity, FakeProfile, FakeRequestContext,
 };

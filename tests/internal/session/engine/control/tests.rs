@@ -152,7 +152,9 @@ fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
     let mut parked = VecDeque::from([
         prompt("first"),
         peer_message("second"),
-        SessionEngineCommand::ConfigUpdate(crate::config::ConfigUpdate::Failed("third".into())),
+        SessionEngineCommand::ConfigUpdate(crate::configuration::ConfigUpdate::Failed(
+            "third".into(),
+        )),
         prompt("cancel"),
     ]);
     let mut deferred = VecDeque::from([peer_message("fourth"), prompt("fifth")]);
@@ -166,9 +168,9 @@ fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
         .filter_map(|command| match command {
             SessionEngineCommand::Prompt(prompt) => Some(prompt.id),
             SessionEngineCommand::PeerMessage(message) => Some(message.message),
-            SessionEngineCommand::ConfigUpdate(crate::config::ConfigUpdate::Failed(error)) => {
-                Some(error)
-            }
+            SessionEngineCommand::ConfigUpdate(crate::configuration::ConfigUpdate::Failed(
+                error,
+            )) => Some(error),
             _ => None,
         })
         .collect();

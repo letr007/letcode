@@ -3608,7 +3608,7 @@ async fn multi_session_concurrency_and_cross_session_routing() {
         .await
         .unwrap();
     assert_eq!(saved.status(), StatusCode::ACCEPTED);
-    let saved_config = crate::config::AppConfig::load_from_path(&config_path).unwrap();
+    let saved_config = crate::configuration::AppConfig::load_from_path(&config_path).unwrap();
     assert!(!saved_config.global.redact);
     let first = sessions.bridge_for(Some("sess-1")).unwrap();
     let second = sessions.bridge_for(Some("sess-2")).unwrap();
@@ -4663,7 +4663,7 @@ capabilities.reasoning = true
     let model = &saved["providers"]["gateway"]["models"]["reasoner"];
     assert!(model["generation"].get("reasoning_effort").is_none());
     assert!(model["generation"].get("reasoning_efforts").is_none());
-    let config = crate::config::AppConfig::load_from_path(&path).unwrap();
+    let config = crate::configuration::AppConfig::load_from_path(&path).unwrap();
     let route = config.runtime_catalog.route("gateway", "reasoner").unwrap();
     assert_eq!(
         route.generation_defaults.reasoning_efforts,
@@ -4713,7 +4713,7 @@ async fn provider_credentials_and_generation_choices_round_trip_independently() 
         .unwrap()
         .error_for_status()
         .unwrap();
-    let config = crate::config::AppConfig::load_from_path(&path).unwrap();
+    let config = crate::configuration::AppConfig::load_from_path(&path).unwrap();
     let route = config.runtime_catalog.route("local", "m").unwrap();
     assert!(route.capabilities.parallel_tool_calls);
     let metadata =
@@ -5184,7 +5184,7 @@ async fn provider_models_resolve_unsaved_drafts_and_import_selection() {
         .unwrap()
         .error_for_status()
         .unwrap();
-    let config = crate::config::AppConfig::load_from_path(&path).unwrap();
+    let config = crate::configuration::AppConfig::load_from_path(&path).unwrap();
     let fresh = &config.providers["fresh"];
     assert_eq!(fresh.default_model, "beta");
     assert_eq!(fresh.models.keys().collect::<Vec<_>>(), ["alpha", "beta"]);

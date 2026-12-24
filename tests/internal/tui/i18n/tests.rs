@@ -82,7 +82,7 @@ const ENGLISH_ONLY_KEYS: &[&str] = &["parse.only_english"];
 
 #[test]
 fn chinese_catalog_covers_every_schema_description() {
-    let missing = crate::config::schema_keys()
+    let missing = crate::configuration::schema_keys()
         .into_iter()
         .filter(|key| {
             zh_cn_catalog()

@@ -60,7 +60,7 @@ mod integration_tests {
 
     #[tokio::test]
     async fn swarm_discovery_restores_tree_identity_and_keeps_run_history() {
-        use crate::config::{SubagentMode, SubagentsConfig};
+        use crate::configuration::{SubagentMode, SubagentsConfig};
         use crate::event_store::{child_sessions_dir, read_records};
         use crate::subagent::SwarmMember;
         let dir = tempfile::tempdir().unwrap();

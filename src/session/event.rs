@@ -93,7 +93,7 @@ pub struct RetryLifecycleEvent {
     pub attempt: usize,
     pub max_attempts: usize,
     pub delay_secs: u64,
-    pub failure: crate::model_runtime::ModelFailure,
+    pub failure: crate::model::ModelFailure,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -663,7 +663,7 @@ pub struct ErrorEvent {
     pub details: Option<String>,
     pub message_id: Option<ErrorId>,
     pub args: Vec<(String, String)>,
-    pub model_failure: Option<crate::model_runtime::ModelFailure>,
+    pub model_failure: Option<crate::model::ModelFailure>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

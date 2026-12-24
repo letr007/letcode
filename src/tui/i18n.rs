@@ -90,8 +90,8 @@ impl Translator {
         substitute(self.t(key), args)
     }
 
-    pub fn model_failure_summary(&self, failure: &crate::model_runtime::ModelFailure) -> String {
-        use crate::model_runtime::{FailureKind, FailurePhase};
+    pub fn model_failure_summary(&self, failure: &crate::model::ModelFailure) -> String {
+        use crate::model::{FailureKind, FailurePhase};
         let key = match failure.code.as_deref() {
             Some("max_iterations") => "error.model_iteration_limit",
             Some("max_tool_calls") => "error.model_tool_limit",
@@ -124,8 +124,8 @@ impl Translator {
         }
     }
 
-    pub fn model_failure_message(&self, failure: &crate::model_runtime::ModelFailure) -> String {
-        use crate::model_runtime::FailureKind;
+    pub fn model_failure_message(&self, failure: &crate::model::ModelFailure) -> String {
+        use crate::model::FailureKind;
         let reason = self.model_failure_summary(failure);
         let stopped = match failure.retry_exhausted_attempts {
             Some(attempts) => self.t_fmt(

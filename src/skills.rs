@@ -821,7 +821,7 @@ fn skill_roots(
     let mut roots = Vec::new();
     let mut seen = BTreeSet::new();
 
-    if include_user_roots && let Some(home) = crate::config::home_dir() {
+    if include_user_roots && let Some(home) = crate::configuration::home_dir() {
         push_skill_root(
             &mut roots,
             &mut seen,

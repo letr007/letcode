@@ -2,7 +2,7 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::ApiProtocol;
+use crate::configuration::ApiProtocol;
 use crate::context_tree::{ContextBlockRef, ContextNodeStatus, ContextSourceRef};
 use crate::protocol_frames::{AssistantPart, OpaqueReplayState};
 use crate::request_builder::{HistoryToolCall, ModelReasoningEffort};
@@ -307,7 +307,7 @@ pub struct LlmRequestTelemetry {
     pub cache_first_volatile_index: Option<usize>,
     pub cache_configured: bool,
     pub cache_hint_serialized: bool,
-    pub cache_retention_sent: Option<crate::config::PromptCacheRetention>,
+    pub cache_retention_sent: Option<crate::configuration::PromptCacheRetention>,
     pub cache_stable_prefix_segments: usize,
     pub cache_stable_prompt_tokens: u64,
     pub cache_volatile_prompt_tokens: u64,
@@ -620,7 +620,7 @@ pub enum TranscriptEvent {
         enabled: bool,
     },
     SessionSubagentsPolicy {
-        policy: crate::config::SubagentsConfig,
+        policy: crate::configuration::SubagentsConfig,
     },
     SessionTitle {
         title: String,

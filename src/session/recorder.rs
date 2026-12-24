@@ -452,10 +452,10 @@ impl TranscriptRecorder {
             error_class: telemetry.error_class.map(|value| value.as_str().into()),
             model: truncate_text(&telemetry.model, 256),
             protocol: match telemetry.protocol {
-                crate::config::ApiProtocol::Responses => "responses",
-                crate::config::ApiProtocol::Completions => "chat_completions",
-                crate::config::ApiProtocol::Anthropic => "anthropic_messages",
-                crate::config::ApiProtocol::Google => "google_generate_content",
+                crate::configuration::ApiProtocol::Responses => "responses",
+                crate::configuration::ApiProtocol::Completions => "chat_completions",
+                crate::configuration::ApiProtocol::Anthropic => "anthropic_messages",
+                crate::configuration::ApiProtocol::Google => "google_generate_content",
             }
             .into(),
             context_window_tokens: telemetry.context_window_tokens,
@@ -489,8 +489,8 @@ impl TranscriptRecorder {
             cache_hint_serialized: telemetry.cache_hint_serialized,
             cache_retention_sent: telemetry.cache_retention_sent.map(|value| {
                 match value {
-                    crate::config::PromptCacheRetention::InMemory => "in_memory",
-                    crate::config::PromptCacheRetention::TwentyFourHours => "24h",
+                    crate::configuration::PromptCacheRetention::InMemory => "in_memory",
+                    crate::configuration::PromptCacheRetention::TwentyFourHours => "24h",
                 }
                 .into()
             }),
@@ -805,7 +805,7 @@ impl TranscriptRecorder {
 
     pub(crate) fn record_subagents_policy(
         &mut self,
-        policy: &crate::config::SubagentsConfig,
+        policy: &crate::configuration::SubagentsConfig,
     ) -> Result<()> {
         self.append_metadata(TranscriptEvent::SessionSubagentsPolicy {
             policy: policy.clone(),

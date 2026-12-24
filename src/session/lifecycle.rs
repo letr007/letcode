@@ -96,7 +96,7 @@ pub fn cleanup_empty_session_file(path: PathBuf) -> Result<bool> {
 /// install via restore-snapshot.
 pub struct PreparedNewSession {
     pub session_id: String,
-    pub subagents_policy: crate::config::SubagentsConfig,
+    pub subagents_policy: crate::configuration::SubagentsConfig,
     pub recorder: TranscriptRecorder,
     pub snapshot: RuntimeRestoreSnapshot,
     pub runtime_context: RuntimeActiveContext,
@@ -110,7 +110,7 @@ pub fn prepare_new_session_package(
     sessions_dir: impl AsRef<Path>,
     model: impl Into<String>,
     workspace: Option<&Path>,
-    subagents_policy: &crate::config::SubagentsConfig,
+    subagents_policy: &crate::configuration::SubagentsConfig,
 ) -> Result<PreparedNewSession> {
     subagents_policy.validate()?;
     let sessions_dir = sessions_dir.as_ref();

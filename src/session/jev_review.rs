@@ -8,7 +8,7 @@ use crate::agent::{
     REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA,
 };
 #[cfg(test)]
-use crate::config::JevReviewConfig;
+use crate::configuration::JevReviewConfig;
 use crate::event_store::{TranscriptEvent, TranscriptRecord, read_records_allow_partial_tail};
 #[cfg(test)]
 use crate::permission::PermissionRequest;

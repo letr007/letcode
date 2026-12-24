@@ -187,7 +187,7 @@ pub(crate) fn run(config_path: &Path) -> Result<bool> {
             Event::Key(key) if is_cancel_key(key) => return Ok(false),
             Event::Key(key) if handle_key(&mut setup, key) => {
                 if setup.active_field == SetupField::Model {
-                    match crate::config::initialize_config(
+                    match crate::configuration::initialize_config(
                         config_path,
                         &setup.base_url,
                         &setup.api_key,

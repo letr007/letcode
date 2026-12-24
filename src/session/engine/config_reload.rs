@@ -151,7 +151,7 @@ fn apply_model_settings(
                 format!(
                     "Set [providers.{name}.auth].credential in {} or set {} environment variable.",
                     config.config_path.display(),
-                    crate::config::provider_api_key_env_var(name)
+                    crate::configuration::provider_api_key_env_var(name)
                 ),
             )
         })
@@ -395,8 +395,8 @@ fn apply_model_settings(
 }
 
 pub(crate) fn route_runtime_fingerprint_eq(
-    left: &crate::model_runtime::RuntimeFingerprint,
-    right: &crate::model_runtime::RuntimeFingerprint,
+    left: &crate::model::RuntimeFingerprint,
+    right: &crate::model::RuntimeFingerprint,
     route: &ModelRoute,
 ) -> bool {
     let left_provider = left.providers.get(&route.provider);

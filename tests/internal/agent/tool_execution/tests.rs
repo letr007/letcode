@@ -93,7 +93,7 @@ async fn preview_subagent_with_external_paths_requests_approval_with_preview() {
     std::fs::write(&outside_file, "secret").unwrap();
 
     let mut agent = Agent::new("model", 4, 4);
-    agent.set_primary_route(crate::config::ModelRoute::new("test", "model"));
+    agent.set_primary_route(crate::configuration::ModelRoute::new("test", "model"));
     let mut recorder = crate::session::TranscriptRecorder::create(dir.path()).unwrap();
     recorder.record_session_started("test/model").unwrap();
     let recorder = std::sync::Arc::new(std::sync::Mutex::new(recorder));

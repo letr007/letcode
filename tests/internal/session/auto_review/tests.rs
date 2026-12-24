@@ -1,8 +1,10 @@
 use super::*;
 use crate::event_store::SubagentRunSummary;
 
-fn test_model_config(protocol: crate::config::ApiProtocol) -> crate::config::ModelConfig {
-    crate::config::ModelConfig {
+fn test_model_config(
+    protocol: crate::configuration::ApiProtocol,
+) -> crate::configuration::ModelConfig {
+    crate::configuration::ModelConfig {
         display_name: None,
         anthropic_thinking: Default::default(),
         anthropic_betas: Vec::new(),
@@ -24,17 +26,17 @@ fn test_model_config(protocol: crate::config::ApiProtocol) -> crate::config::Mod
         text_verbosity: None,
         temperature: None,
         top_p: None,
-        prompt_cache: crate::config::PromptCacheConfig::default(),
+        prompt_cache: crate::configuration::PromptCacheConfig::default(),
         parallel_tool_calls: false,
     }
 }
 
-fn test_provider(model: &str) -> crate::config::ProviderConfig {
-    let protocol = crate::config::ApiProtocol::Completions;
-    crate::config::ProviderConfig {
+fn test_provider(model: &str) -> crate::configuration::ProviderConfig {
+    let protocol = crate::configuration::ApiProtocol::Completions;
+    crate::configuration::ProviderConfig {
         base_url: "http://127.0.0.1:9/v1".into(),
         jev_endpoint: None,
-        auth_mode: crate::config::ProviderAuthMode::ApiKey,
+        auth_mode: crate::configuration::ProviderAuthMode::ApiKey,
         api_key: "reviewer-key".into(),
         protocol,
         default_model: model.into(),
@@ -279,7 +281,7 @@ mod integration_tests {
         let transcript = Arc::new(Mutex::new(
             TranscriptRecorder::create(&dir).expect("transcript"),
         ));
-        let route = crate::config::ModelRoute::new("reviewer-provider", "reviewer-model");
+        let route = crate::configuration::ModelRoute::new("reviewer-provider", "reviewer-model");
         let providers =
             indexmap::IndexMap::from([(route.provider.clone(), test_provider(&route.model))]);
         let factory = Arc::new(
@@ -291,12 +293,15 @@ mod integration_tests {
                     None,
                 )],
                 &providers,
-                &crate::config::RetryConfig::default(),
+                &crate::configuration::RetryConfig::default(),
             )
             .expect("reviewer route factory"),
         );
         let mut parent = Agent::new("parent-model", 1, 1);
-        parent.set_primary_route(crate::config::ModelRoute::new("primary", "parent-model"));
+        parent.set_primary_route(crate::configuration::ModelRoute::new(
+            "primary",
+            "parent-model",
+        ));
         parent.set_subagent_child_factory(factory);
         let reviewer = StickyAutoReviewer::new(
             SubagentPool::new(),
@@ -369,7 +374,7 @@ mod integration_tests {
             .expect("reviewer state")
             .child_session_id = Some(child_session_id.clone());
 
-        let new_route = crate::config::ModelRoute::new("new-provider", "reviewer-model");
+        let new_route = crate::configuration::ModelRoute::new("new-provider", "reviewer-model");
         let providers = indexmap::IndexMap::from([(
             new_route.provider.clone(),
             test_provider(&new_route.model),
@@ -383,12 +388,15 @@ mod integration_tests {
                     None,
                 )],
                 &providers,
-                &crate::config::RetryConfig::default(),
+                &crate::configuration::RetryConfig::default(),
             )
             .expect("reviewer route factory"),
         );
         let mut parent = Agent::new("parent-model", 1, 1);
-        parent.set_primary_route(crate::config::ModelRoute::new("primary", "parent-model"));
+        parent.set_primary_route(crate::configuration::ModelRoute::new(
+            "primary",
+            "parent-model",
+        ));
         parent.set_subagent_child_factory(factory);
 
         let stale =

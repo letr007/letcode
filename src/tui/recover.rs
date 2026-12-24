@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use std::path::Path;
 
-use crate::config::AppConfig;
+use crate::configuration::AppConfig;
 
 /// Offer an interactive repair loop when the configuration file fails to load.
 ///

@@ -332,7 +332,7 @@ fn save_index(base_dir: &Path, index: &ArchiveIndexFile) -> Result<()> {
         .sync_all()
         .with_context(|| format!("failed to sync archive index {}", temp.path().display()))?;
     let tmp = temp.into_temp_path().keep()?;
-    crate::config::replace_file(&tmp, &path)
+    crate::configuration::replace_file(&tmp, &path)
         .with_context(|| format!("failed to replace archive index {}", path.display()))?;
     Ok(())
 }

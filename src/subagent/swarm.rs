@@ -49,7 +49,7 @@ impl SwarmJob {
 }
 
 pub(crate) struct SwarmSnapshot {
-    pub policy: crate::config::SubagentsConfig,
+    pub policy: crate::configuration::SubagentsConfig,
     pub root: SwarmJob,
     pub members: BTreeMap<String, SwarmMember>,
     pub runs: Vec<SwarmJob>,
@@ -133,7 +133,7 @@ pub(crate) fn project(
     );
     ensure!(
         crate::projection::restore_subagents_policy(&root_records)?.mode
-            == crate::config::SubagentMode::Swarm,
+            == crate::configuration::SubagentMode::Swarm,
         "swarm root policy mismatch"
     );
     let mut root_active = false;

@@ -24,7 +24,7 @@ use serde_json::json;
 use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent, ConfiguredPrimaryRouteFactory, ManualCompactionOutcome};
-use crate::config::{
+use crate::configuration::{
     AppConfig, ConfigSnapshot, ConfigSubscription, ConfigUpdate, ModelRoute, ProviderConfig,
     SubmitWhileRunning,
 };
@@ -188,15 +188,15 @@ pub struct SessionEngine {
 pub struct SessionEngineConfig {
     pub sessions_dir: PathBuf,
     pub workspace_dir: Option<PathBuf>,
-    pub submit_while_running: crate::config::SubmitWhileRunning,
+    pub submit_while_running: crate::configuration::SubmitWhileRunning,
     /// Routes keyed by their provider-qualified display name (`provider/model`).
     pub model_routes: indexmap::IndexMap<String, ModelRoute>,
     /// Whether each route has a non-empty credential configured.
     pub route_api_key_configured: indexmap::IndexMap<String, bool>,
     /// Global default route used only when starting a new session.
     pub new_session_default_route: ModelRoute,
-    pub new_session_permission_mode: crate::config::PermissionMode,
-    pub new_session_subagents_policy: crate::config::SubagentsConfig,
+    pub new_session_permission_mode: crate::configuration::PermissionMode,
+    pub new_session_subagents_policy: crate::configuration::SubagentsConfig,
     /// Resolved expert default routes derived from the configuration.
     pub expert_default_routes: indexmap::IndexMap<String, ModelRoute>,
     /// Provider-qualified routes allowed for per-invocation expert selection and takeover.
@@ -205,15 +205,15 @@ pub struct SessionEngineConfig {
     pub expert_reasoning_efforts:
         indexmap::IndexMap<String, crate::request_builder::ModelReasoningEffort>,
     /// Provider catalog used to reconstruct expert route factories after configuration updates.
-    pub providers: indexmap::IndexMap<String, crate::config::ProviderConfig>,
-    pub global_retry: crate::config::RetryConfig,
+    pub providers: indexmap::IndexMap<String, crate::configuration::ProviderConfig>,
+    pub global_retry: crate::configuration::RetryConfig,
     /// Provider-specific API-key remediation keyed by provider name.
     pub provider_api_key_hints: indexmap::IndexMap<String, String>,
     /// Fallback remediation if a provider-specific hint is unavailable.
     pub api_key_hint: String,
     pub mcp_config_path: PathBuf,
-    pub mcp_config: indexmap::IndexMap<String, crate::config::McpServerConfig>,
-    pub runtime_catalog: crate::model_runtime::ResolvedRuntimeCatalog,
+    pub mcp_config: indexmap::IndexMap<String, crate::configuration::McpServerConfig>,
+    pub runtime_catalog: crate::model::ResolvedRuntimeCatalog,
 }
 
 /// Initial presentation data projected while the engine takes ownership.
@@ -1345,7 +1345,7 @@ fn spawn_child_event_forwarder(
 fn reviewer_jev_config(
     agent: &Agent,
     providers: &indexmap::IndexMap<String, ProviderConfig>,
-) -> Option<crate::config::JevReviewConfig> {
+) -> Option<crate::configuration::JevReviewConfig> {
     // A route that cannot be resolved here is left to the chat backend, which
     // reports its own resolution failure as the denial reason.
     let route = crate::agent::AgentFactory::resolve_subagent_route(
@@ -1355,7 +1355,7 @@ fn reviewer_jev_config(
         false,
     )
     .ok()?;
-    crate::config::jev_review_for_route(providers, &route)
+    crate::configuration::jev_review_for_route(providers, &route)
 }
 
 async fn replace_mcp_session(
@@ -1655,7 +1655,7 @@ async fn run_engine_loop(
                             continue;
                         }
                     };
-                    if let Err(error) = crate::config::persist_expert_settings(
+                    if let Err(error) = crate::configuration::persist_expert_settings(
                         &config.mcp_config_path,
                         agent_name,
                         &routes,
@@ -1916,7 +1916,7 @@ async fn run_engine_loop(
                             continue;
                         };
                         let enabled = !server_config.enabled;
-                        let persisted_config = match crate::config::persist_mcp_server_enabled(
+                        let persisted_config = match crate::configuration::persist_mcp_server_enabled(
                             &config.mcp_config_path,
                             &server_name,
                             enabled,
@@ -2200,7 +2200,7 @@ async fn run_engine_loop(
                             }
                         };
                         if agent.session_id() == Some(session_id.as_str()) {
-                            let resume_swarm = agent.subagents_policy().mode == crate::config::SubagentMode::Swarm
+                            let resume_swarm = agent.subagents_policy().mode == crate::configuration::SubagentMode::Swarm
                                 && !subagent_runtime.is_running();
                             if resume_swarm {
                                 subagent_runtime.close_swarm_sessions();
@@ -2341,7 +2341,7 @@ async fn run_engine_loop(
                             &control_tx,
                             &session_transport_tx,
                         );
-                        if agent.subagents_policy().mode == crate::config::SubagentMode::Swarm {
+                        if agent.subagents_policy().mode == crate::configuration::SubagentMode::Swarm {
                             if let Err(error) = subagent_runtime.resume_swarm(&config.sessions_dir, &resumed_event_records) {
                                 let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!("failed to open resumed swarm: {error}"))));
                                 continue;
@@ -3256,7 +3256,7 @@ async fn run_engine_loop(
             error.to_string(),
         )));
     }
-    if agent.subagents_policy().mode == crate::config::SubagentMode::Swarm {
+    if agent.subagents_policy().mode == crate::configuration::SubagentMode::Swarm {
         subagent_runtime.close_swarm_sessions();
         if !subagent_runtime.wait_until_idle().await {
             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(

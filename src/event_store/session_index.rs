@@ -119,7 +119,7 @@ pub(super) fn write_sidecar(base_dir: &Path, file_name: &str, bytes: &[u8]) -> R
         .sync_all()
         .with_context(|| format!("failed to sync {}", temp.path().display()))?;
     let tmp = temp.into_temp_path().keep()?;
-    crate::config::replace_file(&tmp, &path)
+    crate::configuration::replace_file(&tmp, &path)
         .with_context(|| format!("failed to replace {}", path.display()))?;
     Ok(())
 }

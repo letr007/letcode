@@ -23,7 +23,7 @@ pub use route_factory::ExpertRouteFactory;
 #[cfg(test)]
 use crate::agent::{Agent, AgentFactory, AgentTemplate, PrimaryRouteFactory, SubagentChildFactory};
 #[cfg(test)]
-use crate::config::{ModelRoute, ProviderConfig, RetryConfig};
+use crate::configuration::{ModelRoute, ProviderConfig, RetryConfig};
 #[cfg(test)]
 use crate::session::TranscriptRecorder;
 #[cfg(test)]

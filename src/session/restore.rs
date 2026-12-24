@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Result, bail};
 
 use crate::agent::Agent;
-use crate::config::ModelRoute;
+use crate::configuration::ModelRoute;
 use crate::event_store::TranscriptRecord;
 use crate::permission::PermissionMode;
 use crate::projection::{
@@ -101,7 +101,7 @@ fn project_recorded_resume_snapshot(
 /// with legacy branch adopted. Agent restore remains the caller's job.
 pub struct PreparedResume {
     pub session_id: String,
-    pub subagents_policy: crate::config::SubagentsConfig,
+    pub subagents_policy: crate::configuration::SubagentsConfig,
     pub snapshot: RuntimeRestoreSnapshot,
     pub recorder: crate::session::TranscriptRecorder,
 }
@@ -151,7 +151,7 @@ pub fn prepare_resume_package(
     }
     let (records, mut recorder) = load_and_open_for_resume(sessions_dir, &session_id)?;
     let subagents_policy = crate::projection::restore_subagents_policy(&records)?;
-    if subagents_policy.mode == crate::config::SubagentMode::Swarm {
+    if subagents_policy.mode == crate::configuration::SubagentMode::Swarm {
         crate::subagent::swarm::project(sessions_dir, &records)?;
     }
     let mut snapshot = project_recorded_resume_snapshot(&session_id, records, sessions_dir)?;

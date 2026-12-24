@@ -980,12 +980,12 @@ mod integration_tests {
             parts: vec![crate::protocol_frames::AssistantPart::Reasoning {
                 item_id: Some("rs-1".into()),
                 text: "short reasoning".into(),
-                replay: Some(crate::model_runtime::OpaqueReplayState::new(
+                replay: Some(crate::model::OpaqueReplayState::new(
                     "openai.responses",
                     1,
-                    crate::model_runtime::ReplayProducer {
-                        scope: crate::model_runtime::ReplayScope::Protocol,
-                        protocol_id: crate::model_runtime::ProtocolId::new("responses").unwrap(),
+                    crate::model::ReplayProducer {
+                        scope: crate::model::ReplayScope::Protocol,
+                        protocol_id: crate::model::ProtocolId::new("responses").unwrap(),
                         profile_identity: None,
                         route_identity: None,
                     },

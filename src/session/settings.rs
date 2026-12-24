@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Result, anyhow};
 
 use crate::agent::Agent;
-use crate::config::ModelRoute;
+use crate::configuration::ModelRoute;
 use crate::permission::PermissionMode;
 use crate::request_builder::ModelReasoningEffort;
 use crate::session::TranscriptRecorder;
@@ -101,7 +101,7 @@ pub(crate) fn apply_model_route_with_authority(
     agent: &mut Agent,
     transcript: &Arc<Mutex<TranscriptRecorder>>,
     route: ModelRoute,
-    resolved_route: std::sync::Arc<crate::model_runtime::ResolvedModelRoute>,
+    resolved_route: std::sync::Arc<crate::model::ResolvedModelRoute>,
     prepared_route: crate::agent::PreparedPrimaryRoute,
 ) -> std::result::Result<bool, ModelApplyError> {
     let previous_route = agent.route_display_name();

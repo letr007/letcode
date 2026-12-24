@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::args::optional_string;
 use super::{ToolHandler, ToolParallelism, ToolRegistry};
-use crate::config::{self, validate_config_file};
+use crate::configuration::{self, validate_config_file};
 use crate::permission::ToolPermissionClass;
 use crate::tool_names;
 
@@ -49,7 +49,7 @@ impl ToolHandler for ConfigValidateTool {
     async fn execute(&self, args: Value) -> Result<Value> {
         let path = match optional_string(&args, "path").filter(|value| !value.trim().is_empty()) {
             Some(path) => std::path::PathBuf::from(path),
-            None => config::default_config_path()?,
+            None => configuration::default_config_path()?,
         };
         let report = validate_config_file(&path);
         Ok(serde_json::to_value(report)?)

@@ -28,12 +28,12 @@
 | 区域 | 入口 |
 | --- | --- |
 | 命令行与启动 | `src/main.rs`、`src/cli.rs` |
-| 配置管理 | `src/config.rs`、`src/config/` |
+| Configuration | `src/configuration.rs`、`src/configuration/` |
 | Workspace | `src/server/workspace.rs`、`src/tool/paths.rs` |
 | Guidance | `src/agent.rs`（`load_workspace_instructions`）、`src/skills.rs`、`src/memory.rs` |
 | Session | `src/session/engine.rs`、`src/session/runner.rs` |
 | Agent | `src/agent.rs`、`src/agent/protocol_stream.rs` |
-| 模型运行时 | `src/model_runtime/`（`ModelRuntime`、`ProtocolBinding`、`ResolvedProviderTransport`） |
+| Model | `src/model.rs`、`src/model/` |
 | 模型请求 | `src/request_builder.rs`、`src/request_builder/prompt_plan.rs` |
 | EventStore | `src/event_store.rs`、`src/event_store/writer.rs` |
 | Projection | `src/projection.rs`、`src/protocol_frames.rs` |

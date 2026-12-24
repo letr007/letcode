@@ -13,7 +13,7 @@ use agent_client_protocol::{AcpAgent, AcpAgentConfig, Channel, Client, Connectio
 use tokio::sync::mpsc;
 
 use crate::agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory as _};
-use crate::config::{AppConfig, ModelRoute};
+use crate::configuration::{AppConfig, ModelRoute};
 use crate::event_store::read_records;
 use crate::request_builder::ModelReasoningEffort;
 use crate::session::SessionEngine;
@@ -159,7 +159,7 @@ fn start_engine(
         Arc::clone(&transcript),
         "Model".to_string(),
         engine_config,
-        &crate::config::Configuration::watch(config.clone())
+        &crate::configuration::Configuration::watch(config.clone())
             .unwrap()
             .snapshot(),
     )

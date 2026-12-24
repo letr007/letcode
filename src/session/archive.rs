@@ -24,7 +24,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use serde::Deserialize;
 use tracing::warn;
 
-pub(crate) use crate::config::SessionArchiveConfig;
+pub(crate) use crate::configuration::SessionArchiveConfig;
 use crate::event_store::archive_index::{self, ArchivedSession};
 use crate::event_store::{
     SessionSummary, TranscriptEvent, TranscriptRecord, TranscriptWriterLock, child_sessions_dir,

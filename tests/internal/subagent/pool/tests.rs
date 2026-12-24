@@ -1,7 +1,7 @@
 use super::*;
 
 fn fixture(
-    policy: crate::config::SubagentsConfig,
+    policy: crate::configuration::SubagentsConfig,
 ) -> (
     tempfile::TempDir,
     SubagentPool,
@@ -150,8 +150,8 @@ fn cancellation_finalizes_a_run_when_its_receiver_has_closed() {
 
 #[tokio::test]
 async fn swarm_cancellation_during_execution_agrees_with_the_persisted_result() {
-    let (dir, runtime, parent, recorder) = fixture(crate::config::SubagentsConfig {
-        mode: crate::config::SubagentMode::Swarm,
+    let (dir, runtime, parent, recorder) = fixture(crate::configuration::SubagentsConfig {
+        mode: crate::configuration::SubagentMode::Swarm,
         ..Default::default()
     });
     let started = start(
@@ -194,8 +194,8 @@ async fn swarm_cancellation_during_execution_agrees_with_the_persisted_result() 
 
 #[tokio::test]
 async fn interrupt_stops_active_swarm_branches_and_preserves_idle_siblings() {
-    let (dir, runtime, parent, recorder) = fixture(crate::config::SubagentsConfig {
-        mode: crate::config::SubagentMode::Swarm,
+    let (dir, runtime, parent, recorder) = fixture(crate::configuration::SubagentsConfig {
+        mode: crate::configuration::SubagentMode::Swarm,
         max_depth: 2,
         max_concurrent: 3,
         ..Default::default()
@@ -247,8 +247,8 @@ async fn swarm_runs_honor_optional_time_limits() {
         (Some(5), None, SubagentStatus::TimedOut),
         (None, Some(5), SubagentStatus::TimedOut),
     ] {
-        let (dir, runtime, parent, recorder) = fixture(crate::config::SubagentsConfig {
-            mode: crate::config::SubagentMode::Swarm,
+        let (dir, runtime, parent, recorder) = fixture(crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
             run_timeout_secs: configured,
             ..Default::default()
         });
@@ -277,8 +277,8 @@ async fn swarm_runs_honor_optional_time_limits() {
 #[test]
 fn shared_admission_reserves_the_last_slot_atomically() {
     let pool = SubagentPool::new();
-    let policy = crate::config::SubagentsConfig {
-        mode: crate::config::SubagentMode::Swarm,
+    let policy = crate::configuration::SubagentsConfig {
+        mode: crate::configuration::SubagentMode::Swarm,
         max_concurrent: 1,
         ..Default::default()
     };
@@ -359,8 +359,8 @@ mod integration_tests {
 
     #[test]
     fn missing_owned_leaf_locks_conflict_only_with_overlapping_runs() {
-        let (dir, runtime, parent, recorder) = fixture(crate::config::SubagentsConfig {
-            mode: crate::config::SubagentMode::Swarm,
+        let (dir, runtime, parent, recorder) = fixture(crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
             ..Default::default()
         });
         let root = recorder.lock().unwrap().session_id().to_string();
@@ -401,8 +401,8 @@ mod integration_tests {
 
     #[test]
     fn terminal_members_release_capacity_and_restore_the_frozen_root_limit() {
-        let (dir, runtime, mut parent, recorder) = fixture(crate::config::SubagentsConfig {
-            mode: crate::config::SubagentMode::Swarm,
+        let (dir, runtime, mut parent, recorder) = fixture(crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
             max_concurrent: 1,
             ..Default::default()
         });
@@ -438,7 +438,7 @@ mod integration_tests {
         )
         .unwrap();
         drop(started);
-        parent.set_subagents_policy(crate::config::SubagentsConfig::default());
+        parent.set_subagents_policy(crate::configuration::SubagentsConfig::default());
         for runtime in [runtime, SubagentPool::new()] {
             let started = start(
                 &runtime,
@@ -487,8 +487,8 @@ mod integration_tests {
 
     #[tokio::test]
     async fn message_wakeups_share_capacity_with_starting_and_active_runs() {
-        let (dir, runtime, parent, recorder) = fixture(crate::config::SubagentsConfig {
-            mode: crate::config::SubagentMode::Swarm,
+        let (dir, runtime, parent, recorder) = fixture(crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
             max_concurrent: 1,
             ..Default::default()
         });
@@ -582,8 +582,8 @@ mod integration_tests {
     async fn message_wake_inherits_the_current_parent_permission_mode() {
         use crate::permission::PermissionMode;
 
-        let (dir, runtime, mut parent, recorder) = fixture(crate::config::SubagentsConfig {
-            mode: crate::config::SubagentMode::Swarm,
+        let (dir, runtime, mut parent, recorder) = fixture(crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
             ..Default::default()
         });
         let root = recorder.lock().unwrap().session_id().to_string();
@@ -622,8 +622,8 @@ mod integration_tests {
 
     #[tokio::test]
     async fn recursive_scope_and_activation_deadline_bound_descendants() {
-        let (dir, runtime, parent, recorder) = fixture(crate::config::SubagentsConfig {
-            mode: crate::config::SubagentMode::Swarm,
+        let (dir, runtime, parent, recorder) = fixture(crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
             max_depth: 2,
             run_timeout_secs: Some(10),
             ..Default::default()
@@ -1025,7 +1025,8 @@ mod integration_tests {
         .unwrap();
         drop(fresh);
 
-        let (dir, runtime, parent, recorder) = fixture(crate::config::SubagentsConfig::default());
+        let (dir, runtime, parent, recorder) =
+            fixture(crate::configuration::SubagentsConfig::default());
         let expert = start(
             &runtime,
             &parent,
@@ -1088,8 +1089,8 @@ mod integration_tests {
             let mut parent = TranscriptRecorder::create(dir.path()).unwrap();
             parent.record_session_started("test/model").unwrap();
             parent
-                .record_subagents_policy(&crate::config::SubagentsConfig {
-                    mode: crate::config::SubagentMode::Swarm,
+                .record_subagents_policy(&crate::configuration::SubagentsConfig {
+                    mode: crate::configuration::SubagentMode::Swarm,
                     ..Default::default()
                 })
                 .unwrap();

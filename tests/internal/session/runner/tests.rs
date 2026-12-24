@@ -10,9 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[test]
 fn model_failure_detail_reaches_error_event_and_recorded_message() {
     let error = anyhow::Error::new(
-        crate::model_runtime::ModelFailure::new(
-            crate::model_runtime::FailurePhase::Transport,
-            crate::model_runtime::FailureKind::Http,
+        crate::model::ModelFailure::new(
+            crate::model::FailurePhase::Transport,
+            crate::model::FailureKind::Http,
         )
         .with_status(400)
         .with_detail("provider says the request field is invalid"),
@@ -68,23 +68,23 @@ async fn permission_request_handle_delivers_approval() {
 
 fn credential_delegate(
     parent: &mut Agent,
-    default_route: crate::config::ModelRoute,
-    allowed_models: Vec<crate::config::ModelRoute>,
+    default_route: crate::configuration::ModelRoute,
+    allowed_models: Vec<crate::configuration::ModelRoute>,
 ) -> RunnerSubagentDelegate {
-    let provider = crate::config::ProviderConfig {
+    let provider = crate::configuration::ProviderConfig {
         base_url: "http://127.0.0.1:9/v1".into(),
         jev_endpoint: None,
-        auth_mode: crate::config::ProviderAuthMode::ApiKey,
+        auth_mode: crate::configuration::ProviderAuthMode::ApiKey,
         api_key: "expert-key".into(),
-        protocol: crate::config::ApiProtocol::Completions,
+        protocol: crate::configuration::ApiProtocol::Completions,
         default_model: "shared".into(),
         retry: None,
         reviewer: None,
         models: indexmap::IndexMap::from([(
             "shared".into(),
-            crate::config::ModelConfig {
+            crate::configuration::ModelConfig {
                 display_name: None,
-                protocol: crate::config::ApiProtocol::Completions,
+                protocol: crate::configuration::ApiProtocol::Completions,
                 anthropic_thinking: Default::default(),
                 anthropic_betas: Vec::new(),
                 context_window: None,
@@ -104,7 +104,7 @@ fn credential_delegate(
                 text_verbosity: None,
                 temperature: None,
                 top_p: None,
-                prompt_cache: crate::config::PromptCacheConfig::default(),
+                prompt_cache: crate::configuration::PromptCacheConfig::default(),
                 parallel_tool_calls: false,
             },
         )]),
@@ -112,7 +112,7 @@ fn credential_delegate(
     let factory = crate::subagent::ExpertRouteFactory::new_with_policies(
         [("explorer".into(), Some(default_route), allowed_models, None)],
         &indexmap::IndexMap::from([("expert".into(), provider)]),
-        &crate::config::RetryConfig::default(),
+        &crate::configuration::RetryConfig::default(),
     )
     .expect("credential test factory");
     parent.set_subagent_child_factory(Arc::new(factory));
@@ -178,8 +178,8 @@ mod integration_tests {
     #[tokio::test]
     async fn fast_mode_auto_disable_keeps_child_settings_out_of_parent_events() {
         use crate::agent::{AgentFactory, AgentTemplate};
-        use crate::config::ModelRoute;
-        use crate::model_runtime::{ProtocolRegistry, RuntimeConfig};
+        use crate::configuration::ModelRoute;
+        use crate::model::{ProtocolRegistry, RuntimeConfig};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::time::{Duration, timeout};
 
@@ -297,11 +297,11 @@ parallel_tool_calls = true
     #[test]
     fn tool_driven_invalid_override_is_reported_before_credential_lookup() {
         let mut parent = Agent::new("shared", 1, 1);
-        parent.set_primary_route(crate::config::ModelRoute::new("primary", "shared"));
-        let selected = crate::config::ModelRoute::new("expert", "shared");
+        parent.set_primary_route(crate::configuration::ModelRoute::new("primary", "shared"));
+        let selected = crate::configuration::ModelRoute::new("expert", "shared");
         let delegate = credential_delegate(
             &mut parent,
-            crate::config::ModelRoute::new("expert", "shared"),
+            crate::configuration::ModelRoute::new("expert", "shared"),
             Vec::new(),
         );
         let invocation = SubagentInvocation {
@@ -334,10 +334,10 @@ parallel_tool_calls = true
     #[test]
     fn tool_driven_expert_delegation_requires_its_route_credential() {
         let mut parent = Agent::new("shared", 1, 1);
-        parent.set_primary_route(crate::config::ModelRoute::new("primary", "shared"));
+        parent.set_primary_route(crate::configuration::ModelRoute::new("primary", "shared"));
         let delegate = credential_delegate(
             &mut parent,
-            crate::config::ModelRoute::new("expert", "shared"),
+            crate::configuration::ModelRoute::new("expert", "shared"),
             Vec::new(),
         );
         let invocation = SubagentInvocation {

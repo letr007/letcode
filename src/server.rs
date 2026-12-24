@@ -16,7 +16,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use anyhow::{Context, Result, bail};
 
-use crate::config::ServerConfig;
+use crate::configuration::ServerConfig;
 use crate::tui::i18n::Translator;
 
 pub use manager::{ServerSessionFactory, SpawnedServerSession};

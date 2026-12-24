@@ -27,8 +27,8 @@ pub(crate) async fn run() -> Result<()> {
         bail!("incomplete workspace worker bootstrap");
     }
     let bootstrap: WorkerBootstrap = serde_json::from_str(&line)?;
-    let config = crate::config::AppConfig::load_from_path(&bootstrap.config_path)?;
-    let configuration = crate::config::Configuration::watch(config)?;
+    let config = crate::configuration::AppConfig::load_from_path(&bootstrap.config_path)?;
+    let configuration = crate::configuration::Configuration::watch(config)?;
     let config = configuration.snapshot().config;
     let _tracing = crate::init_tracing(&config.global.log_file);
     let workspace = std::env::current_dir()?.canonicalize()?;

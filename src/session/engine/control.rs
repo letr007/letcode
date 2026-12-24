@@ -8,7 +8,7 @@ use super::*;
 /// [`SessionCommand`] through [`SessionEngineIngress`] instead.
 #[derive(Debug)]
 pub(crate) enum SessionEngineCommand {
-    ConfigUpdate(crate::config::ConfigUpdate),
+    ConfigUpdate(crate::configuration::ConfigUpdate),
     Prompt(crate::user_content::UserMessageSubmission),
     RunShell {
         id: String,

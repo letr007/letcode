@@ -9,7 +9,7 @@ use tokio::net::TcpListener;
 
 fn test_agent() -> Agent {
     let mut agent = Agent::new("test-model", 1, 1);
-    let route = crate::model_runtime::RuntimeConfig::from_toml(
+    let route = crate::model::RuntimeConfig::from_toml(
         r#"active_provider = "test"
 [providers.test]
 protocol = "responses"
@@ -25,7 +25,7 @@ max_output_tokens = 128
 "#,
     )
     .unwrap()
-    .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+    .resolve(&crate::model::ProtocolRegistry::builtins())
     .unwrap()
     .route("test", "test-model")
     .unwrap()
@@ -268,7 +268,7 @@ mod integration_tests {
                 }
             });
 
-            let config = crate::model_runtime::RuntimeConfig::from_toml(&format!(
+            let config = crate::model::RuntimeConfig::from_toml(&format!(
                 r#"active_provider = "test"
 [providers.test]
 protocol = "responses"
@@ -292,7 +292,7 @@ max_output_tokens = 128
 "#
             ))
             .unwrap()
-            .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+            .resolve(&crate::model::ProtocolRegistry::builtins())
             .unwrap();
             let mut route = config.route("test", "test-model").unwrap().clone();
             route.retry.as_mut().unwrap().initial_delay_secs = 0;

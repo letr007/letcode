@@ -10,7 +10,7 @@ use self::render::CliRenderer;
 use crate::command::{
     ChildNavigation, CommandIntent, ToolsDisplayMode, command_metadata, parse_command,
 };
-use crate::config::{AppConfig, ModelRoute};
+use crate::configuration::{AppConfig, ModelRoute};
 use crate::fake::FakeClient;
 use crate::mcp::{McpServerCatalogEntry, McpServerStatus};
 use crate::permission::{PermissionApproval, PermissionMode};
@@ -344,7 +344,7 @@ pub async fn run_repl(
                 println!("{}", t.t("cli.models_available"));
                 for (provider_name, provider) in &config.providers {
                     for model_id in provider.models.keys() {
-                        let route = crate::config::ModelRoute::new(provider_name, model_id);
+                        let route = crate::configuration::ModelRoute::new(provider_name, model_id);
                         println!(
                             "  {} ({})",
                             provider.model_label(model_id),
@@ -386,8 +386,10 @@ pub async fn run_repl(
                     println!("{}", t.t("cli.models_available"));
                     for (provider_name, provider) in &config.providers {
                         for available_model_id in provider.models.keys() {
-                            let available_route =
-                                crate::config::ModelRoute::new(provider_name, available_model_id);
+                            let available_route = crate::configuration::ModelRoute::new(
+                                provider_name,
+                                available_model_id,
+                            );
                             println!(
                                 "  {} ({})",
                                 provider.model_label(available_model_id),
@@ -774,7 +776,7 @@ pub async fn run_repl(
                 }
             }
             ReplCommand::ToggleRedact => {
-                match crate::config::toggle_redact_switch(&config.config_path) {
+                match crate::configuration::toggle_redact_switch(&config.config_path) {
                     Ok(enabled) => {
                         println!(
                             "{}",
@@ -2118,14 +2120,17 @@ pub(crate) fn reasoning_effort_status_label(effort: Option<ModelReasoningEffort>
     }
 }
 
-pub(crate) fn parse_model_route(config: &AppConfig, input: &str) -> crate::config::ModelRoute {
+pub(crate) fn parse_model_route(
+    config: &AppConfig,
+    input: &str,
+) -> crate::configuration::ModelRoute {
     let active_route = config.active_route();
     if config.active_provider().1.has_model(input) {
-        return crate::config::ModelRoute::new(active_route.provider, input);
+        return crate::configuration::ModelRoute::new(active_route.provider, input);
     }
     match input.split_once('/') {
-        Some((provider, model)) => crate::config::ModelRoute::new(provider, model),
-        None => crate::config::ModelRoute::new(active_route.provider, input),
+        Some((provider, model)) => crate::configuration::ModelRoute::new(provider, model),
+        None => crate::configuration::ModelRoute::new(active_route.provider, input),
     }
 }
 

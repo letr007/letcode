@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn agent_with_recorder(root: &std::path::Path) -> (Agent, Arc<Mutex<TranscriptRecorder>>) {
-    let config = crate::model_runtime::RuntimeConfig::from_toml(
+    let config = crate::model::RuntimeConfig::from_toml(
         r#"
 active_provider="test"
 [providers.test]
@@ -23,10 +23,10 @@ max_output_tokens=128
 "#,
     )
     .unwrap()
-    .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+    .resolve(&crate::model::ProtocolRegistry::builtins())
     .unwrap();
     let mut agent = Agent::new("m", 5, 0);
-    agent.set_primary_route(crate::config::ModelRoute::new("test", "m"));
+    agent.set_primary_route(crate::configuration::ModelRoute::new("test", "m"));
     agent.set_resolved_model_route(Some(Arc::new(config.route("test", "m").unwrap().clone())));
     let mut recorder = TranscriptRecorder::create(root).unwrap();
     recorder.record_session_started("test/m").unwrap();
@@ -183,7 +183,7 @@ mod integration_tests {
                     .unwrap();
                 }
             });
-            let config = crate::model_runtime::RuntimeConfig::from_toml(&format!(
+            let config = crate::model::RuntimeConfig::from_toml(&format!(
                 r#"active_provider="test"
 [providers.test]
 protocol="responses"
@@ -209,7 +209,7 @@ max_output_tokens=4096
 "#
             ))
             .unwrap()
-            .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+            .resolve(&crate::model::ProtocolRegistry::builtins())
             .unwrap();
             let route = config.route("test", "test-model").unwrap().clone();
             let mut agent = Agent::new("test-model", 5, 0);
@@ -221,7 +221,7 @@ max_output_tokens=4096
                     ..Default::default()
                 },
             )]));
-            agent.set_primary_route(crate::config::ModelRoute::new("test", "test-model"));
+            agent.set_primary_route(crate::configuration::ModelRoute::new("test", "test-model"));
             agent.set_resolved_model_route(Some(Arc::new(route)));
             let directory = tempfile::tempdir().unwrap();
             let mut recorder = TranscriptRecorder::create(directory.path()).unwrap();
@@ -755,7 +755,7 @@ enabled = false
 allowed_models = ["test/small"]
 fallback_to_main = {enabled}
 "#)).unwrap();
-            let config = crate::config::AppConfig::load_from_path(&path).unwrap();
+            let config = crate::configuration::AppConfig::load_from_path(&path).unwrap();
             let (mut agent, recorder) = agent_with_recorder(dir.path());
             let factory = Arc::new(crate::ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
                 config.providers.clone(), config.global.retry.clone(), config.runtime_catalog.clone(),

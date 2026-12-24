@@ -48,7 +48,7 @@ pub(crate) async fn run(
         .with_context(|| format!("failed to bind server on {}", settings.bind))?;
     let local_addr = listener.local_addr()?;
     let local_url = super::local_access_url(local_addr);
-    let config_dir = crate::config::config_dir_of(&config_path);
+    let config_dir = crate::configuration::config_dir_of(&config_path);
     let auth = Arc::new(AuthManager::new(
         settings.token.clone(),
         settings.cors_origins.clone(),
@@ -190,7 +190,7 @@ async fn setup(
     let _write = state.global.config_write.lock().await;
     let config_path = state.global.config_path.clone();
     tokio::task::spawn_blocking(move || {
-        crate::config::initialize_config(
+        crate::configuration::initialize_config(
             &config_path,
             &input.base_url,
             &input.api_key,
@@ -500,13 +500,13 @@ async fn apply_settings(
         let _guard = state.global.config_write.lock().await;
         let config_path = state.global.config_path.clone();
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let config = crate::config::AppConfig::load_from_path(&config_path)?;
+            let config = crate::configuration::AppConfig::load_from_path(&config_path)?;
             let name = name.trim();
             let server = config
                 .mcp
                 .get(name)
                 .ok_or_else(|| anyhow::anyhow!("unknown MCP server: {name}"))?;
-            crate::config::persist_mcp_server_enabled(&config_path, name, !server.enabled)?;
+            crate::configuration::persist_mcp_server_enabled(&config_path, name, !server.enabled)?;
             Ok(())
         })
         .await

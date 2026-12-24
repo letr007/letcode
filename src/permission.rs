@@ -16,7 +16,7 @@ pub(crate) use review::{
 pub(crate) use review::{expert_review_prompt, parse_reviewer_output};
 pub(crate) use tool_class::{ToolEffectKind, tool_class};
 
-pub use crate::config::PermissionMode;
+pub use crate::configuration::PermissionMode;
 
 impl PermissionMode {
     pub fn as_str(self) -> &'static str {

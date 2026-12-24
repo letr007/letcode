@@ -38,16 +38,14 @@ impl FastMode {
     pub fn restore(
         saved: Option<&str>,
         enabled: bool,
-        route: Option<&crate::model_runtime::ResolvedModelRoute>,
+        route: Option<&crate::model::ResolvedModelRoute>,
     ) -> Arc<Self> {
         let requested = match saved {
             Some(name) => FastModeTier::parse(name),
             None => enabled.then_some(FastModeTier::Fast),
         };
         let tier = requested.filter(|&tier| {
-            route.is_some_and(|route| {
-                crate::model_runtime::service_tier::supports_fast_mode(route, tier)
-            })
+            route.is_some_and(|route| crate::model::service_tier::supports_fast_mode(route, tier))
         });
         Self::new(tier)
     }

@@ -1,6 +1,6 @@
 #[tokio::test]
 async fn member_fifo_starts_distinct_user_turns_at_persisted_boundaries() {
-    use crate::model_runtime::{ProtocolRegistry, RuntimeConfig};
+    use crate::model::{ProtocolRegistry, RuntimeConfig};
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::time::{Duration, timeout};
@@ -126,8 +126,8 @@ parallel_tool_calls = true
         .resolve(&ProtocolRegistry::builtins())
         .unwrap();
         let mut parent = Agent::new("model", 4, 8);
-        parent.set_subagents_policy(crate::config::SubagentsConfig {
-            mode: crate::config::SubagentMode::Swarm,
+        parent.set_subagents_policy(crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
             max_pending_messages: 2,
             max_message_bytes: 8,
             ..Default::default()
@@ -403,7 +403,7 @@ async fn peer_messages_resume_one_original_member_with_its_own_authority() {
         let attempted_write = write_target.clone();
         let (parent_finished_tx, parent_finished_rx) = oneshot::channel();
         let (descendant_started_tx, descendant_started_rx) = oneshot::channel();
-        use crate::model_runtime::{ProtocolRegistry, RuntimeConfig};
+        use crate::model::{ProtocolRegistry, RuntimeConfig};
         use serde_json::json;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::time::{Duration, timeout};
@@ -503,8 +503,8 @@ tools = true
             Arc::new(catalog.route("root", "root-model").unwrap().clone()),
         );
         root_agent.set_resolved_runtime_catalog(Some(catalog.clone()));
-        root_agent.set_subagents_policy(crate::config::SubagentsConfig {
-            mode: crate::config::SubagentMode::Swarm,
+        root_agent.set_subagents_policy(crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
             max_concurrent: 3,
             ..Default::default()
         });

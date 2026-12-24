@@ -1597,12 +1597,12 @@ pub(crate) async fn persist_redact_switch(
     config_path: PathBuf,
     enabled: bool,
 ) -> Result<(), ApiError> {
-    tokio::task::spawn_blocking(move || crate::config::persist_redact_switch(&config_path, enabled))
-        .await
-        .map_err(|error| ApiError::internal(format!("redaction task failed: {error}")))?
-        .map_err(|error| {
-            ApiError::internal(format!("failed to persist redaction switch: {error:#}"))
-        })
+    tokio::task::spawn_blocking(move || {
+        crate::configuration::persist_redact_switch(&config_path, enabled)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("redaction task failed: {error}")))?
+    .map_err(|error| ApiError::internal(format!("failed to persist redaction switch: {error:#}")))
 }
 
 async fn get_agents(
@@ -1619,9 +1619,12 @@ async fn global_get_agents(
 
 fn load_editor_config(
     config_path: &Path,
-) -> anyhow::Result<(crate::config::ConfigDocument, crate::config::AppConfig)> {
-    let source = crate::config::read_config_document(config_path)?;
-    let config = crate::config::AppConfig::load_from_str_at_path(config_path, &source.text)?;
+) -> anyhow::Result<(
+    crate::configuration::ConfigDocument,
+    crate::configuration::AppConfig,
+)> {
+    let source = crate::configuration::read_config_document(config_path)?;
+    let config = crate::configuration::AppConfig::load_from_str_at_path(config_path, &source.text)?;
     Ok((source, config))
 }
 
@@ -1641,7 +1644,7 @@ async fn agents_catalog_response(
 
 fn build_agents_catalog(
     revision: String,
-    config: &crate::config::AppConfig,
+    config: &crate::configuration::AppConfig,
 ) -> AgentsCatalogResponse {
     let experts = crate::delegation::supported_agent_names()
         .map(|agent_name| {
@@ -1659,7 +1662,7 @@ fn build_agents_catalog(
                     .allowed_models_for(agent_name)
                     .unwrap_or_default()
                     .iter()
-                    .map(crate::config::ModelRoute::display_name)
+                    .map(crate::configuration::ModelRoute::display_name)
                     .collect(),
                 reasoning_effort: config
                     .agents
@@ -1675,8 +1678,7 @@ fn build_agents_catalog(
                         .as_ref()
                         .and_then(|route| config.providers.get(&route.provider))
                         .is_some_and(|provider| {
-                            provider.reviewer
-                                == Some(crate::model_runtime::ProviderReviewerBackend::Jev)
+                            provider.reviewer == Some(crate::model::ProviderReviewerBackend::Jev)
                         });
                     if jev { "jev" } else { "chat" }.to_string()
                 }),
@@ -1694,7 +1696,7 @@ async fn global_update_agent_models(
     let _guard = state.config_write.lock().await;
     let config_path = state.config_path.clone();
     let catalog = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let (source, config) = crate::config::update_config_document(
+        let (source, config) = crate::configuration::update_config_document(
             &config_path,
             &payload.revision,
             |mut document| {
@@ -1708,13 +1710,14 @@ async fn global_update_agent_models(
                     .model_ids
                     .iter()
                     .map(|id| {
-                        crate::config::ModelRoute::parse(id).map(|route| route.display_name())
+                        crate::configuration::ModelRoute::parse(id)
+                            .map(|route| route.display_name())
                     })
                     .collect::<anyhow::Result<Vec<_>>>()?;
-                crate::config::set_config_scalar(
+                crate::configuration::set_config_scalar(
                     &mut document,
                     &["agents", agent_name, "allowed_models"],
-                    crate::config::ConfigScalar::Array(models),
+                    crate::configuration::ConfigScalar::Array(models),
                 )?;
                 Ok(document)
             },
@@ -1791,7 +1794,7 @@ async fn global_list_provider_models(
         .await
         .map_err(|error| ApiError::internal(format!("provider resolve join failed: {error}")))?
         .map_err(config_update_api_error)?;
-    let models = crate::model_runtime::provider_models::list_provider_models(&provider)
+    let models = crate::model::provider_models::list_provider_models(&provider)
         .await
         .map_err(|error| {
             ApiError::new(
@@ -1814,13 +1817,13 @@ async fn global_list_provider_models(
 fn resolve_provider_draft(
     config_path: &Path,
     mut draft: UpsertProviderRequest,
-) -> anyhow::Result<crate::model_runtime::ResolvedProvider> {
+) -> anyhow::Result<crate::model::ResolvedProvider> {
     const DRAFT_MODEL_ID: &str = "letcode-draft-model";
     let name = draft.name.trim().to_string();
     if draft.default_model.trim().is_empty() {
         draft.default_model = DRAFT_MODEL_ID.to_string();
     }
-    let source = crate::config::read_config_document(config_path)?;
+    let source = crate::configuration::read_config_document(config_path)?;
     let document = edit_config_document(
         source.document,
         ConfigEdits {
@@ -1829,7 +1832,7 @@ fn resolve_provider_draft(
         },
     )?;
     let mut config =
-        crate::config::AppConfig::load_from_str_at_path(config_path, &document.to_string())?;
+        crate::configuration::AppConfig::load_from_str_at_path(config_path, &document.to_string())?;
     config
         .runtime_catalog
         .providers
@@ -1838,9 +1841,9 @@ fn resolve_provider_draft(
 }
 
 fn config_update_api_error(error: anyhow::Error) -> ApiError {
-    use crate::model_runtime::RuntimeConfigError;
+    use crate::model::RuntimeConfigError;
     let message = format!("{error:#}");
-    if error.is::<crate::config::ConfigConflict>() {
+    if error.is::<crate::configuration::ConfigConflict>() {
         return ApiError::conflict(message);
     }
     for cause in error.chain() {
@@ -1880,21 +1883,21 @@ fn config_update_api_error(error: anyhow::Error) -> ApiError {
     ApiError::bad_request(message)
 }
 
-fn subagent_mode_str(mode: crate::config::SubagentMode) -> &'static str {
+fn subagent_mode_str(mode: crate::configuration::SubagentMode) -> &'static str {
     match mode {
-        crate::config::SubagentMode::Expert => "expert",
-        crate::config::SubagentMode::Swarm => "swarm",
+        crate::configuration::SubagentMode::Expert => "expert",
+        crate::configuration::SubagentMode::Swarm => "swarm",
     }
 }
 
-fn config_entry_kind_str(kind: crate::config::ConfigEntryKind) -> &'static str {
+fn config_entry_kind_str(kind: crate::configuration::ConfigEntryKind) -> &'static str {
     match kind {
-        crate::config::ConfigEntryKind::Text => "text",
-        crate::config::ConfigEntryKind::Integer => "integer",
-        crate::config::ConfigEntryKind::Float => "float",
-        crate::config::ConfigEntryKind::Bool => "bool",
-        crate::config::ConfigEntryKind::Array => "array",
-        crate::config::ConfigEntryKind::ReadOnly => "readonly",
+        crate::configuration::ConfigEntryKind::Text => "text",
+        crate::configuration::ConfigEntryKind::Integer => "integer",
+        crate::configuration::ConfigEntryKind::Float => "float",
+        crate::configuration::ConfigEntryKind::Bool => "bool",
+        crate::configuration::ConfigEntryKind::Array => "array",
+        crate::configuration::ConfigEntryKind::ReadOnly => "readonly",
     }
 }
 
@@ -2501,7 +2504,7 @@ fn apply_advanced_fields(
     specs: &[AdvancedFieldSpec],
     patch: &serde_json::Map<String, serde_json::Value>,
 ) -> anyhow::Result<()> {
-    use crate::config::{ConfigScalar, set_config_item, set_config_scalar};
+    use crate::configuration::{ConfigScalar, set_config_item, set_config_scalar};
     for (key, value) in patch {
         let Some(spec) = specs.iter().find(|spec| spec.key == key.as_str()) else {
             anyhow::bail!("unknown advanced config field: {key}");
@@ -2623,21 +2626,21 @@ fn apply_config_raw_value(
         Some(None) => remove_config_key(document, path),
         Some(Some(value)) => {
             let scalar = match value {
-                serde_json::Value::Bool(flag) => crate::config::ConfigScalar::Bool(flag),
+                serde_json::Value::Bool(flag) => crate::configuration::ConfigScalar::Bool(flag),
                 serde_json::Value::Number(number) if allow_number => {
                     let number = number
                         .as_u64()
                         .ok_or_else(|| anyhow::anyhow!("value must be a non-negative integer"))?;
-                    crate::config::ConfigScalar::Integer(number as i64)
+                    crate::configuration::ConfigScalar::Integer(number as i64)
                 }
                 serde_json::Value::String(text)
                     if text == "auto" || (allow_omit && text == "omit") =>
                 {
-                    crate::config::ConfigScalar::String(text)
+                    crate::configuration::ConfigScalar::String(text)
                 }
                 _ => anyhow::bail!("unsupported configuration value"),
             };
-            crate::config::set_config_scalar(document, path, scalar)
+            crate::configuration::set_config_scalar(document, path, scalar)
         }
     }
 }
@@ -2649,8 +2652,8 @@ fn env_var_present(name: &str) -> bool {
 }
 
 fn build_config_snapshot(
-    source: crate::config::ConfigDocument,
-    config: &crate::config::AppConfig,
+    source: crate::configuration::ConfigDocument,
+    config: &crate::configuration::AppConfig,
 ) -> ConfigSnapshotResponse {
     let document = source.document;
     let (active_provider_name, _) = config.active_provider();
@@ -2664,7 +2667,7 @@ fn build_config_snapshot(
             let models_table = provider_table.and_then(|item| item.get("models"));
             let credential_env = config_table_string(auth_table, "credential_env")
                 .or_else(|| config_table_string(provider_table, "api_key_env"));
-            let default_credential_env = crate::config::provider_api_key_env_var(name);
+            let default_credential_env = crate::configuration::provider_api_key_env_var(name);
             let has_stored_credential = config_table_string(auth_table, "credential")
                 .or_else(|| config_table_string(provider_table, "api_key"))
                 .is_some_and(|value| !value.trim().is_empty());
@@ -2737,7 +2740,7 @@ fn build_config_snapshot(
                         resolved: route
                             .map(|route| {
                                 let fast_modes: Vec<&str> =
-                                    crate::model_runtime::service_tier::available_fast_modes(route)
+                                    crate::model::service_tier::available_fast_modes(route)
                                         .into_iter()
                                         .map(crate::fast_mode::FastModeTier::as_str)
                                         .collect();
@@ -2779,7 +2782,7 @@ fn build_config_snapshot(
         })
         .collect();
 
-    let mut entries: Vec<ConfigEntryView> = crate::config::config_entries_in(&document)
+    let mut entries: Vec<ConfigEntryView> = crate::configuration::config_entries_in(&document)
         .into_iter()
         .filter(|entry| {
             matches!(
@@ -2791,7 +2794,7 @@ fn build_config_snapshot(
             let mut display = entry.display;
             let mut kind = config_entry_kind_str(entry.kind).to_string();
             let mut edit_value = None;
-            if entry.kind == crate::config::ConfigEntryKind::Array {
+            if entry.kind == crate::configuration::ConfigEntryKind::Array {
                 match config_array_edit_value(&document, &entry.path) {
                     Some(Some(joined)) => {
                         if !joined.is_empty() {
@@ -2850,8 +2853,8 @@ fn build_config_snapshot(
         active_provider: active_provider_name.to_string(),
         subagents_mode: subagent_mode_str(config.subagents.mode).to_string(),
         submit_while_running: match config.global.submit_while_running {
-            crate::config::SubmitWhileRunning::Insert => "insert",
-            crate::config::SubmitWhileRunning::Queue => "queue",
+            crate::configuration::SubmitWhileRunning::Insert => "insert",
+            crate::configuration::SubmitWhileRunning::Queue => "queue",
         }
         .to_string(),
         providers,
@@ -2959,7 +2962,7 @@ fn apply_config_update(
     payload: UpdateConfigRequest,
 ) -> anyhow::Result<ConfigSnapshotResponse> {
     let (source, config) =
-        crate::config::update_config_document(config_path, &payload.revision, |document| {
+        crate::configuration::update_config_document(config_path, &payload.revision, |document| {
             edit_config_document(document, payload.edits)
         })?;
     Ok(build_config_snapshot(source, &config))
@@ -2969,7 +2972,7 @@ fn edit_config_document(
     mut document: toml_edit::DocumentMut,
     payload: ConfigEdits,
 ) -> anyhow::Result<toml_edit::DocumentMut> {
-    use crate::config::{ConfigScalar, remove_config_table, set_config_scalar};
+    use crate::configuration::{ConfigScalar, remove_config_table, set_config_scalar};
 
     let mut changed = false;
 
@@ -3262,7 +3265,7 @@ fn edit_config_document(
             .and_then(|item| item.as_table_like())
             .is_some_and(|table| table.contains_key(default_model));
         if models_table_exists && !has_default_model_table {
-            crate::config::set_config_item(
+            crate::configuration::set_config_item(
                 &mut document,
                 &["providers", name, "models", default_model],
                 toml_edit::Item::Table(toml_edit::Table::new()),
@@ -3288,7 +3291,7 @@ fn edit_config_document(
                     .and_then(|item| item.get(id))
                     .is_some();
                 if !exists {
-                    crate::config::set_config_item(
+                    crate::configuration::set_config_item(
                         &mut document,
                         &["providers", name, "models", id],
                         toml_edit::Item::Table(toml_edit::Table::new()),
@@ -3329,7 +3332,7 @@ fn edit_config_document(
                 Some(default)
                     if default != model_id && !model_keys.iter().any(|key| key == default) =>
                 {
-                    crate::config::set_config_item(
+                    crate::configuration::set_config_item(
                         &mut document,
                         &["providers", provider, "models", default],
                         toml_edit::Item::Table(toml_edit::Table::new()),
@@ -3347,7 +3350,7 @@ fn edit_config_document(
                 }
                 _ => {}
             }
-            crate::config::set_config_item(
+            crate::configuration::set_config_item(
                 &mut document,
                 &["providers", provider, "models", model_id],
                 toml_edit::Item::Table(toml_edit::Table::new()),

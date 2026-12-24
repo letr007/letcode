@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::FakeConfig;
+use crate::configuration::FakeConfig;
 use crate::fake::FakeClient;
 use crate::permission::PermissionMode;
 
@@ -34,9 +34,9 @@ fn fake_client_parse_supports_all_modes() {
 
 #[test]
 fn fake_modes_resolve_per_route_protocol() {
-    let responses = crate::model_runtime::ProtocolId::new("responses").unwrap();
-    let anthropic = crate::model_runtime::ProtocolId::new("anthropic").unwrap();
-    let completions = crate::model_runtime::ProtocolId::new("completions").unwrap();
+    let responses = crate::model::ProtocolId::new("responses").unwrap();
+    let anthropic = crate::model::ProtocolId::new("anthropic").unwrap();
+    let completions = crate::model::ProtocolId::new("completions").unwrap();
 
     assert_eq!(
         FakeClient::Auto.resolve(&responses),
@@ -88,7 +88,7 @@ fn synthetic_ids_match_the_shape_the_imitated_client_sends() {
 #[test]
 fn top_level_turns_carry_no_agent_name_unless_declared() {
     let identity = FakeIdentity::new(synthetic_installation_id());
-    let derived = identity.turn_context(&crate::config::FakeConfig::default(), None);
+    let derived = identity.turn_context(&crate::configuration::FakeConfig::default(), None);
     assert!(
         !derived
             .turn_metadata_json()
@@ -96,7 +96,7 @@ fn top_level_turns_carry_no_agent_name_unless_declared() {
             .contains("agent_name")
     );
 
-    let mut declared = crate::config::FakeConfig::default();
+    let mut declared = crate::configuration::FakeConfig::default();
     declared.identity.agent_name = Some("Hypatia".into());
     let named = identity.turn_context(&declared, None);
     assert_eq!(named.turn_metadata_json()["agent_name"], "Hypatia");

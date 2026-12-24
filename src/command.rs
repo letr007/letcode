@@ -1,4 +1,4 @@
-use crate::config::PermissionMode;
+use crate::configuration::PermissionMode;
 use crate::fast_mode::FastModeTier;
 use crate::request_builder::ModelReasoningEffort;
 use serde::{Deserialize, Serialize};

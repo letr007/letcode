@@ -1074,9 +1074,9 @@ fn child_feedback_respects_view_ownership_and_labels_errors() {
             attempt: 2,
             max_attempts: 3,
             delay_secs: 4,
-            failure: crate::model_runtime::ModelFailure::new(
-                crate::model_runtime::FailurePhase::Transport,
-                crate::model_runtime::FailureKind::Http,
+            failure: crate::model::ModelFailure::new(
+                crate::model::FailurePhase::Transport,
+                crate::model::FailureKind::Http,
             ),
         }),
     );
@@ -1119,9 +1119,9 @@ fn child_feedback_respects_view_ownership_and_labels_errors() {
             attempt: 2,
             max_attempts: 3,
             delay_secs: 4,
-            failure: crate::model_runtime::ModelFailure::new(
-                crate::model_runtime::FailurePhase::Transport,
-                crate::model_runtime::FailureKind::Http,
+            failure: crate::model::ModelFailure::new(
+                crate::model::FailurePhase::Transport,
+                crate::model::FailureKind::Http,
             ),
         }),
     );
@@ -1156,9 +1156,9 @@ fn parent_retry_countdown_stays_live_until_retry_starts() {
         attempt: 2,
         max_attempts: 4,
         delay_secs: 2,
-        failure: crate::model_runtime::ModelFailure::new(
-            crate::model_runtime::FailurePhase::Transport,
-            crate::model_runtime::FailureKind::Http,
+        failure: crate::model::ModelFailure::new(
+            crate::model::FailurePhase::Transport,
+            crate::model::FailureKind::Http,
         )
         .with_status(503),
     };
@@ -1212,9 +1212,9 @@ fn child_retry_toast_clears_on_terminal_event() {
         attempt: 2,
         max_attempts: 4,
         delay_secs: 2,
-        failure: crate::model_runtime::ModelFailure::new(
-            crate::model_runtime::FailurePhase::Transport,
-            crate::model_runtime::FailureKind::Http,
+        failure: crate::model::ModelFailure::new(
+            crate::model::FailurePhase::Transport,
+            crate::model::FailureKind::Http,
         )
         .with_status(503),
     };
@@ -1431,7 +1431,7 @@ fn compaction_non_success_and_terminal_events_clear_pending() {
 
 #[test]
 fn model_errors_show_localized_state_and_preserve_diagnostics() {
-    use crate::model_runtime::{FailureKind, FailurePhase, ModelFailure, RetryHint};
+    use crate::model::{FailureKind, FailurePhase, ModelFailure, RetryHint};
     let mut failure = ModelFailure::new(FailurePhase::Transport, FailureKind::RateLimited)
         .with_status(429)
         .with_retry_hint(RetryHint::Retryable)

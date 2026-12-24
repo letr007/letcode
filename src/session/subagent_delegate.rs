@@ -135,7 +135,7 @@ impl RunnerSubagentDelegate {
                     "takeover failed: child `{target_child_session_id}` has no recorded model route"
                 )
             })?;
-        let recorded_route = crate::config::ModelRoute::parse(&recorded_route)?;
+        let recorded_route = crate::configuration::ModelRoute::parse(&recorded_route)?;
         crate::agent::AgentFactory::resolve_subagent_route(
             parent,
             &template,
@@ -194,7 +194,7 @@ impl RunnerSubagentDelegate {
 
 impl SubagentDelegate for RunnerSubagentDelegate {
     fn prepare(&self, agent: &Agent) -> Result<()> {
-        if agent.subagents_policy().mode != crate::config::SubagentMode::Swarm {
+        if agent.subagents_policy().mode != crate::configuration::SubagentMode::Swarm {
             return Ok(());
         }
         let records = self.parent_records()?;
@@ -269,7 +269,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
             return Ok(false);
         };
         if crate::projection::restore_subagents_policy(&records)?.mode
-            != crate::config::SubagentMode::Swarm
+            != crate::configuration::SubagentMode::Swarm
         {
             return Ok(false);
         }
@@ -288,7 +288,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
             return Ok(None);
         };
         if crate::projection::restore_subagents_policy(&records)?.mode
-            != crate::config::SubagentMode::Swarm
+            != crate::configuration::SubagentMode::Swarm
         {
             return Ok(None);
         }

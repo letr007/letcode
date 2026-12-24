@@ -408,7 +408,7 @@ mod resume {
                         item_id: None,
                         text: "inspect".into(),
                         replay: Some(
-                            crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
+                            crate::model::OpaqueReplayState::from_anthropic_thinking_blocks_json(
                                 &reasoning_wire,
                             )
                             .expect("replay state"),
@@ -2713,8 +2713,8 @@ mod integration_tests {
         let dir = tempfile::tempdir().unwrap();
         let mut recorder = TranscriptRecorder::create(dir.path()).unwrap();
         recorder.record_session_started("test/model").unwrap();
-        let policy = crate::config::SubagentsConfig {
-            mode: crate::config::SubagentMode::Swarm,
+        let policy = crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
             max_depth: 5,
             ..Default::default()
         };

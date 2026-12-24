@@ -335,7 +335,7 @@ pub(crate) struct ToolExecutionRecord {
 pub struct CacheUsageReport {
     pub configured: bool,
     pub hint_serialized: bool,
-    pub retention_sent: Option<crate::config::PromptCacheRetention>,
+    pub retention_sent: Option<crate::configuration::PromptCacheRetention>,
     pub stable_prefix_segments: usize,
     pub stable_prompt_tokens: u64,
     pub volatile_prompt_tokens: u64,

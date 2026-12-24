@@ -11,7 +11,7 @@ use serde_json::Value;
 
 pub(crate) fn restore_subagents_policy(
     records: &[TranscriptRecord],
-) -> Result<crate::config::SubagentsConfig> {
+) -> Result<crate::configuration::SubagentsConfig> {
     let mut restored = None;
     for record in records {
         if let TranscriptEvent::SessionSubagentsPolicy { policy } = &record.event {

@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::{
     LlmRequestTelemetry, LlmRequestTelemetryPhase, ProviderUsageCompleteness, TokenUsageEstimate,
 };
-use crate::config::ApiProtocol;
+use crate::configuration::ApiProtocol;
 use crate::event_store::TurnStartedEvent;
 use crate::session::TranscriptRecorder;
 use std::sync::Arc;

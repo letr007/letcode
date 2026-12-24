@@ -24,7 +24,7 @@ use crate::agent::{
     Agent, AgentTemplate, AutoReviewOutcome, AutoReviewResolution, AutoReviewService,
     REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA,
 };
-use crate::config::JevReviewConfig;
+use crate::configuration::JevReviewConfig;
 use crate::event_store::{TranscriptEvent, TranscriptRecord, read_records_allow_partial_tail};
 use crate::permission::PermissionRequest;
 use crate::permission::{ResolutionSink, build_review_prompt, record_auto_decision};

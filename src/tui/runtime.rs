@@ -266,7 +266,7 @@ pub struct TuiRuntime {
     theme_preview_original: Option<(String, Option<Theme>)>,
     config_path: Option<PathBuf>,
     config_draft: Option<toml_edit::DocumentMut>,
-    config_draft_baseline: Option<crate::config::ConfigDocument>,
+    config_draft_baseline: Option<crate::configuration::ConfigDocument>,
 }
 
 impl TuiRuntime {
@@ -355,7 +355,7 @@ impl TuiRuntime {
         std::thread::spawn(move || {
             // The pass reads the settings from the same config file the process
             // started from, without holding a live AppConfig in the TUI.
-            let config = match crate::config::AppConfig::load() {
+            let config = match crate::configuration::AppConfig::load() {
                 Ok(config) => config.global.session_archive,
                 Err(error) => {
                     tracing::warn!(
@@ -3309,7 +3309,7 @@ impl TuiRuntime {
         let Some(config_path) = self.config_path.as_deref() else {
             return Vec::new();
         };
-        let Ok(config) = crate::config::AppConfig::load_from_path(config_path) else {
+        let Ok(config) = crate::configuration::AppConfig::load_from_path(config_path) else {
             return Vec::new();
         };
         let active = config.active_route();
@@ -3321,7 +3321,7 @@ impl TuiRuntime {
         config
             .runtime_catalog
             .route(provider, model)
-            .map(crate::model_runtime::service_tier::available_fast_modes)
+            .map(crate::model::service_tier::available_fast_modes)
             .unwrap_or_default()
     }
 

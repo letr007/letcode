@@ -36,7 +36,7 @@ fn prepared_disable_commits_an_explicit_off() {
 #[test]
 fn startup_restores_only_the_exact_supported_tier() {
     let dir = tempfile::tempdir().unwrap();
-    let config = crate::config::AppConfig::load_from_str_at_path(
+    let config = crate::configuration::AppConfig::load_from_str_at_path(
         &dir.path().join("letcode.toml"),
         r#"config_version = 1
 [providers.test]

@@ -1,8 +1,8 @@
-use crate::model_runtime::{
+use crate::model::{
     CacheIntent, CacheRetention, ContentPart, ControlSegment, ControlSegmentKind,
     GenerationSettings, MessageRole, ModelMessage, ModelRequestInput, PreparedRequestInspection,
     ReasoningEffort, ReasoningIntent, ReasoningSummary, ResolvedModelRoute, StablePrefixMetadata,
-    ToolDefinition, Verbosity,
+    ToolDefinition, Verbosity, sha256_hex,
 };
 use crate::request_builder::prompt_plan::{PromptPlan, PromptSegmentContent, PromptSegmentRole};
 use crate::request_builder::{
@@ -10,8 +10,8 @@ use crate::request_builder::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
-impl From<&crate::model_runtime::ModelConfig> for crate::request_builder::ModelRequestMetadata {
-    fn from(model: &crate::model_runtime::ModelConfig) -> Self {
+impl From<&crate::model::ModelConfig> for crate::request_builder::ModelRequestMetadata {
+    fn from(model: &crate::model::ModelConfig) -> Self {
         Self {
             context_window: model.context_window,
             input_limit: model.input_limit,
@@ -367,7 +367,7 @@ pub(crate) fn observe_prepared_model_request(
 ) -> anyhow::Result<crate::request_builder::LogicalRequestObservation> {
     use crate::request_builder::{
         LogicalRequestCohort, LogicalRequestObservation, LogicalRequestUnit,
-        LogicalRequestUnitCategory, sha256_hex,
+        LogicalRequestUnitCategory,
     };
 
     let semantic_categories = prompt_plan

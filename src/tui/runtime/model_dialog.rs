@@ -208,7 +208,7 @@ impl TuiRuntime {
                 Some(path) => {
                     let document =
                         std::fs::read_to_string(path)?.parse::<toml_edit::DocumentMut>()?;
-                    crate::config::config_value_in(
+                    crate::configuration::config_value_in(
                         &document,
                         &["agents", "historian", HISTORIAN_FALLBACK],
                     )

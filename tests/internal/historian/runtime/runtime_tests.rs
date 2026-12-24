@@ -128,7 +128,7 @@ fn a_parked_region_is_offered_again_after_the_cooldown() {
 fn historian_overflow_shrinks_first_and_cancellation_disarms_the_retry() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = runtime(dir.path());
-    let route = crate::config::ModelRoute::new("test", "small");
+    let route = crate::configuration::ModelRoute::new("test", "small");
     let failure = HistorianFailure {
         first_source_id: Some("raw:1".into()),
         source_len: 10,

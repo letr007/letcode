@@ -255,7 +255,7 @@ pub struct RetryNoticeState {
     pub attempt: usize,
     pub max_attempts: usize,
     pub delay_secs: u64,
-    pub failure: crate::model_runtime::ModelFailure,
+    pub failure: crate::model::ModelFailure,
     started_at: std::time::Instant,
 }
 

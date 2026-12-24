@@ -6,7 +6,7 @@ fn historian_preflight_uses_native_images_and_readable_text_in_all_protocols() {
     use serde_json::{Value, json};
     let image = UserAttachment::from_bytes("user image", "image/png", &vec![37; 120_000]);
     let tool_image = UserAttachment::from_bytes("tool image", "image/png", b"tool-image-data");
-    let replay = crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
+    let replay = crate::model::OpaqueReplayState::from_anthropic_thinking_blocks_json(
         &json!([{"type":"redacted_thinking","data":"OPAQUE-ONLY".repeat(20_000)}]).to_string(),
     )
     .unwrap();
@@ -38,7 +38,7 @@ fn historian_preflight_uses_native_images_and_readable_text_in_all_protocols() {
     ];
     for protocol in ["responses", "completions", "anthropic"] {
         for input_images in [true, false] {
-            let catalog = crate::model_runtime::RuntimeConfig::from_toml(&format!(
+            let catalog = crate::model::RuntimeConfig::from_toml(&format!(
                 r#"active_provider="p"
 [providers.p]
 protocol="{protocol}"
@@ -55,7 +55,7 @@ max_output_tokens=128
 "#
             ))
             .unwrap()
-            .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+            .resolve(&crate::model::ProtocolRegistry::builtins())
             .unwrap();
             let route = catalog.route("p", "m").unwrap();
             let metadata = ModelRequestMetadata {
@@ -223,7 +223,7 @@ max_output_tokens=128
 #[test]
 fn three_protocols_replay_frozen_slots_and_keep_baseline_before_delta() {
     for protocol in ["responses", "completions", "anthropic"] {
-        let config = crate::model_runtime::RuntimeConfig::from_toml(&format!(
+        let config = crate::model::RuntimeConfig::from_toml(&format!(
             r#"active_provider="p"
 [providers.p]
 protocol="{protocol}"
@@ -240,7 +240,7 @@ max_output_tokens=128
 "#
         ))
         .unwrap()
-        .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+        .resolve(&crate::model::ProtocolRegistry::builtins())
         .unwrap();
         let route = config.route("p", "m").unwrap();
         let model = ModelRequestMetadata {

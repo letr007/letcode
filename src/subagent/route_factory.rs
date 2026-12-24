@@ -2,8 +2,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use std::collections::HashMap;
 
 use crate::agent::{Agent, AgentFactory, AgentTemplate, PrimaryRouteFactory, SubagentChildFactory};
-use crate::config::{ModelRoute, ProviderConfig, RetryConfig};
-use crate::model_runtime::ResolvedRuntimeCatalog;
+use crate::configuration::{ModelRoute, ProviderConfig, RetryConfig};
+use crate::model::ResolvedRuntimeCatalog;
 
 #[derive(Clone)]
 pub struct ExpertRouteFactory {
@@ -34,7 +34,7 @@ impl ExpertRouteFactory {
     fn prepare_route_with_runtime_route(
         &self,
         route: ModelRoute,
-        inherited_runtime_route: Option<std::sync::Arc<crate::model_runtime::ResolvedModelRoute>>,
+        inherited_runtime_route: Option<std::sync::Arc<crate::model::ResolvedModelRoute>>,
     ) -> Result<crate::agent::PreparedPrimaryRoute> {
         let provider = self.providers.get(&route.provider).ok_or_else(|| {
             anyhow!(

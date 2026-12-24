@@ -147,7 +147,7 @@ fn tool_call_budget_failures_are_promoted_to_budget_exhausted_status() {
     assert!(summary.summary.contains("too many tool calls"));
 }
 
-use crate::config::ApiProtocol;
+use crate::configuration::ApiProtocol;
 use crate::event_store::{JournalSink, read_records};
 use crate::session::SessionTransportEvent;
 use std::io::{self, Write};
@@ -259,8 +259,8 @@ async fn spawn_endpoint(
     (format!("http://{address}/v1"), request_count, server)
 }
 
-fn test_model_config(protocol: ApiProtocol) -> crate::config::ModelConfig {
-    crate::config::ModelConfig {
+fn test_model_config(protocol: ApiProtocol) -> crate::configuration::ModelConfig {
+    crate::configuration::ModelConfig {
         display_name: None,
         anthropic_thinking: Default::default(),
         anthropic_betas: Vec::new(),
@@ -282,7 +282,7 @@ fn test_model_config(protocol: ApiProtocol) -> crate::config::ModelConfig {
         text_verbosity: None,
         temperature: None,
         top_p: None,
-        prompt_cache: crate::config::PromptCacheConfig::default(),
+        prompt_cache: crate::configuration::PromptCacheConfig::default(),
         parallel_tool_calls: false,
     }
 }
@@ -296,7 +296,7 @@ fn test_provider(
     ProviderConfig {
         base_url: base_url.into(),
         jev_endpoint: None,
-        auth_mode: crate::config::ProviderAuthMode::ApiKey,
+        auth_mode: crate::configuration::ProviderAuthMode::ApiKey,
         api_key: api_key.into(),
         protocol,
         default_model: models.first().copied().unwrap_or_default().into(),
@@ -309,8 +309,8 @@ fn test_provider(
     }
 }
 
-fn resolved_runtime_catalog() -> crate::model_runtime::ResolvedRuntimeCatalog {
-    crate::model_runtime::RuntimeConfig::from_toml(
+fn resolved_runtime_catalog() -> crate::model::ResolvedRuntimeCatalog {
+    crate::model::RuntimeConfig::from_toml(
         r#"
 active_provider = "primary"
 
@@ -344,7 +344,7 @@ base_url = "https://test.example.invalid/v1"
 "#,
     )
     .expect("parse resolved runtime test catalog")
-    .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+    .resolve(&crate::model::ProtocolRegistry::builtins())
     .expect("resolve resolved runtime test catalog")
 }
 
@@ -624,7 +624,7 @@ fn expert_route_factory_rejects_an_unconfigured_model_for_a_known_provider() {
     let provider = ProviderConfig {
         base_url: "http://127.0.0.1:9876/v1".into(),
         jev_endpoint: None,
-        auth_mode: crate::config::ProviderAuthMode::ApiKey,
+        auth_mode: crate::configuration::ProviderAuthMode::ApiKey,
         api_key: "expert-key".into(),
         protocol: ApiProtocol::Completions,
         default_model: "shared".into(),
@@ -632,7 +632,7 @@ fn expert_route_factory_rejects_an_unconfigured_model_for_a_known_provider() {
         reviewer: None,
         models: indexmap::IndexMap::from([(
             "shared".into(),
-            crate::config::ModelConfig {
+            crate::configuration::ModelConfig {
                 display_name: None,
                 protocol: ApiProtocol::Completions,
                 anthropic_thinking: Default::default(),
@@ -654,7 +654,7 @@ fn expert_route_factory_rejects_an_unconfigured_model_for_a_known_provider() {
                 text_verbosity: None,
                 temperature: None,
                 top_p: None,
-                prompt_cache: crate::config::PromptCacheConfig::default(),
+                prompt_cache: crate::configuration::PromptCacheConfig::default(),
                 parallel_tool_calls: false,
             },
         )]),
@@ -914,8 +914,8 @@ mod integration_tests {
     async fn new_child_starts_with_canonical_runtime_snapshot() {
         let runtime = SubagentPool::new();
         let mut parent = test_agent();
-        parent.set_subagents_policy(crate::config::SubagentsConfig {
-            mode: crate::config::SubagentMode::Swarm,
+        parent.set_subagents_policy(crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
             max_depth: 8,
             ..Default::default()
         });
@@ -1010,7 +1010,7 @@ mod integration_tests {
 
     #[tokio::test]
     async fn swarm_children_delegate_readonly_work_through_both_execution_entries() {
-        use crate::model_runtime::{ProtocolRegistry, RuntimeConfig};
+        use crate::model::{ProtocolRegistry, RuntimeConfig};
         use serde_json::json;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::time::{Duration, timeout};
@@ -1103,8 +1103,8 @@ parallel_tool_calls = true
             .resolve(&ProtocolRegistry::builtins())
             .unwrap();
             let mut parent = Agent::new("model", 4, 8);
-            parent.set_subagents_policy(crate::config::SubagentsConfig {
-                mode: crate::config::SubagentMode::Swarm,
+            parent.set_subagents_policy(crate::configuration::SubagentsConfig {
+                mode: crate::configuration::SubagentMode::Swarm,
                 max_depth: 2,
                 ..Default::default()
             });
@@ -1284,7 +1284,7 @@ parallel_tool_calls = true
         let provider = ProviderConfig {
             base_url: "http://127.0.0.1:9876/v1".into(),
             jev_endpoint: None,
-            auth_mode: crate::config::ProviderAuthMode::ApiKey,
+            auth_mode: crate::configuration::ProviderAuthMode::ApiKey,
             api_key: "expert-key".into(),
             protocol: ApiProtocol::Completions,
             default_model: "shared".into(),
@@ -1300,7 +1300,7 @@ parallel_tool_calls = true
             reviewer: None,
             models: indexmap::IndexMap::from([(
                 "shared".into(),
-                crate::config::ModelConfig {
+                crate::configuration::ModelConfig {
                     display_name: None,
                     protocol: ApiProtocol::Completions,
                     anthropic_thinking: Default::default(),
@@ -1322,7 +1322,7 @@ parallel_tool_calls = true
                     text_verbosity: None,
                     temperature: None,
                     top_p: None,
-                    prompt_cache: crate::config::PromptCacheConfig::default(),
+                    prompt_cache: crate::configuration::PromptCacheConfig::default(),
                     parallel_tool_calls: false,
                 },
             )]),
@@ -1587,8 +1587,8 @@ parallel_tool_calls = true
         drop(child_recorder);
         let mut parent = test_agent();
         use_resolved_runtime_catalog(&mut parent);
-        parent.set_subagents_policy(crate::config::SubagentsConfig {
-            mode: crate::config::SubagentMode::Swarm,
+        parent.set_subagents_policy(crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
             ..Default::default()
         });
         let factory = ExpertRouteFactory::new_with_policies(
@@ -1631,7 +1631,7 @@ parallel_tool_calls = true
                 |agent, _, transcript, _, _, _| {
                     assert_eq!(
                         agent.subagents_policy(),
-                        &crate::config::SubagentsConfig::default()
+                        &crate::configuration::SubagentsConfig::default()
                     );
                     let records = read_records(transcript.lock().unwrap().path()).unwrap();
                     assert!(records.iter().any(|record| matches!(
@@ -1659,8 +1659,8 @@ parallel_tool_calls = true
             .session_id()
             .to_string();
         let mut parent = test_agent();
-        parent.set_subagents_policy(crate::config::SubagentsConfig {
-            mode: crate::config::SubagentMode::Swarm,
+        parent.set_subagents_policy(crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
             max_depth: 7,
             max_concurrent: 1,
             ..Default::default()
@@ -1787,7 +1787,7 @@ parallel_tool_calls = true
                         assert_eq!(agent.model(), "child-resume-model");
                         assert_eq!(
                             agent.subagents_policy().mode,
-                            crate::config::SubagentMode::Swarm
+                            crate::configuration::SubagentMode::Swarm
                         );
                         assert_eq!(agent.subagents_policy().max_depth, 7);
                         assert!(agent.history_for_test().iter().any(|item| matches!(
@@ -1836,7 +1836,7 @@ parallel_tool_calls = true
         let provider = ProviderConfig {
             base_url: "http://127.0.0.1:9876/v1".into(),
             jev_endpoint: None,
-            auth_mode: crate::config::ProviderAuthMode::ApiKey,
+            auth_mode: crate::configuration::ProviderAuthMode::ApiKey,
             api_key: "expert-key".into(),
             protocol: ApiProtocol::Completions,
             default_model: "shared".into(),
@@ -1844,7 +1844,7 @@ parallel_tool_calls = true
             reviewer: None,
             models: indexmap::IndexMap::from([(
                 "shared".into(),
-                crate::config::ModelConfig {
+                crate::configuration::ModelConfig {
                     display_name: None,
                     protocol: ApiProtocol::Completions,
                     anthropic_thinking: Default::default(),
@@ -1866,7 +1866,7 @@ parallel_tool_calls = true
                     text_verbosity: None,
                     temperature: None,
                     top_p: None,
-                    prompt_cache: crate::config::PromptCacheConfig::default(),
+                    prompt_cache: crate::configuration::PromptCacheConfig::default(),
                     parallel_tool_calls: false,
                 },
             )]),
@@ -2809,8 +2809,8 @@ parallel_tool_calls = true
         parent_recorder
             .record_session_started("primary/shared")
             .unwrap();
-        let swarm_policy = crate::config::SubagentsConfig {
-            mode: crate::config::SubagentMode::Swarm,
+        let swarm_policy = crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
             max_concurrent: 2,
             ..Default::default()
         };

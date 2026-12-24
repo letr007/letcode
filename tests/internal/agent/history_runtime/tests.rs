@@ -67,7 +67,7 @@ impl HistoryCoordinator for StubCoordinator {
 
 #[tokio::test]
 async fn background_advance_prepares_at_75_percent_and_applies_at_85_percent() {
-    let config = crate::model_runtime::RuntimeConfig::from_toml(
+    let config = crate::model::RuntimeConfig::from_toml(
         r#"
 active_provider="test"
 [providers.test]
@@ -85,7 +85,7 @@ generation={max_output_tokens=true}
 "#,
     )
     .unwrap()
-    .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+    .resolve(&crate::model::ProtocolRegistry::builtins())
     .unwrap();
     let route = config.route("test", "m").unwrap().clone();
     let mut agent = Agent::new("m", 5, 0);
@@ -98,7 +98,7 @@ generation={max_output_tokens=true}
             ..Default::default()
         },
     )]));
-    agent.set_primary_route(crate::config::ModelRoute::new("test", "m"));
+    agent.set_primary_route(crate::configuration::ModelRoute::new("test", "m"));
     agent.set_resolved_model_route(Some(Arc::new(route)));
     let directory = tempfile::tempdir().unwrap();
     let mut recorder = TranscriptRecorder::create(directory.path()).unwrap();
@@ -294,7 +294,7 @@ mod integration_tests {
                 if attempt==0 { result.unwrap(); }
               }
             });
-            let config=crate::model_runtime::RuntimeConfig::from_toml(&format!(r#"active_provider="test"
+            let config=crate::model::RuntimeConfig::from_toml(&format!(r#"active_provider="test"
 [providers.test]
 protocol="responses"
 default_model="test-model"
@@ -316,13 +316,13 @@ input_images=true
 generation={{max_output_tokens=true}}
 [providers.test.models."test-model".generation]
 max_output_tokens=4096
-"#)).unwrap().resolve(&crate::model_runtime::ProtocolRegistry::builtins()).unwrap();
+"#)).unwrap().resolve(&crate::model::ProtocolRegistry::builtins()).unwrap();
             let route=config.route("test","test-model").unwrap().clone();
             let mut agent=Agent::new("test-model",5,0);
             agent.set_model_catalog(std::collections::HashMap::from([("test-model".into(), ModelRequestMetadata {
                 context_window: Some(32_768), max_output_tokens: Some(4096), ..Default::default()
             })]));
-            agent.set_primary_route(crate::config::ModelRoute::new("test","test-model"));
+            agent.set_primary_route(crate::configuration::ModelRoute::new("test","test-model"));
             agent.set_resolved_model_route(Some(Arc::new(route)));
             let directory=tempfile::tempdir().unwrap();
             let mut recorder=TranscriptRecorder::create(directory.path()).unwrap();
@@ -336,7 +336,7 @@ max_output_tokens=4096
                     item_id: None,
                     text: "READABLE-REASONING".into(),
                     replay: Some(
-                        crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(&replay)
+                        crate::model::OpaqueReplayState::from_anthropic_thinking_blocks_json(&replay)
                             .expect("replay state"),
                     ),
                     progress_update: false,

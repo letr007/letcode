@@ -50,7 +50,7 @@ async fn pressure_consumes_multiple_route_bounded_prefixes() {
                     stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
                 }
             });
-            let config = crate::model_runtime::RuntimeConfig::from_toml(&format!(r#"active_provider="test"
+            let config = crate::model::RuntimeConfig::from_toml(&format!(r#"active_provider="test"
 [providers.test]
 protocol="responses"
 default_model="m"
@@ -64,9 +64,9 @@ input_images=true
 generation={{max_output_tokens=true}}
 [providers.test.models.m.generation]
 max_output_tokens=128
-"#)).unwrap().resolve(&crate::model_runtime::ProtocolRegistry::builtins()).unwrap();
+"#)).unwrap().resolve(&crate::model::ProtocolRegistry::builtins()).unwrap();
             let mut agent = Agent::new("m", 5, 0);
-            agent.set_primary_route(crate::config::ModelRoute::new("test", "m"));
+            agent.set_primary_route(crate::configuration::ModelRoute::new("test", "m"));
             agent.set_resolved_model_route(Some(Arc::new(config.route("test", "m").unwrap().clone())));
             agent.set_model_catalog(std::collections::HashMap::from([("m".into(), ModelRequestMetadata {
                 context_window: Some(12_000), effective_input_limit_tokens: Some(8_000), max_output_tokens: Some(128), ..Default::default()

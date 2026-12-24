@@ -1,0 +1,912 @@
+use anyhow::{Context, Result, anyhow, bail};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use toml_edit::{Array, DocumentMut, Item, Table, value};
+
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+use super::document::{RawAppConfig, missing_config_message};
+use super::tools::{RawMcpServerConfig, build_mcp_server_config};
+use super::{AppConfig, McpServerConfig, ModelRoute};
+
+static CONFIG_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) struct ConfigDocument {
+    pub text: String,
+    pub document: DocumentMut,
+    pub revision: String,
+}
+
+impl ConfigDocument {
+    fn new(text: String, document: DocumentMut) -> Self {
+        let revision = config_revision(&text);
+        Self {
+            text,
+            document,
+            revision,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ConfigConflict;
+
+impl std::fmt::Display for ConfigConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Configuration changed on disk. Reload it before saving.")
+    }
+}
+
+impl std::error::Error for ConfigConflict {}
+
+pub(super) fn config_revision(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+pub(super) fn read_config_text(config_path: &Path) -> Result<String> {
+    let target = resolve_config_target(config_path).map_err(|error| {
+        if error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|cause| cause.kind() == std::io::ErrorKind::NotFound)
+        {
+            error.context(missing_config_message(config_path))
+        } else {
+            error
+        }
+    })?;
+    let _lock = acquire_config_read_lock(&target)?;
+    fs::read_to_string(&target).map_err(|error| {
+        let message = if error.kind() == std::io::ErrorKind::NotFound {
+            missing_config_message(config_path)
+        } else {
+            format!("failed to read config file {}", config_path.display())
+        };
+        anyhow::Error::new(error).context(message)
+    })
+}
+
+fn parse_config_document(config_path: &Path, text: &str) -> Result<DocumentMut> {
+    text.parse()
+        .with_context(|| format!("failed to parse config file {}", config_path.display()))
+}
+
+pub(crate) fn read_config_document(config_path: &Path) -> Result<ConfigDocument> {
+    let text = read_config_text(config_path)?;
+    let document = parse_config_document(config_path, &text)?;
+    Ok(ConfigDocument::new(text, document))
+}
+
+pub fn persist_redact_switch(config_path: &Path, enabled: bool) -> Result<()> {
+    persist_config_document(config_path, "configuration", true, |document| {
+        set_config_scalar(document, &["global", "redact"], ConfigScalar::Bool(enabled))
+    })
+}
+
+pub fn toggle_redact_switch(config_path: &Path) -> Result<bool> {
+    let mut enabled = super::DEFAULT_REDACT;
+    persist_config_document(config_path, "configuration", true, |document| {
+        enabled = !match document.get("global").and_then(|table| table.get("redact")) {
+            Some(value) => value.as_bool().context("global.redact must be a boolean")?,
+            None => super::DEFAULT_REDACT,
+        };
+        set_config_scalar(document, &["global", "redact"], ConfigScalar::Bool(enabled))
+    })?;
+    Ok(enabled)
+}
+
+pub fn persist_expert_settings(
+    config_path: &Path,
+    agent_name: &str,
+    routes: &[ModelRoute],
+    fallback_to_main: Option<bool>,
+) -> Result<()> {
+    if !crate::delegation::supported_agent_names().any(|name| name == agent_name) {
+        bail!("unknown expert '{agent_name}'");
+    }
+
+    let update_name = "expert allowed models configuration";
+    persist_config_document(config_path, update_name, true, |document| {
+        let agents = document["agents"].or_insert(Item::Table(Table::new()));
+        let agents = agents
+            .as_table_mut()
+            .ok_or_else(|| anyhow!("config [agents] entry is not a table"))?;
+        let agent = agents
+            .entry(agent_name)
+            .or_insert(Item::Table(Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| anyhow!("agents.{agent_name} is not a configured table"))?;
+        let mut allowed_models = Array::default();
+        for route in routes {
+            allowed_models.push(route.display_name());
+        }
+        agent.insert("allowed_models", Item::Value(allowed_models.into()));
+        if let Some(enabled) = fallback_to_main {
+            agent.insert("fallback_to_main", toml_edit::value(enabled));
+        }
+        Ok(())
+    })
+}
+
+/// A scalar configuration value addressed by a dotted table path.
+#[derive(Debug)]
+pub enum ConfigScalar {
+    String(String),
+    Integer(i64),
+    Float(f64),
+    Bool(bool),
+    Array(Vec<String>),
+}
+
+/// Persist one scalar at `path` without rewriting unrelated configuration content.
+pub fn set_config_scalar(
+    document: &mut DocumentMut,
+    path: &[&str],
+    scalar: ConfigScalar,
+) -> Result<()> {
+    let item = match scalar {
+        ConfigScalar::String(v) => value(v),
+        ConfigScalar::Integer(v) => value(v),
+        ConfigScalar::Float(v) => value(v),
+        ConfigScalar::Bool(v) => value(v),
+        ConfigScalar::Array(values) => {
+            let mut array = Array::new();
+            for value in values {
+                array.push(value);
+            }
+            Item::Value(toml_edit::Value::Array(array))
+        }
+    };
+    set_config_item(document, path, item)
+}
+
+/// One editable leaf of the configuration document, in file order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfigEntry {
+    pub path: Vec<String>,
+    pub section: String,
+    pub label: String,
+    pub display: String,
+    pub kind: ConfigEntryKind,
+    pub sensitive: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigEntryKind {
+    Text,
+    Integer,
+    Float,
+    Bool,
+    Array,
+    ReadOnly,
+}
+
+pub fn config_entries_in(document: &DocumentMut) -> Vec<ConfigEntry> {
+    let mut entries = Vec::new();
+    let mut prefix = Vec::new();
+    collect_config_entries(document.as_table(), &mut prefix, &mut entries);
+    entries
+}
+
+fn collect_config_entries(
+    table: &dyn toml_edit::TableLike,
+    prefix: &mut Vec<String>,
+    entries: &mut Vec<ConfigEntry>,
+) {
+    for (key, item) in table.iter() {
+        prefix.push(key.to_string());
+        match item {
+            Item::Value(value) => entries.push(leaf_config_entry(prefix, value)),
+            Item::Table(child) => collect_config_entries(child, prefix, entries),
+            Item::ArrayOfTables(_) | Item::None => {}
+        }
+        prefix.pop();
+    }
+}
+
+pub fn leaf_config_entry(path: &[String], value: &toml_edit::Value) -> ConfigEntry {
+    let key = path.last().cloned().unwrap_or_default();
+    let output_setting = matches!(path, [providers, _, section, field] if providers == "providers" && section == "generation" && field == "max_output_tokens")
+        || matches!(path, [providers, _, models, _, section, field] if providers == "providers" && models == "models" && section == "generation" && field == "max_output_tokens");
+    let sensitive = !output_setting && is_sensitive_key(&key);
+    let (display, kind) = match value {
+        toml_edit::Value::String(text) => {
+            let raw = text.value();
+            let display = if sensitive {
+                mask_config_secret(raw)
+            } else {
+                raw.clone()
+            };
+            (display, ConfigEntryKind::Text)
+        }
+        toml_edit::Value::Integer(number) => (number.value().to_string(), ConfigEntryKind::Integer),
+        toml_edit::Value::Float(number) => (number.value().to_string(), ConfigEntryKind::Float),
+        toml_edit::Value::Boolean(flag) => (flag.value().to_string(), ConfigEntryKind::Bool),
+        toml_edit::Value::Datetime(_) => ("(datetime)".to_string(), ConfigEntryKind::ReadOnly),
+        toml_edit::Value::Array(array) => {
+            (format!("{} items", array.len()), ConfigEntryKind::Array)
+        }
+        toml_edit::Value::InlineTable(_) => ("(table)".to_string(), ConfigEntryKind::ReadOnly),
+    };
+    ConfigEntry {
+        path: path.to_vec(),
+        section: config_entry_section(path),
+        label: config_entry_label(path),
+        display,
+        kind,
+        sensitive,
+    }
+}
+
+fn config_entry_section(path: &[String]) -> String {
+    if path.len() <= 1 {
+        String::new()
+    } else {
+        path[..path.len() - 1].join(".")
+    }
+}
+
+fn config_entry_label(path: &[String]) -> String {
+    path.last().cloned().unwrap_or_default()
+}
+
+fn is_sensitive_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.contains("credential")
+        || lower.contains("api_key")
+        || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("password")
+}
+
+fn mask_config_secret(value: &str) -> String {
+    "•".repeat(value.chars().count().clamp(4, 12))
+}
+
+pub fn config_value_in(document: &DocumentMut, path: &[&str]) -> Option<(ConfigEntryKind, String)> {
+    let mut table: &dyn toml_edit::TableLike = document.as_table();
+    for (index, segment) in path.iter().enumerate() {
+        let item = table.get(segment)?;
+        if index + 1 == path.len() {
+            return item_value_text(item);
+        }
+        match item {
+            Item::Table(child) => table = child,
+            _ => return None,
+        }
+    }
+    None
+}
+
+pub fn config_array_in(document: &DocumentMut, path: &[&str]) -> Option<Vec<String>> {
+    let mut table: &dyn toml_edit::TableLike = document.as_table();
+    for (index, segment) in path.iter().enumerate() {
+        let item = table.get(segment)?;
+        if index + 1 == path.len() {
+            let array = item.as_value().and_then(toml_edit::Value::as_array)?;
+            return Some(
+                array
+                    .iter()
+                    .filter_map(|value| value.as_str().map(str::to_string))
+                    .collect(),
+            );
+        }
+        match item {
+            Item::Table(child) => table = child,
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn item_value_text(item: &Item) -> Option<(ConfigEntryKind, String)> {
+    match item {
+        Item::Value(toml_edit::Value::String(text)) => {
+            Some((ConfigEntryKind::Text, text.value().clone()))
+        }
+        Item::Value(toml_edit::Value::Integer(number)) => {
+            Some((ConfigEntryKind::Integer, number.value().to_string()))
+        }
+        Item::Value(toml_edit::Value::Float(number)) => {
+            Some((ConfigEntryKind::Float, number.value().to_string()))
+        }
+        Item::Value(toml_edit::Value::Boolean(flag)) => {
+            Some((ConfigEntryKind::Bool, flag.value().to_string()))
+        }
+        _ => None,
+    }
+}
+
+fn persist_config_document(
+    config_path: &Path,
+    update_name: &str,
+    require_full_config: bool,
+    edit: impl FnOnce(&mut DocumentMut) -> Result<()>,
+) -> Result<()> {
+    write_config_document(
+        config_path,
+        None,
+        |mut document| {
+            edit(&mut document)?;
+            Ok(document)
+        },
+        |text| {
+            if !require_full_config {
+                let raw: RawAppConfig = toml::from_str(text).with_context(|| {
+                    format!("failed to parse config file {}", config_path.display())
+                })?;
+                if raw.providers.is_empty() {
+                    return Ok(());
+                }
+            }
+            AppConfig::load_from_str_at_path(config_path, text)
+                .with_context(|| format!("failed to validate updated {update_name}"))?;
+            Ok(())
+        },
+    )
+    .map(|_| ())
+}
+
+pub fn set_config_item(document: &mut DocumentMut, path: &[&str], item: Item) -> Result<()> {
+    let (key, parents) = path
+        .split_last()
+        .ok_or_else(|| anyhow!("config path is empty"))?;
+    let mut table: &mut dyn toml_edit::TableLike = document.as_table_mut();
+    let mut inline = false;
+    for &segment in parents {
+        if table.get(segment).is_none() {
+            table.insert(segment, Item::Table(Table::new()));
+        }
+        let child = table
+            .get_mut(segment)
+            .ok_or_else(|| anyhow!("config [{segment}] is not a table"))?;
+        inline = child.is_inline_table();
+        table = child
+            .as_table_like_mut()
+            .ok_or_else(|| anyhow!("config [{segment}] is not a table"))?;
+    }
+    table.insert(key, item);
+    if inline {
+        table.fmt();
+    }
+    Ok(())
+}
+
+pub fn remove_config_table(document: &mut DocumentMut, path: &[&str]) -> Result<()> {
+    let (key, parents) = path
+        .split_last()
+        .ok_or_else(|| anyhow!("config path is empty"))?;
+    let mut table: &mut dyn toml_edit::TableLike = document.as_table_mut();
+    for &segment in parents {
+        table = table
+            .get_mut(segment)
+            .and_then(Item::as_table_like_mut)
+            .ok_or_else(|| anyhow!("config [{segment}] is not a table"))?;
+    }
+    table.remove(key);
+    Ok(())
+}
+
+pub(crate) fn save_config_document(
+    config_path: &Path,
+    expected_revision: &str,
+    document: &DocumentMut,
+) -> Result<ConfigDocument> {
+    update_config_document(config_path, expected_revision, |_| Ok(document.clone()))
+        .map(|(saved, _)| saved)
+}
+
+pub(crate) fn update_config_document(
+    config_path: &Path,
+    expected_revision: &str,
+    edit: impl FnOnce(DocumentMut) -> Result<DocumentMut>,
+) -> Result<(ConfigDocument, AppConfig)> {
+    write_config_document(config_path, Some(expected_revision), edit, |text| {
+        AppConfig::load_from_str_at_path(config_path, text)
+            .context("failed to validate updated configuration")
+    })
+}
+
+fn write_config_document<T>(
+    config_path: &Path,
+    expected_revision: Option<&str>,
+    edit: impl FnOnce(DocumentMut) -> Result<DocumentMut>,
+    validate: impl FnOnce(&str) -> Result<T>,
+) -> Result<(ConfigDocument, T)> {
+    let config_target = resolve_config_target(config_path)?;
+    let _lock = acquire_config_lock(&config_target)?;
+    let mut config_file = fs::File::open(&config_target)
+        .with_context(|| format!("failed to open config file {}", config_target.display()))?;
+    let original_metadata = config_file
+        .metadata()
+        .with_context(|| format!("failed to stat config file {}", config_target.display()))?;
+    let mut config_text = String::new();
+    config_file
+        .read_to_string(&mut config_text)
+        .with_context(|| format!("failed to read config file {}", config_target.display()))?;
+    if expected_revision.is_some_and(|revision| config_revision(&config_text) != revision) {
+        return Err(ConfigConflict.into());
+    }
+    let document = edit(parse_config_document(config_path, &config_text)?)?;
+    let updated = document.to_string();
+    let validated = validate(&updated)?;
+    atomic_write_config_with_source(
+        &config_target,
+        &config_text,
+        &original_metadata,
+        updated.as_bytes(),
+        Some(config_file),
+    )?;
+    Ok((ConfigDocument::new(updated, document), validated))
+}
+
+/// Persist one configured MCP server's enabled state without rewriting unrelated
+/// configuration content.
+pub fn persist_mcp_server_enabled(
+    config_path: &Path,
+    server_name: &str,
+    enabled: bool,
+) -> Result<McpServerConfig> {
+    let mut persisted_server = None;
+    let update_name = "MCP server state configuration";
+    persist_config_document(config_path, update_name, false, |document| {
+        let mcp = document
+            .get_mut("mcp")
+            .and_then(Item::as_table_like_mut)
+            .ok_or_else(|| anyhow!("config does not define an [mcp] table"))?;
+        let server = mcp
+            .get_mut(server_name)
+            .and_then(Item::as_table_like_mut)
+            .ok_or_else(|| anyhow!("MCP server '{server_name}' is not a configured table"))?;
+        server.insert("enabled", value(enabled));
+
+        let raw_document = toml::from_str::<toml::Value>(&document.to_string())
+            .context("failed to parse updated MCP server configuration")?;
+        let raw_server = raw_document
+            .get("mcp")
+            .and_then(toml::Value::as_table)
+            .and_then(|mcp| mcp.get(server_name))
+            .cloned()
+            .ok_or_else(|| anyhow!("updated MCP server '{server_name}' is missing"))?
+            .try_into::<RawMcpServerConfig>()
+            .with_context(|| format!("failed to parse MCP server '{server_name}'"))?;
+        persisted_server = Some(build_mcp_server_config(server_name, raw_server)?.1);
+        Ok(())
+    })?;
+    Ok(persisted_server.expect("MCP server persistence validates and stores the server"))
+}
+
+#[cfg(test)]
+pub(super) fn atomic_write_config(
+    config_path: &Path,
+    original_contents: &str,
+    original_metadata: &fs::Metadata,
+    contents: &[u8],
+) -> Result<()> {
+    atomic_write_config_with_source(
+        config_path,
+        original_contents,
+        original_metadata,
+        contents,
+        None,
+    )
+}
+
+fn atomic_write_config_with_source(
+    config_path: &Path,
+    original_contents: &str,
+    original_metadata: &fs::Metadata,
+    contents: &[u8],
+    source_file: Option<fs::File>,
+) -> Result<()> {
+    let parent = config_path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = config_path
+        .file_name()
+        .ok_or_else(|| anyhow!("config path has no file name: {}", config_path.display()))?;
+    let temp_path = parent.join(format!(
+        ".{}.{}.{}.tmp",
+        file_name.to_string_lossy(),
+        std::process::id(),
+        CONFIG_WRITE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut temp = create_config_temp_file(&temp_path, original_metadata)?;
+    let write_result = (|| -> Result<()> {
+        temp.set_permissions(original_metadata.permissions())
+            .with_context(|| {
+                format!(
+                    "failed to preserve config permissions for {}",
+                    temp_path.display()
+                )
+            })?;
+        temp.write_all(contents).with_context(|| {
+            format!(
+                "failed to write temporary config file {}",
+                temp_path.display()
+            )
+        })?;
+        temp.sync_all().with_context(|| {
+            format!(
+                "failed to sync temporary config file {}",
+                temp_path.display()
+            )
+        })?;
+        revalidate_config_source(
+            config_path,
+            original_contents,
+            original_metadata,
+            source_file.as_ref(),
+        )
+    })();
+    drop(temp);
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    drop(source_file);
+    replace_file(&temp_path, config_path).with_context(|| {
+        format!(
+            "failed to atomically replace config file {} with {}",
+            config_path.display(),
+            temp_path.display()
+        )
+    })
+}
+
+fn create_config_temp_file(temp_path: &Path, source_metadata: &fs::Metadata) -> Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        // `mode` is applied by the creation syscall, before the path can be
+        // observed. The umask may make it more restrictive, never broader.
+        options.mode(source_metadata.mode() & 0o777);
+    }
+    #[cfg(not(unix))]
+    let _ = source_metadata;
+    options.open(temp_path).with_context(|| {
+        format!(
+            "failed to create temporary config file {}",
+            temp_path.display()
+        )
+    })
+}
+
+fn revalidate_config_source(
+    config_path: &Path,
+    original_contents: &str,
+    original_metadata: &fs::Metadata,
+    source_file: Option<&fs::File>,
+) -> Result<()> {
+    let current_metadata = fs::metadata(config_path)
+        .with_context(|| format!("failed to restat config file {}", config_path.display()))?;
+    let current_contents = fs::read_to_string(config_path)
+        .with_context(|| format!("failed to reread config file {}", config_path.display()))?;
+    if current_contents != original_contents
+        || !config_metadata_matches(original_metadata, &current_metadata)
+        || source_file.is_some_and(|source| !config_source_identity_matches(source, config_path))
+    {
+        return Err(ConfigConflict.into());
+    }
+    Ok(())
+}
+
+fn config_source_identity_matches(source: &fs::File, path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        fn identity(handle: std::os::windows::io::RawHandle) -> Option<(u32, u64)> {
+            let mut information = BY_HANDLE_FILE_INFORMATION::default();
+            let ok = unsafe { GetFileInformationByHandle(handle.cast(), &mut information) };
+            (ok != 0).then_some((
+                information.dwVolumeSerialNumber,
+                ((information.nFileIndexHigh as u64) << 32) | information.nFileIndexLow as u64,
+            ))
+        }
+        let Ok(current) = fs::File::open(path) else {
+            return false;
+        };
+        match (
+            identity(source.as_raw_handle()),
+            identity(current.as_raw_handle()),
+        ) {
+            (Some(source), Some(current)) => source == current,
+            _ => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (source, path);
+        true
+    }
+}
+
+fn config_metadata_matches(expected: &fs::Metadata, current: &fs::Metadata) -> bool {
+    let basic_matches =
+        expected.len() == current.len() && expected.modified().ok() == current.modified().ok();
+    #[cfg(unix)]
+    {
+        basic_matches && expected.dev() == current.dev() && expected.ino() == current.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        basic_matches
+    }
+}
+
+pub(crate) fn resolve_config_target(config_path: &Path) -> Result<PathBuf> {
+    let mut candidate = config_path.to_path_buf();
+    let mut visited = HashSet::new();
+    for _ in 0..64 {
+        let parent = candidate
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let file_name = candidate
+            .file_name()
+            .ok_or_else(|| anyhow!("config path has no file name: {}", candidate.display()))?;
+        let target = fs::canonicalize(parent)
+            .with_context(|| format!("failed to resolve config directory {}", parent.display()))?
+            .join(file_name);
+        if !visited.insert(target.clone()) {
+            bail!("config symlink cycle at {}", target.display());
+        }
+        match fs::symlink_metadata(&target) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let link = fs::read_link(&target).with_context(|| {
+                    format!("failed to read config symlink {}", target.display())
+                })?;
+                candidate = target.parent().unwrap().join(link);
+            }
+            Ok(_) => return Ok(target),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(target),
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("failed to inspect config file {}", target.display())
+                });
+            }
+        }
+    }
+    bail!(
+        "too many config symlinks resolving {}",
+        config_path.display()
+    )
+}
+
+pub(crate) struct ConfigLock {
+    _file: fs::File,
+}
+
+pub(crate) fn replace_file(source: &Path, destination: &Path) -> Result<()> {
+    match fs::symlink_metadata(destination) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return fs::rename(source, destination).with_context(|| {
+                format!(
+                    "failed to install {} from {}",
+                    destination.display(),
+                    source.display()
+                )
+            });
+        }
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!(
+                    "failed to inspect replacement destination {}; replacement file retained at {}",
+                    destination.display(),
+                    source.display()
+                )
+            });
+        }
+        Ok(_) => {}
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+        replace_file_with_backup(
+            source,
+            destination,
+            |source, destination, backup| {
+                let wide = |path: &Path| {
+                    path.as_os_str()
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect::<Vec<_>>()
+                };
+                let source = wide(source);
+                let destination = wide(destination);
+                let backup = wide(backup);
+                let ok = unsafe {
+                    ReplaceFileW(
+                        destination.as_ptr(),
+                        source.as_ptr(),
+                        backup.as_ptr(),
+                        0,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                    )
+                };
+                if ok == 0 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            },
+            |path| fs::remove_dir_all(path),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(source, destination).with_context(|| {
+            format!(
+                "failed to replace {} with {}",
+                destination.display(),
+                source.display()
+            )
+        })
+    }
+}
+
+#[cfg(any(windows, test))]
+fn replace_file_with_backup(
+    source: &Path,
+    destination: &Path,
+    replace: impl FnOnce(&Path, &Path, &Path) -> std::io::Result<()>,
+    cleanup: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<()> {
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let backup_dir = tempfile::Builder::new()
+        .prefix(".letcode-replace-")
+        .tempdir_in(parent)
+        .with_context(|| {
+            format!(
+                "failed to create replacement backup directory for {}; replacement file retained at {}",
+                destination.display(),
+                source.display()
+            )
+        })?
+        .keep();
+    let backup = backup_dir.join("original");
+    replace(source, destination, &backup).with_context(|| {
+        format!(
+            "failed to replace {}; replacement file: {}; backup directory retained at {}",
+            destination.display(),
+            source.display(),
+            backup_dir.display()
+        )
+    })?;
+    if let Err(error) = cleanup(&backup_dir) {
+        tracing::warn!(
+            %error,
+            path = %backup_dir.display(),
+            "file replaced but replacement backup cleanup failed"
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn acquire_config_lock(config_target: &Path) -> Result<ConfigLock> {
+    let lock_path = config_lock_path(config_target)?;
+    let file = open_config_lock_file(&lock_path)?;
+    lock_file(&file)?;
+    Ok(ConfigLock { _file: file })
+}
+
+pub(super) fn config_lock_path(config_target: &Path) -> Result<PathBuf> {
+    let parent = config_target.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = config_target
+        .file_name()
+        .ok_or_else(|| anyhow!("config path has no file name: {}", config_target.display()))?;
+    Ok(parent.join(format!(".{}.lock", file_name.to_string_lossy())))
+}
+
+pub(super) fn open_config_lock_file(lock_path: &Path) -> Result<fs::File> {
+    #[cfg(unix)]
+    {
+        let mut create = fs::OpenOptions::new();
+        create
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW);
+        match create.open(lock_path) {
+            Ok(file) => return Ok(file),
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(error).with_context(|| {
+                    format!("failed to create config lock file {}", lock_path.display())
+                });
+            }
+            Err(_) => {}
+        }
+
+        let mut open = fs::OpenOptions::new();
+        open.read(true).write(true).custom_flags(libc::O_NOFOLLOW);
+        let file = open
+            .open(lock_path)
+            .with_context(|| format!("failed to open config lock file {}", lock_path.display()))?;
+        if !file
+            .metadata()
+            .with_context(|| format!("failed to stat config lock file {}", lock_path.display()))?
+            .is_file()
+        {
+            bail!(
+                "config lock path is not a regular file: {}",
+                lock_path.display()
+            );
+        }
+        Ok(file)
+    }
+
+    #[cfg(not(unix))]
+    {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)
+            .with_context(|| format!("failed to open config lock file {}", lock_path.display()))
+    }
+}
+
+#[cfg(unix)]
+fn lock_file(file: &fs::File) -> Result<()> {
+    lock_file_with_mode(file, libc::LOCK_EX)
+}
+
+#[cfg(unix)]
+fn lock_file_shared(file: &fs::File) -> Result<()> {
+    lock_file_with_mode(file, libc::LOCK_SH)
+}
+
+#[cfg(unix)]
+fn lock_file_with_mode(file: &fs::File, mode: i32) -> Result<()> {
+    let result = unsafe { libc::flock(file.as_raw_fd(), mode) };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error()).context("failed to lock config lock file");
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn lock_file(file: &fs::File) -> Result<()> {
+    fs4::fs_std::FileExt::lock_exclusive(file).context("failed to lock config lock file")
+}
+
+#[cfg(windows)]
+fn lock_file_shared(file: &fs::File) -> Result<()> {
+    fs4::fs_std::FileExt::lock_shared(file).context("failed to acquire shared config lock")
+}
+
+#[cfg(not(any(unix, windows)))]
+fn lock_file(_file: &fs::File) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn lock_file_shared(_file: &fs::File) -> Result<()> {
+    Ok(())
+}
+
+pub(super) fn acquire_config_read_lock(config_target: &Path) -> Result<ConfigLock> {
+    let lock_path = config_lock_path(config_target)?;
+    let file = open_config_lock_file(&lock_path)?;
+    lock_file_shared(&file)?;
+    Ok(ConfigLock { _file: file })
+}
+
+#[cfg(test)]
+#[path = "../../tests/internal/configuration/persistence/persistence_tests.rs"]
+mod tests;

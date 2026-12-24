@@ -183,7 +183,7 @@ impl TuiRuntime {
     ) -> (Vec<DialogItem>, Vec<ConfigFieldRef>) {
         let Some(table) = Self::config_table(document, level) else {
             let level_refs: Vec<&str> = level.iter().map(String::as_str).collect();
-            if crate::config::table_accepts_entries(&level_refs) {
+            if crate::configuration::table_accepts_entries(&level_refs) {
                 let name = level.last().cloned().unwrap_or_default();
                 let item = DialogItem::new(
                     format!("new/{}", level.join("/")),
@@ -231,8 +231,8 @@ impl TuiRuntime {
                     fields.push(ConfigFieldRef::Table(path));
                 }
                 toml_edit::Item::Value(value) => {
-                    let entry = crate::config::leaf_config_entry(&path, value);
-                    let field = if entry.kind == crate::config::ConfigEntryKind::Array {
+                    let entry = crate::configuration::leaf_config_entry(&path, value);
+                    let field = if entry.kind == crate::configuration::ConfigEntryKind::Array {
                         ConfigFieldRef::List(path.clone())
                     } else if Self::config_field_values(document, &path).is_some() {
                         ConfigFieldRef::Choice(path.clone())
@@ -251,7 +251,7 @@ impl TuiRuntime {
             }
         }
         let level_refs: Vec<&str> = level.iter().map(String::as_str).collect();
-        for name in crate::config::schema_properties(&level_refs) {
+        for name in crate::configuration::schema_properties(&level_refs) {
             if present.contains(&name) {
                 continue;
             }
@@ -265,7 +265,7 @@ impl TuiRuntime {
             }
             let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
             let field = if Self::config_field_values(document, &path).is_some() {
-                if crate::config::field_is_array(&path_refs) {
+                if crate::configuration::field_is_array(&path_refs) {
                     ConfigFieldRef::List(path.clone())
                 } else {
                     ConfigFieldRef::Choice(path.clone())
@@ -286,7 +286,7 @@ impl TuiRuntime {
         }
         let level_refs: Vec<&str> = level.iter().map(String::as_str).collect();
         if level.is_empty() {
-            for table in crate::config::entry_tables(&[]) {
+            for table in crate::configuration::entry_tables(&[]) {
                 if document.get(&table).is_some() {
                     continue;
                 }
@@ -299,7 +299,7 @@ impl TuiRuntime {
                 items.push(row);
                 fields.push(ConfigFieldRef::NewEntry(table));
             }
-        } else if crate::config::table_accepts_entries(&level_refs) {
+        } else if crate::configuration::table_accepts_entries(&level_refs) {
             let name = level.last().cloned().unwrap_or_default();
             let row = DialogItem::new(
                 format!("new/{}", level.join("/")),
@@ -323,7 +323,7 @@ impl TuiRuntime {
         let baseline = self.config_baseline_document();
         let mut items = Vec::new();
         let mut fields = Vec::new();
-        for entry in crate::config::config_entries_in(document) {
+        for entry in crate::configuration::config_entries_in(document) {
             let modified = Self::config_field_modified(document, baseline, &entry.path);
             if !Self::config_entry_visible(document, &entry.path)
                 || !entry.path.join(".").to_lowercase().contains(&needle)
@@ -331,7 +331,7 @@ impl TuiRuntime {
                 continue;
             }
             let path: Vec<&str> = entry.path.iter().map(String::as_str).collect();
-            let field = if entry.kind == crate::config::ConfigEntryKind::Array {
+            let field = if entry.kind == crate::configuration::ConfigEntryKind::Array {
                 ConfigFieldRef::List(entry.path.clone())
             } else if Self::config_field_values(document, &entry.path).is_some() {
                 ConfigFieldRef::Choice(entry.path.clone())
@@ -342,11 +342,13 @@ impl TuiRuntime {
             let section = entry.path.first().cloned().unwrap_or_default();
             items.push(
                 DialogItem::new(entry.path.join("."), entry.label, Some(entry.display))
-                    .with_description(crate::config::field_schema(&path).map(|(fallback, key)| {
-                        self.state
-                            .t_opt(&format!("config.schema.{key}"))
-                            .unwrap_or(fallback)
-                    }))
+                    .with_description(crate::configuration::field_schema(&path).map(
+                        |(fallback, key)| {
+                            self.state
+                                .t_opt(&format!("config.schema.{key}"))
+                                .unwrap_or(fallback)
+                        },
+                    ))
                     .with_modified(modified)
                     .with_section(section)
                     .with_right_detail(affordance),
@@ -381,7 +383,7 @@ impl TuiRuntime {
     }
 
     pub(super) fn config_description(state: &TuiState, path: &[&str]) -> Option<String> {
-        crate::config::field_schema(path).map(|(fallback, key)| {
+        crate::configuration::field_schema(path).map(|(fallback, key)| {
             state
                 .t_opt(&format!("config.schema.{key}"))
                 .unwrap_or(fallback)
@@ -389,14 +391,14 @@ impl TuiRuntime {
     }
 
     pub(super) fn config_affordance(
-        entry: &crate::config::ConfigEntry,
+        entry: &crate::configuration::ConfigEntry,
         field: &ConfigFieldRef,
     ) -> String {
         match field {
             ConfigFieldRef::Choice(_) | ConfigFieldRef::List(_) => return "▸".to_string(),
             _ => {}
         }
-        if entry.kind == crate::config::ConfigEntryKind::Bool {
+        if entry.kind == crate::configuration::ConfigEntryKind::Bool {
             return if entry.display == "true" {
                 "[x]"
             } else {
@@ -418,10 +420,10 @@ impl TuiRuntime {
         path: &[String],
     ) -> Option<String> {
         let refs: Vec<&str> = path.iter().map(String::as_str).collect();
-        if let Some((kind, display)) = crate::config::config_value_in(document, &refs) {
+        if let Some((kind, display)) = crate::configuration::config_value_in(document, &refs) {
             return Some(format!("{kind:?}\u{1f}{display}"));
         }
-        crate::config::config_array_in(document, &refs)
+        crate::configuration::config_array_in(document, &refs)
             .map(|values| format!("array\u{1f}{}", values.join("\u{1f}")))
     }
 
@@ -463,9 +465,11 @@ impl TuiRuntime {
             }
             (Some("providers"), 2) => {
                 let name = name?;
-                let protocol =
-                    crate::config::config_value_in(document, &["providers", name, "protocol"])
-                        .map(|(_, value)| value);
+                let protocol = crate::configuration::config_value_in(
+                    document,
+                    &["providers", name, "protocol"],
+                )
+                .map(|(_, value)| value);
                 let default_model = Self::config_provider_default_model(document, name);
                 let models = Self::config_child_table_count(
                     document,
@@ -499,12 +503,12 @@ impl TuiRuntime {
             }
             (Some("providers"), 4) => {
                 let model = path.get(3)?;
-                let display = crate::config::config_value_in(
+                let display = crate::configuration::config_value_in(
                     document,
                     &["providers", name?, "models", model, "display"],
                 )
                 .map(|(_, value)| value);
-                let strategy = crate::config::config_value_in(
+                let strategy = crate::configuration::config_value_in(
                     document,
                     &["providers", name?, "models", model, "strategy"],
                 )
@@ -524,13 +528,14 @@ impl TuiRuntime {
             (Some("agents"), 2) => {
                 let name = name?;
                 let provider =
-                    crate::config::config_value_in(document, &["agents", name, "provider"])
+                    crate::configuration::config_value_in(document, &["agents", name, "provider"])
                         .map(|(_, value)| value);
-                let model = crate::config::config_value_in(document, &["agents", name, "model"])
-                    .map(|(_, value)| value);
+                let model =
+                    crate::configuration::config_value_in(document, &["agents", name, "model"])
+                        .map(|(_, value)| value);
                 let route = match (provider, model) {
                     (Some(provider), Some(model)) => Some(format!("{provider}/{model}")),
-                    _ => crate::config::config_array_in(
+                    _ => crate::configuration::config_array_in(
                         document,
                         &["agents", name, "allowed_models"],
                     )
@@ -575,13 +580,14 @@ impl TuiRuntime {
                 } else if remote.is_some() {
                     "remote".to_string()
                 } else {
-                    crate::config::config_value_in(document, &["mcp", name, "type"])
+                    crate::configuration::config_value_in(document, &["mcp", name, "type"])
                         .map(|(_, value)| value)
                         .unwrap_or_else(|| "local".to_string())
                 };
-                let enabled = crate::config::config_value_in(document, &["mcp", name, "enabled"])
-                    .map(|(_, value)| value)
-                    .unwrap_or_else(|| "true".to_string());
+                let enabled =
+                    crate::configuration::config_value_in(document, &["mcp", name, "enabled"])
+                        .map(|(_, value)| value)
+                        .unwrap_or_else(|| "true".to_string());
                 let state = if enabled == "true" {
                     self.state.t("config.enabled")
                 } else {
@@ -600,11 +606,11 @@ impl TuiRuntime {
                 Some(parts.join(" · "))
             }
             (Some("permissions"), 1) => {
-                crate::config::config_value_in(document, &["permissions", "mode"])
+                crate::configuration::config_value_in(document, &["permissions", "mode"])
                     .map(|(_, value)| value)
             }
             (Some("subagents"), 1) => {
-                crate::config::config_value_in(document, &["subagents", "mode"])
+                crate::configuration::config_value_in(document, &["subagents", "mode"])
                     .map(|(_, value)| value)
             }
             _ => None,
@@ -692,10 +698,10 @@ impl TuiRuntime {
             .config_path
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("configuration path is unavailable"))?;
-        crate::config::toggle_redact_switch(config_path)
+        crate::configuration::toggle_redact_switch(config_path)
     }
 
-    fn set_config_draft(&mut self, baseline: Option<crate::config::ConfigDocument>) {
+    fn set_config_draft(&mut self, baseline: Option<crate::configuration::ConfigDocument>) {
         self.config_draft = baseline.as_ref().map(|base| base.document.clone());
         self.config_draft_baseline = baseline;
     }
@@ -728,7 +734,8 @@ impl TuiRuntime {
                 .show_toast(self.state.t("config.unavailable"), ToastKind::Error);
             return false;
         };
-        match crate::config::save_config_document(config_path, &baseline.revision, document) {
+        match crate::configuration::save_config_document(config_path, &baseline.revision, document)
+        {
             Ok(saved) => {
                 self.set_config_draft(Some(saved));
                 if let Some(dialog) = self.state.dialog_mut() {
@@ -816,7 +823,7 @@ impl TuiRuntime {
             );
             let nested = local.is_some() || remote.is_some();
             let flat_local =
-                crate::config::config_array_in(document, &["mcp", &path[1], "command"])
+                crate::configuration::config_array_in(document, &["mcp", &path[1], "command"])
                     .is_some_and(|values| !values.is_empty())
                     || Self::config_table(
                         document,
@@ -937,13 +944,16 @@ impl TuiRuntime {
         }
         let provider =
             Self::config_text(document, &["agents", "reviewer", "provider"]).or_else(|| {
-                crate::config::config_array_in(document, &["agents", "reviewer", "allowed_models"])
-                    .and_then(|routes| routes.first().cloned())
-                    .and_then(|route| {
-                        route
-                            .split_once('/')
-                            .map(|(provider, _)| provider.to_string())
-                    })
+                crate::configuration::config_array_in(
+                    document,
+                    &["agents", "reviewer", "allowed_models"],
+                )
+                .and_then(|routes| routes.first().cloned())
+                .and_then(|route| {
+                    route
+                        .split_once('/')
+                        .map(|(provider, _)| provider.to_string())
+                })
             })?;
         (Self::config_text(document, &["providers", &provider, "reviewer"]).as_deref()
             == Some("jev"))
@@ -952,19 +962,19 @@ impl TuiRuntime {
 
     pub(super) fn config_path_present(document: &toml_edit::DocumentMut, path: &[String]) -> bool {
         let refs: Vec<&str> = path.iter().map(String::as_str).collect();
-        crate::config::config_value_in(document, &refs).is_some()
-            || crate::config::config_array_in(document, &refs).is_some()
+        crate::configuration::config_value_in(document, &refs).is_some()
+            || crate::configuration::config_array_in(document, &refs).is_some()
             || Self::config_table(document, path).is_some()
     }
 
     pub(super) fn config_bool(document: &toml_edit::DocumentMut, path: &[&str]) -> Option<bool> {
-        crate::config::config_value_in(document, path).and_then(|value| {
-            (value.0 == crate::config::ConfigEntryKind::Bool).then_some(value.1 == "true")
+        crate::configuration::config_value_in(document, path).and_then(|value| {
+            (value.0 == crate::configuration::ConfigEntryKind::Bool).then_some(value.1 == "true")
         })
     }
 
     pub(super) fn config_text(document: &toml_edit::DocumentMut, path: &[&str]) -> Option<String> {
-        crate::config::config_value_in(document, path).map(|value| value.1)
+        crate::configuration::config_value_in(document, path).map(|value| value.1)
     }
 
     pub(super) fn config_model_scope(path: &[String]) -> Option<(&str, &str)> {
@@ -1090,7 +1100,7 @@ impl TuiRuntime {
                 && path[5] == "reasoning_effort")
         {
             return Some(
-                crate::config::REASONING_EFFORTS
+                crate::configuration::REASONING_EFFORTS
                     .iter()
                     .map(|value| value.to_string())
                     .collect(),
@@ -1113,11 +1123,13 @@ impl TuiRuntime {
             match path[2].as_str() {
                 "provider" => return Self::config_table_names(document, &["providers"]),
                 "model" => {
-                    let agent_provider = crate::config::config_value_in(
+                    let agent_provider = crate::configuration::config_value_in(
                         document,
                         &["agents", path[1].as_str(), "provider"],
                     )
-                    .or_else(|| crate::config::config_value_in(document, &["active_provider"]))
+                    .or_else(|| {
+                        crate::configuration::config_value_in(document, &["active_provider"])
+                    })
                     .map(|(_, value)| value)
                     .or_else(|| {
                         Self::config_table_names(document, &["providers"])?
@@ -1130,7 +1142,7 @@ impl TuiRuntime {
             }
         }
         let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
-        crate::config::field_enum(&path_refs)
+        crate::configuration::field_enum(&path_refs)
     }
 
     fn config_model_names(
@@ -1190,7 +1202,7 @@ impl TuiRuntime {
             return;
         };
         let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
-        let array = crate::config::config_array_in(document, &path_refs);
+        let array = crate::configuration::config_array_in(document, &path_refs);
         let values = match &array {
             Some(values) => values.clone(),
             None => {
@@ -1200,7 +1212,7 @@ impl TuiRuntime {
                 values
             }
         };
-        let current = crate::config::config_value_in(document, &path_refs)
+        let current = crate::configuration::config_value_in(document, &path_refs)
             .map(|(_, value)| value)
             .or_else(|| Self::config_effective_missing_value(document, path));
         let mut items = values
@@ -1254,7 +1266,7 @@ impl TuiRuntime {
         if Self::config_max_output_path(&path_refs) {
             return true;
         }
-        crate::config::field_enum(&path_refs).is_none()
+        crate::configuration::field_enum(&path_refs).is_none()
             && Self::config_field_values(document, path).is_some()
     }
 
@@ -1331,7 +1343,7 @@ impl TuiRuntime {
             return;
         };
         let result = self.edit_config_document(|document| {
-            crate::config::set_config_scalar(document, &path_refs, scalar)
+            crate::configuration::set_config_scalar(document, &path_refs, scalar)
         });
         match result {
             Ok(()) => {
@@ -1358,24 +1370,28 @@ impl TuiRuntime {
         prefix.last() == Some(&"generation") && *last == "max_output_tokens"
     }
 
-    fn config_scalar_for(path: &[&str], value: &str) -> Option<crate::config::ConfigScalar> {
+    fn config_scalar_for(path: &[&str], value: &str) -> Option<crate::configuration::ConfigScalar> {
         if Self::config_auto_capability_path(path) {
             return Some(match value {
-                "true" => crate::config::ConfigScalar::Bool(true),
-                "false" => crate::config::ConfigScalar::Bool(false),
-                _ => crate::config::ConfigScalar::String(value.to_string()),
+                "true" => crate::configuration::ConfigScalar::Bool(true),
+                "false" => crate::configuration::ConfigScalar::Bool(false),
+                _ => crate::configuration::ConfigScalar::String(value.to_string()),
             });
         }
         if Self::config_max_output_path(path) {
             return match value {
-                "auto" | "omit" => Some(crate::config::ConfigScalar::String(value.to_string())),
+                "auto" | "omit" => Some(crate::configuration::ConfigScalar::String(
+                    value.to_string(),
+                )),
                 _ => value
                     .parse::<i64>()
                     .ok()
-                    .map(crate::config::ConfigScalar::Integer),
+                    .map(crate::configuration::ConfigScalar::Integer),
             };
         }
-        Some(crate::config::ConfigScalar::String(value.to_string()))
+        Some(crate::configuration::ConfigScalar::String(
+            value.to_string(),
+        ))
     }
 
     fn config_invalid_number(&mut self) {
@@ -1386,9 +1402,9 @@ impl TuiRuntime {
         self.state.show_toast(message, ToastKind::Error);
     }
 
-    fn commit_config_scalar(&mut self, path: &[&str], scalar: crate::config::ConfigScalar) {
+    fn commit_config_scalar(&mut self, path: &[&str], scalar: crate::configuration::ConfigScalar) {
         let result = self.edit_config_document(|document| {
-            crate::config::set_config_scalar(document, path, scalar)
+            crate::configuration::set_config_scalar(document, path, scalar)
         });
         match result {
             Ok(()) => {
@@ -1409,7 +1425,7 @@ impl TuiRuntime {
         let next = self
             .config_draft
             .as_ref()
-            .and_then(|document| crate::config::config_array_in(document, &path_refs))
+            .and_then(|document| crate::configuration::config_array_in(document, &path_refs))
             .map(|values| values.len())
             .unwrap_or(0);
         if self.config_list_has_choices(&path) {
@@ -1445,7 +1461,7 @@ impl TuiRuntime {
         let Some(mut values) = self
             .config_draft
             .as_ref()
-            .and_then(|document| crate::config::config_array_in(document, &path_refs))
+            .and_then(|document| crate::configuration::config_array_in(document, &path_refs))
         else {
             return;
         };
@@ -1454,10 +1470,10 @@ impl TuiRuntime {
         }
         values.remove(index);
         let result = self.edit_config_document(|document| {
-            crate::config::set_config_scalar(
+            crate::configuration::set_config_scalar(
                 document,
                 &path_refs,
-                crate::config::ConfigScalar::Array(values),
+                crate::configuration::ConfigScalar::Array(values),
             )
         });
         match result {
@@ -1480,7 +1496,7 @@ impl TuiRuntime {
         let buffer = self
             .config_draft
             .as_ref()
-            .and_then(|document| crate::config::config_array_in(document, &path_refs))
+            .and_then(|document| crate::configuration::config_array_in(document, &path_refs))
             .and_then(|values| values.get(*index).cloned())
             .unwrap_or_default();
         self.state.config_edit = Some(crate::tui::state::ConfigEditState {
@@ -1495,7 +1511,7 @@ impl TuiRuntime {
         let Some(mut values) = self
             .config_draft
             .as_ref()
-            .and_then(|document| crate::config::config_array_in(document, &path_refs))
+            .and_then(|document| crate::configuration::config_array_in(document, &path_refs))
         else {
             return;
         };
@@ -1507,10 +1523,10 @@ impl TuiRuntime {
             index
         };
         let result = self.edit_config_document(|document| {
-            crate::config::set_config_scalar(
+            crate::configuration::set_config_scalar(
                 document,
                 &path_refs,
-                crate::config::ConfigScalar::Array(values),
+                crate::configuration::ConfigScalar::Array(values),
             )
         });
         match result {
@@ -1555,7 +1571,7 @@ impl TuiRuntime {
 
     pub(super) fn commit_config_new_item(&mut self, path: &[String]) {
         let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
-        let item = crate::config::default_value(&path_refs)
+        let item = crate::configuration::default_value(&path_refs)
             .unwrap_or_else(|| toml_edit::Item::Table(toml_edit::Table::new()));
         let result = self.edit_config_document(|document| {
             if let ["providers", provider, "models", model] = path_refs.as_slice() {
@@ -1564,15 +1580,15 @@ impl TuiRuntime {
                     && only != model
                 {
                     if Self::config_text(document, &["providers", provider, "model"]).is_none() {
-                        crate::config::set_config_scalar(
+                        crate::configuration::set_config_scalar(
                             document,
                             &["providers", provider, "model"],
-                            crate::config::ConfigScalar::String(only.clone()),
+                            crate::configuration::ConfigScalar::String(only.clone()),
                         )?;
                     } else if Self::config_table_names(document, &["providers", provider, "models"])
                         .is_none_or(|models| models.is_empty())
                     {
-                        crate::config::set_config_item(
+                        crate::configuration::set_config_item(
                             document,
                             &["providers", provider, "models", only],
                             toml_edit::Item::Table(toml_edit::Table::new()),
@@ -1580,7 +1596,7 @@ impl TuiRuntime {
                     }
                 }
             }
-            crate::config::set_config_item(document, &path_refs, item)
+            crate::configuration::set_config_item(document, &path_refs, item)
         });
         match result {
             Ok(()) => {
@@ -1621,13 +1637,13 @@ impl TuiRuntime {
         if let Some(path) = field.and_then(ConfigFieldRef::path) {
             let refs: Vec<&str> = path.iter().map(String::as_str).collect();
             let mut meta = Vec::new();
-            if let Some(default) = crate::config::default_display(&refs) {
+            if let Some(default) = crate::configuration::default_display(&refs) {
                 meta.push(format!("{} {default}", self.state.t("config.default")));
             }
             if let Some((kind, _)) = self
                 .config_draft
                 .as_ref()
-                .and_then(|document| crate::config::config_value_in(document, &refs))
+                .and_then(|document| crate::configuration::config_value_in(document, &refs))
             {
                 meta.push(self.state.t(Self::config_kind_key(kind)).to_string());
             }
@@ -1641,15 +1657,14 @@ impl TuiRuntime {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
-    pub(super) fn config_kind_key(kind: crate::config::ConfigEntryKind) -> &'static str {
+    pub(super) fn config_kind_key(kind: crate::configuration::ConfigEntryKind) -> &'static str {
         match kind {
-            crate::config::ConfigEntryKind::Text | crate::config::ConfigEntryKind::ReadOnly => {
-                "config.kind_text"
-            }
-            crate::config::ConfigEntryKind::Integer => "config.kind_integer",
-            crate::config::ConfigEntryKind::Float => "config.kind_float",
-            crate::config::ConfigEntryKind::Bool => "config.kind_bool",
-            crate::config::ConfigEntryKind::Array => "config.kind_array",
+            crate::configuration::ConfigEntryKind::Text
+            | crate::configuration::ConfigEntryKind::ReadOnly => "config.kind_text",
+            crate::configuration::ConfigEntryKind::Integer => "config.kind_integer",
+            crate::configuration::ConfigEntryKind::Float => "config.kind_float",
+            crate::configuration::ConfigEntryKind::Bool => "config.kind_bool",
+            crate::configuration::ConfigEntryKind::Array => "config.kind_array",
         }
     }
 
@@ -1708,15 +1723,19 @@ impl TuiRuntime {
                 let kind = self
                     .config_draft
                     .as_ref()
-                    .and_then(|document| crate::config::config_value_in(document, &path_refs))
+                    .and_then(|document| {
+                        crate::configuration::config_value_in(document, &path_refs)
+                    })
                     .map(|(kind, _)| kind);
                 match kind {
-                    Some(crate::config::ConfigEntryKind::Bool) => {
+                    Some(crate::configuration::ConfigEntryKind::Bool) => {
                         self.toggle_config_bool(&path, detail.as_deref() == Some("true"))
                     }
-                    Some(crate::config::ConfigEntryKind::Text)
-                    | Some(crate::config::ConfigEntryKind::Integer)
-                    | Some(crate::config::ConfigEntryKind::Float) => self.begin_config_edit(&path),
+                    Some(crate::configuration::ConfigEntryKind::Text)
+                    | Some(crate::configuration::ConfigEntryKind::Integer)
+                    | Some(crate::configuration::ConfigEntryKind::Float) => {
+                        self.begin_config_edit(&path)
+                    }
                     _ => {}
                 }
             }
@@ -1866,19 +1885,20 @@ impl TuiRuntime {
             return;
         };
         let refs: Vec<&str> = path.iter().map(String::as_str).collect();
-        if crate::config::default_display(&refs).is_none() {
+        if crate::configuration::default_display(&refs).is_none() {
             return;
         }
         let Some(document) = self.config_draft.as_ref() else {
             return;
         };
-        let present = crate::config::config_value_in(document, &refs).is_some()
-            || crate::config::config_array_in(document, &refs).is_some();
+        let present = crate::configuration::config_value_in(document, &refs).is_some()
+            || crate::configuration::config_array_in(document, &refs).is_some();
         if !present {
             return;
         }
-        let result = self
-            .edit_config_document(|document| crate::config::remove_config_table(document, &refs));
+        let result = self.edit_config_document(|document| {
+            crate::configuration::remove_config_table(document, &refs)
+        });
         if result.is_ok() {
             self.refresh_config_dialog();
             self.sync_config_dialog_description();
@@ -1892,7 +1912,7 @@ impl TuiRuntime {
     pub(super) fn remove_config_table(&mut self, path: Vec<String>) {
         let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
         let result = self.edit_config_document(|document| {
-            crate::config::remove_config_table(document, &path_refs)
+            crate::configuration::remove_config_table(document, &path_refs)
         });
         match result {
             Ok(()) => {
@@ -1907,10 +1927,10 @@ impl TuiRuntime {
     pub(super) fn toggle_config_bool(&mut self, segments: &[String], current: bool) {
         let path: Vec<&str> = segments.iter().map(String::as_str).collect();
         let result = self.edit_config_document(|document| {
-            crate::config::set_config_scalar(
+            crate::configuration::set_config_scalar(
                 document,
                 &path,
-                crate::config::ConfigScalar::Bool(!current),
+                crate::configuration::ConfigScalar::Bool(!current),
             )
         });
         match result {
@@ -1932,14 +1952,14 @@ impl TuiRuntime {
             Self::config_table(document, parents)
                 .and_then(|table| table.get(key))
                 .and_then(toml_edit::Item::as_value)
-                .is_some_and(|value| crate::config::leaf_config_entry(path, value).sensitive)
+                .is_some_and(|value| crate::configuration::leaf_config_entry(path, value).sensitive)
         });
         let buffer = if sensitive {
             String::new()
         } else {
             self.config_draft
                 .as_ref()
-                .and_then(|document| crate::config::config_value_in(document, &path_refs))
+                .and_then(|document| crate::configuration::config_value_in(document, &path_refs))
                 .map(|(_, text)| text)
                 .unwrap_or_default()
         };
@@ -1964,7 +1984,9 @@ impl TuiRuntime {
                 Self::config_table(document, parents)
                     .and_then(|table| table.get(key))
                     .and_then(toml_edit::Item::as_value)
-                    .is_some_and(|value| crate::config::leaf_config_entry(path, value).sensitive)
+                    .is_some_and(|value| {
+                        crate::configuration::leaf_config_entry(path, value).sensitive
+                    })
             })
         {
             self.state.config_edit = None;
@@ -1998,12 +2020,14 @@ impl TuiRuntime {
                 let kind = self
                     .config_draft
                     .as_ref()
-                    .and_then(|document| crate::config::config_value_in(document, &path_refs))
+                    .and_then(|document| {
+                        crate::configuration::config_value_in(document, &path_refs)
+                    })
                     .map(|(kind, _)| kind)
-                    .unwrap_or(crate::config::ConfigEntryKind::Text);
+                    .unwrap_or(crate::configuration::ConfigEntryKind::Text);
                 let scalar = match kind {
-                    crate::config::ConfigEntryKind::Integer => match value.parse::<i64>() {
-                        Ok(number) => crate::config::ConfigScalar::Integer(number),
+                    crate::configuration::ConfigEntryKind::Integer => match value.parse::<i64>() {
+                        Ok(number) => crate::configuration::ConfigScalar::Integer(number),
                         Err(_) => {
                             let message = self.state.t("config.invalid_number");
                             if let Some(dialog) = self.state.dialog_mut() {
@@ -2013,8 +2037,8 @@ impl TuiRuntime {
                             return;
                         }
                     },
-                    crate::config::ConfigEntryKind::Float => match value.parse::<f64>() {
-                        Ok(number) => crate::config::ConfigScalar::Float(number),
+                    crate::configuration::ConfigEntryKind::Float => match value.parse::<f64>() {
+                        Ok(number) => crate::configuration::ConfigScalar::Float(number),
                         Err(_) => {
                             let message = self.state.t("config.invalid_float");
                             if let Some(dialog) = self.state.dialog_mut() {
@@ -2024,7 +2048,7 @@ impl TuiRuntime {
                             return;
                         }
                     },
-                    _ => crate::config::ConfigScalar::String(value.clone()),
+                    _ => crate::configuration::ConfigScalar::String(value.clone()),
                 };
                 self.commit_config_scalar(&path_refs, scalar);
             }
@@ -2034,7 +2058,7 @@ impl TuiRuntime {
 
     pub(super) fn report_config_save_failure(&mut self, error: anyhow::Error) {
         tracing::warn!(%error, "failed to persist configuration change");
-        let error_text = if error.is::<crate::config::ConfigConflict>() {
+        let error_text = if error.is::<crate::configuration::ConfigConflict>() {
             self.state.t("config.save_conflict")
         } else {
             format!("{error:#}")
@@ -2062,7 +2086,7 @@ impl TuiRuntime {
         match self
             .config_path
             .as_deref()
-            .map(crate::config::read_config_document)
+            .map(crate::configuration::read_config_document)
             .transpose()
         {
             Ok(baseline) => self.set_config_draft(baseline),

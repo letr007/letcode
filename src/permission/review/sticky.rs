@@ -66,7 +66,7 @@ impl StickyAutoReviewer {
         parent: &Agent,
         template: &AgentTemplate,
         takeover_child_session_id: Option<&str>,
-    ) -> Result<crate::config::ModelRoute> {
+    ) -> Result<crate::configuration::ModelRoute> {
         let recorded_route = takeover_child_session_id
             .map(|child_session_id| -> Result<_> {
                 let records = read_records_allow_partial_tail(
@@ -78,7 +78,7 @@ impl StickyAutoReviewer {
                         "takeover failed: child `{child_session_id}` has no recorded model route"
                     )
                 })?;
-                crate::config::ModelRoute::parse(&route).map_err(|error| {
+                crate::configuration::ModelRoute::parse(&route).map_err(|error| {
                     anyhow!(
                         "takeover failed: child `{child_session_id}` recorded an invalid model route: {error}"
                     )
@@ -93,7 +93,11 @@ impl StickyAutoReviewer {
         )
     }
 
-    fn route_has_api_key(&self, parent: &Agent, route: &crate::config::ModelRoute) -> Result<bool> {
+    fn route_has_api_key(
+        &self,
+        parent: &Agent,
+        route: &crate::configuration::ModelRoute,
+    ) -> Result<bool> {
         self.route_api_key_configured
             .lock()
             .map_err(|_| anyhow!("route credential state poisoned"))
@@ -113,7 +117,7 @@ impl StickyAutoReviewer {
             })
     }
 
-    fn missing_api_key_rationale(&self, route: &crate::config::ModelRoute) -> String {
+    fn missing_api_key_rationale(&self, route: &crate::configuration::ModelRoute) -> String {
         let hint = self
             .provider_api_key_hints
             .lock()

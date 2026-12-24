@@ -1,7 +1,7 @@
 use crate::agent::{Agent, AgentTemplate, HistorianFailure, HistoryCoordinator, HistoryWork};
 use crate::context_history::HistoryPublication;
 use crate::event_store::{HistorianExchangeEvent, TranscriptEvent};
-use crate::model_runtime::ModelFailure;
+use crate::model::ModelFailure;
 use crate::session::TranscriptRecorder;
 use crate::subagent::events::SubagentEventSender;
 use crate::subagent::{SubagentPool, SubagentRunGovernance, SubagentRunSummary, SubagentStatus};
@@ -23,7 +23,7 @@ struct Pending {
         Result<HistoryPublication>,
         Option<crate::historian::FailureClass>,
     )>,
-    route: Option<crate::config::ModelRoute>,
+    route: Option<crate::configuration::ModelRoute>,
     is_fallback: bool,
     cancelled: Arc<Mutex<bool>>,
 }
@@ -70,7 +70,7 @@ impl HistorianFailure {
         self.first_source_id.as_deref() == first && self.failed_at.elapsed() < delay
     }
 
-    pub(crate) fn fallback_candidate(&self) -> Option<&crate::config::ModelRoute> {
+    pub(crate) fn fallback_candidate(&self) -> Option<&crate::configuration::ModelRoute> {
         if self.is_fallback
             || self.failed_at.elapsed() >= HISTORIAN_RETRY_COOLDOWN
             || (self.class == crate::historian::FailureClass::Overflow

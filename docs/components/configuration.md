@@ -497,10 +497,12 @@ protocol = "responses"
 
 ## 源码索引
 
-- `src/config.rs` 定义配置结构和加载入口。
-- `src/config/model.rs` 选择默认服务商，处理审核模型的配置引用。
-- `src/config/persistence.rs` 负责保留文件格式、检查保存冲突和原子替换。
-- `src/config/watcher.rs` 合并文件通知，向各会话发布最近一次有效快照或加载错误。
-- `src/config/schema.rs` 解析内置 JSON Schema，提供字段信息。
+- `src/configuration/document.rs` 解析和校验 TOML 文档。
+- `src/configuration/snapshot.rs` 提供配置快照和路由查询。
+- `src/configuration/model.rs` 选择默认服务商并请求模型目录。
+- `src/configuration/agents.rs` 核对专家路由和审核模型的配置引用。
+- `src/configuration/persistence.rs` 负责保留文件格式、检查保存冲突和原子替换。
+- `src/configuration/watcher.rs` 合并文件通知，向各会话发布最近一次有效快照或加载错误。
+- `src/configuration/schema.rs` 解析内置 JSON Schema，提供字段信息。
 - `src/tui/runtime/config.rs` 处理终端配置编辑器的交互和草稿。
 - `src/tui/recover.rs` 提供启动时的配置修复入口。

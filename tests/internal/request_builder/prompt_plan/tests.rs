@@ -38,7 +38,7 @@ fn prompt_plan_marks_stable_prefix_boundary() {
 
 #[test]
 fn assistant_turn_without_calls_keeps_reasoning_and_replay_in_prompt_content() {
-    let replay = crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
+    let replay = crate::model::OpaqueReplayState::from_anthropic_thinking_blocks_json(
         r#"[{"type":"thinking","signature":"signed"}]"#,
     )
     .expect("replay state");

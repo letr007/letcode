@@ -1,6 +1,6 @@
-use crate::config::FakeConfig;
-use crate::config::PermissionMode;
-use crate::model_runtime::fixture::{
+use crate::configuration::FakeConfig;
+use crate::configuration::PermissionMode;
+use crate::model::fixture::{
     AntigravityRequestContext, ClaudeRequestContext, CodexRequestContext,
     ENVIRONMENT_CONTEXT_MARKER, FakeIdentity, antigravity_defaults, claude_defaults,
     claude_version_fingerprint, command_output, date_in_timezone, defaults, host_arch, host_os,
@@ -452,7 +452,7 @@ fn stainless_arch() -> String {
 }
 
 fn device_id_from(installation_id: &str) -> String {
-    crate::request_builder::sha256_hex(installation_id.as_bytes())
+    crate::model::sha256_hex(installation_id.as_bytes())
 }
 
 fn default_betas(permissions: PermissionMode) -> Vec<String> {

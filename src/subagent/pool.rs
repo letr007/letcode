@@ -12,7 +12,7 @@ use tokio::time::{Duration, Instant, timeout_at};
 use super::events::{SubagentEventSender, emit_error, emit_status, run_child_prompt};
 use super::governance::SubagentRunGovernance;
 use crate::agent::{Agent, AgentFactory, AgentTemplate, SubagentInvocation};
-use crate::config::ModelRoute;
+use crate::configuration::ModelRoute;
 use crate::tool::{NormalizedSubagentInput, SubagentPathScope};
 
 use crate::event_store::{
@@ -174,7 +174,7 @@ impl SubagentPoolState {
 
 #[derive(Default)]
 struct SwarmAuthority {
-    policy: Option<crate::config::SubagentsConfig>,
+    policy: Option<crate::configuration::SubagentsConfig>,
     members: std::collections::BTreeMap<String, super::SwarmMember>,
     next_ordinal: u32,
     mailboxes: std::collections::HashMap<String, messaging::Mailbox>,
@@ -236,7 +236,7 @@ struct SwarmAdmission<'a> {
     root_session_id: &'a str,
     parent_session_id: &'a str,
     depth: u32,
-    policy: &'a crate::config::SubagentsConfig,
+    policy: &'a crate::configuration::SubagentsConfig,
     message_resume: bool,
 }
 
@@ -1399,7 +1399,7 @@ impl SubagentPool {
 
         anyhow::ensure!(
             parent_transcript.is_some()
-                || parent.subagents_policy().mode != crate::config::SubagentMode::Swarm,
+                || parent.subagents_policy().mode != crate::configuration::SubagentMode::Swarm,
             "swarm delegation requires a parent transcript"
         );
         let recorded_parent = parent_transcript
@@ -1423,7 +1423,7 @@ impl SubagentPool {
         let swarm_snapshot = if recorded_member.is_some()
             || recorded_policy
                 .as_ref()
-                .is_some_and(|policy| policy.mode == crate::config::SubagentMode::Swarm)
+                .is_some_and(|policy| policy.mode == crate::configuration::SubagentMode::Swarm)
         {
             let records = recorded_parent.as_ref().expect("recorded swarm policy");
             anyhow::ensure!(
@@ -2183,7 +2183,7 @@ where
         mut cancel_rx,
     } = started;
 
-    let swarm = child_agent.subagents_policy().mode == crate::config::SubagentMode::Swarm;
+    let swarm = child_agent.subagents_policy().mode == crate::configuration::SubagentMode::Swarm;
     let plain_result = swarm
         && crate::delegation::DELEGATION_EXPERTS
             .iter()

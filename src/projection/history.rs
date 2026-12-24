@@ -3,6 +3,7 @@ use crate::event_store::{LogicalCheckpointSourceSpanV1, TranscriptEvent, Transcr
 use crate::protocol_frames::analyze_history_items;
 use crate::request_builder::HistoryItem;
 use crate::runtime_context::SourceSpan;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]
@@ -168,8 +169,8 @@ impl HistoryProjectionState {
                     if !text.trim().is_empty() {
                         compacted.push(HistoryProjectionEntry {
                             stable_key: format!(
-                                "history:{slot}:{}",
-                                crate::request_builder::sha256_hex(text.as_bytes())
+                                "history:{slot}:{:x}",
+                                Sha256::digest(text.as_bytes())
                             ),
                             item: HistoryItem::context_summary(format!(
                                 "[Session history]\n{text}"

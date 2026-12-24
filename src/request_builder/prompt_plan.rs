@@ -1333,7 +1333,7 @@ fn message_stable_key(message: &PromptMessage) -> String {
 fn stable_hash_input(input: &str) -> String {
     // Segment identities are opaque, deterministic SHA-256 values. Prefix
     // fingerprints themselves are generated from provider-rendered input.
-    crate::request_builder::sha256_hex(input.as_bytes())
+    crate::model::sha256_hex(input.as_bytes())
 }
 
 #[cfg(test)]

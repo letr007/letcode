@@ -517,7 +517,7 @@ pub(crate) enum UsageUpdate {
 
 impl UsageUpdate {
     pub(crate) fn from_attempt(
-        usage: crate::model_runtime::runtime::ModelAttemptUsage,
+        usage: crate::model::runtime::ModelAttemptUsage,
     ) -> impl Iterator<Item = Self> {
         let tokens = usage.tokens.map(|tokens| Self::Usage {
             input_tokens: tokens.input_tokens,

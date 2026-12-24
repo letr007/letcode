@@ -18,7 +18,7 @@ impl crate::agent::PrimaryRouteFactory for RecordingRouteFactory {
         let model_id = route.model.clone();
         Ok(crate::agent::PreparedPrimaryRoute::new(
             route,
-            crate::config::ApiProtocol::Responses,
+            crate::configuration::ApiProtocol::Responses,
             std::collections::HashMap::new(),
             std::collections::HashMap::from([(
                 model_id,
@@ -34,7 +34,7 @@ impl crate::agent::PrimaryRouteFactory for RecordingRouteFactory {
                     ..Default::default()
                 },
             )]),
-            crate::config::RetryConfig::default(),
+            crate::configuration::RetryConfig::default(),
         ))
     }
 }
@@ -143,8 +143,8 @@ fn test_agent() -> Agent {
     Agent::new("gpt-5.5", 1, 1)
 }
 
-fn routed_test_catalog() -> crate::model_runtime::ResolvedRuntimeCatalog {
-    crate::model_runtime::RuntimeConfig::from_toml(
+fn routed_test_catalog() -> crate::model::ResolvedRuntimeCatalog {
+    crate::model::RuntimeConfig::from_toml(
         r#"
 active_provider = "primary"
 
@@ -183,7 +183,7 @@ reasoning_efforts = ["medium", "high"]
 "#,
     )
     .expect("parse routed test catalog")
-    .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+    .resolve(&crate::model::ProtocolRegistry::builtins())
     .expect("resolve routed test catalog")
 }
 
@@ -203,10 +203,10 @@ impl crate::agent::PrimaryRouteFactory for SelectiveRouteFactory {
         }
         Ok(crate::agent::PreparedPrimaryRoute::new(
             route,
-            crate::config::ApiProtocol::Responses,
+            crate::configuration::ApiProtocol::Responses,
             std::collections::HashMap::new(),
             std::collections::HashMap::new(),
-            crate::config::RetryConfig::default(),
+            crate::configuration::RetryConfig::default(),
         ))
     }
 }
@@ -242,7 +242,7 @@ input_images = {supports_images}
                 ),
             )
             .unwrap();
-            let config = crate::config::AppConfig::load_from_path(&config_path).unwrap();
+            let config = crate::configuration::AppConfig::load_from_path(&config_path).unwrap();
             let factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
                 config.providers.clone(),
                 config.global.retry.clone(),
@@ -833,8 +833,8 @@ protocol = "responses"
 #[test]
 fn subagents_policy_resumes_saved_values_and_defaults_legacy_sessions() {
     let dir = tempfile::tempdir().unwrap();
-    let saved = crate::config::SubagentsConfig {
-        mode: crate::config::SubagentMode::Swarm,
+    let saved = crate::configuration::SubagentsConfig {
+        mode: crate::configuration::SubagentMode::Swarm,
         max_depth: 7,
         max_concurrent: 20,
         max_pending_messages: 8,
@@ -843,7 +843,7 @@ fn subagents_policy_resumes_saved_values_and_defaults_legacy_sessions() {
     };
     for policy in [
         Some(saved.clone()),
-        Some(crate::config::SubagentsConfig {
+        Some(crate::configuration::SubagentsConfig {
             run_timeout_secs: None,
             ..saved
         }),
@@ -857,8 +857,8 @@ fn subagents_policy_resumes_saved_values_and_defaults_legacy_sessions() {
         let target_id = target.session_id().to_string();
         drop(target);
         let mut agent = test_agent();
-        agent.set_subagents_policy(crate::config::SubagentsConfig {
-            mode: crate::config::SubagentMode::Swarm,
+        agent.set_subagents_policy(crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
             max_depth: 2,
             ..Default::default()
         });
@@ -876,8 +876,8 @@ fn subagents_policy_resumes_saved_values_and_defaults_legacy_sessions() {
 fn subagents_policy_prepare_rejects_invalid_snapshots_without_changing_live_session() {
     let dir = tempfile::tempdir().unwrap();
     let mut agent = test_agent();
-    let active_policy = crate::config::SubagentsConfig {
-        mode: crate::config::SubagentMode::Swarm,
+    let active_policy = crate::configuration::SubagentsConfig {
+        mode: crate::configuration::SubagentMode::Swarm,
         max_depth: 9,
         ..Default::default()
     };
@@ -888,7 +888,7 @@ fn subagents_policy_prepare_rejects_invalid_snapshots_without_changing_live_sess
         .unwrap();
     let live_id = live_recorder.session_id().to_string();
     let live = Arc::new(Mutex::new(live_recorder));
-    let snapshot = serde_json::to_value(crate::config::SubagentsConfig::default()).unwrap();
+    let snapshot = serde_json::to_value(crate::configuration::SubagentsConfig::default()).unwrap();
     let mut malformed = snapshot.clone();
     malformed.as_object_mut().unwrap().remove("max_depth");
     let mut invalid_mode = snapshot.clone();

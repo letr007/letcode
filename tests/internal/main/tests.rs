@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::ProviderConfig;
+use crate::configuration::ProviderConfig;
 use serde_json::json;
 use std::fs;
 use std::io::Write;
@@ -22,11 +22,11 @@ fn test_agent() -> Agent {
 #[test]
 fn primary_route_factory_rejects_unknown_provider_or_model() {
     let factory =
-        ConfiguredPrimaryRouteFactory::new(IndexMap::new(), config::RetryConfig::default());
+        ConfiguredPrimaryRouteFactory::new(IndexMap::new(), configuration::RetryConfig::default());
     assert!(
         crate::agent::PrimaryRouteFactory::prepare_route(
             &factory,
-            config::ModelRoute::new("missing", "shared")
+            configuration::ModelRoute::new("missing", "shared")
         )
         .is_err()
     );
@@ -34,9 +34,9 @@ fn primary_route_factory_rejects_unknown_provider_or_model() {
     let provider = ProviderConfig {
         base_url: "http://127.0.0.1:9876/v1".into(),
         jev_endpoint: None,
-        auth_mode: crate::config::ProviderAuthMode::ApiKey,
+        auth_mode: crate::configuration::ProviderAuthMode::ApiKey,
         api_key: "test-key".into(),
-        protocol: config::ApiProtocol::Responses,
+        protocol: configuration::ApiProtocol::Responses,
         default_model: "available".into(),
         retry: None,
         reviewer: None,
@@ -44,12 +44,12 @@ fn primary_route_factory_rejects_unknown_provider_or_model() {
     };
     let factory = ConfiguredPrimaryRouteFactory::new(
         IndexMap::from([("known".into(), provider)]),
-        config::RetryConfig::default(),
+        configuration::RetryConfig::default(),
     );
     assert!(
         crate::agent::PrimaryRouteFactory::prepare_route(
             &factory,
-            config::ModelRoute::new("known", "missing")
+            configuration::ModelRoute::new("known", "missing")
         )
         .is_err()
     );
@@ -63,11 +63,11 @@ mod integration_tests {
         let provider = ProviderConfig {
             base_url: "http://127.0.0.1:9876/v1".into(),
             jev_endpoint: None,
-            auth_mode: crate::config::ProviderAuthMode::ApiKey,
+            auth_mode: crate::configuration::ProviderAuthMode::ApiKey,
             api_key: "expert-key".into(),
-            protocol: config::ApiProtocol::Completions,
+            protocol: configuration::ApiProtocol::Completions,
             default_model: "shared".into(),
-            retry: Some(config::RetryConfig {
+            retry: Some(configuration::RetryConfig {
                 enabled: false,
                 max_attempts: 1,
                 max_recovery_attempts: 1,
@@ -79,9 +79,9 @@ mod integration_tests {
             reviewer: None,
             models: IndexMap::from([(
                 "shared".into(),
-                config::ModelConfig {
+                configuration::ModelConfig {
                     display_name: None,
-                    protocol: config::ApiProtocol::Completions,
+                    protocol: configuration::ApiProtocol::Completions,
                     anthropic_thinking: Default::default(),
                     anthropic_betas: Vec::new(),
                     context_window: Some(8_192),
@@ -101,7 +101,7 @@ mod integration_tests {
                     text_verbosity: None,
                     temperature: None,
                     top_p: None,
-                    prompt_cache: config::PromptCacheConfig::default(),
+                    prompt_cache: configuration::PromptCacheConfig::default(),
                     parallel_tool_calls: false,
                 },
             )]),
@@ -110,13 +110,13 @@ mod integration_tests {
             TranscriptRecorder::create(test_dir()).expect("create transcript"),
         ));
         let mut agent = test_agent();
-        agent.set_primary_route(config::ModelRoute::new("primary", "shared"));
+        agent.set_primary_route(configuration::ModelRoute::new("primary", "shared"));
 
         let factory = Arc::new(ConfiguredPrimaryRouteFactory::new(
             IndexMap::from([("expert".into(), provider)]),
-            config::RetryConfig::default(),
+            configuration::RetryConfig::default(),
         ));
-        let route = config::ModelRoute::new("expert", "shared");
+        let route = configuration::ModelRoute::new("expert", "shared");
         let prepared_route = factory
             .prepare_route(route.clone())
             .expect("route should prepare");
@@ -127,7 +127,7 @@ mod integration_tests {
         assert_eq!(agent.model(), "shared");
         assert_eq!(
             agent.default_protocol_for_test(),
-            config::ApiProtocol::Completions
+            configuration::ApiProtocol::Completions
         );
         assert_eq!(agent.active_model_metadata().context_window, Some(8_192));
         assert!(!agent.active_model_metadata().supports_tools);
@@ -277,7 +277,7 @@ mod integration_tests {
                 &invalid_sessions_dir,
                 agent.route_display_name(),
                 None,
-                &config::SubagentsConfig::default(),
+                &configuration::SubagentsConfig::default(),
             )?;
             let prepared = session::lifecycle::prepare_new_session_install_with_route(
                 &agent, &recorder, prepared, None,

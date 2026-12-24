@@ -196,7 +196,7 @@ pub(crate) fn project_session_members(
     let parent_path = sessions_dir.join(format!("{root_session_id}.jsonl"));
     let records = crate::event_store::read_records_allow_partial_tail(parent_path)?;
     if crate::projection::restore_subagents_policy(&records)?.mode
-        == crate::config::SubagentMode::Swarm
+        == crate::configuration::SubagentMode::Swarm
     {
         let snapshot = crate::subagent::swarm::project(sessions_dir, &records)?;
         return Ok(snapshot

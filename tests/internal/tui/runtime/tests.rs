@@ -5023,9 +5023,9 @@ fn output_token_rate_clears_request_samples_before_applying_a_batch() {
             attempt: 1,
             max_attempts: 3,
             delay_secs: 1,
-            failure: crate::model_runtime::ModelFailure::new(
-                crate::model_runtime::FailurePhase::Transport,
-                crate::model_runtime::FailureKind::Timeout,
+            failure: crate::model::ModelFailure::new(
+                crate::model::FailurePhase::Transport,
+                crate::model::FailureKind::Timeout,
             ),
         }),
         SessionTransportEvent::TurnFinished {
@@ -7748,7 +7748,7 @@ fn config_editor_offers_a_custom_value_for_open_choices() {
             .expect("config dialog")
             .config_detail_items
             .len(),
-        crate::config::REASONING_EFFORTS.len() + 1
+        crate::configuration::REASONING_EFFORTS.len() + 1
     );
     runtime
         .state_mut()
@@ -7800,7 +7800,7 @@ command = ["echo", "hello"]
 
 fn open_editable_config() -> (TuiRuntime, std::path::PathBuf) {
     let (mut runtime, path) = runtime_with_config_path(EDITABLE_CONFIG);
-    crate::config::AppConfig::load_from_path(&path).expect("valid editable configuration");
+    crate::configuration::AppConfig::load_from_path(&path).expect("valid editable configuration");
     runtime
         .state_mut()
         .set_language(Some(crate::tui::i18n::Language::En));
@@ -7822,7 +7822,7 @@ fn redact_toggles_the_saved_setting_and_displays_the_session_setting() {
         runtime.state_mut().set_input("/redact");
         runtime.handle_input_action(InputAction::Submit).unwrap();
         assert_eq!(
-            crate::config::AppConfig::load_from_path(&path)
+            crate::configuration::AppConfig::load_from_path(&path)
                 .unwrap()
                 .global
                 .redact,
@@ -10093,7 +10093,7 @@ service_tier = true
         second.show_config_dialog().unwrap();
         second.edit_config_document(edit_limit).unwrap();
         assert!(second.save_config_draft());
-        let saved = crate::config::AppConfig::load_from_path(&path).unwrap();
+        let saved = crate::configuration::AppConfig::load_from_path(&path).unwrap();
         assert!(saved.global.retry.enabled);
         assert_eq!(saved.global.max_iterations, Some(7));
     }
@@ -10711,17 +10711,17 @@ fn config_editor_extends_the_model_list_without_replacing_existing_settings() {
     runtime.commit_config_new_entry("providers/edge/models", "two");
     runtime
         .edit_config_document(|doc| {
-            crate::config::set_config_scalar(
+            crate::configuration::set_config_scalar(
                 doc,
                 &["providers", "edge", "models", "two", "display"],
-                crate::config::ConfigScalar::String("Two".into()),
+                crate::configuration::ConfigScalar::String("Two".into()),
             )
         })
         .unwrap();
     runtime.commit_config_new_entry("providers/edge/models", "two");
     assert!(runtime.state().dialog().unwrap().config_error.is_some());
     assert!(runtime.save_config_draft());
-    let config = crate::config::AppConfig::load_from_path(&path).unwrap();
+    let config = crate::configuration::AppConfig::load_from_path(&path).unwrap();
     assert_eq!(config.providers["edge"].default_model, "one");
     assert_eq!(config.providers["edge"].model_label("two"), "Two");
 }

@@ -1516,7 +1516,7 @@ fn persist_runner_event(
 
 fn error_event(error: &anyhow::Error) -> ErrorEvent {
     let mut event = ErrorEvent::new(format!("{error:#}"));
-    if let Some(failure) = error.downcast_ref::<crate::model_runtime::ModelFailure>() {
+    if let Some(failure) = error.downcast_ref::<crate::model::ModelFailure>() {
         event.model_failure = Some(failure.clone());
         if !failure.detail().is_empty() {
             event = event.with_details(failure.detail());

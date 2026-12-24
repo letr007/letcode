@@ -15,10 +15,9 @@ fn incremental_agent_append_matches_cold_rebuild_with_metadata() {
                 crate::protocol_frames::AssistantPart::Reasoning {
                     item_id: None,
                     text: "reasoning".into(),
-                    replay:
-                        crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
-                            r#"{"signature":"wire"}"#,
-                        ),
+                    replay: crate::model::OpaqueReplayState::from_anthropic_thinking_blocks_json(
+                        r#"{"signature":"wire"}"#,
+                    ),
                     progress_update: false,
                 },
                 crate::protocol_frames::AssistantPart::Text {

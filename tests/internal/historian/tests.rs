@@ -4,7 +4,7 @@ use super::*;
 fn history_input_keeps_readable_sources_and_native_attachment_occurrences() {
     let image = UserAttachment::from_bytes("screenshot", "image/png", b"image-data");
     let opaque = "OPAQUE-TRANSPORT-ONLY".repeat(10_000);
-    let replay = crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
+    let replay = crate::model::OpaqueReplayState::from_anthropic_thinking_blocks_json(
         &json!([{"type":"redacted_thinking","data":opaque}]).to_string(),
     )
     .unwrap();

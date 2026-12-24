@@ -24,7 +24,7 @@ use paths::{
     workspace_root,
 };
 
-pub use crate::config::ToolParallelism;
+pub use crate::configuration::ToolParallelism;
 
 mod apply_patch;
 mod args;

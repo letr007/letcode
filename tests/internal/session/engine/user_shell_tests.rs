@@ -1,7 +1,7 @@
 use super::*;
 
 use crate::agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory};
-use crate::config::{AppConfig, ModelRoute};
+use crate::configuration::{AppConfig, ModelRoute};
 use crate::event_store::{TranscriptEvent, read_records};
 use crate::request_builder::HistoryItem;
 use crate::session::TranscriptRecorder;

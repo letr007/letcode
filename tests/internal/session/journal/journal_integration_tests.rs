@@ -3,7 +3,7 @@ use crate::agent::{
     AgentEvent, CompactionBlocker, CompactionNoProgress, CompactionTrigger, ContextCompactionEvent,
     LlmRequestTelemetry, LlmRequestTelemetryPhase, ProviderUsageCompleteness, TokenUsageEstimate,
 };
-use crate::config::ApiProtocol;
+use crate::configuration::ApiProtocol;
 use crate::event_store::{TranscriptEvent, read_records};
 use crate::projection::{restore_runtime_snapshot, restore_session_history};
 use crate::session::TranscriptRecorder;
@@ -310,7 +310,7 @@ fn assistant_tool_call_reasoning_content_persists_and_restores() {
                 item_id: None,
                 text: "inspect the requested file".into(),
                 replay: Some(
-                    crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
+                    crate::model::OpaqueReplayState::from_anthropic_thinking_blocks_json(
                         r#"[{"type":"thinking","thinking":"inspect","signature":"signed"}]"#,
                     )
                     .expect("replay state"),
@@ -341,7 +341,7 @@ fn assistant_tool_call_reasoning_content_persists_and_restores() {
         crate::protocol_frames::AssistantPart::Reasoning {
             item_id: Some("r2".into()),
             text: String::new(),
-            replay: crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
+            replay: crate::model::OpaqueReplayState::from_anthropic_thinking_blocks_json(
                 r#"[{"type":"thinking","thinking":"verify","signature":"signed-2"}]"#,
             ),
             progress_update: false,

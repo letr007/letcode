@@ -264,7 +264,7 @@ fn work_for_route(
     // retire a message which did not fit into the producer input.
     let mut prelude = helper.prelude.clone();
     super::prepend_fake_claude_client_blocks(&helper, &route.protocol_id, &mut prelude);
-    let decorator = protocol_stream::fake_request_decorator(&helper, route, false);
+    let decorator = protocol_stream::fake_request_decorator(&helper, route);
     while end > start {
         let source_ids = frames[start..end]
             .iter()
@@ -292,7 +292,7 @@ fn work_for_route(
                     snapshot.context_scope_revision,
                     source_ids.join("|")
                 );
-                let id = crate::request_builder::sha256_hex(identity.as_bytes()).to_string();
+                let id = crate::model::sha256_hex(identity.as_bytes()).to_string();
                 return Ok(Some(HistoryWork {
                     id,
                     session_id,
@@ -649,7 +649,7 @@ async fn run_direct_attempt(helper: &Agent, work: &HistoryWork) -> Result<Histor
         &work.id,
         &work.source_ids,
         &work.input,
-        |_: &str| std::future::ready(Ok::<(), crate::model_runtime::ModelFailure>(())),
+        |_: &str| std::future::ready(Ok::<(), crate::model::ModelFailure>(())),
         |_| {},
         work.fallback.is_none(),
     )
@@ -825,7 +825,7 @@ pub(crate) async fn run_historian_with_repair<F, Fut, A>(
 ) -> Result<HistorianRun>
 where
     F: FnMut(&str) -> Fut + Send,
-    Fut: std::future::Future<Output = Result<(), crate::model_runtime::ModelFailure>> + Send,
+    Fut: std::future::Future<Output = Result<(), crate::model::ModelFailure>> + Send,
     A: FnMut(HistorianAttempt<'_>) + Send,
 {
     let chunk_bytes = payload_bytes(input);

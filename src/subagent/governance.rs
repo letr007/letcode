@@ -1,5 +1,5 @@
 use crate::agent::AgentTemplate;
-use crate::config::ModelRoute;
+use crate::configuration::ModelRoute;
 use crate::tool::NormalizedSubagentInput;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

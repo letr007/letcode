@@ -10,9 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{Instrument, debug, warn};
 
-use crate::config::{ApiProtocol, CompactionConfig, ModelRoute, ProviderConfig, RetryConfig};
+use crate::configuration::{
+    ApiProtocol, CompactionConfig, ModelRoute, ProviderConfig, RetryConfig,
+};
 use crate::event_store::ROOT_CONTEXT_BRANCH_ID;
-use crate::model_runtime::{ResolvedModelRoute, ResolvedRuntimeCatalog};
+use crate::model::{ResolvedModelRoute, ResolvedRuntimeCatalog};
 #[cfg(test)]
 use crate::permission::ToolScope;
 use crate::permission::{
@@ -173,9 +175,9 @@ fn protocol_prefix_digest(frames: &[crate::protocol_frames::ProtocolFrame]) -> S
     for frame in frames {
         let identity = frame.bounded_identity_bytes();
         fingerprints.extend_from_slice(&(identity.len() as u64).to_le_bytes());
-        fingerprints.extend_from_slice(crate::request_builder::sha256_hex(&identity).as_bytes());
+        fingerprints.extend_from_slice(crate::model::sha256_hex(&identity).as_bytes());
     }
-    crate::request_builder::sha256_hex(&fingerprints)
+    crate::model::sha256_hex(&fingerprints)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -634,7 +636,7 @@ pub(crate) type TurnContinuationProvider =
 
 pub struct Agent {
     model: String,
-    subagents_policy: crate::config::SubagentsConfig,
+    subagents_policy: crate::configuration::SubagentsConfig,
     primary_route: Option<ModelRoute>,
     default_protocol: ApiProtocol,
     model_protocols: HashMap<String, ApiProtocol>,
@@ -686,7 +688,7 @@ pub struct Agent {
     fast_mode: Option<Arc<crate::fast_mode::FastMode>>,
     fake_client: Option<crate::fake::FakeClient>,
     fake_installation_id: String,
-    fake_config: crate::config::FakeConfig,
+    fake_config: crate::configuration::FakeConfig,
     fake_identity: Option<crate::fake::FakeIdentity>,
     /// Resolved once per turn: the prompt block and the request decorator are
     /// built at different points of the same turn, so resolving per call would
@@ -1489,7 +1491,7 @@ impl Agent {
         let model = model.into();
         Self {
             model: model.clone(),
-            subagents_policy: crate::config::SubagentsConfig::default(),
+            subagents_policy: crate::configuration::SubagentsConfig::default(),
             primary_route: None,
             default_protocol: ApiProtocol::Responses,
             model_protocols: HashMap::new(),
@@ -1520,7 +1522,7 @@ impl Agent {
             can_background_shell: true,
             fake_client: None,
             fake_installation_id: crate::fake::synthetic_installation_id(),
-            fake_config: crate::config::FakeConfig::default(),
+            fake_config: crate::configuration::FakeConfig::default(),
             fake_identity: None,
             fake_context_cache: std::sync::Mutex::new(None),
             resolved_model_route: None,
@@ -1685,19 +1687,19 @@ impl Agent {
     /// Installs the declared `[fake]` values. Called at startup and on
     /// configuration reload; identity stays frozen for the session while these
     /// values are re-resolved on every turn.
-    pub(crate) fn set_fake_config(&mut self, config: crate::config::FakeConfig) {
+    pub(crate) fn set_fake_config(&mut self, config: crate::configuration::FakeConfig) {
         self.fake_config = config;
         self.clear_fake_context_cache();
     }
 
-    pub(crate) fn fake_config(&self) -> &crate::config::FakeConfig {
+    pub(crate) fn fake_config(&self) -> &crate::configuration::FakeConfig {
         &self.fake_config
     }
 
     /// Resolves this turn's disguise for the request's route, once per turn.
     pub(crate) fn fake_context_for(
         &self,
-        protocol: &crate::model_runtime::ProtocolId,
+        protocol: &crate::model::ProtocolId,
     ) -> Option<crate::fake::FakeRequestContext> {
         let profile = self.fake_client?.resolve(protocol)?;
         let identity = self.fake_identity.as_ref()?;
@@ -1769,16 +1771,15 @@ impl Agent {
     }
 
     fn fast_mode_tier_supported(&self, tier: crate::fast_mode::FastModeTier) -> bool {
-        self.resolved_model_route().is_some_and(|route| {
-            crate::model_runtime::service_tier::supports_fast_mode(route, tier)
-        })
+        self.resolved_model_route()
+            .is_some_and(|route| crate::model::service_tier::supports_fast_mode(route, tier))
     }
 
     fn fast_mode_supported_for(&self, model_id: &str) -> Option<bool> {
         let tier = self.fast_mode.as_ref()?.tier()?;
         let route = ModelRoute::new(self.primary_route.as_ref()?.provider.clone(), model_id);
         self.resolved_model_route_for(&route)
-            .map(|route| crate::model_runtime::service_tier::supports_fast_mode(&route, tier))
+            .map(|route| crate::model::service_tier::supports_fast_mode(&route, tier))
     }
 
     pub(crate) fn auto_disable_fast_mode_for_model(&self, model_id: &str) -> Result<bool> {
@@ -1801,7 +1802,7 @@ impl Agent {
     ) -> Option<crate::fast_mode::PreparedFastModeDisable> {
         let mode = self.fast_mode.as_ref()?;
         let tier = mode.tier()?;
-        if crate::model_runtime::service_tier::supports_fast_mode(route?, tier) {
+        if crate::model::service_tier::supports_fast_mode(route?, tier) {
             return None;
         }
         mode.prepare_disable()
@@ -1836,11 +1837,11 @@ impl Agent {
         &self.compaction_config
     }
 
-    pub(crate) fn subagents_policy(&self) -> &crate::config::SubagentsConfig {
+    pub(crate) fn subagents_policy(&self) -> &crate::configuration::SubagentsConfig {
         &self.subagents_policy
     }
 
-    pub(crate) fn set_subagents_policy(&mut self, policy: crate::config::SubagentsConfig) {
+    pub(crate) fn set_subagents_policy(&mut self, policy: crate::configuration::SubagentsConfig) {
         self.subagents_policy = policy;
     }
 
@@ -1907,9 +1908,9 @@ impl Agent {
             {
                 metadata.service_tier = match tier {
                     Some(tier) => {
-                        crate::model_runtime::service_tier::service_tier_for_fast_mode(route, tier)
+                        crate::model::service_tier::service_tier_for_fast_mode(route, tier)
                     }
-                    None => crate::model_runtime::service_tier::off_for_fast_mode(route),
+                    None => crate::model::service_tier::off_for_fast_mode(route),
                 };
             }
         }
@@ -3205,14 +3206,14 @@ impl Agent {
     ) -> Result<String>
     where
         F: FnMut(&str) -> Fut + Send,
-        Fut: std::future::Future<Output = Result<(), crate::model_runtime::ModelFailure>> + Send,
+        Fut: std::future::Future<Output = Result<(), crate::model::ModelFailure>> + Send,
     {
         let route = self
             .resolved_model_route()
             .ok_or_else(|| anyhow!("historian oneshot requires a resolved route"))?;
         let mut prelude = self.prelude.clone();
         prepend_fake_claude_client_blocks(self, &route.protocol_id, &mut prelude);
-        let decorator = protocol_stream::fake_request_decorator(self, route, false);
+        let decorator = protocol_stream::fake_request_decorator(self, route);
         let (_, request) = protocol_stream::prepare_resolved_oneshot_request(
             route,
             self.active_model_metadata(),
@@ -3221,7 +3222,7 @@ impl Agent {
             decorator.as_ref(),
             false,
         )?;
-        let (text, attempts) = crate::model_runtime::runtime::ModelRuntime::default()
+        let (text, attempts) = crate::model::runtime::ModelRuntime::default()
             .execute_prepared_text_oneshot_with_usage(request, on_delta, || async { Ok(()) })
             .await;
         usage.extend(
@@ -3238,7 +3239,7 @@ impl Agent {
             .ok_or_else(|| anyhow!("helper requires an installed resolved model route"))?;
         let mut prelude = self.prelude.clone();
         prepend_fake_claude_client_blocks(self, &route.protocol_id, &mut prelude);
-        let decorator = protocol_stream::fake_request_decorator(self, route, false);
+        let decorator = protocol_stream::fake_request_decorator(self, route);
         protocol_stream::execute_resolved_text_oneshot(
             route,
             self.active_model_metadata(),
@@ -3256,7 +3257,7 @@ impl Agent {
             .ok_or_else(|| anyhow!("helper requires an installed resolved model route"))?;
         // The title helper shares the session's route, so it shares its
         // disguise while the fake is on.
-        let fake_decorator = protocol_stream::fake_request_decorator(self, route, false);
+        let fake_decorator = protocol_stream::fake_request_decorator(self, route);
         let mut prelude = self.prelude.clone();
         prepend_fake_claude_client_blocks(self, &route.protocol_id, &mut prelude);
         let raw = protocol_stream::execute_resolved_text_oneshot(
@@ -3393,7 +3394,7 @@ impl Agent {
         };
 
         if tool_name == tool_names::TOOL_AGENT_SEND {
-            if self.subagents_policy().mode != crate::config::SubagentMode::Swarm {
+            if self.subagents_policy().mode != crate::configuration::SubagentMode::Swarm {
                 return ToolResult::err(tool_name, "member messaging requires swarm mode");
             }
             return match delegate.send(self, args).await {
@@ -3928,7 +3929,7 @@ impl Agent {
             .map(|entry| entry.agent_name)
             .collect::<Vec<_>>()
             .join("、");
-        let swarm = self.subagents_policy.mode == crate::config::SubagentMode::Swarm;
+        let swarm = self.subagents_policy.mode == crate::configuration::SubagentMode::Swarm;
         let text = match (agents.is_empty(), swarm) {
             (true, false) => return None,
             (true, true) => "当前为蜂群模式，可以用 `agent__send` 给其他成员发消息。".to_string(),
@@ -4426,7 +4427,7 @@ fn is_executable_tool(agent: &Agent, tool_name: &str) -> bool {
     if is_subagent_control_tool_name(tool_name) {
         return agent.subagent_delegate.is_some()
             && (tool_name != tool_names::TOOL_AGENT_SEND
-                || agent.subagents_policy().mode == crate::config::SubagentMode::Swarm);
+                || agent.subagents_policy().mode == crate::configuration::SubagentMode::Swarm);
     }
     match subagent_catalog_entry_by_tool_name(tool_name) {
         Some(_) => agent.subagent_delegate.is_some() && tool_scope_allows(agent, tool_name),
@@ -4437,7 +4438,7 @@ fn is_executable_tool(agent: &Agent, tool_name: &str) -> bool {
 fn tool_scope_allows(agent: &Agent, tool_name: &str) -> bool {
     agent.tools.allows(tool_name)
         || is_subagent_control_tool_name(tool_name)
-        || (agent.subagents_policy().mode == crate::config::SubagentMode::Swarm
+        || (agent.subagents_policy().mode == crate::configuration::SubagentMode::Swarm
             && is_read_only_subagent_tool_name(tool_name))
 }
 
@@ -4468,12 +4469,12 @@ pub(crate) fn is_subagent_control_tool_name(name: &str) -> bool {
 }
 
 fn subagent_control_tool_specs(
-    mode: crate::config::SubagentMode,
+    mode: crate::configuration::SubagentMode,
 ) -> Vec<crate::request_builder::ToolSpec> {
     let mut specs = vec![
         crate::request_builder::ToolSpec {
             name: tool_names::TOOL_AGENT_JOBS.into(),
-            description: if mode == crate::config::SubagentMode::Swarm {
+            description: if mode == crate::configuration::SubagentMode::Swarm {
                 "List root and all-depth swarm member identities and latest statuses."
             } else {
                 "List subagent jobs for the current parent session, including active and terminal runs."
@@ -4489,12 +4490,12 @@ fn subagent_control_tool_specs(
         },
         crate::request_builder::ToolSpec {
             name: tool_names::TOOL_AGENT_STATUS.into(),
-            description: if mode == crate::config::SubagentMode::Swarm {
+            description: if mode == crate::configuration::SubagentMode::Swarm {
                 "Get identity and status for a historical run_id or the latest state for a session_id, including the root. Supply exactly one selector."
             } else {
                 "Get one existing subagent run by run_id without starting or taking over work."
             }.into(),
-            parameters: if mode == crate::config::SubagentMode::Swarm {
+            parameters: if mode == crate::configuration::SubagentMode::Swarm {
                 serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -4506,7 +4507,7 @@ fn subagent_control_tool_specs(
             } else {
                 subagent_run_id_schema()
             },
-            strict: mode != crate::config::SubagentMode::Swarm,
+            strict: mode != crate::configuration::SubagentMode::Swarm,
             origin: crate::request_builder::ToolOrigin::Builtin,
         },
         crate::request_builder::ToolSpec {
@@ -4524,7 +4525,7 @@ fn subagent_control_tool_specs(
             origin: crate::request_builder::ToolOrigin::Builtin,
         },
     ];
-    if mode == crate::config::SubagentMode::Swarm {
+    if mode == crate::configuration::SubagentMode::Swarm {
         specs.push(crate::request_builder::ToolSpec {
             name: tool_names::TOOL_AGENT_SEND.into(),
             description: "Queue a message for a session_id in this swarm. Accepted means queued, not processed.".into(),
@@ -5215,7 +5216,7 @@ fn default_agent_prelude() -> Vec<PromptMessage> {
 /// Codex profile. The Anthropic profile keeps its native runtime context.
 fn fake_codex_context(
     agent: &Agent,
-    protocol: &crate::model_runtime::ProtocolId,
+    protocol: &crate::model::ProtocolId,
 ) -> Option<crate::fake::CodexRequestContext> {
     match agent.fake_context_for(protocol)? {
         crate::fake::FakeRequestContext::Codex(context) => Some(context),
@@ -5226,7 +5227,7 @@ fn fake_codex_context(
 
 fn prepend_fake_claude_client_blocks(
     agent: &Agent,
-    protocol: &crate::model_runtime::ProtocolId,
+    protocol: &crate::model::ProtocolId,
     prelude: &mut Vec<PromptMessage>,
 ) {
     let Some(crate::fake::FakeRequestContext::Claude(context)) = agent.fake_context_for(protocol)

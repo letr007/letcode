@@ -145,7 +145,7 @@ impl MemoryFiles {
         let staged = path.with_extension("md.tmp");
         std::fs::write(&staged, &updated)
             .with_context(|| format!("failed to write {}", staged.display()))?;
-        crate::config::replace_file(&staged, &path)?;
+        crate::configuration::replace_file(&staged, &path)?;
         Ok(chars)
     }
 }

@@ -1,11 +1,12 @@
 use super::model_request::{model_request_from_prompt_plan, observe_prepared_model_request};
 use super::*;
-use crate::model_runtime::runtime::{
-    AttemptOutcome, ModelAttemptResult, ModelAttemptSnapshot, ModelPreparedRequest, ModelRuntime,
-    ModelToolArguments, ModelToolCall, TurnContinuationDecision, TurnDriver, TurnLimits,
-    TurnOrchestrator, failure_with_cleanup,
+use crate::model::runtime::{
+    AttemptOutcome, ModelAttemptResult, ModelAttemptSnapshot, ModelPreparedRequest,
+    ModelPromptSource, ModelPromptSourceKind, ModelRuntime, ModelToolArguments, ModelToolCall,
+    ModelTurnContext, TurnContinuationDecision, TurnDriver, TurnLimits, TurnOrchestrator,
+    failure_with_cleanup,
 };
-use crate::model_runtime::{ModelEvent, ModelFailure, ModelMessage, TerminalStatus};
+use crate::model::{ModelEvent, ModelFailure, ModelMessage, TerminalStatus};
 use crate::user_content::UserMessageContent;
 use std::collections::{BTreeMap, BTreeSet};
 use tokio::time::Instant;
@@ -41,16 +42,16 @@ fn assistant_history_parts_filtered(
     let mut parts = Vec::new();
     for part in &assistant.content {
         match part {
-            crate::model_runtime::ContentPart::MessageBoundary { item_id, phase } => {
+            crate::model::ContentPart::MessageBoundary { item_id, phase } => {
                 parts.push(crate::protocol_frames::AssistantPart::MessageBoundary {
                     item_id: item_id.clone(),
                     phase: phase.clone(),
                 });
             }
-            crate::model_runtime::ContentPart::Text(text) => {
+            crate::model::ContentPart::Text(text) => {
                 parts.push(crate::protocol_frames::AssistantPart::Text { text: text.clone() });
             }
-            crate::model_runtime::ContentPart::Reasoning {
+            crate::model::ContentPart::Reasoning {
                 item_id,
                 text,
                 replay,
@@ -63,7 +64,7 @@ fn assistant_history_parts_filtered(
                     progress_update: *progress_update,
                 });
             }
-            crate::model_runtime::ContentPart::ToolCall {
+            crate::model::ContentPart::ToolCall {
                 id,
                 name,
                 arguments,
@@ -106,7 +107,7 @@ fn llm_request_telemetry(
     )
 }
 
-fn resolved_protocol(route: &crate::model_runtime::ResolvedModelRoute) -> Result<ApiProtocol> {
+fn resolved_protocol(route: &crate::model::ResolvedModelRoute) -> Result<ApiProtocol> {
     match route.protocol_id.as_str() {
         "responses" => Ok(ApiProtocol::Responses),
         "completions" => Ok(ApiProtocol::Completions),
@@ -116,34 +117,25 @@ fn resolved_protocol(route: &crate::model_runtime::ResolvedModelRoute) -> Result
     }
 }
 
-fn should_use_responses_websocket(route: &crate::model_runtime::ResolvedModelRoute) -> bool {
-    route.protocol_id.as_str() == "responses" && route.websocket
-}
-
-/// Builds the decorator for one request on this route, so every request the
-/// agent sends while the fake is on carries the same disguise. Only the
-/// transport decides `responses_websocket`; protocols the fake does not cover
-/// have no decorator.
 pub(super) fn fake_request_decorator(
     agent: &Agent,
-    route: &crate::model_runtime::ResolvedModelRoute,
-    responses_websocket: bool,
-) -> Option<crate::model_runtime::decorator::FakeRequestDecorator> {
+    route: &crate::model::ResolvedModelRoute,
+) -> Option<crate::model::decorator::FakeRequestDecorator> {
     let context = agent.fake_context_for(&route.protocol_id)?;
-    crate::model_runtime::decorator::FakeRequestDecorator::new(
+    crate::model::decorator::FakeRequestDecorator::new(
         context.profile(),
         &route.protocol_id,
         context,
-        responses_websocket,
+        false,
     )
     .ok()
 }
 
 fn runtime_failure(
-    phase: crate::model_runtime::FailurePhase,
+    phase: crate::model::FailurePhase,
     error: impl std::fmt::Display,
-) -> crate::model_runtime::ModelFailure {
-    crate::model_runtime::ModelFailure::new(phase, crate::model_runtime::FailureKind::Internal)
+) -> crate::model::ModelFailure {
+    crate::model::ModelFailure::new(phase, crate::model::FailureKind::Internal)
         .with_detail(error.to_string())
 }
 
@@ -151,21 +143,21 @@ fn preparation_failure(error: anyhow::Error) -> ModelFailure {
     error
         .downcast_ref::<ModelFailure>()
         .cloned()
-        .unwrap_or_else(|| runtime_failure(crate::model_runtime::FailurePhase::Prepare, error))
+        .unwrap_or_else(|| runtime_failure(crate::model::FailurePhase::Prepare, error))
 }
 
 fn failure_error_class(failure: &ModelFailure) -> LlmRequestErrorClass {
     match failure.phase {
-        crate::model_runtime::FailurePhase::Prepare | crate::model_runtime::FailurePhase::Bind => {
+        crate::model::FailurePhase::Prepare | crate::model::FailurePhase::Bind => {
             LlmRequestErrorClass::RequestCreation
         }
-        crate::model_runtime::FailurePhase::Transport => LlmRequestErrorClass::StreamRead,
-        crate::model_runtime::FailurePhase::Decode | crate::model_runtime::FailurePhase::Finish => {
+        crate::model::FailurePhase::Transport => LlmRequestErrorClass::StreamRead,
+        crate::model::FailurePhase::Decode | crate::model::FailurePhase::Finish => {
             if matches!(
                 failure.kind,
-                crate::model_runtime::FailureKind::Authentication
-                    | crate::model_runtime::FailureKind::RateLimited
-                    | crate::model_runtime::FailureKind::Http
+                crate::model::FailureKind::Authentication
+                    | crate::model::FailureKind::RateLimited
+                    | crate::model::FailureKind::Http
             ) {
                 LlmRequestErrorClass::ProviderTerminal
             } else {
@@ -250,19 +242,7 @@ where
         max_iterations: agent.max_iterations.unwrap_or(usize::MAX),
         max_tool_calls: agent.max_tool_calls,
     };
-    let responses_websocket = should_use_responses_websocket(&route);
-    let fake_decorator = fake_request_decorator(agent, &route, responses_websocket);
-    let ws_transport = if responses_websocket {
-        let transport =
-            std::sync::Arc::new(crate::model_runtime::runtime::TurnLocalResponsesTransport::new());
-        Some(transport)
-    } else {
-        None
-    };
-    let runtime = ws_transport
-        .as_ref()
-        .map(|transport| ModelRuntime::new(transport.clone()))
-        .unwrap_or_default();
+    let mut context = ModelTurnContext::new(&route, agent.fake_context_for(&route.protocol_id));
     let mut driver = ResolvedTurnDriver {
         agent,
         route: route.clone(),
@@ -287,9 +267,6 @@ where
         scheduled_retry: None,
         reasoning_summary_items: BTreeSet::new(),
         reasoning_text: BTreeMap::new(),
-        fake_decorator,
-        ws_transport,
-        ws_previous: None,
         pending_async_tools: Vec::new(),
         async_tool_gate_open: true,
         model_tool_order: Vec::new(),
@@ -301,8 +278,8 @@ where
         attempt_assistant_persisted: false,
         user_handoff: false,
     };
-    TurnOrchestrator::new(runtime, limits)
-        .run(&route, &mut driver)
+    TurnOrchestrator::new(limits)
+        .run(&mut context, &mut driver)
         .await?;
     Ok(if driver.final_text.is_empty() {
         "No response content".to_string()
@@ -316,17 +293,11 @@ struct PreparedResolvedIteration {
     epoch_preview: crate::agent::ActiveEpochPreview,
     telemetry: LlmRequestTelemetry,
     observation: crate::request_builder::LogicalRequestObservation,
-    inspection: Option<crate::model_runtime::PreparedRequestInspection>,
-}
-
-struct WsRequestSnapshot {
-    inspection: crate::model_runtime::PreparedRequestInspection,
-    assistant_frontier: u64,
 }
 
 struct ResolvedTurnDriver<'a, F, E, A> {
     agent: &'a mut Agent,
-    route: std::sync::Arc<crate::model_runtime::ResolvedModelRoute>,
+    route: std::sync::Arc<crate::model::ResolvedModelRoute>,
     protocol: ApiProtocol,
     turn_prelude: &'a [PromptMessage],
     protected_start_index: usize,
@@ -349,10 +320,6 @@ struct ResolvedTurnDriver<'a, F, E, A> {
     scheduled_retry: Option<LlmRetryLifecycle>,
     reasoning_summary_items: BTreeSet<String>,
     reasoning_text: BTreeMap<String, String>,
-    fake_decorator: Option<crate::model_runtime::decorator::FakeRequestDecorator>,
-    ws_transport:
-        Option<std::sync::Arc<crate::model_runtime::runtime::TurnLocalResponsesTransport>>,
-    ws_previous: Option<WsRequestSnapshot>,
     pending_async_tools: Vec<tool_execution::ParallelToolCall>,
     async_tool_gate_open: bool,
     model_tool_order: Vec<String>,
@@ -490,9 +457,9 @@ where
         while !self.pending_async_tools.is_empty() {
             let task = self.pending_async_tools.remove(0);
             let call_id = task.call_id().to_owned();
-            task.join().await.map_err(|error| {
-                runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
-            })?;
+            task.join()
+                .await
+                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
             self.reconciled_async_tool_ids.insert(call_id);
         }
         Ok(())
@@ -527,10 +494,7 @@ where
             }
         }
         first_error.map_or(Ok(()), |error| {
-            Err(runtime_failure(
-                crate::model_runtime::FailurePhase::Finish,
-                error,
-            ))
+            Err(runtime_failure(crate::model::FailurePhase::Finish, error))
         })
     }
 }
@@ -623,26 +587,22 @@ where
         let mut item = HistoryItem::AssistantTurn { parts };
         self.agent
             .mask_history_item_at_creation(&mut item)
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         let HistoryItem::AssistantTurn { parts } = &item else {
             unreachable!()
         };
         let parts = parts.clone();
         self.agent
             .append_prepared_history_item(item)
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         if !has_calls {
             (self.on_event)(AgentEvent::AssistantMessage { parts })
                 .await
-                .map_err(|error| {
-                    runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
-                })?;
+                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         } else {
             (self.on_event)(AgentEvent::AssistantToolCallBatch { parts })
                 .await
-                .map_err(|error| {
-                    runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
-                })?;
+                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         }
         Ok(true)
     }
@@ -662,10 +622,6 @@ where
         partial: &ModelAttemptSnapshot,
         failure: &ModelFailure,
     ) -> std::result::Result<(), ModelFailure> {
-        if let Some(ws_transport) = &self.ws_transport {
-            self.ws_previous = None;
-            ws_transport.reset_chain().await;
-        }
         let executed = self.async_call_ids();
         let persist_error = self
             .persist_partial_assistant_filtered(&partial.assistant, Some(&executed))
@@ -680,7 +636,7 @@ where
         let cancel_error = emit_pending_tool_call_cancellations(&pending_ordered, self.on_event)
             .await
             .err()
-            .map(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error));
+            .map(|error| runtime_failure(crate::model::FailurePhase::Finish, error));
         let errors = [persist_error.err(), reconcile_error, cancel_error]
             .into_iter()
             .flatten()
@@ -690,7 +646,7 @@ where
             Ok(())
         } else {
             Err(runtime_failure(
-                crate::model_runtime::FailurePhase::Finish,
+                crate::model::FailurePhase::Finish,
                 format!(
                     "{failure}; failed to reject tool batch cleanly: {}",
                     errors.join("; ")
@@ -712,9 +668,10 @@ where
 {
     async fn prepare_iteration<'route>(
         &mut self,
-        route: &'route crate::model_runtime::ResolvedModelRoute,
+        context: &ModelTurnContext<'route>,
         iteration: usize,
     ) -> std::result::Result<ModelPreparedRequest<'route>, ModelFailure> {
+        let route = &self.route;
         let tools = self.agent.tool_definitions();
         let prepared = prepare_protocol_stream_request(
             self.agent,
@@ -729,9 +686,8 @@ where
         self.protected_start_index = prepared.protected_start_index;
         let model = self.agent.active_model_metadata();
         let project = |plan: &crate::request_builder::prompt_plan::PromptPlan| {
-            model_request_from_prompt_plan(route, &model, plan, &tools).map_err(|error| {
-                runtime_failure(crate::model_runtime::FailurePhase::Prepare, error)
-            })
+            model_request_from_prompt_plan(route, &model, plan, &tools)
+                .map_err(|error| runtime_failure(crate::model::FailurePhase::Prepare, error))
         };
         let plan = &prepared.build.prompt_plan;
         let input = project(plan)?;
@@ -747,13 +703,7 @@ where
         let restore = crate::redact::installed().and_then(|redactor| {
             crate::redact::session_restore_map(&redactor, self.agent.session_id())
         });
-        let request = ModelRuntime::prepare(
-            route,
-            &input,
-            stable_input.as_ref(),
-            self.fake_decorator.as_ref(),
-            restore,
-        )?;
+        let request = context.prepare(&input, stable_input.as_ref(), restore)?;
         let inspection = request.inspection();
         let observation =
             observe_prepared_model_request(inspection, plan).map_err(preparation_failure)?;
@@ -772,37 +722,73 @@ where
         telemetry.cache_configured = route.cache.enabled;
         telemetry.cache_hint_serialized = inspection.cache.hint_serialized;
         telemetry.cache_retention_sent = inspection.cache.retention_sent.map(|value| match value {
-            crate::model_runtime::CacheRetention::InMemory => {
-                crate::config::PromptCacheRetention::InMemory
+            crate::model::CacheRetention::InMemory => {
+                crate::configuration::PromptCacheRetention::InMemory
             }
-            crate::model_runtime::CacheRetention::TwentyFourHours => {
-                crate::config::PromptCacheRetention::TwentyFourHours
+            crate::model::CacheRetention::TwentyFourHours => {
+                crate::configuration::PromptCacheRetention::TwentyFourHours
             }
         });
         telemetry.cache_stable_prefix_segments =
             plan.stable_prefix_end.map_or(0, |index| index + 1);
         telemetry.local_prefix_fingerprint = inspection.cache.local_prefix_fingerprint.clone();
         telemetry.routing_key = inspection.cache.routing_key.clone();
-        if let Some(ws_transport) = &self.ws_transport {
-            let boundary = self.ws_previous.as_ref().and_then(|previous| {
-                websocket_incremental_prompt_unit_start(inspection, plan, previous)
-            });
-            if let Some(prompt_unit_start) = boundary {
-                ws_transport
-                    .set_next_prompt_unit_start(prompt_unit_start)
-                    .await;
-            } else {
-                ws_transport.reset_chain().await;
-            }
-        }
         self.prepared = Some(PreparedResolvedIteration {
             build: prepared.build,
             epoch_preview: prepared.epoch_preview,
             telemetry,
             observation,
-            inspection: self.ws_transport.as_ref().map(|_| inspection.clone()),
         });
         Ok(request)
+    }
+
+    fn prompt_source(&self, segment_id: &str) -> Option<ModelPromptSource> {
+        use crate::request_builder::prompt_plan::{PromptSegmentContent, PromptSegmentRole};
+
+        let segment = self
+            .prepared
+            .as_ref()?
+            .build
+            .prompt_plan
+            .segment(segment_id)?;
+        let span = segment.source.provenance.source_span?;
+        let kind = match &segment.content {
+            PromptSegmentContent::Text { .. } | PromptSegmentContent::AssistantToolCalls { .. }
+                if segment.role == PromptSegmentRole::Assistant =>
+            {
+                ModelPromptSourceKind::Assistant
+            }
+            PromptSegmentContent::ToolOutput { .. } => ModelPromptSourceKind::ToolOutput,
+            PromptSegmentContent::Text { .. }
+                if segment.source.source_label.as_deref() == Some("internal_continuation") =>
+            {
+                ModelPromptSourceKind::InternalContinuation
+            }
+            _ => return None,
+        };
+        Some(ModelPromptSource {
+            kind,
+            start_sequence: span.start_sequence,
+            end_sequence: span.end_sequence,
+        })
+    }
+
+    fn assistant_frontier(&self) -> Option<u64> {
+        self.agent
+            .active_protocol_frames()
+            .iter()
+            .rev()
+            .find_map(|frame| {
+                let crate::protocol_frames::ProtocolFrameItem::AssistantTurn { .. } = &frame.item
+                else {
+                    return None;
+                };
+                frame
+                    .source_provenance
+                    .as_ref()?
+                    .source_span
+                    .map(|span| span.end_sequence)
+            })
     }
 
     fn bypass_iteration_limit(&self) -> bool {
@@ -896,12 +882,6 @@ where
         delay: std::time::Duration,
         failure: &ModelFailure,
     ) -> Result<()> {
-        if failure.code.as_deref() == Some("previous_response_not_found")
-            && let Some(ws_transport) = &self.ws_transport
-        {
-            self.ws_previous = None;
-            ws_transport.reset_chain().await;
-        }
         let retry = LlmRetryLifecycle {
             attempt: next_attempt,
             max_attempts: self
@@ -1081,10 +1061,6 @@ where
         &mut self,
         partial: &ModelAttemptSnapshot,
     ) -> std::result::Result<(), ModelFailure> {
-        if let Some(ws_transport) = &self.ws_transport {
-            self.ws_previous = None;
-            ws_transport.reset_chain().await;
-        }
         let persist_error = self.persist_partial_assistant(&partial.assistant).await;
         let reconcile_error = if persist_error.is_ok() || self.attempt_assistant_persisted {
             self.reconcile_pending_async_tools().await
@@ -1094,7 +1070,7 @@ where
         let pending_ordered = self.unexecuted_tool_calls(partial, &self.reconciled_async_tool_ids);
         emit_pending_tool_call_cancellations(&pending_ordered, self.on_event)
             .await
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         let errors = [persist_error.err(), reconcile_error.err()]
             .into_iter()
             .flatten()
@@ -1102,7 +1078,7 @@ where
             .collect::<Vec<_>>();
         if !errors.is_empty() {
             return Err(runtime_failure(
-                crate::model_runtime::FailurePhase::Finish,
+                crate::model::FailurePhase::Finish,
                 format!(
                     "failed to preserve pending tool results: {}",
                     errors.join("; ")
@@ -1115,47 +1091,8 @@ where
     async fn persist_assistant(
         &mut self,
         assistant: &ModelMessage,
-    ) -> std::result::Result<(), ModelFailure> {
+    ) -> std::result::Result<bool, ModelFailure> {
         let recorded = self.record_assistant_turn(assistant, None).await?;
-        if let Some(ws_transport) = &self.ws_transport {
-            // Resuming from an earlier turn's frontier would replay the wrong chain.
-            let frontier = if recorded {
-                self.agent
-                    .active_protocol_frames()
-                    .iter()
-                    .rev()
-                    .find_map(|frame| {
-                        matches!(
-                            frame.item,
-                            crate::protocol_frames::ProtocolFrameItem::AssistantTurn { .. }
-                        )
-                        .then(|| {
-                            frame
-                                .source_provenance
-                                .as_ref()
-                                .and_then(|provenance| provenance.source_span)
-                                .map(|span| span.end_sequence)
-                        })
-                        .flatten()
-                    })
-            } else {
-                None
-            };
-            if let Some(assistant_frontier) = frontier
-                && let Some(inspection) = self
-                    .prepared
-                    .as_mut()
-                    .and_then(|prepared| prepared.inspection.take())
-            {
-                self.ws_previous = Some(WsRequestSnapshot {
-                    inspection,
-                    assistant_frontier,
-                });
-            } else {
-                self.ws_previous = None;
-                ws_transport.reset_chain().await;
-            }
-        }
         if let Some(prepared) = &self.prepared {
             if let Some(usage) = self.usage {
                 let finished_at = self.response_finished_at.unwrap_or_else(Instant::now);
@@ -1189,21 +1126,17 @@ where
                     cache_report: Some(cache_report),
                 })
                 .await
-                .map_err(|error| {
-                    runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
-                })?;
+                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
             }
             let completed = self.attempt_telemetry(prepared);
             (self.on_event)(AgentEvent::LlmRequestTelemetry(completed))
                 .await
-                .map_err(|error| {
-                    runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
-                })?;
+                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         }
         if let Some(usage) = self.usage {
             self.agent.install_provider_usage_anchor(usage);
         }
-        Ok(())
+        Ok(recorded)
     }
 
     async fn execute_tools(
@@ -1250,25 +1183,22 @@ where
                         self.approve,
                     )
                     .await
-                    .map_err(|error| {
-                        runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
-                    })?;
+                    .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
                 continue;
             };
             let pending = self.pending_async_tools.remove(pending_index);
             let call = &calls[index];
-            let batch_record = pending.join().await.map_err(|error| {
-                runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
-            })?;
+            let batch_record = pending
+                .join()
+                .await
+                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
             let outcome = self
                 .finalize_and_record_async_tool(call, batch_record)
                 .await
-                .map_err(|error| {
-                    runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
-                })?;
+                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
             if outcome == ToolCallRecordOutcome::Cancelled {
                 return Err(runtime_failure(
-                    crate::model_runtime::FailurePhase::Finish,
+                    crate::model::FailurePhase::Finish,
                     format!("{} cancelled", call.name),
                 ));
             }
@@ -1278,29 +1208,27 @@ where
         self.reconcile_pending_async_tools().await?;
         (self.on_event)(AgentEvent::ToolCallBatchFinished)
             .await
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         (self.on_event)(AgentEvent::TurnContinuationBoundary)
             .await
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         if self
             .agent
             .has_member_message()
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?
         {
             self.user_handoff = true;
             self.agent
                 .finish_member_turn(self.on_event, self.tool_call_count, self.continuation_count)
                 .await
-                .map_err(|error| {
-                    runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
-                })?;
+                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
             return Ok(());
         }
         let _ = self
             .agent
             .drain_turn_continuations(self.on_event)
             .await
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         Ok(())
     }
 
@@ -1309,11 +1237,6 @@ where
         partial: &ModelAttemptSnapshot,
         failure: &ModelFailure,
     ) -> std::result::Result<(), ModelFailure> {
-        if let Some(ws_transport) = &self.ws_transport {
-            self.ws_previous = None;
-            ws_transport.reset_chain().await;
-        }
-
         let allowed_async = self.async_call_ids();
         let persist_result = self
             .persist_partial_assistant_filtered(&partial.assistant, Some(&allowed_async))
@@ -1340,7 +1263,7 @@ where
             .map_err(|error| {
                 failure_with_cleanup(
                     failure.clone(),
-                    runtime_failure(crate::model_runtime::FailurePhase::Finish, error),
+                    runtime_failure(crate::model::FailurePhase::Finish, error),
                 )
             })?;
         let text = crate::protocol_frames::assistant_parts_text(&assistant_history_parts(
@@ -1352,7 +1275,7 @@ where
         let continuation = self
             .agent
             .append_internal_continuation(continuation)
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         (self.on_event)(AgentEvent::ModelStreamIssue {
             kind: ModelStreamIssueKind::Recovering,
             message: STREAM_INTERRUPT_MESSAGE.into(),
@@ -1360,13 +1283,13 @@ where
             action: STREAM_INTERRUPT_ACTION.into(),
         })
         .await
-        .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
+        .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         (self.on_event)(AgentEvent::InternalContinuation {
             text: continuation,
             source: crate::event_store::InternalContinuationSource::StreamRecovery,
         })
         .await
-        .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
+        .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         Ok(())
     }
 
@@ -1386,30 +1309,28 @@ where
                 action: "Continue the turn to generate the remainder.".into(),
             })
             .await
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         }
         (self.on_event)(AgentEvent::TurnContinuationBoundary)
             .await
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         if self
             .agent
             .has_member_message()
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?
         {
             self.user_handoff = true;
             self.agent
                 .finish_member_turn(self.on_event, self.tool_call_count, self.continuation_count)
                 .await
-                .map_err(|error| {
-                    runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
-                })?;
+                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
             return Ok(TurnContinuationDecision::Finalize);
         }
         if self
             .agent
             .drain_turn_continuations(self.on_event)
             .await
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?
         {
             return Ok(TurnContinuationDecision::Continue);
         }
@@ -1418,7 +1339,7 @@ where
             .agent
             .continue_or_finalize_no_tool_reply(self.on_event, self.tool_call_count, &mut count)
             .await
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?
         {
             self.continuation_count = count;
             Ok(TurnContinuationDecision::Continue)
@@ -1435,80 +1356,10 @@ where
     }
 }
 
-fn websocket_incremental_prompt_unit_start(
-    current_inspection: &crate::model_runtime::PreparedRequestInspection,
-    current_plan: &crate::request_builder::prompt_plan::PromptPlan,
-    previous: &WsRequestSnapshot,
-) -> Option<usize> {
-    let previous_len = previous.inspection.prompt_units.len();
-    if current_inspection.request_shape != previous.inspection.request_shape
-        || current_inspection.prompt_units.len() <= previous_len
-        || current_inspection.prompt_units[..previous_len] != previous.inspection.prompt_units[..]
-    {
-        return None;
-    }
-
-    let mut last_span_end = previous.assistant_frontier;
-    let mut first_new_index = None;
-    for (offset, unit) in current_inspection.prompt_units[previous_len..]
-        .iter()
-        .enumerate()
-    {
-        let segment_id = (unit.semantic_segment_ids.len() == 1)
-            .then(|| unit.semantic_segment_ids[0].as_str())?;
-        let segment = current_plan.segment(segment_id)?;
-        let span = segment.source.provenance.source_span?;
-        let is_assistant_output = matches!(
-            segment.role,
-            crate::request_builder::prompt_plan::PromptSegmentRole::Assistant
-        ) && matches!(
-            &segment.content,
-            crate::request_builder::prompt_plan::PromptSegmentContent::Text { .. }
-                | crate::request_builder::prompt_plan::PromptSegmentContent::AssistantToolCalls { .. }
-        );
-        let is_new_client_input = matches!(
-            &segment.content,
-            crate::request_builder::prompt_plan::PromptSegmentContent::ToolOutput { .. }
-        ) || (matches!(
-            &segment.content,
-            crate::request_builder::prompt_plan::PromptSegmentContent::Text { .. }
-        ) && segment.source.source_label.as_deref()
-            == Some("internal_continuation"));
-
-        if span.end_sequence <= previous.assistant_frontier {
-            if first_new_index.is_some() || !is_assistant_output {
-                return None;
-            }
-            continue;
-        }
-        if span.start_sequence <= previous.assistant_frontier
-            || span.start_sequence <= last_span_end
-            || !is_new_client_input
-        {
-            return None;
-        }
-        if first_new_index.is_none() {
-            first_new_index = Some(previous_len + offset);
-        }
-        last_span_end = span.end_sequence;
-    }
-    first_new_index
-}
-
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 #[path = "../../tests/internal/agent/protocol_stream/preparation_failure_tests.rs"]
 mod preparation_failure_tests;
-
-#[cfg(test)]
-#[allow(clippy::items_after_test_module)]
-#[path = "../../tests/internal/agent/protocol_stream/websocket_transport_tests.rs"]
-mod websocket_transport_tests;
-
-#[cfg(test)]
-#[allow(clippy::items_after_test_module)]
-#[path = "../../tests/internal/agent/protocol_stream/websocket_incremental_tests.rs"]
-mod websocket_incremental_tests;
 
 async fn prepare_protocol_stream_request<E, Efut>(
     agent: &mut Agent,
@@ -1728,7 +1579,7 @@ fn build_oneshot_request(
 
 #[cfg(test)]
 pub(super) fn preflight_resolved_oneshot_text_request(
-    route: &crate::model_runtime::ResolvedModelRoute,
+    route: &crate::model::ResolvedModelRoute,
     model: ModelRequestMetadata,
     prelude: &[PromptMessage],
     user_text: &str,
@@ -1745,11 +1596,11 @@ pub(super) fn preflight_resolved_oneshot_text_request(
 }
 
 pub(super) fn prepare_resolved_oneshot_request<'route>(
-    route: &'route crate::model_runtime::ResolvedModelRoute,
+    route: &'route crate::model::ResolvedModelRoute,
     mut model: ModelRequestMetadata,
     prelude: &[PromptMessage],
     user_content: &UserMessageContent,
-    decorator: Option<&crate::model_runtime::decorator::FakeRequestDecorator>,
+    decorator: Option<&crate::model::decorator::FakeRequestDecorator>,
     redact: bool,
 ) -> Result<(
     crate::request_builder::BuildResult,
@@ -1776,11 +1627,11 @@ pub(super) fn prepare_resolved_oneshot_request<'route>(
 }
 
 pub(super) async fn stream_resolved_oneshot_text_async<F, Fut, R, Rfut>(
-    route: &crate::model_runtime::ResolvedModelRoute,
+    route: &crate::model::ResolvedModelRoute,
     model: ModelRequestMetadata,
     prelude: &[PromptMessage],
     user_text: &str,
-    decorator: Option<&crate::model_runtime::decorator::FakeRequestDecorator>,
+    decorator: Option<&crate::model::decorator::FakeRequestDecorator>,
     redact: bool,
     on_delta: F,
     on_retry: R,
@@ -1805,11 +1656,11 @@ where
 }
 
 pub(super) async fn execute_resolved_text_oneshot(
-    route: &crate::model_runtime::ResolvedModelRoute,
+    route: &crate::model::ResolvedModelRoute,
     model: ModelRequestMetadata,
     prelude: &[PromptMessage],
     user_text: &str,
-    decorator: Option<&crate::model_runtime::decorator::FakeRequestDecorator>,
+    decorator: Option<&crate::model::decorator::FakeRequestDecorator>,
     redact: bool,
 ) -> Result<String> {
     stream_resolved_oneshot_text_async(

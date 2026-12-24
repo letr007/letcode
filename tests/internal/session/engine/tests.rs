@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 mod user_shell_tests;
 
 fn watched(config: &AppConfig) -> ConfigSnapshot {
-    crate::config::Configuration::watch(config.clone())
+    crate::configuration::Configuration::watch(config.clone())
         .unwrap()
         .snapshot()
 }
@@ -322,21 +322,21 @@ fn test_engine_config(
     expert_default_routes: indexmap::IndexMap<String, ModelRoute>,
     expert_allowed_models: indexmap::IndexMap<String, Vec<ModelRoute>>,
     expert_reasoning_efforts: indexmap::IndexMap<String, ModelReasoningEffort>,
-    providers: indexmap::IndexMap<String, crate::config::ProviderConfig>,
-    global_retry: crate::config::RetryConfig,
+    providers: indexmap::IndexMap<String, crate::configuration::ProviderConfig>,
+    global_retry: crate::configuration::RetryConfig,
     provider_api_key_hints: indexmap::IndexMap<String, String>,
     new_session_default_route: ModelRoute,
-    runtime_catalog: crate::model_runtime::ResolvedRuntimeCatalog,
+    runtime_catalog: crate::model::ResolvedRuntimeCatalog,
 ) -> SessionEngineConfig {
     SessionEngineConfig {
         sessions_dir: std::path::PathBuf::new(),
         workspace_dir: None,
-        submit_while_running: crate::config::SubmitWhileRunning::default(),
+        submit_while_running: crate::configuration::SubmitWhileRunning::default(),
         model_routes,
         route_api_key_configured,
         new_session_default_route,
         new_session_permission_mode: Default::default(),
-        new_session_subagents_policy: crate::config::SubagentsConfig::default(),
+        new_session_subagents_policy: crate::configuration::SubagentsConfig::default(),
         expert_default_routes,
         expert_allowed_models,
         expert_reasoning_efforts,
@@ -797,7 +797,7 @@ max_depth = 4
                 SessionEngineConfig {
                     sessions_dir: config.global.sessions_dir.clone(),
                     workspace_dir: None,
-                    submit_while_running: crate::config::SubmitWhileRunning::default(),
+                    submit_while_running: crate::configuration::SubmitWhileRunning::default(),
                     model_routes: indexmap::IndexMap::from([
                         ("test/current".into(), current_route.clone()),
                         ("test/default".into(), ModelRoute::new("test", "default")),
@@ -1610,8 +1610,8 @@ base_url = "http://127.0.0.1:1"
         let root = parent_transcript(&sessions_dir);
         root.lock()
             .unwrap()
-            .record_subagents_policy(&crate::config::SubagentsConfig {
-                mode: crate::config::SubagentMode::Swarm,
+            .record_subagents_policy(&crate::configuration::SubagentsConfig {
+                mode: crate::configuration::SubagentMode::Swarm,
                 ..Default::default()
             })
             .unwrap();
@@ -1796,8 +1796,8 @@ base_url = "http://127.0.0.1:1/v1"
             .record_user_message("keep original session")
             .unwrap();
         let mut changed = initial;
-        changed.subagents = crate::config::SubagentsConfig {
-            mode: crate::config::SubagentMode::Swarm,
+        changed.subagents = crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
             max_depth: 6,
             run_timeout_secs: Some(20),
             ..Default::default()
@@ -1814,7 +1814,7 @@ base_url = "http://127.0.0.1:1/v1"
         .unwrap();
         assert_eq!(
             agent.subagents_policy(),
-            &crate::config::SubagentsConfig::default()
+            &crate::configuration::SubagentsConfig::default()
         );
         assert_eq!(engine_config.new_session_subagents_policy, expected);
         assert!(matches!(
@@ -1855,7 +1855,7 @@ base_url = "http://127.0.0.1:1/v1"
             .commit(&mut agent, &live, engine_config.new_session_permission_mode);
         assert_eq!(
             agent.subagents_policy(),
-            &crate::config::SubagentsConfig::default()
+            &crate::configuration::SubagentsConfig::default()
         );
         assert_eq!(engine_config.new_session_subagents_policy, expected);
     }
@@ -2118,7 +2118,7 @@ base_url = "http://127.0.0.1:1/v1"
                     format!(
                         "Set [providers.{name}.auth].credential in {} or set {} environment variable.",
                         config.config_path.display(),
-                        crate::config::provider_api_key_env_var(name)
+                        crate::configuration::provider_api_key_env_var(name)
                     ),
                 )
             })
@@ -2126,7 +2126,7 @@ base_url = "http://127.0.0.1:1/v1"
         let mut new_session_default_route = route;
         let mut runtime_catalog = config.runtime_catalog.clone();
 
-        crate::config::persist_mcp_server_enabled(&path, "alpha", false)
+        crate::configuration::persist_mcp_server_enabled(&path, "alpha", false)
             .expect("persist non-reloadable global setting");
         let mut engine_config = test_engine_config(
             path,
@@ -3616,7 +3616,7 @@ max_output_tokens = 4096
             &format!("context_window = {window}"),
         );
         let snapshot = AppConfig::load_from_str_at_path(path, &text).unwrap();
-        SessionEngineCommand::ConfigUpdate(crate::config::ConfigUpdate::Snapshot(Arc::new(
+        SessionEngineCommand::ConfigUpdate(crate::configuration::ConfigUpdate::Snapshot(Arc::new(
             snapshot,
         )))
     }

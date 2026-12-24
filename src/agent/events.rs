@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{AdjacentRequestObservation, AutoContinueState, TodoItem};
-use crate::config::ApiProtocol;
+use crate::configuration::ApiProtocol;
 use crate::protocol_frames::AssistantPart;
 use crate::tool::{ToolOutputStream, ToolResult};
 
@@ -185,7 +185,7 @@ pub struct LlmRetryLifecycle {
     pub attempt: usize,
     pub max_attempts: usize,
     pub delay_secs: u64,
-    pub failure: crate::model_runtime::ModelFailure,
+    pub failure: crate::model::ModelFailure,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

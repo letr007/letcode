@@ -129,7 +129,7 @@ impl TuiPreferences {
             path.file_name()
                 .ok_or_else(|| anyhow::anyhow!("preferences path has no file name"))?,
         );
-        let _lock = crate::config::acquire_config_lock(&config_target)?;
+        let _lock = crate::configuration::acquire_config_lock(&config_target)?;
         let mut current = fs::read_to_string(&path)
             .ok()
             .and_then(|text| serde_json::from_str::<Self>(&text).ok())
@@ -149,7 +149,7 @@ impl TuiPreferences {
         temp.write_all(&json)?;
         temp.as_file().sync_all()?;
         let temp_path = temp.into_temp_path().keep()?;
-        crate::config::replace_file(&temp_path, &path)
+        crate::configuration::replace_file(&temp_path, &path)
     }
 }
 

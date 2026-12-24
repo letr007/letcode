@@ -1,11 +1,9 @@
 use super::*;
-use crate::model_runtime::runtime::TurnDriver;
-use crate::model_runtime::{
-    ContentPart, MessageRole, ModelRequestInput, ProtocolRegistry, RuntimeConfig,
-};
+use crate::model::runtime::TurnDriver;
+use crate::model::{ContentPart, MessageRole, ModelRequestInput, ProtocolRegistry, RuntimeConfig};
 use crate::permission::PermissionApproval;
 
-fn recovery_route() -> std::sync::Arc<crate::model_runtime::ResolvedModelRoute> {
+fn recovery_route() -> std::sync::Arc<crate::model::ResolvedModelRoute> {
     let catalog = RuntimeConfig::from_toml(
         r#"active_provider = "test"
 [providers.test]
@@ -43,7 +41,7 @@ fn completed_tool(id: &str, name: &str, arguments: serde_json::Value) -> ModelTo
 
 fn resolved_driver<'a, F, E, A, Dfut, Efut, Afut>(
     agent: &'a mut Agent,
-    route: std::sync::Arc<crate::model_runtime::ResolvedModelRoute>,
+    route: std::sync::Arc<crate::model::ResolvedModelRoute>,
     on_delta: &'a mut F,
     on_event: &'a mut E,
     approve: &'a mut A,
@@ -81,9 +79,6 @@ where
         scheduled_retry: None,
         reasoning_summary_items: BTreeSet::new(),
         reasoning_text: BTreeMap::new(),
-        fake_decorator: None,
-        ws_transport: None,
-        ws_previous: None,
         pending_async_tools: Vec::new(),
         async_tool_gate_open: true,
         model_tool_order: Vec::new(),
@@ -101,7 +96,7 @@ async fn output_duration_measures_full_attempt_through_hidden_reasoning_and_shor
     use std::time::Duration;
     let route = recovery_route();
     let mut agent = Agent::new("model", 4, 4);
-    agent.set_primary_route(crate::config::ModelRoute::new("test", "model"));
+    agent.set_primary_route(crate::configuration::ModelRoute::new("test", "model"));
     agent.set_resolved_model_route(Some(route.clone()));
     agent.runtime_snapshot.current_turn_id = Some(1);
     agent.turn.turn_id = 1;
@@ -129,7 +124,10 @@ async fn output_duration_measures_full_attempt_through_hidden_reasoning_and_shor
         &mut on_event,
         &mut approve,
     );
-    driver.prepare_iteration(&route, 0).await.unwrap();
+    driver
+        .prepare_iteration(&ModelTurnContext::new(&route, None), 0)
+        .await
+        .unwrap();
     driver.attempt_started(0, 1).await.unwrap();
 
     tokio::time::advance(Duration::from_secs(8)).await;
@@ -171,7 +169,7 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
     use std::time::Duration;
     let route = recovery_route();
     let mut agent = Agent::new("model", 4, 4);
-    agent.set_primary_route(crate::config::ModelRoute::new("test", "model"));
+    agent.set_primary_route(crate::configuration::ModelRoute::new("test", "model"));
     agent.set_resolved_model_route(Some(route.clone()));
     agent.runtime_snapshot.current_turn_id = Some(1);
     agent.turn.turn_id = 1;
@@ -209,7 +207,10 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
         &mut on_event,
         &mut approve,
     );
-    driver.prepare_iteration(&route, 0).await.unwrap();
+    driver
+        .prepare_iteration(&ModelTurnContext::new(&route, None), 0)
+        .await
+        .unwrap();
     driver.attempt_started(0, 1).await.unwrap();
     tokio::time::advance(Duration::from_secs(30)).await;
     driver
@@ -236,8 +237,8 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
             1,
             &AttemptOutcome::Failed {
                 failure: ModelFailure::new(
-                    crate::model_runtime::FailurePhase::Transport,
-                    crate::model_runtime::FailureKind::Http,
+                    crate::model::FailurePhase::Transport,
+                    crate::model::FailureKind::Http,
                 ),
                 side_effects: Default::default(),
             },
@@ -506,8 +507,8 @@ async fn ordinary_recovery_completed_call_is_cancelled_before_continuation() {
         ..ModelAttemptSnapshot::default()
     };
     let failure = ModelFailure::new(
-        crate::model_runtime::FailurePhase::Transport,
-        crate::model_runtime::FailureKind::Http,
+        crate::model::FailurePhase::Transport,
+        crate::model::FailureKind::Http,
     );
     TurnDriver::recover_iteration(&mut driver, &partial, &failure)
         .await
@@ -580,8 +581,8 @@ async fn rejecting_an_incomplete_tool_batch_keeps_a_reasoning_only_turn_out_of_h
         ..ModelAttemptSnapshot::default()
     };
     let failure = ModelFailure::new(
-        crate::model_runtime::FailurePhase::Decode,
-        crate::model_runtime::FailureKind::MalformedResponse,
+        crate::model::FailurePhase::Decode,
+        crate::model::FailureKind::MalformedResponse,
     )
     .with_code("invalid_completions_event");
     TurnDriver::reject_tool_batch(&mut driver, &partial, &failure)
