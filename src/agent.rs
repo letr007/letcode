@@ -510,7 +510,10 @@ pub trait SubagentDelegate: Send + Sync {
         bail!("recursive delegation is unavailable in this subagent runtime")
     }
 
-    fn take_completed(&self) -> Result<Vec<crate::event_store::SubagentRunSummary>> {
+    fn take_completed(
+        &self,
+        _redactor: Option<Arc<crate::redact::Redactor>>,
+    ) -> Result<Vec<crate::event_store::SubagentRunSummary>> {
         Ok(Vec::new())
     }
 
@@ -657,7 +660,7 @@ pub struct Agent {
     retry_config: RetryConfig,
     tool_timeout_secs: Option<u64>,
     turn: TurnRuntimeState,
-    pending_redaction_enabled: Option<bool>,
+    redaction_enabled: bool,
     next_turn_id: u64,
     max_iterations: Option<usize>,
     max_tool_calls: Option<usize>,
@@ -928,7 +931,7 @@ impl AgentFactory {
             tool_timeout_secs: parent.tool_timeout_secs,
             can_background_shell: false,
             turn: TurnRuntimeState::default(),
-            pending_redaction_enabled: None,
+            redaction_enabled: parent.redaction_enabled,
             next_turn_id: 0,
             max_iterations: parent.max_iterations,
             max_tool_calls: capped_tool_call_limit(
@@ -961,13 +964,23 @@ impl AgentFactory {
 }
 
 impl Agent {
-    pub(crate) fn set_pending_redaction_enabled(&mut self, enabled: bool) {
-        self.pending_redaction_enabled = Some(enabled);
+    pub(crate) fn set_redaction_enabled(&mut self, enabled: bool) {
+        self.redaction_enabled = enabled;
+        if let Some(redactor) = self.redactor() {
+            redactor.preload();
+        }
     }
 
-    pub(crate) fn pending_redaction_enabled(&self) -> bool {
-        self.pending_redaction_enabled
-            .expect("user content is prepared")
+    pub(crate) fn redaction_enabled(&self) -> bool {
+        self.redaction_enabled
+    }
+
+    pub(crate) fn redactor(&self) -> Option<Arc<crate::redact::Redactor>> {
+        if self.redaction_enabled {
+            crate::redact::installed()
+        } else {
+            None
+        }
     }
 
     fn preview_final_logical_request(
@@ -1045,12 +1058,10 @@ impl Agent {
     }
 
     pub(crate) async fn prepare_user_content(
-        &mut self,
+        &self,
         content: UserMessageContent,
     ) -> Result<UserMessageContent> {
-        let redactor = crate::redact::active();
-        self.set_pending_redaction_enabled(redactor.is_some());
-        let Some(redactor) = redactor else {
+        let Some(redactor) = self.redactor() else {
             return Ok(content);
         };
         let session_id = self.runtime_snapshot.session_id.clone();
@@ -1067,21 +1078,21 @@ impl Agent {
     }
 
     pub(crate) fn prepare_text(&self, text: &str) -> Result<String> {
-        match crate::redact::active() {
+        match self.redactor() {
             Some(redactor) => crate::redact::mask_text(&redactor, self.session_id(), text),
             None => Ok(text.to_string()),
         }
     }
 
     fn mask_history_item_at_creation(&self, item: &mut HistoryItem) -> Result<()> {
-        if let Some(redactor) = crate::redact::active() {
+        if let Some(redactor) = self.redactor() {
             crate::redact::mask_item(&redactor, item, self.session_id())?;
         }
         Ok(())
     }
 
     pub(crate) async fn mask_value_at_creation(&self, value: &mut serde_json::Value) -> Result<()> {
-        let Some(redactor) = crate::redact::active() else {
+        let Some(redactor) = self.redactor() else {
             return Ok(());
         };
         let session_id = self.runtime_snapshot.session_id.clone();
@@ -1518,7 +1529,7 @@ impl Agent {
             resolved_runtime_catalog: None,
             retained_route_preparations: HashMap::new(),
             turn: TurnRuntimeState::default(),
-            pending_redaction_enabled: None,
+            redaction_enabled: false,
             next_turn_id: 0,
             max_iterations,
             max_tool_calls,
@@ -2746,12 +2757,15 @@ impl Agent {
             .transpose()?
             .unwrap_or_default();
         if let Some(delegate) = &self.subagent_delegate {
-            messages.extend(delegate.take_completed()?.into_iter().map(|result| {
-                PendingTurnContinuation {
-                    result: Some(result),
-                    resume: true,
-                }
-            }));
+            messages.extend(
+                delegate
+                    .take_completed(self.redactor())?
+                    .into_iter()
+                    .map(|result| PendingTurnContinuation {
+                        result: Some(result),
+                        resume: true,
+                    }),
+            );
         }
         self.apply_turn_continuations(messages)
     }
@@ -2876,7 +2890,7 @@ impl Agent {
         frame.source_provenance = Some(protocol_item_default_provenance(
             &frame.item,
             next_protocol_source_sequence(self),
-            self.turn.redaction_enabled,
+            self.redaction_enabled,
         ));
         self.append_protocol_frame_to_snapshot(frame, item)
     }
@@ -2968,11 +2982,8 @@ impl Agent {
         let history_index = self.protocol_append_state.frame_count();
         frame.item = next_item;
         frame.history_index = history_index;
-        let runtime_frame = runtime_frame_from_protocol_frame(
-            &frame,
-            history_index as u32,
-            self.turn.redaction_enabled,
-        );
+        let runtime_frame =
+            runtime_frame_from_protocol_frame(&frame, history_index as u32, self.redaction_enabled);
         let frame_id = runtime_frame.id;
         self.protocol_append_state.append(
             history_index,
@@ -3058,11 +3069,7 @@ impl Agent {
                     existing
                 })
                 .unwrap_or_else(|| {
-                    runtime_frame_from_protocol_frame(
-                        frame,
-                        ordinal as u32,
-                        self.turn.redaction_enabled,
-                    )
+                    runtime_frame_from_protocol_frame(frame, ordinal as u32, self.redaction_enabled)
                 });
             snapshot.push_frame(runtime_frame);
         }
@@ -3159,7 +3166,7 @@ impl Agent {
             tool_timeout_secs: self.tool_timeout_secs,
             can_background_shell: false,
             turn: TurnRuntimeState::default(),
-            pending_redaction_enabled: None,
+            redaction_enabled: self.redaction_enabled,
             next_turn_id: 0,
             // One normal helper iteration plus semantic recovery retries.
             max_iterations: self.helper_max_iterations(),
@@ -3243,7 +3250,7 @@ impl Agent {
             &prelude,
             user_input,
             decorator.as_ref(),
-            true,
+            self.redaction_enabled,
         )
         .await
     }
@@ -3263,7 +3270,7 @@ impl Agent {
             &prelude,
             user_input,
             fake_decorator.as_ref(),
-            true,
+            self.redaction_enabled,
         )
         .await
         .map_err(|error| anyhow!("session title generation failed: {error:#}"))?;
@@ -3848,10 +3855,6 @@ impl Agent {
         self.invalidate_request_projection();
         self.next_turn_id = turn_id;
         self.turn = TurnRuntimeState::new(self.next_turn_id);
-        self.turn.redaction_enabled = self
-            .pending_redaction_enabled
-            .take()
-            .unwrap_or_else(|| crate::redact::active().is_some());
         self.runtime_snapshot.workflow.auto_continue = AutoContinueState::default();
         if self.pressure_compaction_suppressed {
             self.turn.pressure_compaction.suppress();
@@ -5042,7 +5045,6 @@ pub(super) fn rebind_active_protocol_from_history(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TurnRuntimeState {
     turn_id: u64,
-    redaction_enabled: bool,
     current_turn_start_index: Option<usize>,
     counters: TurnCounters,
     // Once enabled, auto-continue owns the rest of this turn so the LLM can
@@ -5057,7 +5059,6 @@ impl TurnRuntimeState {
     fn new(turn_id: u64) -> Self {
         Self {
             turn_id,
-            redaction_enabled: false,
             current_turn_start_index: None,
             counters: TurnCounters::default(),
             auto_continue_active: false,

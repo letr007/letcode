@@ -5726,7 +5726,7 @@ mod redaction_tests;
 static REDACT_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 struct RedactGlobals {
-    active: Option<(bool, PathBuf, std::sync::Arc<crate::redact::Redactor>)>,
+    active: Option<std::sync::Arc<crate::redact::Redactor>>,
 }
 
 impl Drop for RedactGlobals {
@@ -5773,11 +5773,11 @@ fn a_masked_frame_stays_masked_across_switches() {
     let _restore = RedactGlobals {
         active: crate::redact::active_snapshot(),
     };
-    crate::redact::install(true, &config_dir, &sessions_dir);
+    crate::redact::install(&config_dir, &sessions_dir);
 
     let mut agent = test_agent();
     agent.runtime_snapshot.session_id = Some("switch-session".into());
-    agent.turn.redaction_enabled = true;
+    agent.set_redaction_enabled(true);
     let secret = "邮箱 zhang@example.com";
     agent
         .append_history_item(HistoryItem::user(secret))
@@ -5789,14 +5789,11 @@ fn a_masked_frame_stays_masked_across_switches() {
     assert_ne!(masked, secret);
     assert!(masked.contains("{|>EMAIL:"), "{masked}");
 
-    crate::redact::install(false, &config_dir, &sessions_dir);
-    agent.turn.redaction_enabled = false;
+    agent.set_redaction_enabled(false);
     agent
         .append_history_item(HistoryItem::user(secret))
         .expect("the plaintext message is appended");
-    agent.turn.redaction_enabled = true;
-    crate::redact::install(true, &config_dir, &sessions_dir);
-    agent.turn.redaction_enabled = false;
+    agent.set_redaction_enabled(true);
 
     let items = agent.active_history_items();
     let first = match items.first() {

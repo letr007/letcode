@@ -10,8 +10,27 @@ fn install_test_redactor(model_dir: &str) -> (tempfile::TempDir, RedactGlobals) 
     let globals = RedactGlobals {
         active: crate::redact::active_snapshot(),
     };
-    crate::redact::install(true, config.path(), &config.path().join("sessions"));
+    crate::redact::install(config.path(), &config.path().join("sessions"));
     (config, globals)
+}
+
+#[test]
+fn derived_agents_keep_the_redaction_setting_from_launch() {
+    let mut parent = Agent {
+        redaction_enabled: true,
+        ..test_agent()
+    };
+    let mut child = AgentFactory::create_child(&parent, &AgentTemplate::explorer());
+    let seed = AgentFactory::launch_seed(&parent);
+    let title = parent.session_title_agent();
+
+    parent.set_redaction_enabled(false);
+    child.begin_turn(|_| Ok(())).unwrap();
+
+    assert!(child.redaction_enabled());
+    assert!(seed.redaction_enabled());
+    assert!(title.redaction_enabled());
+    assert!(!AgentFactory::create_child(&parent, &AgentTemplate::explorer()).redaction_enabled());
 }
 
 #[test]
@@ -39,6 +58,7 @@ fn mixed_history_keeps_its_representation_in_requests_and_journal() {
                 crate::session::TranscriptRecorder::create(&sessions).unwrap(),
             ));
             let mut agent = test_agent();
+            agent.set_redaction_enabled(true);
             install_active_epoch_route_at(
                 &mut agent,
                 ApiProtocol::Anthropic,
@@ -90,7 +110,7 @@ fn mixed_history_keeps_its_representation_in_requests_and_journal() {
             assert!(!journal.contains("alice@example.com"));
             assert!(!journal.contains("reply@example.com"));
 
-            crate::redact::install(false, config.path(), &sessions);
+            agent.set_redaction_enabled(false);
             runner
                 .run_prompt(
                     &mut agent,
@@ -107,7 +127,7 @@ fn mixed_history_keeps_its_representation_in_requests_and_journal() {
             assert!(request.contains("{|>EMAIL:"));
             server.await.unwrap();
             let before = serde_json::to_value(agent.active_history_items()).unwrap();
-            crate::redact::install(true, config.path(), &sessions);
+            agent.set_redaction_enabled(true);
             crate::session::engine::rehydrate_agent_from_transcript(&mut agent, &transcript)
                 .unwrap();
             assert_eq!(
@@ -135,9 +155,10 @@ fn tool_history_preserves_json_types_and_the_prepared_output() {
     let model_dir =
         std::env::var("LETCODE_PII_MODEL_DIR").expect("LETCODE_PII_MODEL_DIR is required");
     let _lock = REDACT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (config, _globals) = install_test_redactor(&model_dir);
+    let (_config, _globals) = install_test_redactor(&model_dir);
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let mut agent = test_agent();
+        agent.set_redaction_enabled(true);
         agent.runtime_snapshot.session_id = Some("tool-history".into());
         install_active_epoch_route(&mut agent, ApiProtocol::Anthropic);
         let arguments = serde_json::json!({
@@ -199,7 +220,7 @@ fn tool_history_preserves_json_types_and_the_prepared_output() {
             arguments["text"]
         );
         let prepared = record.history_output.clone().unwrap();
-        crate::redact::install(false, config.path(), &config.path().join("sessions"));
+        agent.set_redaction_enabled(false);
         agent
             .record_tool_call_result(&call, record, &mut |_| std::future::ready(Ok(())))
             .await

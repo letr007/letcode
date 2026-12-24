@@ -19,10 +19,9 @@ provider/model 时会拒绝启动。下面这些是合法配置面。
 
 ## 如何生效
 
-运行时会监视 `letcode.toml`。热重载成功时，只应用**支持热更新的字段**
-（providers/models/routes、retry、compaction、tool timeout、tool parallelism
-覆盖）。MCP、权限模式、以及 `max_iterations` / `max_tool_calls`
-仍需重启。
+letcode 监视 `letcode.toml`。各会话按接收顺序处理配置快照和输入。支持热重载的设置包括模型目录、路由、重试、压缩、工具超时、并发、运行中提交方式和写入脱敏。读取或校验失败时保留最近一次有效快照。
+
+新建会话和恢复新实例时，默认权限模式取自 `permissions.mode`。新建会话时，前端可以指定继承原会话的权限模式。重新选中活动实例时保留当前权限模式。MCP、`max_iterations` 和 `max_tool_calls` 在启动时读取。
 
 `[subagents]` 配置在创建新根会话时记录快照。热重载只影响后续新根会话；恢复会话沿用原快照。
 
@@ -76,7 +75,7 @@ active_provider = "openai"
 # max_tool_calls = 128
 # tool_timeout_secs = 60
 # submit_while_running = "insert"  # insert | queue
-# redact = true                    # 写入时脱敏：仅对开启后产生的内容
+# redact = true                    # 写入时脱敏，各会话按队列生效
 sessions_dir = "sessions"
 log_file = "logs/combined.log"
 
@@ -239,7 +238,7 @@ protocol = "responses"
   `reviewer = "jev"` 是旧版标记，仅用于兼容已有配置。
 - `[fake.codex]`、`[fake.claude]` 与 `[fake.antigravity]` 省略的字段按真实主机或所模拟客户端的典型值推导；`fake.antigravity.style` 仅接受 `gateway`、`ide`、`cli`；`identity.installation_id` 必须是 UUID，否则会被替换；`clock.timezone` 需为 IANA 名。
 - `[fake.codex.extra]` 的键不超过 64 字节且首字符为 ASCII 字母、只含字母数字与 `_` `.` `-`，值不超过 128 字节；不得使用 turn metadata 已占用的键（如 `session_id`、`thread_id`、`turn_id`、`agent_name`、`request_kind`）。
-- `global.redact` 默认开启。一段内容是否脱敏只由它产生时的开关决定：开启期间产生的内容在写入时换成占位符，回复、工具执行与本地显示时还原；关闭期间产生的内容保持原样，不追溯扫描。请求组装不做脱敏，切换开关不触发重新推理。系统提示、指令文件与 skills 不脱敏。检测只在本地。模型下载或加载期间不能发送消息。会话内用 `/redact` 切换。
+- `global.redact` 默认开启。`/redact` 修改全局配置，各会话按队列应用。正在生成回复的会话在本回合结束后处理变更。开关只影响新产生的内容。启用后在写入时用占位符替换密钥和个人信息，在回复、工具执行和本地显示时还原。系统提示、指令文件和技能正文保留原文。检测在本地执行，模型就绪后即可发送消息。
 - `global.submit_while_running` 控制活动回合中新输入的处理时机，适用于本地提交与跨实例消息：`insert`（默认）在当前工具批次结束时关闭回合并作为下一回合执行，没有工具批次时在回合结束时执行，`queue` 等当前回合结束后按 FIFO 执行。
 - `[providers.<name>.retry]` 从 `[global.retry]` 继承未填写字段。`enabled` 控制是否重试；`exponential_backoff = false` 时每次固定等待 `initial_delay_secs`（不叠加 jitter），`true` 时按 `backoff_multiplier` 指数增长并可叠加 `jitter_secs`。服务端有效的 `Retry-After` 仍优先。`max_attempts` 包含首次请求。
 - `[server]` 用于 `letcode serve` 与 `letcode web`，修改需重启生效。`bind` 须为合法 `host:port`；`token` 与 `token_env` 互斥，优先级为 CLI 参数 > 环境变量（`LETCODE_SERVER_BIND` / `LETCODE_SERVER_TOKEN` / `LETCODE_SERVER_PUBLIC_URL`） > `[server]` > 默认值；`public_url` 与 `cors_origins` 项须以 `http://` 或 `https://` 开头；`push_idle_delay_secs` 范围为 `0`–`300`。

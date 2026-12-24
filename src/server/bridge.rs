@@ -174,7 +174,7 @@ impl BridgeState {
                     .fake_client
                     .map(|client| client.as_str().to_string()),
                 redact_enabled: initial.redact_enabled,
-                redact_status: current_redact_status(),
+                redact_status: current_redact_status(initial.redact_enabled),
                 mcp_servers: Vec::new(),
                 skills: initial.skills,
                 models: initial.models,
@@ -412,19 +412,7 @@ impl ServerBridge {
     pub(crate) fn refresh_runtime_status(&self, branch: Option<String>) {
         let mut state = self.state.write().expect("bridge state lock poisoned");
         state.git_branch = branch;
-        state.settings.redact_enabled = crate::redact::active().is_some();
-        state.settings.redact_status = current_redact_status();
-    }
-
-    pub(crate) fn set_redact_enabled(&self, enabled: bool) {
-        let envelope = {
-            let mut state = self.state.write().expect("bridge state lock poisoned");
-            state.settings.redact_enabled = enabled;
-            state.settings.redact_status = current_redact_status();
-            let settings = state.settings.clone();
-            state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
-        };
-        let _ = self.broadcast_tx.send(envelope);
+        state.settings.redact_status = current_redact_status(state.settings.redact_enabled);
     }
 
     pub(crate) fn current_session_id(&self) -> String {
@@ -1941,6 +1929,16 @@ impl ServerBridge {
                 };
                 let _ = self.broadcast_tx.send(envelope);
             }
+            SessionTransportEvent::RedactionChanged { enabled } => {
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.settings.redact_enabled = enabled;
+                    state.settings.redact_status = current_redact_status(enabled);
+                    let settings = state.settings.clone();
+                    state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
             SessionTransportEvent::McpToolsDiscovered(entries) => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
@@ -3057,8 +3055,10 @@ fn todo_status_str(status: TodoStatus) -> &'static str {
     }
 }
 
-fn current_redact_status() -> Option<String> {
-    crate::redact::active()?;
+fn current_redact_status(enabled: bool) -> Option<String> {
+    if !enabled {
+        return None;
+    }
     crate::redact::preparing().map(|state| match state {
         crate::redact::Preparing::Downloading { done, total } if total > 0 => {
             format!(

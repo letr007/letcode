@@ -130,12 +130,10 @@ async fn main() -> Result<()> {
         }
         Err(error) => return Err(error),
     };
+    let snapshot = config::Configuration::watch(config)?.snapshot();
+    let config = Arc::clone(&snapshot.config);
     let _tracing_guards = init_tracing(&config.global.log_file);
-    redact::install(
-        config.global.redact,
-        &config.config_dir,
-        &config.global.sessions_dir,
-    );
+    redact::install(&config.config_dir, &config.global.sessions_dir);
 
     let (active_provider_name, active_provider) = config.active_provider();
     let active_route = config.active_route();
@@ -282,7 +280,7 @@ async fn main() -> Result<()> {
     );
     let initial_reasoning = agent.reasoning_effort();
     let (engine, projection) =
-        session::SessionEngine::start(agent, recorder, model_label, engine_config)?;
+        session::SessionEngine::start(agent, recorder, model_label, engine_config, &snapshot)?;
 
     match options.entry_mode {
         EntryMode::Cli { prompt, json } => match prompt {
@@ -452,14 +450,14 @@ pub(crate) fn configure_memory(config: &AppConfig, workspace: &Path) -> Result<(
 }
 
 fn spawn_server_session(
-    fallback_config: &AppConfig,
+    snapshot: config::ConfigSnapshot,
+    sessions_dir: &std::path::Path,
     workspace_dir: &std::path::Path,
     installation_id: &str,
     skill_registry: Arc<SkillRegistry>,
     resume_session_id: Option<String>,
 ) -> Result<server::SpawnedServerSession> {
-    let config = AppConfig::load_from_path(&fallback_config.config_path)
-        .unwrap_or_else(|_| fallback_config.clone());
+    let config = Arc::clone(&snapshot.config);
     let (_, active_provider) = config.active_provider();
     let active_route = config.active_route();
     let api_key_hint = format!(
@@ -536,18 +534,18 @@ fn spawn_server_session(
     install_expert_route_factory(&mut agent, &config)?;
     agent.register_skill_registry(skill_registry)?;
 
-    let engine_config = session_engine_config(
+    let mut engine_config = session_engine_config(
         &config,
         provider_api_key_hints,
         api_key_hint,
         Some(workspace_dir.to_path_buf()),
     );
 
+    engine_config.sessions_dir = sessions_dir.to_path_buf();
+
     match resume_session_id {
         None => {
-            let recorder = Arc::new(Mutex::new(TranscriptRecorder::create(
-                &config.global.sessions_dir,
-            )?));
+            let recorder = Arc::new(Mutex::new(TranscriptRecorder::create(sessions_dir)?));
             configure_agent_runtime_snapshot_provider(&mut agent, &recorder);
             agent.set_context_scope_state(
                 recorder
@@ -564,8 +562,13 @@ fn spawn_server_session(
             }
             let model_label = active_provider.model_label(&active_route.model);
             let reasoning_effort = agent.reasoning_effort();
-            let (engine, projection) =
-                session::SessionEngine::start(agent, recorder, model_label, engine_config)?;
+            let (engine, projection) = session::SessionEngine::start(
+                agent,
+                recorder,
+                model_label,
+                engine_config,
+                &snapshot,
+            )?;
             Ok(server::SpawnedServerSession {
                 engine,
                 projection,
@@ -578,10 +581,8 @@ fn spawn_server_session(
             })
         }
         Some(raw_session_id) => {
-            let resolved_id =
-                session::resolve_session_prefix(&config.global.sessions_dir, &raw_session_id)?;
-            let prepared =
-                session::prepare_resume_package(&config.global.sessions_dir, resolved_id)?;
+            let resolved_id = session::resolve_session_prefix(sessions_dir, &raw_session_id)?;
+            let prepared = session::prepare_resume_package(sessions_dir, resolved_id)?;
             let route = session::restore::prepare_restored_model_route(
                 &agent,
                 prepared.snapshot.latest_model.as_deref(),
@@ -593,10 +594,6 @@ fn spawn_server_session(
                 disable.commit();
             }
             session::restore::apply_prepared_restored_route(&mut agent, route);
-            session::restore::apply_restored_permission_mode(
-                &mut agent,
-                prepared.snapshot.latest_permission_mode.as_deref(),
-            );
             agent.clear_session_reasoning_efforts();
             let _ = session::restore::apply_restored_reasoning_effort(
                 &mut agent,
@@ -671,8 +668,13 @@ fn spawn_server_session(
                     .collect(),
             });
             let reasoning_effort = agent.reasoning_effort();
-            let (engine, projection) =
-                session::SessionEngine::start(agent, recorder, model_label, engine_config)?;
+            let (engine, projection) = session::SessionEngine::start(
+                agent,
+                recorder,
+                model_label,
+                engine_config,
+                &snapshot,
+            )?;
             Ok(server::SpawnedServerSession {
                 engine,
                 projection,
@@ -718,6 +720,7 @@ fn session_engine_config(
             })
             .collect(),
         new_session_default_route: config.active_route(),
+        new_session_permission_mode: config.permissions.mode,
         new_session_subagents_policy: config.subagents.clone(),
         expert_default_routes: supported_agent_names()
             .filter_map(|agent_name| {

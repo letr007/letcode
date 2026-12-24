@@ -6,8 +6,7 @@ use super::runtime::{
 };
 use super::validation::validate_projection_events;
 use super::{
-    project_workflow_state, restore_latest_model_projection,
-    restore_latest_permission_mode_projection, restore_max_turn_id_projection,
+    project_workflow_state, restore_latest_model_projection, restore_max_turn_id_projection,
 };
 #[cfg(test)]
 use super::{
@@ -54,7 +53,6 @@ pub(crate) struct RuntimeRestoreSnapshot {
     pub protocol_frames: Vec<ProtocolFrame>,
     pub snapshot: RuntimeSnapshot,
     pub latest_model: Option<String>,
-    pub latest_permission_mode: Option<String>,
     pub max_turn_id: u64,
 }
 
@@ -209,7 +207,6 @@ fn restore_snapshot_from_resolved(
     child_sessions: &[ChildSessionSummary],
 ) -> anyhow::Result<RuntimeRestoreSnapshot> {
     let latest_model = restore_latest_model_projection(&resolved.records);
-    let latest_permission_mode = restore_latest_permission_mode_projection(&resolved.records);
     // Keep allocation global to this session while all active state below stays
     // scoped to the resolved branch and leaf.
     let max_turn_id = restore_max_turn_id_projection(&records);
@@ -234,7 +231,6 @@ fn restore_snapshot_from_resolved(
         protocol_frames,
         snapshot,
         latest_model,
-        latest_permission_mode,
         max_turn_id,
     })
 }

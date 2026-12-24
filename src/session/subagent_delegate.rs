@@ -363,13 +363,16 @@ impl SubagentDelegate for RunnerSubagentDelegate {
         Ok(Arc::new(delegate))
     }
 
-    fn take_completed(&self) -> Result<Vec<crate::subagent::SubagentRunSummary>> {
+    fn take_completed(
+        &self,
+        redactor: Option<Arc<crate::redact::Redactor>>,
+    ) -> Result<Vec<crate::subagent::SubagentRunSummary>> {
         let mut completed = Vec::new();
         self.subagent_control()
             .take_completed(&mut |caller, result| {
                 let text = crate::session::engine::format_background_subagent_completion(result);
-                let text = match crate::redact::active() {
-                    Some(redactor) => crate::redact::mask_text(&redactor, Some(caller), &text)?,
+                let text = match &redactor {
+                    Some(redactor) => crate::redact::mask_text(redactor, Some(caller), &text)?,
                     None => text,
                 };
                 self.transcript

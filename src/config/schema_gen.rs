@@ -169,7 +169,7 @@ fn targets() -> Result<Vec<Target>> {
         },
         Target {
             pointer: &["definitions", "global", "properties", "redact"],
-            injection: Injection::Default(json!(true)),
+            injection: Injection::Default(json!(super::DEFAULT_REDACT)),
         },
         Target {
             pointer: &["definitions", "global", "properties", "tool_timeout_secs"],

@@ -399,8 +399,7 @@ where {
         self.prepare_subagent_runtime(agent)
             .or_else(|error| self.finish_with_error(error))?;
         self.install_member_message_recorder(agent);
-        let redaction_enabled = crate::redact::active().is_some();
-        agent.set_pending_redaction_enabled(redaction_enabled);
+        let redaction_enabled = agent.redaction_enabled();
         self.record(|recorder| recorder.record_session_redaction(redaction_enabled))
             .or_else(|error| self.finish_with_error(error))?;
         let text = agent
@@ -638,7 +637,7 @@ where {
             .prepare_user_content(prompt_content)
             .await
             .or_else(|error| self.finish_with_error(error))?;
-        let redaction_enabled = agent.pending_redaction_enabled();
+        let redaction_enabled = agent.redaction_enabled();
         self.record(|recorder| recorder.record_session_redaction(redaction_enabled))
             .or_else(|error| self.finish_with_error(error))?;
         let pending_title = self
@@ -1705,7 +1704,7 @@ async fn mask_session_title(
     if !redaction_enabled {
         return Ok(title);
     }
-    let Some(redactor) = crate::redact::active() else {
+    let Some(redactor) = crate::redact::installed() else {
         return Ok(title);
     };
     let session_id = session_id.to_string();

@@ -3,10 +3,11 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow, ensure};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::event_store::TranscriptEvent;
+use crate::redact::Redactor;
 use crate::session::SessionTransportEvent;
 use crate::session::TranscriptRecorder;
 use crate::session::navigation::Fork;
@@ -14,8 +15,8 @@ use crate::tool::command::{ShellProcess, ShellResult};
 
 use super::control::{SessionEngineCommand, SessionEngineControl};
 
-#[derive(Default)]
 pub(super) struct UserShells {
+    redactor: watch::Sender<Option<Arc<Redactor>>>,
     running: HashMap<String, RunningShell>,
 }
 
@@ -25,6 +26,17 @@ struct RunningShell {
 }
 
 impl UserShells {
+    pub(super) fn new(redactor: Option<Arc<Redactor>>) -> Self {
+        Self {
+            redactor: watch::channel(redactor).0,
+            running: HashMap::new(),
+        }
+    }
+
+    pub(super) fn set_redactor(&self, redactor: Option<Arc<Redactor>>) {
+        self.redactor.send_replace(redactor);
+    }
+
     pub(super) fn start(
         &mut self,
         id: String,
@@ -46,7 +58,8 @@ impl UserShells {
             .session_id()
             .to_owned();
         let command = crate::redact::restore_session_text(&session_id, &command);
-        let stored_command = mask_text(&session_id, &command)?;
+        let redactor = self.redactor.subscribe();
+        let stored_command = mask_text(redactor.borrow().as_deref(), &session_id, &command)?;
         let (sequence, branch_id, checkout) = {
             let mut recorder = transcript
                 .lock()
@@ -105,21 +118,23 @@ impl UserShells {
                 Err(error) => Err(error),
             }
             .map_err(|error| error.to_string());
-            let recorded = mask_result(&session_id, &result).and_then(|stored| {
-                let mut recorder = transcript
-                    .lock()
-                    .map_err(|_| anyhow!("transcript recorder poisoned"))?;
-                ensure!(
-                    recorder.session_id() == session_id,
-                    "shell session changed before completion"
-                );
-                recorder.record_user_shell_finished(
-                    task_id.clone(),
-                    stored_command,
-                    stored,
-                    branch_id,
-                )
-            });
+            let active = redactor.borrow().clone();
+            let recorded =
+                mask_result(active.as_deref(), &session_id, &result).and_then(|stored| {
+                    let mut recorder = transcript
+                        .lock()
+                        .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+                    ensure!(
+                        recorder.session_id() == session_id,
+                        "shell session changed before completion"
+                    );
+                    recorder.record_user_shell_finished(
+                        task_id.clone(),
+                        stored_command,
+                        stored,
+                        branch_id,
+                    )
+                });
             if let Err(error) = recorded {
                 let _ = events.send(SessionTransportEvent::Error(
                     crate::session::ErrorEvent::new(format!(
@@ -192,24 +207,25 @@ impl Drop for RunningShell {
     }
 }
 
-fn mask_text(session_id: &str, text: &str) -> Result<String> {
-    match crate::redact::active() {
-        Some(redactor) => crate::redact::mask_text(&redactor, Some(session_id), text),
+fn mask_text(redactor: Option<&Redactor>, session_id: &str, text: &str) -> Result<String> {
+    match redactor {
+        Some(redactor) => crate::redact::mask_text(redactor, Some(session_id), text),
         None => Ok(text.to_string()),
     }
 }
 
 fn mask_result(
+    redactor: Option<&Redactor>,
     session_id: &str,
     result: &std::result::Result<ShellResult, String>,
 ) -> Result<std::result::Result<ShellResult, String>> {
     let mut result = result.clone();
     match &mut result {
         Ok(output) => {
-            output.stdout.text = mask_text(session_id, &output.stdout.text)?;
-            output.stderr.text = mask_text(session_id, &output.stderr.text)?;
+            output.stdout.text = mask_text(redactor, session_id, &output.stdout.text)?;
+            output.stderr.text = mask_text(redactor, session_id, &output.stderr.text)?;
         }
-        Err(error) => *error = mask_text(session_id, error)?,
+        Err(error) => *error = mask_text(redactor, session_id, error)?,
     }
     Ok(result)
 }

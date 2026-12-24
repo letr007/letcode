@@ -743,18 +743,6 @@ pub(crate) fn restore_latest_fake_client_projection(
     client
 }
 
-pub(crate) fn restore_latest_permission_mode_projection(
-    records: &[TranscriptRecord],
-) -> Option<String> {
-    let mut mode = None;
-    for record in records {
-        if let TranscriptEvent::PermissionModeChanged { new_mode, .. } = &record.event {
-            mode = Some(new_mode.clone());
-        }
-    }
-    mode
-}
-
 pub(crate) fn restore_latest_reasoning_effort_projection(
     records: &[TranscriptRecord],
     model_id: &str,

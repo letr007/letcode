@@ -100,12 +100,16 @@ const RESERVED_FAKE_EXTRA_KEYS: &[&str] = &[
     "code_mode_tool_names",
     "compaction",
 ];
+const DEFAULT_REDACT: bool = true;
 const MAX_RETRY_ATTEMPTS: usize = 9_000;
 const MAX_RECOVERY_ATTEMPTS: usize = 10;
 mod model;
 mod persistence;
 mod schema;
 mod schema_gen;
+mod watcher;
+
+pub(crate) use watcher::{ConfigSnapshot, ConfigSubscription, ConfigUpdate, Configuration};
 
 use model::{RawProviderConfig, resolve_provider};
 
@@ -118,6 +122,7 @@ pub use persistence::{
     ConfigEntry, ConfigEntryKind, ConfigScalar, config_array_in, config_entries_in,
     config_value_in, leaf_config_entry, persist_expert_settings, persist_mcp_server_enabled,
     persist_redact_switch, remove_config_table, set_config_item, set_config_scalar,
+    toggle_redact_switch,
 };
 #[cfg(test)]
 pub use schema::schema_keys;
@@ -129,6 +134,7 @@ pub(crate) use schema_gen::{SCHEMA_FILE, generate_schema};
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
+    revision: String,
     pub config_path: PathBuf,
     pub config_dir: PathBuf,
     pub active_provider: String,
@@ -309,7 +315,7 @@ impl AppConfig {
                 )?,
             ),
             submit_while_running: raw_global.submit_while_running.unwrap_or_default(),
-            redact: raw_global.redact.unwrap_or(true),
+            redact: raw_global.redact.unwrap_or(DEFAULT_REDACT),
             compaction,
             retry: build_retry_config(raw_global.retry.unwrap_or_default(), "global.retry")?,
             session_archive: build_session_archive_config(
@@ -344,6 +350,7 @@ impl AppConfig {
             .collect::<Result<IndexMap<_, _>>>()?;
 
         Ok(Self {
+            revision: persistence::config_revision(config_text),
             config_path,
             config_dir,
             active_provider,

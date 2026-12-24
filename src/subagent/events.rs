@@ -137,7 +137,7 @@ pub async fn run_child_prompt(
     let prompt = agent
         .prepare_user_content(crate::user_content::UserMessageContent::from(prompt))
         .await?;
-    let redaction_enabled = agent.pending_redaction_enabled();
+    let redaction_enabled = agent.redaction_enabled();
     agent.begin_turn(|start| {
         record_transcript(&transcript, |recorder| {
             recorder.record_session_redaction(redaction_enabled)?;

@@ -202,9 +202,14 @@ max_output_tokens = 4096
         String::new(),
         Some(workspace.clone()),
     );
-    let (mut engine, _) =
-        SessionEngine::start(agent, Arc::clone(&transcript), "model".into(), settings)
-            .expect("start engine");
+    let (mut engine, _) = SessionEngine::start(
+        agent,
+        Arc::clone(&transcript),
+        "model".into(),
+        settings,
+        &super::watched(&config),
+    )
+    .expect("start engine");
     let ingress = engine.take_ingress();
     let events = engine.take_event_egress().into_receiver();
 

@@ -1566,6 +1566,7 @@ pub struct TuiState {
     pub custom_theme: Option<Theme>,
     terminal_bg: Option<Rgb>,
     pub(crate) welcome_intro_started_at: Option<std::time::Instant>,
+    pub redact_enabled: bool,
     pub fake_client: Option<crate::fake::FakeClient>,
     pub fake_installation_id: Option<String>,
     pub transcript_render_cache: TranscriptRenderCache,
@@ -1682,6 +1683,7 @@ impl Default for TuiState {
             custom_theme: None,
             terminal_bg: None,
             welcome_intro_started_at: None,
+            redact_enabled: false,
             fake_client: None,
             fake_installation_id: None,
             transcript_render_cache: TranscriptRenderCache::default(),
@@ -3833,7 +3835,7 @@ impl TuiState {
             child.timeline.tick_reasoning_elapsed(now);
             child.timeline.finish_reasoning_transitions(now);
         }
-        if crate::redact::active().is_some()
+        if self.redact_enabled
             && let Some(preparing) = crate::redact::preparing()
         {
             let message = match preparing {

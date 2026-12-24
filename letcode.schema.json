@@ -71,7 +71,7 @@
         "redact": {
           "type": "boolean",
           "default": true,
-          "description": "Replace secrets and personal data with placeholders when content is created while this switch is enabled; restore them in replies, tool execution and local display. Whether a piece of content is masked depends only on the switch at creation time and never changes afterwards. Request assembly performs no masking, so toggling the switch never re-runs detection. System prompts, instruction files and skills are not masked. Detection is local. Sending is blocked while the model downloads or loads."
+          "description": "Each session applies redaction changes in queue order after its active turn. When enabled, letcode replaces secrets and personal data with placeholders as content is written. It restores them for replies, tool execution and local display. Existing content, system prompts, instruction files and skills stay unchanged. Detection runs locally. Wait for the model to finish downloading and loading before sending a message."
         },
         "submit_while_running": {
           "type": "string",

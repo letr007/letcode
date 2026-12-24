@@ -14,7 +14,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 use super::{
     AppConfig, McpServerConfig, ModelRoute, RawAppConfig, RawMcpServerConfig,
-    build_mcp_server_config, config_dir_of, missing_config_message,
+    build_mcp_server_config, missing_config_message,
 };
 
 static CONFIG_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -84,12 +84,22 @@ pub(crate) fn read_config_document(config_path: &Path) -> Result<ConfigDocument>
     Ok(ConfigDocument::new(text, document))
 }
 
-pub fn persist_redact_switch(config_path: &Path, sessions_dir: &Path, enabled: bool) -> Result<()> {
+pub fn persist_redact_switch(config_path: &Path, enabled: bool) -> Result<()> {
     persist_config_document(config_path, "configuration", true, |document| {
         set_config_scalar(document, &["global", "redact"], ConfigScalar::Bool(enabled))
+    })
+}
+
+pub fn toggle_redact_switch(config_path: &Path) -> Result<bool> {
+    let mut enabled = super::DEFAULT_REDACT;
+    persist_config_document(config_path, "configuration", true, |document| {
+        enabled = !match document.get("global").and_then(|table| table.get("redact")) {
+            Some(value) => value.as_bool().context("global.redact must be a boolean")?,
+            None => super::DEFAULT_REDACT,
+        };
+        set_config_scalar(document, &["global", "redact"], ConfigScalar::Bool(enabled))
     })?;
-    crate::redact::install(enabled, &config_dir_of(config_path), sessions_dir);
-    Ok(())
+    Ok(enabled)
 }
 
 pub fn persist_expert_settings(

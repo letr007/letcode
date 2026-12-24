@@ -140,7 +140,7 @@ mod integration_tests {
         )
         .await;
         let config = review_config(base_url, "test-key");
-        let answer = ask_jev(&client(), &config, json!({"tool": "shell__exec"}))
+        let answer = ask_jev(&client(), &config, json!({"tool": "shell__exec"}), None)
             .await
             .expect("answer");
 
@@ -175,7 +175,7 @@ mod integration_tests {
         )
         .await;
         let config = review_config(base_url, "test-key");
-        let answer = ask_jev(&client(), &config, json!({}))
+        let answer = ask_jev(&client(), &config, json!({}), None)
             .await
             .expect("answer");
 
@@ -188,7 +188,7 @@ mod integration_tests {
     async fn ask_reports_a_rejected_credential() {
         let (base_url, _, server) = endpoint("401 Unauthorized", "{\"error\":\"nope\"}").await;
         let config = review_config(base_url, "bad-key");
-        let error = ask_jev(&client(), &config, json!({}))
+        let error = ask_jev(&client(), &config, json!({}), None)
             .await
             .expect_err("401 should fail");
 
@@ -200,7 +200,7 @@ mod integration_tests {
     async fn ask_reports_a_malformed_body() {
         let (base_url, _, server) = endpoint("200 OK", "not json").await;
         let config = review_config(base_url, "test-key");
-        let error = ask_jev(&client(), &config, json!({}))
+        let error = ask_jev(&client(), &config, json!({}), None)
             .await
             .expect_err("malformed body should fail");
 
@@ -212,7 +212,7 @@ mod integration_tests {
     async fn ask_without_a_credential_never_reaches_the_endpoint() {
         let (base_url, seen, server) = endpoint("200 OK", "{}").await;
         let config = review_config(base_url, "");
-        let error = ask_jev(&client(), &config, json!({}))
+        let error = ask_jev(&client(), &config, json!({}), None)
             .await
             .expect_err("missing credential should fail");
 

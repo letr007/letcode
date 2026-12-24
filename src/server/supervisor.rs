@@ -493,7 +493,8 @@ async fn apply_settings(
         }
     }
     if let Some(enabled) = parsed.redact_enabled {
-        super::routes::set_global_redact(&state.global, enabled).await?;
+        let _guard = state.global.config_write.lock().await;
+        super::routes::persist_redact_switch(state.global.config_path.clone(), enabled).await?;
     }
     if let Some(name) = parsed.toggle_mcp_server {
         let _guard = state.global.config_write.lock().await;

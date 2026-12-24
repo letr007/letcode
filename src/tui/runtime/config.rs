@@ -687,12 +687,12 @@ impl TuiRuntime {
         }
     }
 
-    pub(super) fn persist_redact_switch(&self, enabled: bool) -> anyhow::Result<()> {
+    pub(super) fn toggle_redact_switch(&self) -> anyhow::Result<bool> {
         let config_path = self
             .config_path
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("configuration path is unavailable"))?;
-        crate::config::persist_redact_switch(config_path, &self.sessions_dir, enabled)
+        crate::config::toggle_redact_switch(config_path)
     }
 
     fn set_config_draft(&mut self, baseline: Option<crate::config::ConfigDocument>) {

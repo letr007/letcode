@@ -142,7 +142,7 @@ pub(crate) struct ModelCatalogUpdatedEvent {
 #[derive(Debug, Clone)]
 pub(crate) enum SessionResumeSource {
     Loaded,
-    History {
+    Current {
         draft: Option<crate::user_content::UserMessageContent>,
     },
 }
@@ -195,6 +195,9 @@ pub(crate) enum SessionTransportEvent {
     ExpertAllowedModelsChanged {
         agent_name: String,
         model_ids: Vec<String>,
+    },
+    RedactionChanged {
+        enabled: bool,
     },
     PermissionModeChanged {
         mode: String,
@@ -399,6 +402,7 @@ impl SessionTransportEvent {
             | Self::FastModeTierChanged { .. }
             | Self::ModelChanged { .. }
             | Self::ExpertAllowedModelsChanged { .. }
+            | Self::RedactionChanged { .. }
             | Self::PermissionModeChanged { .. }
             | Self::ReasoningEffortChanged { .. }
             | Self::FakeClientChanged { .. }
@@ -595,6 +599,7 @@ pub(super) fn wrap_child_session_transport_event(
         | SessionTransportEvent::FastModeTierChanged { .. }
         | SessionTransportEvent::ModelChanged { .. }
         | SessionTransportEvent::ExpertAllowedModelsChanged { .. }
+        | SessionTransportEvent::RedactionChanged { .. }
         | SessionTransportEvent::PermissionModeChanged { .. }
         | SessionTransportEvent::ReasoningEffortChanged { .. }
         | SessionTransportEvent::BackgroundSubagentCompleted { .. }

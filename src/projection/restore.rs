@@ -83,7 +83,10 @@ pub fn restore_latest_model(records: &[TranscriptRecord]) -> Option<String> {
 
 #[cfg(test)]
 pub fn restore_latest_permission_mode(records: &[TranscriptRecord]) -> Option<String> {
-    super::restore_latest_permission_mode_projection(records)
+    records.iter().rev().find_map(|record| match &record.event {
+        TranscriptEvent::PermissionModeChanged { new_mode, .. } => Some(new_mode.clone()),
+        _ => None,
+    })
 }
 
 pub fn restore_latest_fake_client(records: &[TranscriptRecord]) -> Option<crate::fake::FakeClient> {

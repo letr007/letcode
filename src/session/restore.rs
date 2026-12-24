@@ -175,32 +175,6 @@ pub fn prepare_resume_package(
     })
 }
 
-/// Apply a prepared resume package onto the agent: restore runtime snapshot,
-/// adopt the latest model when present, and sync context scope from the recorder.
-///
-/// Does **not** swap the live transcript recorder — callers still own that
-/// under their locking / cleanup rules.
-#[cfg(test)]
-pub(crate) fn apply_prepared_resume_to_agent(
-    agent: &mut Agent,
-    prepared: &PreparedResume,
-) -> Result<()> {
-    agent.restore_new_session_runtime_snapshot(
-        prepared.snapshot.snapshot.clone(),
-        prepared.snapshot.max_turn_id,
-    )?;
-    if let Some(model) = prepared.snapshot.latest_model.as_deref() {
-        agent.set_model(model);
-    }
-    apply_restored_permission_mode(agent, prepared.snapshot.latest_permission_mode.as_deref());
-    agent.clear_session_reasoning_efforts();
-    let _ = apply_restored_reasoning_effort(agent, &prepared.snapshot.records);
-    let prepared_scope = prepare_context_scope(&prepared.recorder)?;
-    apply_prepared_context_scope(agent, prepared_scope);
-    agent.set_subagents_policy(prepared.subagents_policy.clone());
-    Ok(())
-}
-
 pub(crate) enum PreparedRestoredRoute {
     Prepared {
         target_model: String,
@@ -320,12 +294,6 @@ pub(crate) fn apply_prepared_restored_route(
     }
 }
 
-pub(crate) fn apply_restored_permission_mode(agent: &mut Agent, mode: Option<&str>) {
-    if let Some(mode) = mode.and_then(PermissionMode::parse) {
-        agent.set_permission_mode(mode);
-    }
-}
-
 pub(crate) fn apply_restored_reasoning_effort(
     agent: &mut Agent,
     records: &[TranscriptRecord],
@@ -350,32 +318,6 @@ pub(crate) fn apply_restored_model_route(
     let route = prepare_restored_model_route(agent, latest_model, None);
     apply_prepared_restored_route(agent, route);
     Ok(())
-}
-
-/// Apply prepared resume state, swap the live recorder, then clean a prior empty file.
-///
-/// Build resume event payloads from `prepared` before this call (recorder is moved).
-#[cfg(test)]
-pub fn install_prepared_resume_for_agent(
-    agent: &mut Agent,
-    live: &Arc<Mutex<TranscriptRecorder>>,
-    prepared: PreparedResume,
-) -> std::result::Result<bool, ResumeInstallError> {
-    let model = prepared
-        .snapshot
-        .latest_model
-        .as_deref()
-        .unwrap_or(agent.model())
-        .to_string();
-    let fast_mode_auto_disabled = agent
-        .auto_disable_fast_mode_for_model(&model)
-        .map_err(ResumeInstallError::new)?;
-    apply_prepared_resume_to_agent(agent, &prepared).map_err(ResumeInstallError::new)?;
-    let new_path = prepared.recorder.path().to_path_buf();
-    let old_path =
-        replace_live_transcript(live, prepared.recorder).map_err(ResumeInstallError::new)?;
-    let _ = cleanup_replaced_empty_session(old_path, &new_path);
-    Ok(fast_mode_auto_disabled)
 }
 
 /// Apply prepared resume state to a provider-routed primary agent, swap the
@@ -427,6 +369,9 @@ pub fn prepare_routed_resume_install(
     };
     let prepared_scope =
         prepare_context_scope(&prepared.recorder).map_err(ResumeInstallError::new)?;
+    agent
+        .prepare_new_session_permission_reset()
+        .map_err(ResumeInstallError::new)?;
     let prepared_fast_mode_disable = prepare_restored_fast_mode(agent, route.as_ref());
     let old_path = live
         .lock()
@@ -459,6 +404,7 @@ impl PreparedRoutedResumeInstall {
         self,
         agent: &mut Agent,
         live: &Arc<Mutex<TranscriptRecorder>>,
+        permission_mode: PermissionMode,
     ) -> (bool, crate::session::event::TokenUsageEvent) {
         let Self {
             prepared,
@@ -479,11 +425,10 @@ impl PreparedRoutedResumeInstall {
         debug_assert_eq!(old_path_at_commit, old_path);
         agent.clear_session_reasoning_efforts();
         apply_prepared_restored_route(agent, route);
-        apply_restored_permission_mode(agent, prepared.snapshot.latest_permission_mode.as_deref());
+        agent.set_permission_mode(permission_mode);
         let _ = apply_restored_reasoning_effort(agent, &prepared.snapshot.records);
         agent.set_subagents_policy(prepared.subagents_policy);
-        agent.install_validated_runtime_snapshot(runtime_snapshot);
-        agent.restore_turn_sequence(prepared.snapshot.max_turn_id);
+        agent.install_new_session_runtime_snapshot(runtime_snapshot, prepared.snapshot.max_turn_id);
         apply_prepared_context_scope(agent, prepared_scope);
         let _ = cleanup_replaced_empty_session(old_path, &new_path);
         (fast_mode_auto_disabled, token_usage)
@@ -497,7 +442,7 @@ pub fn install_prepared_routed_resume_for_agent(
     prepared: PreparedResume,
 ) -> std::result::Result<(bool, crate::session::event::TokenUsageEvent), ResumeInstallError> {
     let prepared = prepare_routed_resume_install(agent, live, prepared, None)?;
-    Ok(prepared.commit(agent, live))
+    Ok(prepared.commit(agent, live, PermissionMode::Default))
 }
 
 /// Timeline-facing conversation messages restored from protocol frames.

@@ -6,7 +6,6 @@
 
 use std::fmt;
 
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 
 use std::collections::{HashMap, VecDeque};
@@ -25,7 +24,10 @@ use serde_json::json;
 use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent, ConfiguredPrimaryRouteFactory, ManualCompactionOutcome};
-use crate::config::{AppConfig, ModelRoute, ProviderConfig, SubmitWhileRunning};
+use crate::config::{
+    AppConfig, ConfigSnapshot, ConfigSubscription, ConfigUpdate, ModelRoute, ProviderConfig,
+    SubmitWhileRunning,
+};
 use crate::mcp;
 use crate::runtime_context::RuntimeActiveContext;
 use crate::session::journal::persist_agent_event;
@@ -177,7 +179,7 @@ pub struct SessionEngine {
     event_rx: Option<mpsc::UnboundedReceiver<SessionTransportEvent>>,
     engine_task: Option<JoinHandle<()>>,
     mcp_discovery_task: Option<JoinHandle<()>>,
-    reload_watcher: Option<RecommendedWatcher>,
+    config_subscription: Option<ConfigSubscription>,
     transcript: Option<Arc<StdMutex<TranscriptRecorder>>>,
 }
 
@@ -193,6 +195,7 @@ pub struct SessionEngineConfig {
     pub route_api_key_configured: indexmap::IndexMap<String, bool>,
     /// Global default route used only when starting a new session.
     pub new_session_default_route: ModelRoute,
+    pub new_session_permission_mode: crate::config::PermissionMode,
     pub new_session_subagents_policy: crate::config::SubagentsConfig,
     /// Resolved expert default routes derived from the configuration.
     pub expert_default_routes: indexmap::IndexMap<String, ModelRoute>,
@@ -221,6 +224,7 @@ pub struct SessionEngineProjection {
     pub model_id: String,
     pub model_label: String,
     pub permission_mode_label: String,
+    pub redact_enabled: bool,
     pub fast_mode_tier: Option<crate::fast_mode::FastModeTier>,
     pub api_key_configured: bool,
     pub fake_client: Option<crate::fake::FakeClient>,
@@ -243,7 +247,7 @@ impl SessionEngine {
                 event_rx: None,
                 engine_task: None,
                 mcp_discovery_task: None,
-                reload_watcher: None,
+                config_subscription: None,
                 transcript: None,
             },
             ingress,
@@ -271,7 +275,7 @@ impl SessionEngine {
                 event_rx: Some(event_rx),
                 engine_task: None,
                 mcp_discovery_task: None,
-                reload_watcher: None,
+                config_subscription: None,
                 transcript: None,
             },
             control_rx,
@@ -285,9 +289,11 @@ impl SessionEngine {
         transcript: Arc<StdMutex<TranscriptRecorder>>,
         model_label: String,
         config: SessionEngineConfig,
+        snapshot: &ConfigSnapshot,
     ) -> Result<(Self, SessionEngineProjection)> {
         // Bind the initial session before any turn can prepare history work.
         rehydrate_agent_from_transcript(&mut agent, &transcript)?;
+        agent.set_redaction_enabled(snapshot.config.global.redact);
         let model_id = agent.route_display_name();
         let api_key_configured = route_has_api_key(&config.route_api_key_configured, &model_id);
         let permission_mode_label = agent.permission_mode().to_string();
@@ -299,6 +305,7 @@ impl SessionEngine {
             model_id,
             model_label,
             permission_mode_label,
+            redact_enabled: agent.redaction_enabled(),
             fast_mode_tier,
             api_key_configured,
             fake_client: agent.fake_client(),
@@ -316,9 +323,12 @@ impl SessionEngine {
             control_tx: control_tx.clone(),
             subagent_runtime: subagent_runtime.clone(),
         };
-        let (reload_tx, reload_rx) = mpsc::unbounded_channel();
-        let config_path = config.mcp_config_path.clone();
-        let reload_watcher = create_config_watcher(&config_path, reload_tx)?;
+        let updates = control_tx.clone();
+        let config_subscription = snapshot.subscribe(move |update| {
+            let _ = updates.send(SessionEngineControl::Command(
+                SessionEngineCommand::ConfigUpdate(update),
+            ));
+        });
         let (mcp_tools_tx, mcp_tools_rx) = mpsc::unbounded_channel();
         let discovery_config = config.mcp_config.clone();
         let mcp_discovery_task = tokio::spawn(async move {
@@ -354,7 +364,6 @@ impl SessionEngine {
             config,
             jev_reviewer,
             mcp_tools_rx,
-            reload_rx,
             control_rx,
             control_tx.clone(),
             event_tx.clone(),
@@ -373,7 +382,7 @@ impl SessionEngine {
                 event_rx: Some(event_rx),
                 engine_task: Some(task),
                 mcp_discovery_task: Some(mcp_discovery_task),
-                reload_watcher: Some(reload_watcher),
+                config_subscription: Some(config_subscription),
                 transcript: Some(transcript),
             },
             projection,
@@ -402,9 +411,7 @@ impl SessionEngine {
     /// failure is returned after all owned resources have been reconciled.
     pub async fn join(mut self) -> Result<()> {
         let mut failure = None;
-        // Stop filesystem callbacks before waiting for the engine and discovery
-        // tasks so shutdown cannot enqueue work into a finished session.
-        self.reload_watcher.take();
+        self.config_subscription.take();
 
         if let Some(task) = self.engine_task.take()
             && let Err(error) = task.await
@@ -1384,7 +1391,6 @@ async fn run_engine_loop(
     mut config: SessionEngineConfig,
     jev_reviewer: Option<std::sync::Arc<dyn crate::agent::AutoReviewService>>,
     mcp_tools_rx: mpsc::UnboundedReceiver<Vec<mcp::McpServerDiscovery>>,
-    mut reload_rx: mpsc::UnboundedReceiver<()>,
     mut control_rx: mpsc::UnboundedReceiver<SessionEngineControl>,
     control_tx: mpsc::UnboundedSender<SessionEngineControl>,
     session_transport_tx: mpsc::UnboundedSender<SessionTransportEvent>,
@@ -1467,10 +1473,9 @@ async fn run_engine_loop(
     )));
     let mut deferred_commands = VecDeque::new();
     let mut parked_commands = VecDeque::new();
-    let mut boundary_prompts = VecDeque::new();
     let mut change_notice_sent = false;
     let mut background_deliveries: HashMap<String, BackgroundDelivery> = HashMap::new();
-    let mut user_shells = shell::UserShells::default();
+    let mut user_shells = shell::UserShells::new(agent.redactor());
     let mut visible_child_session_id = None;
     let mut visible_child_view_state = None;
     let mut visible_child_view_cache = None;
@@ -1492,52 +1497,6 @@ async fn run_engine_loop(
                 }
                 let _ = title_event_tx.send(event);
             }
-            reload = reload_rx.recv() => {
-                if reload.is_none() {
-                    break;
-                }
-                while reload_rx.try_recv().is_ok() {}
-                if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
-                let previous_expert_default_routes = config.expert_default_routes.clone();
-                let previous_expert_allowed_models = config.expert_allowed_models.clone();
-                let reload_config_path = config.mcp_config_path.clone();
-                let reload_config = tokio::task::spawn_blocking(move || {
-                    AppConfig::load_from_path(&reload_config_path)
-                })
-                .await;
-                let reload_result = match reload_config {
-                    Ok(Ok(reload_config)) => {
-                        let mut route_keys = route_api_key_configured
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner());
-                        let mut hints = provider_api_key_hints
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner());
-                        apply_config_reload(
-                            &mut agent,
-                            &mut config,
-                            reload_config,
-                            &mut route_keys,
-                            &mut hints,
-                            &session_transport_tx,
-                        )
-                    }
-                    Ok(Err(error)) => Err(error),
-                    Err(error) => Err(anyhow!("configuration reload task failed: {error}")),
-                };
-                if let Err(error) = reload_result {
-                    let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
-                        format!("failed to reload configuration: {error}"),
-                    )));
-                } else if reviewer_policy_changed(
-                    &previous_expert_default_routes,
-                    &config.expert_default_routes,
-                    &previous_expert_allowed_models,
-                    &config.expert_allowed_models,
-                ) {
-                    auto_review_service.clear_sticky();
-                }
-            }
             idle_operation = next_idle_session_operation(&mut control_rx, &mut deferred_commands) => {
                 let Some(idle_operation) = idle_operation else {
                     break;
@@ -1554,6 +1513,53 @@ async fn run_engine_loop(
                     }
                     IdleSessionOperation::Command(command) => command,
                 };
+
+                if let SessionEngineCommand::ConfigUpdate(update) = command {
+                    let snapshot = match update {
+                        ConfigUpdate::Snapshot(snapshot) => snapshot,
+                        ConfigUpdate::Failed(error) => {
+                            let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
+                                format!("failed to reload configuration: {error}"),
+                            )));
+                            continue;
+                        }
+                    };
+                    if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
+                    let previous_expert_default_routes = config.expert_default_routes.clone();
+                    let previous_expert_allowed_models = config.expert_allowed_models.clone();
+                    let result = {
+                        let mut route_keys = route_api_key_configured
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        let mut hints = provider_api_key_hints
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        apply_config_reload(
+                            &mut agent,
+                            &mut config,
+                            &snapshot,
+                            &mut route_keys,
+                            &mut hints,
+                            &session_transport_tx,
+                        )
+                    };
+                    if let Err(error) = result {
+                        let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
+                            format!("failed to reload configuration: {error}"),
+                        )));
+                    } else {
+                        user_shells.set_redactor(agent.redactor());
+                        if reviewer_policy_changed(
+                            &previous_expert_default_routes,
+                            &config.expert_default_routes,
+                            &previous_expert_allowed_models,
+                            &config.expert_allowed_models,
+                        ) {
+                            auto_review_service.clear_sticky();
+                        }
+                    }
+                    continue;
+                }
 
                 match &command {
                     SessionEngineCommand::RunShell { id, command } => {
@@ -2100,7 +2106,8 @@ async fn run_engine_loop(
                     SessionEngineCommand::BackgroundShellCompleted { .. } => {
                         unreachable!("background shell completion was handled above")
                     }
-                    SessionEngineCommand::ShowHistoryTree
+                    SessionEngineCommand::ConfigUpdate(_)
+                    | SessionEngineCommand::ShowHistoryTree
                     | SessionEngineCommand::Undo
                     | SessionEngineCommand::Redo
                     | SessionEngineCommand::NavigateHistory { .. }
@@ -2180,8 +2187,6 @@ async fn run_engine_loop(
                         continue;
                     }
                     SessionEngineCommand::ResumeSession(prefix) => {
-                        if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
-
                         let session_id = match crate::session::resolve_session_prefix(
                             &config.sessions_dir,
                             &prefix,
@@ -2194,72 +2199,66 @@ async fn run_engine_loop(
                                 continue;
                             }
                         };
-                        let current_session_id = transcript
-                            .lock()
-                            .ok()
-                            .map(|recorder| recorder.session_id().to_string());
-                        if current_session_id.as_deref() == Some(session_id.as_str())
-                            && subagent_runtime.is_running()
-                        {
-                            let _ = session_transport_tx.send(SessionTransportEvent::Error(
-                                ErrorEvent::new(
-                                    "Wait for the active subagent to finish before reloading the current session",
-                                ),
-                            ));
-                            continue;
-                        }
-                        if current_session_id.as_deref() == Some(session_id.as_str())
-                            && agent.subagents_policy().mode == crate::config::SubagentMode::Swarm {
-                            subagent_runtime.close_swarm_sessions();
-                            if !subagent_runtime.wait_until_idle().await {
-                                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new("failed to settle swarm before reloading the current session")));
-                                continue;
+                        if agent.session_id() == Some(session_id.as_str()) {
+                            let resume_swarm = agent.subagents_policy().mode == crate::config::SubagentMode::Swarm
+                                && !subagent_runtime.is_running();
+                            if resume_swarm {
+                                subagent_runtime.close_swarm_sessions();
+                                if !subagent_runtime.wait_until_idle().await {
+                                    let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
+                                        "failed to settle swarm before reloading the current session",
+                                    )));
+                                    continue;
+                                }
                             }
                             let restored = (|| -> Result<SessionTransportEvent> {
-                                rehydrate_agent_from_transcript(&mut agent, &transcript)?;
-                                let recorder = transcript.lock().map_err(|_| anyhow!("transcript recorder poisoned"))?;
-                                let records = read_records(recorder.path())?;
+                                let (records, branch_id) = {
+                                    let recorder = transcript.lock().map_err(|_| anyhow!("transcript recorder poisoned"))?;
+                                    (recorder.records().to_vec(), recorder.current_context_branch_id().map(str::to_string))
+                                };
+                                if resume_swarm {
+                                    subagent_runtime.resume_swarm(&config.sessions_dir, &records)?;
+                                    let runner = AgentRunner::with_transcript(session_transport_tx.clone(), transcript.clone())
+                                        .with_child_live_text(child_live_text.clone())
+                                        .with_subagent_runtime(
+                                            subagent_runtime.clone(), config.sessions_dir.clone(),
+                                            route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner()).clone(),
+                                            provider_api_key_hints.lock().unwrap_or_else(|error| error.into_inner()).clone(),
+                                            config.api_key_hint.clone(), Some(control_tx.clone()), Some(session_transport_tx.clone()),
+                                        );
+                                    runner.prepare_subagent_runtime(&mut agent)?;
+                                }
                                 let snapshot = crate::session::restore::project_runtime_restore_snapshot_with_children(
-                                    session_id.clone(), records.clone(),
-                                    crate::projection::SessionContextCursor { branch_id: recorder.current_context_branch_id().map(str::to_string), leaf_sequence: None }, &config.sessions_dir)?;
-                                drop(recorder);
-                                let runtime_context = RuntimeActiveContext::try_from(&snapshot.snapshot)?;
-                                subagent_runtime.resume_swarm(&config.sessions_dir, &records)?;
-                                let runner = AgentRunner::with_transcript(session_transport_tx.clone(), transcript.clone())
-                                    .with_child_live_text(child_live_text.clone())
-                                    .with_subagent_runtime(subagent_runtime.clone(), config.sessions_dir.clone(),
-                                        route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner()).clone(),
-                                        provider_api_key_hints.lock().unwrap_or_else(|error| error.into_inner()).clone(),
-                                        config.api_key_hint.clone(), Some(control_tx.clone()), Some(session_transport_tx.clone()));
-                                runner.prepare_subagent_runtime(&mut agent)?;
-                                auto_review_service.clear_sticky();
+                                    session_id.clone(),
+                                    records,
+                                    crate::projection::SessionContextCursor { branch_id, leaf_sequence: None },
+                                    &config.sessions_dir,
+                                )?;
                                 Ok(SessionTransportEvent::SessionResumed {
-                                    source: crate::session::SessionResumeSource::Loaded,
-                                    session_id: session_id.clone(), branch_id: snapshot.branch_id,
+                                    source: crate::session::SessionResumeSource::Current { draft: None },
+                                    session_id,
+                                    branch_id: snapshot.branch_id,
                                     messages: restored_redacted_messages(
-                                        &session_id,
+                                        &snapshot.session_id,
                                         &snapshot.snapshot.active_protocol_frames(),
                                     ),
-                                    records: snapshot.records, model_id: Some(agent.route_display_name()), token_usage: None,
-                                    runtime_context,
+                                    records: snapshot.records,
+                                    model_id: Some(agent.route_display_name()),
+                                    token_usage: None,
+                                    runtime_context: RuntimeActiveContext::try_from(&snapshot.snapshot)?,
                                     expert_models: config.expert_default_routes.iter().map(|(name, route)| (name.clone(), route.display_name())).collect(),
                                 })
                             })();
-                            match restored {
-                                Ok(event) => {
-                                    if let Err(error) = refresh_peer_session(&peer_runtime, &transcript, true) {
-                                        let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
-                                        break;
-                                    }
-                                    let _ = session_transport_tx.send(event);
-                                }
-                                Err(error) => {
+                            let event = restored.unwrap_or_else(|error| {
+                                if resume_swarm {
                                     subagent_runtime.close_swarm_sessions();
-                                    let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!("failed to reload current swarm session: {error}"))));
                                 }
-                            }
+                                SessionTransportEvent::Error(ErrorEvent::new(format!("failed to refresh current session: {error}")))
+                            });
+                            let _ = session_transport_tx.send(event);
                             continue;
                         }
+                        if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
                         let memory_snapshot = match crate::memory::read_configured_snapshot() {
                             Ok(snapshot) => snapshot,
                             Err(error) => {
@@ -2316,11 +2315,6 @@ async fn run_engine_loop(
                         );
                         let resumed_event_records = prepared_install.session().snapshot.records.clone();
                         let fast_mode_auto_disabled = prepared_install.fast_mode_auto_disabled();
-                        let resumed_permission_mode = prepared_install
-                            .session()
-                            .snapshot
-                            .latest_permission_mode
-                            .is_some();
                         if let Err(error) = user_shells.shutdown().await {
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
                             continue;
@@ -2339,7 +2333,7 @@ async fn run_engine_loop(
                                 ));
                                 continue;
                             }
-                            prepared_install.commit(&mut agent, &transcript).1
+                            prepared_install.commit(&mut agent, &transcript, config.new_session_permission_mode).1
                         };
                         agent.install_memory_snapshot(memory_snapshot);
                         register_background_shell_notifier(
@@ -2383,18 +2377,11 @@ async fn run_engine_loop(
                         );
                         if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
                         auto_review_service.clear_sticky();
-                        // Resuming can install a recorded permission mode, and that mode may
-                        // differ from the one this process runs with. Frontends build their
-                        // resume report from `SessionResumed`, so the mode is announced before
-                        // it — otherwise a client would show the pre-resume mode until the
-                        // next edit. A session that recorded no mode keeps the live one.
-                        if resumed_permission_mode {
-                            let _ = session_transport_tx.send(
-                                SessionTransportEvent::PermissionModeChanged {
-                                    mode: agent.permission_mode().to_string(),
-                                },
-                            );
-                        }
+                        let _ = session_transport_tx.send(
+                            SessionTransportEvent::PermissionModeChanged {
+                                mode: agent.permission_mode().to_string(),
+                            },
+                        );
                         if let Err(error) = refresh_peer_session(&peer_runtime, &transcript, true) {
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
                             break;
@@ -2627,6 +2614,7 @@ async fn run_engine_loop(
                         Some(session_transport_tx.clone()),
                     );
                 let historian_control = agent.historian_runtime.clone();
+                let turn_redactor = agent.redactor();
                 let active_submission_id = prompt.id.clone();
                 let (
                     interrupted,
@@ -2634,7 +2622,6 @@ async fn run_engine_loop(
                     interrupt_failure,
                     turn_failure,
                     boundary_preempted,
-                    inserted_prompt,
                 ) = {
                     let run: std::pin::Pin<
                         Box<dyn std::future::Future<Output = Result<String>> + Send + '_>,
@@ -2665,7 +2652,6 @@ async fn run_engine_loop(
                     let mut interrupt_failure = None;
                     let mut turn_failure = None;
                     let mut boundary_preempted = false;
-                    let mut inserted_prompt = None;
 
                     loop {
                         let operation = tokio::select! {
@@ -2697,8 +2683,7 @@ async fn run_engine_loop(
                                 } else {
                                     let parked = cancel_queued_prompt(&mut parked_commands, &id);
                                     let deferred = cancel_queued_prompt(&mut deferred_commands, &id);
-                                    let boundary = cancel_queued_prompt(&mut boundary_prompts, &id);
-                                    if parked || deferred || boundary {
+                                    if parked || deferred {
                                         let _ = session_transport_tx.send(SessionTransportEvent::PromptCancelled {
                                             submission_id: id,
                                         });
@@ -2734,7 +2719,6 @@ async fn run_engine_loop(
                                 };
                                 if !targeted_cancel {
                                     discard_queued_peer_messages(&mut parked_commands);
-                                    discard_queued_peer_messages(&mut boundary_prompts);
                                 }
                                 interrupted = Some(interrupt);
                                 if is_shutdown { subagent_runtime.cancel_active(); }
@@ -2766,12 +2750,12 @@ async fn run_engine_loop(
                                 let at_boundary = config.submit_while_running
                                     == SubmitWhileRunning::Insert
                                     && matches!(&event, SessionTransportEvent::ToolBatchFinished)
-                                    && !boundary_prompts.is_empty();
+                                    && parked_commands.iter().any(|command| matches!(
+                                        command,
+                                        SessionEngineCommand::Prompt(_) | SessionEngineCommand::PeerMessage(_)
+                                    ));
                                 let _ = session_transport_tx.send(event);
-                                if at_boundary
-                                    && let Some(prompt) = boundary_prompts.pop_front()
-                                {
-                                    inserted_prompt = Some(prompt);
+                                if at_boundary {
                                     boundary_preempted = true;
                                     let _ = session_transport_tx.send(
                                         SessionTransportEvent::AssistantDone { message_id: None },
@@ -2808,23 +2792,15 @@ async fn run_engine_loop(
                                         }
                                     }
                                 }
-                                Some(command @ SessionEngineCommand::SwarmMessageReady { .. }) => {
-                                    parked_commands.push_back(command);
-                                }
-                                Some(command @ (SessionEngineCommand::Prompt(_)
-                                    | SessionEngineCommand::PeerMessage(_)))
-                                    if config.submit_while_running == SubmitWhileRunning::Insert =>
-                                {
-                                    boundary_prompts.push_back(command);
-                                }
-                                Some(command @ (SessionEngineCommand::Prompt(_)
+                                Some(command @ (SessionEngineCommand::ConfigUpdate(_)
+                                    | SessionEngineCommand::SwarmMessageReady { .. }
+                                    | SessionEngineCommand::Prompt(_)
                                     | SessionEngineCommand::PeerMessage(_))) => {
                                     parked_commands.push_back(command);
                                 }
                                 Some(SessionEngineCommand::CancelQueuedPrompt(id)) => {
                                     cancel_queued_prompt(&mut parked_commands, &id);
                                     cancel_queued_prompt(&mut deferred_commands, &id);
-                                    cancel_queued_prompt(&mut boundary_prompts, &id);
                                 }
                                 Some(SessionEngineCommand::ViewChild {
                                     navigation,
@@ -2890,9 +2866,9 @@ async fn run_engine_loop(
                                             crate::agent::PendingTurnContinuation { result: None, resume: true },
                                         ),
                                     };
-                                    let text = match crate::redact::active() {
+                                    let text = match &turn_redactor {
                                         Some(redactor) => crate::redact::mask_text(
-                                            &redactor, Some(&parent_session_id), &text,
+                                            redactor, Some(&parent_session_id), &text,
                                         ),
                                         None => Ok(text),
                                     };
@@ -2934,9 +2910,9 @@ async fn run_engine_loop(
                                         continue;
                                     }
                                     let text = format_background_shell_completion(&outcome);
-                                    let text = match crate::redact::active() {
+                                    let text = match &turn_redactor {
                                         Some(redactor) => crate::redact::mask_text(
-                                            &redactor, outcome.session_id.as_deref(), &text,
+                                            redactor, outcome.session_id.as_deref(), &text,
                                         ),
                                         None => Ok(text),
                                     };
@@ -2994,7 +2970,6 @@ async fn run_engine_loop(
                         interrupt_failure,
                         turn_failure,
                         boundary_preempted,
-                        inserted_prompt,
                     )
                 };
 
@@ -3022,7 +2997,6 @@ async fn run_engine_loop(
                 if interrupt_failure.is_some() {
                     deferred_commands.clear();
                     parked_commands.clear();
-                    boundary_prompts.clear();
                     break;
                 }
                 if boundary_preempted {
@@ -3039,7 +3013,6 @@ async fn run_engine_loop(
                         });
                         deferred_commands.clear();
                         parked_commands.clear();
-                        boundary_prompts.clear();
                         break;
                     }
                     if let Err(error) = rehydrate_agent_from_transcript(&mut agent, &transcript) {
@@ -3053,7 +3026,6 @@ async fn run_engine_loop(
                         });
                         deferred_commands.clear();
                         parked_commands.clear();
-                        boundary_prompts.clear();
                         break;
                     }
                 }
@@ -3137,7 +3109,6 @@ async fn run_engine_loop(
                 if shutdown {
                     deferred_commands.clear();
                     parked_commands.clear();
-                    boundary_prompts.clear();
                     break;
                 }
                 if let Some(failure) = &turn_failure
@@ -3201,13 +3172,6 @@ async fn run_engine_loop(
                     break;
                 }
                 flush_parked_commands(&mut deferred_commands, &mut parked_commands);
-                if let Some(prompt) = inserted_prompt {
-                    deferred_commands.push_front(prompt);
-                } else if !boundary_preempted {
-                    while let Some(prompt) = boundary_prompts.pop_back() {
-                        deferred_commands.push_front(prompt);
-                    }
-                }
                 change_notice_sent = false;
             }
             _ = child_refresh.tick(), if visible_child_session_id.is_some() => {

@@ -11,6 +11,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[path = "user_shell_tests.rs"]
 mod user_shell_tests;
 
+fn watched(config: &AppConfig) -> ConfigSnapshot {
+    crate::config::Configuration::watch(config.clone())
+        .unwrap()
+        .snapshot()
+}
+
 fn reload_for_test(
     agent: &mut Agent,
     engine_config: &mut SessionEngineConfig,
@@ -22,7 +28,7 @@ fn reload_for_test(
     apply_config_reload(
         agent,
         engine_config,
-        config,
+        &config,
         route_api_key_configured,
         provider_api_key_hints,
         event_tx,
@@ -329,6 +335,7 @@ fn test_engine_config(
         model_routes,
         route_api_key_configured,
         new_session_default_route,
+        new_session_permission_mode: Default::default(),
         new_session_subagents_policy: crate::config::SubagentsConfig::default(),
         expert_default_routes,
         expert_allowed_models,
@@ -801,6 +808,7 @@ max_depth = 4
                         ("test/expert".into(), true),
                     ]),
                     new_session_default_route: ModelRoute::new("test", "default"),
+                    new_session_permission_mode: config.permissions.mode,
                     new_session_subagents_policy: config.subagents.clone(),
                     expert_default_routes: indexmap::IndexMap::from([
                         ("explorer".into(), ModelRoute::new("test", "default")),
@@ -816,6 +824,7 @@ max_depth = 4
                     mcp_config: config.mcp.clone(),
                     runtime_catalog: config.runtime_catalog.clone(),
                 },
+                &watched(&config),
             )
             .unwrap();
             let ingress = engine.take_ingress();
@@ -911,8 +920,14 @@ base_url = "http://127.0.0.1:1"
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
             let settings =
                 crate::session_engine_config(&config, Default::default(), String::new(), None);
-            let (mut engine, _) =
-                SessionEngine::start(agent, transcript, "model".into(), settings).unwrap();
+            let (mut engine, _) = SessionEngine::start(
+                agent,
+                transcript,
+                "model".into(),
+                settings,
+                &watched(&config),
+            )
+            .unwrap();
             let ingress = engine.take_ingress();
             let mut events = engine.take_event_egress().into_receiver();
             ingress.submit(SessionCommand::Compact).unwrap();
@@ -987,7 +1002,7 @@ base_url = "http://{address}"
             let settings =
                 crate::session_engine_config(&config, Default::default(), String::new(), None);
             let (mut engine, _) =
-                SessionEngine::start(agent, transcript.clone(), "model".into(), settings).unwrap();
+                SessionEngine::start(agent, transcript.clone(), "model".into(), settings, &watched(&config)).unwrap();
             let ingress = engine.take_ingress();
             let mut events = engine.take_event_egress().into_receiver();
             ingress
@@ -1237,8 +1252,14 @@ base_url = "http://{address}"
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
             let settings =
                 crate::session_engine_config(&config, Default::default(), String::new(), None);
-            let (mut engine, _) =
-                SessionEngine::start(agent, transcript, "model".into(), settings).unwrap();
+            let (mut engine, _) = SessionEngine::start(
+                agent,
+                transcript,
+                "model".into(),
+                settings,
+                &watched(&config),
+            )
+            .unwrap();
             let ingress = engine.take_ingress();
             let mut events = engine.take_event_egress().into_receiver();
             ingress
@@ -1312,8 +1333,14 @@ base_url = "http://127.0.0.1:1"
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
             let settings =
                 crate::session_engine_config(&config, Default::default(), String::new(), None);
-            let (mut engine, _) =
-                SessionEngine::start(agent, transcript, "model".into(), settings).unwrap();
+            let (mut engine, _) = SessionEngine::start(
+                agent,
+                transcript,
+                "model".into(),
+                settings,
+                &watched(&config),
+            )
+            .unwrap();
             let ingress = engine.take_ingress();
             let mut events = engine.take_event_egress().into_receiver();
             ingress.submit(SessionCommand::Compact).unwrap();
@@ -1342,7 +1369,7 @@ base_url = "http://127.0.0.1:1"
     }
 
     #[tokio::test]
-    async fn resume_reports_the_recorded_permission_mode_before_session_resumed() {
+    async fn resume_reports_the_configured_permission_mode_before_session_resumed() {
         tokio::time::timeout(Duration::from_secs(10), async {
             let directory = tempfile::tempdir().unwrap();
             let config_path = directory.path().join("letcode.toml");
@@ -1351,6 +1378,8 @@ base_url = "http://127.0.0.1:1"
                 r#"
 config_version = 1
 active_provider = "test"
+[permissions]
+mode = "safe"
 [providers.test]
 protocol = "responses"
 model = "model"
@@ -1387,16 +1416,42 @@ base_url = "http://127.0.0.1:1"
             let mut agent = Agent::new("model", 1, 1);
             agent.apply_prepared_route(primary_factory.prepare_route(route).unwrap());
             agent.set_primary_route_factory(primary_factory);
-            // The live process runs in a different mode than the resumed session
-            // recorded, so the announced mode can only come from the transcript.
-            assert_eq!(agent.permission_mode().to_string(), "default");
+            agent.set_permission_mode(config.permissions.mode);
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
             let settings =
                 crate::session_engine_config(&config, Default::default(), String::new(), None);
-            let (mut engine, _) =
-                SessionEngine::start(agent, transcript, "model".into(), settings).unwrap();
+            let (mut engine, projection) =
+                SessionEngine::start(agent, transcript, "model".into(), settings, &watched(&config)).unwrap();
             let ingress = engine.take_ingress();
             let mut events = engine.take_event_egress().into_receiver();
+
+            ingress
+                .submit(SessionCommand::SetPermissionMode(crate::permission::PermissionMode::Auto))
+                .unwrap();
+            loop {
+                match events.recv().await.expect("engine event stream") {
+                    SessionTransportEvent::PermissionModeChanged { mode } => {
+                        assert_eq!(mode, "auto");
+                        break;
+                    }
+                    SessionTransportEvent::Error(error) => panic!("mode change failed: {error:?}"),
+                    _ => {}
+                }
+            }
+
+            ingress.submit(SessionCommand::ResumeSession(projection.session_id.clone())).unwrap();
+            loop {
+                match events.recv().await.expect("engine event stream") {
+                    SessionTransportEvent::SessionResumed { source, session_id, .. } => {
+                        assert_eq!(session_id, projection.session_id);
+                        assert!(matches!(source, crate::session::SessionResumeSource::Current { draft: None }));
+                        break;
+                    }
+                    SessionTransportEvent::PermissionModeChanged { mode } => assert_eq!(mode, "auto"),
+                    SessionTransportEvent::Error(error) => panic!("active session refresh failed: {error:?}"),
+                    _ => {}
+                }
+            }
 
             ingress
                 .submit_transitional(SessionEngineCommand::ResumeSession(
@@ -1414,7 +1469,7 @@ base_url = "http://127.0.0.1:1"
                     .expect("engine event stream");
                 match event {
                     SessionTransportEvent::PermissionModeChanged { mode } => {
-                        assert_eq!(mode, "yolo", "restored mode is announced as-is");
+                        assert_eq!(mode, "safe");
                         mode_index = Some(index);
                     }
                     SessionTransportEvent::SessionResumed { session_id, .. } => {
@@ -1426,11 +1481,11 @@ base_url = "http://127.0.0.1:1"
                 }
                 index += 1;
             }
-            let mode_index = mode_index.expect("the recorded permission mode is reported");
+            let mode_index = mode_index.expect("the configured permission mode is reported");
             let resumed_index = resumed_index.expect("SessionResumed was reported");
             assert!(
                 mode_index < resumed_index,
-                "the restored mode must precede SessionResumed: mode at {mode_index}, resumed at {resumed_index}"
+                "the configured mode must precede SessionResumed: mode at {mode_index}, resumed at {resumed_index}"
             );
 
             #[cfg(unix)]
@@ -1439,7 +1494,7 @@ base_url = "http://127.0.0.1:1"
             engine.join().await.unwrap();
         })
         .await
-        .expect("resume of a recorded permission mode timed out");
+        .expect("resume with the configured permission mode timed out");
     }
 
     #[tokio::test]
@@ -1720,7 +1775,7 @@ base_url = "http://127.0.0.1:1/v1"
         apply_config_reload(
             &mut agent,
             &mut engine_config,
-            initial.clone(),
+            &initial,
             &mut keys,
             &mut hints,
             &tx,
@@ -1751,7 +1806,7 @@ base_url = "http://127.0.0.1:1/v1"
         apply_config_reload(
             &mut agent,
             &mut engine_config,
-            changed.clone(),
+            &changed,
             &mut keys,
             &mut hints,
             &tx,
@@ -1770,7 +1825,7 @@ base_url = "http://127.0.0.1:1/v1"
         apply_config_reload(
             &mut agent,
             &mut engine_config,
-            changed,
+            &changed,
             &mut keys,
             &mut hints,
             &tx,
@@ -1797,7 +1852,7 @@ base_url = "http://127.0.0.1:1/v1"
         let resumed = crate::session::prepare_resume_package(dir.path(), &original_id).unwrap();
         crate::session::restore::prepare_routed_resume_install(&agent, &live, resumed, None)
             .unwrap()
-            .commit(&mut agent, &live);
+            .commit(&mut agent, &live, engine_config.new_session_permission_mode);
         assert_eq!(
             agent.subagents_policy(),
             &crate::config::SubagentsConfig::default()
@@ -2761,6 +2816,11 @@ base_url = "http://127.0.0.1:1/v1"
             event_rx.try_recv(),
             Ok(SessionTransportEvent::ModelCatalogUpdated(_))
         ));
+        assert!(agent.redaction_enabled());
+        assert!(matches!(
+            event_rx.try_recv(),
+            Ok(SessionTransportEvent::RedactionChanged { enabled: true })
+        ));
         assert!(event_rx.try_recv().is_err());
 
         let _ = fs::remove_file(engine_config.mcp_config_path);
@@ -2888,7 +2948,7 @@ max_output_tokens = 4096
             let settings =
                 crate::session_engine_config(&config, Default::default(), String::new(), None);
             let (mut engine, _) =
-                SessionEngine::start(agent, transcript.clone(), "model".into(), settings).unwrap();
+                SessionEngine::start(agent, transcript.clone(), "model".into(), settings, &watched(&config)).unwrap();
             let ingress = engine.take_ingress();
             let mut events = engine.take_event_egress().into_receiver();
 
@@ -3105,7 +3165,7 @@ max_output_tokens = 4096
             let settings =
                 crate::session_engine_config(&config, Default::default(), String::new(), None);
             let (mut engine, _) =
-                SessionEngine::start(agent, transcript.clone(), "model".into(), settings).unwrap();
+                SessionEngine::start(agent, transcript.clone(), "model".into(), settings, &watched(&config)).unwrap();
             let ingress = engine.take_ingress();
             let mut events = engine.take_event_egress().into_receiver();
 
@@ -3374,7 +3434,7 @@ max_output_tokens = 4096
             let settings =
                 crate::session_engine_config(&config, Default::default(), String::new(), None);
             let (mut engine, _) =
-                SessionEngine::start(agent, transcript.clone(), "model".into(), settings).unwrap();
+                SessionEngine::start(agent, transcript.clone(), "model".into(), settings, &watched(&config)).unwrap();
             let ingress = engine.take_ingress();
             let mut events = engine.take_event_egress().into_receiver();
 
@@ -3535,6 +3595,17 @@ max_output_tokens = 4096
         }
     }
 
+    fn window_update(path: &std::path::Path, window: u64) -> SessionEngineCommand {
+        let text = fs::read_to_string(path).unwrap().replace(
+            "context_window = 128000",
+            &format!("context_window = {window}"),
+        );
+        let snapshot = AppConfig::load_from_str_at_path(path, &text).unwrap();
+        SessionEngineCommand::ConfigUpdate(crate::config::ConfigUpdate::Snapshot(Arc::new(
+            snapshot,
+        )))
+    }
+
     #[tokio::test]
     async fn local_prompt_inserts_at_the_next_tool_batch_boundary() {
         tokio::time::timeout(Duration::from_secs(30), async {
@@ -3604,8 +3675,14 @@ max_output_tokens = 4096
 
             let settings =
                 crate::session_engine_config(&config, Default::default(), String::new(), None);
-            let (mut engine, _) =
-                SessionEngine::start(agent, transcript.clone(), "model".into(), settings).unwrap();
+            let (mut engine, _) = SessionEngine::start(
+                agent,
+                transcript.clone(),
+                "model".into(),
+                settings,
+                &watched(&config),
+            )
+            .unwrap();
             let ingress = engine.take_ingress();
             let mut events = engine.take_event_egress().into_receiver();
 
@@ -3627,6 +3704,9 @@ max_output_tokens = 4096
             }
 
             ingress
+                .submit_transitional(window_update(&config_path, 132_000))
+                .unwrap();
+            ingress
                 .submit(SessionCommand::SubmitPrompt(
                     crate::user_content::UserMessageSubmission::new(
                         "prompt-2",
@@ -3634,14 +3714,25 @@ max_output_tokens = 4096
                     ),
                 ))
                 .unwrap();
+            ingress
+                .submit_transitional(window_update(&config_path, 136_000))
+                .unwrap();
             release.notify_one();
 
             let mut recorded_replies = Vec::new();
             let mut assistant_done = None;
             let mut second_user_message = None;
+            let mut windows = Vec::new();
+            let mut updates = Vec::new();
             let mut done = false;
-            while !done {
+            while !done || updates.len() < 2 {
                 match events.recv().await.expect("engine events") {
+                    SessionTransportEvent::ModelCatalogUpdated(catalog) => {
+                        updates.push(catalog.models[0].context_window_tokens.unwrap());
+                    }
+                    SessionTransportEvent::PreparedTokenUsage(usage) => {
+                        windows.push(usage.context_window_tokens);
+                    }
                     SessionTransportEvent::AssistantPersisted { sequence } => {
                         recorded_replies.push(sequence);
                     }
@@ -3652,6 +3743,7 @@ max_output_tokens = 4096
                         if message.submission_id == "prompt-2" =>
                     {
                         assert!(assistant_done.is_some());
+                        assert_eq!(updates, [132_000]);
                         second_user_message.get_or_insert(());
                     }
                     SessionTransportEvent::TurnFinished { .. } => done = true,
@@ -3661,6 +3753,8 @@ max_output_tokens = 4096
             }
             assert!(assistant_done.is_some());
             assert!(second_user_message.is_some());
+            assert_eq!(updates, [132_000, 136_000]);
+            assert_eq!(windows, [128_000, 132_000]);
             let sequences: Vec<_> = transcript
                 .lock()
                 .unwrap()
@@ -3749,8 +3843,14 @@ max_output_tokens = 4096
 
             let settings =
                 crate::session_engine_config(&config, Default::default(), String::new(), None);
-            let (mut engine, _) =
-                SessionEngine::start(agent, transcript.clone(), "model".into(), settings).unwrap();
+            let (mut engine, _) = SessionEngine::start(
+                agent,
+                transcript.clone(),
+                "model".into(),
+                settings,
+                &watched(&config),
+            )
+            .unwrap();
             let ingress = engine.take_ingress();
             let mut events = engine.take_event_egress().into_receiver();
             let peers = crate::peer::PeerRuntime::start(
@@ -3902,7 +4002,7 @@ max_output_tokens = 4096
             let settings =
                 crate::session_engine_config(&config, Default::default(), String::new(), None);
             let (mut engine, _) =
-                SessionEngine::start(agent, transcript.clone(), "model".into(), settings).unwrap();
+                SessionEngine::start(agent, transcript.clone(), "model".into(), settings, &watched(&config)).unwrap();
             let ingress = engine.take_ingress();
             let mut events = engine.take_event_egress().into_receiver();
 
@@ -4049,9 +4149,10 @@ max_output_tokens = 4096
             } else {
                 [queued("local input"), peer_input]
             };
-            for command in commands {
-                ingress.submit_transitional(command).unwrap();
-            }
+            let [first, second] = commands;
+            ingress.submit_transitional(first).unwrap();
+            ingress.submit_transitional(window_update(&config_path, 132_000)).unwrap();
+            ingress.submit_transitional(second).unwrap();
             let (reply, mut barrier) = tokio::sync::oneshot::channel();
             ingress.submit_transitional(SessionEngineCommand::InspectHistory(reply)).unwrap();
             assert!(tokio::time::timeout(Duration::from_millis(30), &mut barrier).await.is_err());
@@ -4059,9 +4160,13 @@ max_output_tokens = 4096
             release.notify_one();
             barrier.await.unwrap();
             let mut done = 0;
+            let mut queued_windows = Vec::new();
             while done != 3 {
                 match events.recv().await.unwrap() {
                     SessionTransportEvent::QueuedPromptAccepted { prompt } => accepted.push(prompt.content.text),
+                    SessionTransportEvent::PreparedTokenUsage(usage) if accepted.len() > 1 => {
+                        queued_windows.push(usage.context_window_tokens);
+                    }
                     SessionTransportEvent::TurnFinished { .. } => done += 1,
                     SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
                     _ => {}
@@ -4071,6 +4176,7 @@ max_output_tokens = 4096
             assert_eq!(accepted[0], "first prompt");
             assert!(accepted[if peer_first { 1 } else { 2 }].contains("peer input"));
             assert_eq!(accepted[if peer_first { 2 } else { 1 }], "local input");
+            assert_eq!(queued_windows, [128_000, 132_000]);
             assert!(errors.is_empty());
             ingress.submit(SessionCommand::NewSession).unwrap();
             loop {
@@ -4181,7 +4287,7 @@ effective_input_limit_tokens = 16
                 let settings =
                     crate::session_engine_config(&config, Default::default(), String::new(), None);
                 let (mut engine, _) =
-                    SessionEngine::start(agent, transcript, "model-a".into(), settings).unwrap();
+                    SessionEngine::start(agent, transcript, "model-a".into(), settings, &watched(&config)).unwrap();
                 let ingress = engine.take_ingress();
                 let mut events = engine.take_event_egress().into_receiver();
 
@@ -4240,7 +4346,7 @@ effective_input_limit_tokens = 16
                 let settings =
                     crate::session_engine_config(&config, Default::default(), String::new(), None);
                 let (mut engine, _) =
-                    SessionEngine::start(agent, transcript, "model-a".into(), settings).unwrap();
+                    SessionEngine::start(agent, transcript, "model-a".into(), settings, &watched(&config)).unwrap();
                 let ingress = engine.take_ingress();
                 let mut events = engine.take_event_egress().into_receiver();
 

@@ -8,6 +8,7 @@ use super::*;
 /// [`SessionCommand`] through [`SessionEngineIngress`] instead.
 #[derive(Debug)]
 pub(crate) enum SessionEngineCommand {
+    ConfigUpdate(crate::config::ConfigUpdate),
     Prompt(crate::user_content::UserMessageSubmission),
     RunShell {
         id: String,
@@ -195,7 +196,8 @@ pub(crate) fn session_engine_command_as_session_command(
         SessionEngineCommand::CancelShell { id } => {
             Some(SessionCommand::CancelShell { id: id.clone() })
         }
-        SessionEngineCommand::UserShellFinished { .. }
+        SessionEngineCommand::ConfigUpdate(_)
+        | SessionEngineCommand::UserShellFinished { .. }
         | SessionEngineCommand::BackgroundSubagentCompleted { .. }
         | SessionEngineCommand::BackgroundShellCompleted { .. }
         | SessionEngineCommand::ContinueSession(_) => None,
@@ -405,55 +407,6 @@ enum QueuedSessionEngineControlSignal {
     Shutdown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum DeferredCommandKey {
-    PermissionMode,
-    Model,
-    ExpertAllowedModels(String),
-    ReasoningEffort,
-    FakeClient,
-}
-
-fn deferred_command_key(command: &SessionEngineCommand) -> Option<DeferredCommandKey> {
-    match command {
-        SessionEngineCommand::SetPermissionMode(_) => Some(DeferredCommandKey::PermissionMode),
-        SessionEngineCommand::SetModel(_) => Some(DeferredCommandKey::Model),
-        SessionEngineCommand::SetExpertAllowedModels { agent_name, .. } => {
-            Some(DeferredCommandKey::ExpertAllowedModels(agent_name.clone()))
-        }
-        SessionEngineCommand::SetReasoningEffort(_) => Some(DeferredCommandKey::ReasoningEffort),
-        SessionEngineCommand::SetFakeClient(_) => Some(DeferredCommandKey::FakeClient),
-        SessionEngineCommand::Prompt(_)
-        | SessionEngineCommand::RunShell { .. }
-        | SessionEngineCommand::CancelShell { .. }
-        | SessionEngineCommand::UserShellFinished { .. }
-        | SessionEngineCommand::SubmitPromptFromHistory { .. }
-        | SessionEngineCommand::CancelQueuedPrompt(_)
-        | SessionEngineCommand::CancelPrompt(_)
-        | SessionEngineCommand::PeerMessage(_)
-        | SessionEngineCommand::BackgroundSubagentCompleted { .. }
-        | SessionEngineCommand::BackgroundShellCompleted { .. }
-        | SessionEngineCommand::SwarmMessageReady { .. }
-        | SessionEngineCommand::ContinueSession(_)
-        | SessionEngineCommand::Compact
-        | SessionEngineCommand::ShowHistoryTree
-        | SessionEngineCommand::Undo
-        | SessionEngineCommand::Redo
-        | SessionEngineCommand::NavigateHistory { .. }
-        | SessionEngineCommand::SelectHistoryEntry { .. }
-        | SessionEngineCommand::ViewChild { .. }
-        | SessionEngineCommand::ViewParent
-        | SessionEngineCommand::ToggleFastMode
-        | SessionEngineCommand::SetFastMode(_)
-        | SessionEngineCommand::ResumeSession(_)
-        | SessionEngineCommand::RenameSession(_)
-        | SessionEngineCommand::NewSession
-        | SessionEngineCommand::ToggleMcpServer(_) => None,
-        #[cfg(test)]
-        SessionEngineCommand::InspectHistory(_) => None,
-    }
-}
-
 pub(crate) fn enqueue_deferred_command(
     commands: &mut VecDeque<SessionEngineCommand>,
     command: SessionEngineCommand,
@@ -464,23 +417,6 @@ pub(crate) fn enqueue_deferred_command(
     }
     if let SessionEngineCommand::CancelQueuedPrompt(id) = &command {
         cancel_queued_prompt(commands, id);
-    }
-    if let Some(key) = deferred_command_key(&command) {
-        let batch_start = commands
-            .iter()
-            .rposition(|queued| deferred_command_key(queued).is_none())
-            .map_or(0, |index| index + 1);
-        if let Some(index) = commands
-            .iter()
-            .enumerate()
-            .skip(batch_start)
-            .rev()
-            .find_map(|(index, queued)| {
-                (deferred_command_key(queued).as_ref() == Some(&key)).then_some(index)
-            })
-        {
-            commands.remove(index);
-        }
     }
     commands.push_back(command);
 }
@@ -521,11 +457,8 @@ pub(crate) fn flush_parked_commands(
     deferred_commands: &mut VecDeque<SessionEngineCommand>,
     parked_commands: &mut VecDeque<SessionEngineCommand>,
 ) {
-    let mut remaining = std::mem::take(deferred_commands);
+    std::mem::swap(deferred_commands, parked_commands);
     while let Some(command) = parked_commands.pop_front() {
-        enqueue_deferred_command(deferred_commands, command);
-    }
-    while let Some(command) = remaining.pop_front() {
         enqueue_deferred_command(deferred_commands, command);
     }
 }

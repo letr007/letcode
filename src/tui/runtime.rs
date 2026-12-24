@@ -1172,6 +1172,15 @@ impl TuiRuntime {
             SessionTransportEvent::FakeClientChanged { client } => {
                 self.state.set_fake_client(*client);
             }
+            SessionTransportEvent::RedactionChanged { enabled } => {
+                self.state.redact_enabled = *enabled;
+                let message = self.state.t(if *enabled {
+                    "runtime.redact_enabled"
+                } else {
+                    "runtime.redact_disabled"
+                });
+                self.state.show_toast(message, ToastKind::Info);
+            }
             SessionTransportEvent::BackgroundSubagentCompleted {
                 parent_tool_call_id,
                 result,
@@ -1378,13 +1387,13 @@ impl TuiRuntime {
                 expert_models,
                 ..
             } => {
-                let navigating = matches!(source, SessionResumeSource::History { .. });
+                let current = matches!(source, SessionResumeSource::Current { .. });
                 let previous = match self
                     .state
                     .try_replace_session_timeline_from_records_with_runtime_context(
                         records,
                         runtime_context.clone(),
-                        navigating,
+                        current,
                     ) {
                     Ok(previous) => previous,
                     Err(error) => {
@@ -1417,7 +1426,7 @@ impl TuiRuntime {
                                 .unwrap_or_else(|| self.state.model_id.clone());
                         }
                     }
-                    SessionResumeSource::History { draft } => {
+                    SessionResumeSource::Current { draft } => {
                         self.state
                             .timeline
                             .inherit_live_tasks(previous, &self.active_user_shells);
@@ -2677,7 +2686,7 @@ impl TuiRuntime {
             return Ok(None);
         }
         if redaction_blocks_prompt(
-            crate::redact::active().is_some() && crate::redact::preparing().is_some(),
+            self.state.redact_enabled && crate::redact::preparing().is_some(),
             &parsed_command,
         ) {
             let message = self.state.t("runtime.redact_not_ready");
@@ -3265,13 +3274,12 @@ impl TuiRuntime {
     }
 
     fn handle_redact_command(&mut self) -> SubmittedCommand {
-        let enabled = crate::redact::active().is_none();
-        match self.persist_redact_switch(enabled) {
-            Ok(()) => {
+        match self.toggle_redact_switch() {
+            Ok(enabled) => {
                 let key = if enabled {
-                    "runtime.redact_enabled"
+                    "runtime.redact_saved_on"
                 } else {
-                    "runtime.redact_disabled"
+                    "runtime.redact_saved_off"
                 };
                 self.state.show_toast(self.state.t(key), ToastKind::Info);
             }
@@ -4539,6 +4547,7 @@ pub async fn run_tui(
         projection.permission_mode_label,
     );
     state.session_id = Some(projection.session_id);
+    state.redact_enabled = projection.redact_enabled;
     state.set_skill_cards(skill_cards);
     let preferences = TuiPreferences::load_from_dir(&preferences_dir);
     state.set_language(preferences.explicit_language());

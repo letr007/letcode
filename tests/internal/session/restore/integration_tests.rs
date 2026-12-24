@@ -267,7 +267,7 @@ input_images = {supports_images}
             let original_frames = prepared.snapshot.snapshot.active_protocol_frames();
             let install = prepare_routed_resume_install(&agent, &live, prepared, None)
                 .expect("restoring history does not decode image payloads");
-            let (_, usage) = install.commit(&mut agent, &live);
+            let (_, usage) = install.commit(&mut agent, &live, config.permissions.mode);
             assert_eq!(live.lock().unwrap().session_id(), id);
             assert_eq!(agent.route_display_name(), "p/target");
             assert_eq!(agent.active_protocol_frames(), original_frames);
@@ -385,7 +385,7 @@ fn assert_unavailable_recorded_model_resume(
 
     let install = prepare_routed_resume_install(&agent, &live, prepared, fallback_route.as_ref())
         .expect("unavailable recorded model resumes");
-    install.commit(&mut agent, &live);
+    install.commit(&mut agent, &live, PermissionMode::Default);
 
     assert_eq!(agent.primary_route(), Some(&expected_route));
     assert_eq!(agent.model(), expected_route.model.as_str());
@@ -866,7 +866,7 @@ fn subagents_policy_resumes_saved_values_and_defaults_legacy_sessions() {
         let prepared = prepare_resume_package(dir.path(), &target_id).unwrap();
         let install = prepare_routed_resume_install(&agent, &live, prepared, None).unwrap();
         assert_eq!(agent.subagents_policy().max_depth, 2);
-        install.commit(&mut agent, &live);
+        install.commit(&mut agent, &live, PermissionMode::Default);
         assert_eq!(agent.subagents_policy(), &policy.unwrap_or_default());
         assert_eq!(live.lock().unwrap().session_id(), target_id);
     }

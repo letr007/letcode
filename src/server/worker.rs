@@ -28,13 +28,11 @@ pub(crate) async fn run() -> Result<()> {
     }
     let bootstrap: WorkerBootstrap = serde_json::from_str(&line)?;
     let config = crate::config::AppConfig::load_from_path(&bootstrap.config_path)?;
+    let configuration = crate::config::Configuration::watch(config)?;
+    let config = configuration.snapshot().config;
     let _tracing = crate::init_tracing(&config.global.log_file);
     let workspace = std::env::current_dir()?.canonicalize()?;
-    crate::redact::install(
-        config.global.redact,
-        &config.config_dir,
-        &config.global.sessions_dir,
-    );
+    crate::redact::install(&config.config_dir, &config.global.sessions_dir);
     crate::session::set_sessions_dir(config.global.sessions_dir.clone());
     crate::configure_memory(&config, &workspace)?;
     let skills = Arc::new(crate::skills::SkillRegistry::load(
@@ -50,12 +48,13 @@ pub(crate) async fn run() -> Result<()> {
             location: card.location,
         })
         .collect();
-    let factory_config = config.clone();
+    let sessions_dir = config.global.sessions_dir.clone();
     let factory_workspace = workspace.clone();
     let installation_id = bootstrap.installation_id;
     let factory: super::ServerSessionFactory = Arc::new(move |resume| {
         crate::spawn_server_session(
-            &factory_config,
+            configuration.snapshot(),
+            &sessions_dir,
             &factory_workspace,
             &installation_id,
             skills.clone(),
@@ -81,7 +80,7 @@ pub(crate) async fn run() -> Result<()> {
         permission_mode: spawned.projection.permission_mode_label,
         fast_mode_tier: spawned.projection.fast_mode_tier,
         fake_client: spawned.projection.fake_client,
-        redact_enabled: config.global.redact,
+        redact_enabled: spawned.projection.redact_enabled,
         skills: cards,
         models: spawned.models,
     };
@@ -92,8 +91,8 @@ pub(crate) async fn run() -> Result<()> {
         #[cfg(test)]
         push,
         attachments: Arc::new(AttachmentStore::default()),
-        config_path: config.config_path,
-        sessions_dir: config.global.sessions_dir,
+        config_path: config.config_path.clone(),
+        sessions_dir: config.global.sessions_dir.clone(),
         workspace_dir: workspace,
         #[cfg(test)]
         web_enabled: false,

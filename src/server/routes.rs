@@ -1587,38 +1587,22 @@ async fn update_settings_inner(
     }
 
     if let Some(enabled) = redact_enabled {
-        let config_path = state.config_path.clone();
-        let sessions_dir = state.sessions_dir.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::config::persist_redact_switch(&config_path, &sessions_dir, enabled)
-        })
-        .await
-        .map_err(|error| ApiError::internal(format!("redaction task failed: {error}")))?
-        .map_err(|error| {
-            ApiError::internal(format!("failed to persist redaction switch: {error:#}"))
-        })?;
-        state.sessions.set_redact_enabled(enabled);
+        persist_redact_switch(state.config_path.clone(), enabled).await?;
     }
 
     Ok(StatusCode::ACCEPTED)
 }
 
-pub(crate) async fn set_global_redact(
-    state: &GlobalState,
+pub(crate) async fn persist_redact_switch(
+    config_path: PathBuf,
     enabled: bool,
-) -> Result<StatusCode, ApiError> {
-    let _guard = state.config_write.lock().await;
-    let config_path = state.config_path.clone();
-    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-        let config = crate::config::AppConfig::load_from_path(&config_path)?;
-        crate::config::persist_redact_switch(&config_path, &config.global.sessions_dir, enabled)
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("redaction task failed: {error}")))?
-    .map_err(|error| {
-        ApiError::internal(format!("failed to persist redaction switch: {error:#}"))
-    })?;
-    Ok(StatusCode::ACCEPTED)
+) -> Result<(), ApiError> {
+    tokio::task::spawn_blocking(move || crate::config::persist_redact_switch(&config_path, enabled))
+        .await
+        .map_err(|error| ApiError::internal(format!("redaction task failed: {error}")))?
+        .map_err(|error| {
+            ApiError::internal(format!("failed to persist redaction switch: {error:#}"))
+        })
 }
 
 async fn get_agents(

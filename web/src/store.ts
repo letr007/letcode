@@ -223,7 +223,6 @@ const OPTIMISTIC_SETTING_KEYS = [
   "reasoning_effort",
   "fast_mode",
   "permission_mode",
-  "redact_enabled",
 ] as const;
 
 interface PendingSettingsRequest {
@@ -257,7 +256,6 @@ function applySettingsPatch(settings: SettingsSnapshotView, patch: UpdateSetting
   if (patch.reasoning_effort !== undefined) settings.reasoning_effort = patch.reasoning_effort;
   if (patch.fast_mode !== undefined) settings.fast_mode = patch.fast_mode;
   if (patch.permission_mode !== undefined) settings.permission_mode = patch.permission_mode;
-  if (patch.redact_enabled !== undefined) settings.redact_enabled = patch.redact_enabled;
 }
 
 function syncSettingsPending(): void {
@@ -2792,8 +2790,6 @@ export async function patchSettings(patch: UpdateSettingsRequest): Promise<boole
                 s.snapshot.settings.fast_mode = previous.fast_mode;
               } else if (key === "permission_mode") {
                 s.snapshot.settings.permission_mode = previous.permission_mode;
-              } else if (key === "redact_enabled") {
-                s.snapshot.settings.redact_enabled = previous.redact_enabled;
               }
             }
           }),
@@ -2819,7 +2815,7 @@ export async function toggleRedact(): Promise<boolean> {
   const next = !(store.snapshot?.settings.redact_enabled ?? false);
   const ok = await patchSettings({ redact_enabled: next });
   if (ok) {
-    showNotice(t(next ? "settings.redactEnabledNotice" : "settings.redactDisabledNotice"));
+    showNotice(t("settings.redactSavedNotice"));
   }
   return ok;
 }

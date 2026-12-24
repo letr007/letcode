@@ -153,6 +153,7 @@ impl AutoReviewService for JevReviewer {
             }
 
             let state = self.build_state(parent, &request);
+            let redactor = parent.redactor();
             let goal = state
                 .get("user_goal")
                 .and_then(Value::as_str)
@@ -231,7 +232,7 @@ impl AutoReviewService for JevReviewer {
                                     .map_err(|_| anyhow!("transcript recorder poisoned"))?;
                                 recorder.record_user_message(prompt.clone())?;
                             }
-                            let answer = ask_jev(&client, &config, state).await?;
+                            let answer = ask_jev(&client, &config, state, redactor).await?;
                             let Some(outcome) = outcome_for(&answer.choice) else {
                                 bail!(
                                     "jev answered an unknown decision: {}",
@@ -308,8 +309,9 @@ pub(crate) async fn ask_jev(
     client: &reqwest::Client,
     config: &JevReviewConfig,
     mut state: Value,
+    redactor: Option<Arc<crate::redact::Redactor>>,
 ) -> Result<Answer> {
-    if let Some(redactor) = crate::redact::active() {
+    if let Some(redactor) = redactor {
         state = tokio::task::spawn_blocking(move || {
             crate::redact::mask_value(&redactor, &mut state)?;
             Ok::<_, anyhow::Error>(state)

@@ -175,7 +175,7 @@ fn full_reviewer_output_is_parsed_before_truncation_fallbacks() {
 static REVIEW_REDACT_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 struct ReviewRedactGlobals {
-    active: Option<(bool, std::path::PathBuf, Arc<crate::redact::Redactor>)>,
+    active: Option<Arc<crate::redact::Redactor>>,
 }
 
 impl Drop for ReviewRedactGlobals {
@@ -207,7 +207,7 @@ fn review_prompt_is_masked_once_for_journal_and_oneshot_input() {
     let _globals = ReviewRedactGlobals {
         active: crate::redact::active_snapshot(),
     };
-    crate::redact::install(true, config.path(), &sessions);
+    crate::redact::install(config.path(), &sessions);
 
     let transcript = Arc::new(Mutex::new(
         TranscriptRecorder::create(&sessions).expect("transcript"),
@@ -229,6 +229,7 @@ fn review_prompt_is_masked_once_for_journal_and_oneshot_input() {
     )
     .expect("the child session restore snapshot is projected");
     let mut agent = Agent::new("reviewer-model", 1, 1);
+    agent.set_redaction_enabled(true);
     agent
         .restore_runtime_snapshot(restore.snapshot)
         .expect("the agent is bound to the child session");

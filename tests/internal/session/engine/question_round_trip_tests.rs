@@ -169,7 +169,6 @@ tools = true
             .insert("test/model".into(), true);
         let runtime = SubagentPool::new();
         let (_mcp, mcp_rx) = mpsc::unbounded_channel();
-        let (_reload, reload_rx) = mpsc::unbounded_channel();
         let (control, control_rx) = mpsc::unbounded_channel();
         let (events, mut event_rx) = mpsc::unbounded_channel();
         let (title, _titles) = mpsc::unbounded_channel();
@@ -180,7 +179,6 @@ tools = true
             settings,
             None,
             mcp_rx,
-            reload_rx,
             control_rx,
             control.clone(),
             events.clone(),

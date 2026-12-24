@@ -10,6 +10,7 @@ fn cli_view() -> CliView {
         model_label: "Model".into(),
         permission_mode_label: "default".into(),
         reasoning_effort: None,
+        redact_enabled: false,
         fake_client: None,
         expert_allowed_models: IndexMap::new(),
         mcp_servers: IndexMap::new(),
@@ -254,7 +255,7 @@ fn multi_selection_parses_indices_and_clears_on_blank() {
 }
 
 #[test]
-fn title_fake_expert_and_mcp_events_update_cli_state() {
+fn session_setting_and_title_events_update_cli_state() {
     let mut view = cli_view();
     let title = project_cli_event(
         &mut view,
@@ -274,6 +275,12 @@ fn title_fake_expert_and_mcp_events_update_cli_state() {
     );
     assert!(fake.fake_client_changed);
     assert_eq!(view.fake_client, Some(crate::fake::FakeClient::Codex));
+
+    project_cli_event(
+        &mut view,
+        SessionTransportEvent::RedactionChanged { enabled: true },
+    );
+    assert!(view.redact_enabled);
 
     let experts = project_cli_event(
         &mut view,

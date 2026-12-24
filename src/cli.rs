@@ -52,6 +52,7 @@ struct CliView {
     model_label: String,
     permission_mode_label: String,
     reasoning_effort: Option<ModelReasoningEffort>,
+    redact_enabled: bool,
     fake_client: Option<FakeClient>,
     expert_allowed_models: IndexMap<String, Vec<String>>,
     mcp_servers: IndexMap<String, McpServerCatalogEntry>,
@@ -69,6 +70,7 @@ impl CliView {
             model_label: projection.model_label,
             permission_mode_label: projection.permission_mode_label,
             reasoning_effort,
+            redact_enabled: projection.redact_enabled,
             fake_client: projection.fake_client,
             expert_allowed_models: IndexMap::new(),
             mcp_servers: IndexMap::new(),
@@ -772,19 +774,14 @@ pub async fn run_repl(
                 }
             }
             ReplCommand::ToggleRedact => {
-                let enabled = crate::redact::active().is_none();
-                match crate::config::persist_redact_switch(
-                    &config.config_path,
-                    &config.global.sessions_dir,
-                    enabled,
-                ) {
-                    Ok(()) => {
+                match crate::config::toggle_redact_switch(&config.config_path) {
+                    Ok(enabled) => {
                         println!(
                             "{}",
                             t.t(if enabled {
-                                "runtime.redact_enabled"
+                                "runtime.redact_saved_on"
                             } else {
-                                "runtime.redact_disabled"
+                                "runtime.redact_saved_off"
                             })
                         )
                     }
@@ -862,14 +859,7 @@ pub async fn run_repl(
                     "{}",
                     t.t_fmt(
                         "cli.config_redact",
-                        &[(
-                            "state",
-                            if crate::redact::active().is_some() {
-                                "on"
-                            } else {
-                                "off"
-                            }
-                        )]
+                        &[("state", if view.redact_enabled { "on" } else { "off" })]
                     )
                 );
             }
@@ -1523,6 +1513,16 @@ fn present_transport_event(
         SessionTransportEvent::FakeClientChanged { client } => {
             view.fake_client = client;
             marker.fake_client_changed = true;
+        }
+        SessionTransportEvent::RedactionChanged { enabled } => {
+            view.redact_enabled = enabled;
+            if streaming {
+                renderer.line(&t.t(if enabled {
+                    "runtime.redact_enabled"
+                } else {
+                    "runtime.redact_disabled"
+                }))?;
+            }
         }
         SessionTransportEvent::ExpertAllowedModelsChanged {
             agent_name,

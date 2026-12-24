@@ -303,7 +303,7 @@ impl SessionManager {
             permission_mode: spawned.projection.permission_mode_label.clone(),
             fast_mode_tier: spawned.projection.fast_mode_tier,
             fake_client: spawned.projection.fake_client,
-            redact_enabled: crate::redact::active().is_some(),
+            redact_enabled: spawned.projection.redact_enabled,
             skills: template.skills.clone(),
             models: spawned.models,
         };
@@ -616,12 +616,6 @@ impl SessionManager {
     pub(crate) fn refresh_runtime_status(&self, branch: Option<String>) {
         for bridge in self.all_bridges() {
             bridge.refresh_runtime_status(branch.clone());
-        }
-    }
-
-    pub(crate) fn set_redact_enabled(&self, enabled: bool) {
-        for bridge in self.all_bridges() {
-            bridge.set_redact_enabled(enabled);
         }
     }
 

@@ -154,6 +154,9 @@ fn start_engine(
         Arc::clone(&transcript),
         "Model".to_string(),
         engine_config,
+        &crate::config::Configuration::watch(config.clone())
+            .unwrap()
+            .snapshot(),
     )
     .expect("start engine");
     (engine, projection, reasoning_effort, transcript)
@@ -623,7 +626,7 @@ async fn handshake_dispatches_the_slash_commands_it_advertises() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn handshake_loads_a_session_replaying_its_history_and_mode() {
+async fn handshake_loads_session_history_with_the_configured_mode() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let directory = tempfile::tempdir().expect("temp dir");
         let config_path = directory.path().join("letcode.toml");
@@ -677,15 +680,12 @@ async fn handshake_loads_a_session_replaying_its_history_and_mode() {
                     .block_task()
                     .await?;
                 let modes = loaded.modes.expect("the load reports the session modes");
-                assert_eq!(modes.current_mode_id.0.to_string(), "yolo");
+                assert_eq!(modes.current_mode_id.0.to_string(), "auto");
                 let options = loaded
                     .config_options
                     .expect("the load reports the configuration state");
-                assert_eq!(config_value(&options, "mode").as_deref(), Some("yolo"));
+                assert_eq!(config_value(&options, "mode").as_deref(), Some("auto"));
 
-                // The engine reports the mode it restored before the resume
-                // report, so a client knows how the session runs before it
-                // replays what happened in it.
                 let update = await_update(&mut updates, |update| {
                     matches!(update, SessionUpdate::CurrentModeUpdate(_))
                 })
@@ -693,7 +693,7 @@ async fn handshake_loads_a_session_replaying_its_history_and_mode() {
                 let SessionUpdate::CurrentModeUpdate(mode) = update else {
                     unreachable!("the update was filtered by kind")
                 };
-                assert_eq!(mode.current_mode_id.0.to_string(), "yolo");
+                assert_eq!(mode.current_mode_id.0.to_string(), "auto");
 
                 // The client sees the conversation that happened before
                 // the load.
@@ -714,8 +714,13 @@ async fn handshake_loads_a_session_replaying_its_history_and_mode() {
                 })
                 .await;
 
-                // A session that never changed its mode keeps the mode the
-                // engine already runs with, so the load needs no report.
+                connection
+                    .send_request(SetSessionModeRequest::new(
+                        SessionId::new(resumable),
+                        SessionModeId::new("safe"),
+                    ))
+                    .block_task()
+                    .await?;
                 let loaded = connection
                     .send_request(LoadSessionRequest::new(
                         SessionId::new(unmodified.clone()),
@@ -724,7 +729,7 @@ async fn handshake_loads_a_session_replaying_its_history_and_mode() {
                     .block_task()
                     .await?;
                 let modes = loaded.modes.expect("the load reports the session modes");
-                assert_eq!(modes.current_mode_id.0.to_string(), "yolo");
+                assert_eq!(modes.current_mode_id.0.to_string(), "auto");
                 Ok(())
             });
 
@@ -820,7 +825,7 @@ async fn handshake_lists_resumable_sessions() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn handshake_reports_a_restored_mode_to_the_session_it_restored() {
+async fn handshake_reports_the_configured_mode_to_the_loaded_session() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let directory = tempfile::tempdir().expect("temp dir");
         let config_path = directory.path().join("letcode.toml");
@@ -865,9 +870,6 @@ async fn handshake_reports_a_restored_mode_to_the_session_it_restored() {
                     .block_task()
                     .await?;
 
-                // The loaded session is the one that runs with the mode it
-                // restored, so the report naming it is the session a client
-                // addresses from now on.
                 let notification = await_notification(&mut updates, |notification| {
                     matches!(notification.update, SessionUpdate::CurrentModeUpdate(_))
                 })
@@ -877,7 +879,7 @@ async fn handshake_reports_a_restored_mode_to_the_session_it_restored() {
                 let SessionUpdate::CurrentModeUpdate(mode) = notification.update else {
                     unreachable!("the notification was filtered by update kind")
                 };
-                assert_eq!(mode.current_mode_id.0.to_string(), "yolo");
+                assert_eq!(mode.current_mode_id.0.to_string(), "auto");
                 Ok(())
             });
 
@@ -886,7 +888,7 @@ async fn handshake_reports_a_restored_mode_to_the_session_it_restored() {
         agent_result.expect("ACP agent connection failed");
     })
     .await
-    .expect("ACP restored mode handshake timed out");
+    .expect("ACP load mode handshake timed out");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -934,9 +936,6 @@ async fn handshake_reports_a_resumed_mode_to_the_session_it_resumed() {
                     .block_task()
                     .await?;
 
-                // `/resume` switches the session the engine serves, and the
-                // mode the resumed session restored belongs to that session
-                // rather than to the one it replaced.
                 let response =
                     send_prompt(&connection, &launched, &format!("/resume {resumable}"))
                         .await?;
@@ -948,6 +947,8 @@ async fn handshake_reports_a_resumed_mode_to_the_session_it_resumed() {
                 .await;
                 assert_eq!(notification.session_id.0.to_string(), resumable);
                 assert_ne!(notification.session_id, launched);
+                assert!(matches!(notification.update, SessionUpdate::CurrentModeUpdate(mode)
+                    if mode.current_mode_id.0.as_ref() == "auto"));
                 Ok(())
             });
 

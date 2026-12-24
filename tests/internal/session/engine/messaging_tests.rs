@@ -76,11 +76,10 @@ tools = true
         settings.route_api_key_configured.insert("test/model".into(), true);
         let runtime = SubagentPool::new();
         let (_mcp, mcp_rx) = mpsc::unbounded_channel();
-        let (_reload, reload_rx) = mpsc::unbounded_channel();
         let (control, control_rx) = mpsc::unbounded_channel();
         let (events, mut event_rx) = mpsc::unbounded_channel();
         let (title, _titles) = mpsc::unbounded_channel();
-        let task = tokio::spawn(run_engine_loop(agent, transcript.clone(), settings, None, mcp_rx, reload_rx, control_rx, control.clone(), events.clone(), title, runtime.clone(), Default::default(), events));
+        let task = tokio::spawn(run_engine_loop(agent, transcript.clone(), settings, None, mcp_rx, control_rx, control.clone(), events.clone(), title, runtime.clone(), Default::default(), events));
         control.send(SessionEngineControl::Command(SessionEngineCommand::Prompt(crate::user_content::UserMessageSubmission::new("initial", crate::user_content::UserMessageContent::from("initial"))))).unwrap();
         loop {
             match event_rx.recv().await.unwrap() {

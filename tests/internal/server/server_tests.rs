@@ -1673,7 +1673,7 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
     h.event_tx
         .send(SessionTransportEvent::SessionResumed {
             session_id: "sess-resumed".to_string(),
-            source: crate::session::SessionResumeSource::History {
+            source: crate::session::SessionResumeSource::Current {
                 draft: Some("local draft only".into()),
             },
             branch_id: "main".to_string(),
@@ -2177,7 +2177,7 @@ async fn redacted_transcript_and_session_title_are_restored_in_web_api() {
     .unwrap();
 
     let previous = crate::redact::active_snapshot();
-    crate::redact::install(false, h._tmp.path(), &sessions_dir);
+    crate::redact::install(h._tmp.path(), &sessions_dir);
 
     let list_res: Value = client
         .get(format!("{}/v1/sessions", h.base_url))
@@ -3492,6 +3492,7 @@ async fn multi_session_concurrency_and_cross_session_routing() {
                 fast_mode_tier: None,
                 api_key_configured: true,
                 fake_client: None,
+                redact_enabled: true,
             },
             reasoning_effort: None,
             context_branch: None,
@@ -3585,12 +3586,49 @@ async fn multi_session_concurrency_and_cross_session_routing() {
     let created: Value = create_resp.json().await.unwrap();
     assert_eq!(created["session_id"], "sess-2");
     assert_eq!(created["snapshot"]["session"]["status"], "idle");
+    assert_eq!(created["snapshot"]["settings"]["redact_enabled"], true);
     assert_eq!(
         created["snapshot"]["settings"]["models"][0]["id"],
         "openai/gpt-5-mini"
     );
 
     let (mut ctrl2, event_tx2) = spawned_handles.lock().unwrap().remove("sess-2").unwrap();
+
+    let config_path = tmp.path().join("letcode.toml");
+    std::fs::write(
+        &config_path,
+        "config_version = 1\n[providers.local]\nbase_url = \"https://example.invalid/v1\"\napi_key = \"k\"\nmodel = \"m\"\n",
+    )
+    .unwrap();
+    let saved = client
+        .patch(format!("{base_url}/v1/settings?session_id=sess-2"))
+        .bearer_auth(&token)
+        .json(&json!({ "redact_enabled": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), StatusCode::ACCEPTED);
+    let saved_config = crate::config::AppConfig::load_from_path(&config_path).unwrap();
+    assert!(!saved_config.global.redact);
+    let first = sessions.bridge_for(Some("sess-1")).unwrap();
+    let second = sessions.bridge_for(Some("sess-2")).unwrap();
+    sessions.refresh_runtime_status(None);
+    assert!(!first.snapshot().settings.redact_enabled);
+    assert!(second.snapshot().settings.redact_enabled);
+
+    let (_, _, mut changes) = second.replay_and_subscribe(None);
+    event_tx2
+        .send(SessionTransportEvent::RedactionChanged { enabled: false })
+        .unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(2), changes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.event_type, "settings_changed");
+    assert_eq!(event.session_id, "sess-2");
+    assert_eq!(event.payload["redact_enabled"], false);
+    assert!(event.payload["redact_status"].is_null());
+    assert!(!second.snapshot().settings.redact_enabled);
 
     // Subscribe to sess-2 SSE and confirm cross-session status updates arrive without advancing seq.
     let sse_resp = client
@@ -3814,6 +3852,7 @@ async fn session_list_scopes_empty_drafts_to_viewer() {
                 fast_mode_tier: None,
                 api_key_configured: true,
                 fake_client: None,
+                redact_enabled: false,
             },
             reasoning_effort: None,
             context_branch: None,
@@ -4940,6 +4979,7 @@ async fn deleting_sole_active_session_spawns_placeholder_and_removes_session() {
                 fast_mode_tier: None,
                 api_key_configured: true,
                 fake_client: None,
+                redact_enabled: false,
             },
             reasoning_effort: None,
             context_branch: None,

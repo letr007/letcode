@@ -55,17 +55,37 @@ pub(crate) fn model_catalog_updated_event(config: &AppConfig) -> ModelCatalogUpd
 pub(crate) fn apply_config_reload(
     agent: &mut Agent,
     engine_config: &mut SessionEngineConfig,
-    config: AppConfig,
+    config: &AppConfig,
     route_api_key_configured: &mut indexmap::IndexMap<String, bool>,
     provider_api_key_hints: &mut indexmap::IndexMap<String, String>,
     event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
 ) -> Result<()> {
-    crate::redact::install(
-        config.global.redact,
-        &config.config_dir,
-        &config.global.sessions_dir,
-    );
-    let catalog_event = model_catalog_updated_event(&config);
+    apply_model_settings(
+        agent,
+        engine_config,
+        config,
+        route_api_key_configured,
+        provider_api_key_hints,
+        event_tx,
+    )?;
+    engine_config.new_session_permission_mode = config.permissions.mode;
+    let enabled = config.global.redact;
+    if agent.redaction_enabled() != enabled {
+        agent.set_redaction_enabled(enabled);
+        let _ = event_tx.send(SessionTransportEvent::RedactionChanged { enabled });
+    }
+    Ok(())
+}
+
+fn apply_model_settings(
+    agent: &mut Agent,
+    engine_config: &mut SessionEngineConfig,
+    config: &AppConfig,
+    route_api_key_configured: &mut indexmap::IndexMap<String, bool>,
+    provider_api_key_hints: &mut indexmap::IndexMap<String, String>,
+    event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+) -> Result<()> {
+    let catalog_event = model_catalog_updated_event(config);
     let next_runtime_catalog = config.runtime_catalog.clone();
     let next_runtime_fingerprint = next_runtime_catalog.fingerprint().clone();
     let previous_active_route = agent
@@ -356,7 +376,7 @@ pub(crate) fn apply_config_reload(
     engine_config.providers = session_providers;
     engine_config.global_retry = next_global_retry;
     engine_config.new_session_default_route = next_new_session_default_route;
-    engine_config.new_session_subagents_policy = config.subagents;
+    engine_config.new_session_subagents_policy = config.subagents.clone();
     agent.set_resolved_runtime_catalog(Some(next_runtime_catalog.clone()));
     engine_config.runtime_catalog = next_runtime_catalog;
     let _ = event_tx.send(SessionTransportEvent::ModelCatalogUpdated(catalog_event));
@@ -392,35 +412,6 @@ pub(crate) fn route_runtime_fingerprint_eq(
         && left_provider.connect_timeout_secs == right_provider.connect_timeout_secs
         && left_provider.no_proxy_loopback == right_provider.no_proxy_loopback
         && left_provider.models.get(&route.model) == right_provider.models.get(&route.model)
-}
-
-pub(crate) fn create_config_watcher(
-    config_path: &std::path::Path,
-    reload_tx: mpsc::UnboundedSender<()>,
-) -> Result<RecommendedWatcher> {
-    let target = crate::config::resolve_config_target(config_path)?;
-    let watch_dir = target
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .to_path_buf();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-        let Ok(event) = event else {
-            // Transient watcher errors should not force a reload storm.
-            return;
-        };
-        if matches!(
-            event.kind,
-            EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
-        ) && event
-            .paths
-            .iter()
-            .any(|path| path.file_name() == target.file_name())
-        {
-            let _ = reload_tx.send(());
-        }
-    })?;
-    watcher.watch(&watch_dir, RecursiveMode::NonRecursive)?;
-    Ok(watcher)
 }
 
 pub(crate) fn route_has_api_key(

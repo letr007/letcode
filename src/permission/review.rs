@@ -32,7 +32,7 @@ pub(crate) async fn prepare_review_prompt(
     let mut recorder = transcript
         .lock()
         .map_err(|_| anyhow!("transcript recorder poisoned"))?;
-    recorder.record_session_redaction(agent.pending_redaction_enabled())?;
+    recorder.record_session_redaction(agent.redaction_enabled())?;
     recorder.record_user_message(prompt.clone())?;
     Ok(prompt)
 }

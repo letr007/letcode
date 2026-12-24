@@ -454,7 +454,7 @@ impl SessionCoordinator {
             })
             .collect();
         let _ = event_tx.send(SessionTransportEvent::SessionResumed {
-            source: super::SessionResumeSource::History {
+            source: super::SessionResumeSource::Current {
                 draft: history_draft,
             },
             session_id: snapshot.session_id,

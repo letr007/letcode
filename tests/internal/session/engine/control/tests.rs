@@ -149,23 +149,30 @@ fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
             crate::user_content::UserMessageContent::from(id),
         ))
     };
-    let mut parked = VecDeque::from([prompt("first"), peer_message("second"), prompt("cancel")]);
+    let mut parked = VecDeque::from([
+        prompt("first"),
+        peer_message("second"),
+        SessionEngineCommand::ConfigUpdate(crate::config::ConfigUpdate::Failed("third".into())),
+        prompt("cancel"),
+    ]);
     let mut deferred = VecDeque::from([peer_message("fourth"), prompt("fifth")]);
     enqueue_deferred_command(
         &mut deferred,
         SessionEngineCommand::CancelQueuedPrompt("cancel".into()),
     );
-    cancel_queued_prompt(&mut parked, "cancel");
     flush_parked_commands(&mut deferred, &mut parked);
     let labels: Vec<_> = deferred
         .into_iter()
         .filter_map(|command| match command {
             SessionEngineCommand::Prompt(prompt) => Some(prompt.id),
             SessionEngineCommand::PeerMessage(message) => Some(message.message),
+            SessionEngineCommand::ConfigUpdate(crate::config::ConfigUpdate::Failed(error)) => {
+                Some(error)
+            }
             _ => None,
         })
         .collect();
-    assert_eq!(labels, ["first", "second", "fourth", "fifth"]);
+    assert_eq!(labels, ["first", "second", "third", "fourth", "fifth"]);
 }
 
 #[test]

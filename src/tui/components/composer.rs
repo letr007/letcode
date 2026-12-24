@@ -1108,7 +1108,7 @@ fn build_prompt_metadata_line(
         state.t("permission.pending")
     } else if state.shell_mode {
         state.t("ui.shell")
-    } else if crate::redact::active().is_some() {
+    } else if state.redact_enabled {
         state.t("ui.redact")
     } else {
         state.t("ui.prompt")

@@ -221,8 +221,8 @@ pub(crate) struct Redactor {
 }
 
 impl Redactor {
-    fn new(config_dir: &Path, sessions: &Path, preload: bool) -> Arc<Self> {
-        let redactor = Arc::new(Self {
+    fn new(config_dir: &Path, sessions: &Path) -> Arc<Self> {
+        Arc::new(Self {
             dir: config_dir.join("models").join("astrlink-guard"),
             key: masker::key_path(config_dir),
             sessions: sessions.to_path_buf(),
@@ -230,14 +230,10 @@ impl Redactor {
             ready: Mutex::new(None),
             init: Mutex::new(()),
             started: AtomicBool::new(false),
-        });
-        if preload {
-            redactor.preload();
-        }
-        redactor
+        })
     }
 
-    fn preload(self: &Arc<Self>) {
+    pub(crate) fn preload(self: &Arc<Self>) {
         if self.started.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -371,56 +367,25 @@ impl Drop for Progress {
     }
 }
 
-static ACTIVE: Mutex<Option<(bool, PathBuf, Arc<Redactor>)>> = Mutex::new(None);
+static INSTALLED: Mutex<Option<Arc<Redactor>>> = Mutex::new(None);
 
-/// Applies the switch, including after a configuration reload. A reload that
-/// leaves the switch and the directory alone keeps the running instance.
-pub(crate) fn install(enabled: bool, config_dir: &Path, sessions_dir: &Path) {
-    let Ok(mut slot) = ACTIVE.lock() else {
-        return;
-    };
-    if let Some((current_enabled, current_dir, redactor)) = slot.as_mut()
-        && *current_dir == config_dir
-        && redactor.sessions == sessions_dir
-    {
-        *current_enabled = enabled;
-        if enabled {
-            redactor.preload();
-        }
-        return;
-    }
-    *slot = Some((
-        enabled,
-        config_dir.to_path_buf(),
-        Redactor::new(config_dir, sessions_dir, enabled),
-    ));
+pub(crate) fn install(config_dir: &Path, sessions_dir: &Path) {
+    *INSTALLED.lock().expect("redactor lock poisoned") =
+        Some(Redactor::new(config_dir, sessions_dir));
 }
 
 #[cfg(test)]
-pub(crate) fn active_snapshot() -> Option<(bool, PathBuf, Arc<Redactor>)> {
-    ACTIVE.lock().ok().and_then(|slot| slot.clone())
+pub(crate) fn active_snapshot() -> Option<Arc<Redactor>> {
+    installed()
 }
 
 #[cfg(test)]
-pub(crate) fn restore_active(snapshot: Option<(bool, PathBuf, Arc<Redactor>)>) {
-    if let Ok(mut slot) = ACTIVE.lock() {
-        *slot = snapshot;
-    }
-}
-
-pub(crate) fn active() -> Option<Arc<Redactor>> {
-    ACTIVE.lock().ok().and_then(|slot| {
-        slot.as_ref()
-            .filter(|(enabled, _, _)| *enabled)
-            .map(|(_, _, redactor)| Arc::clone(redactor))
-    })
+pub(crate) fn restore_active(snapshot: Option<Arc<Redactor>>) {
+    *INSTALLED.lock().expect("redactor lock poisoned") = snapshot;
 }
 
 pub(crate) fn installed() -> Option<Arc<Redactor>> {
-    ACTIVE
-        .lock()
-        .ok()
-        .and_then(|slot| slot.as_ref().map(|(_, _, redactor)| Arc::clone(redactor)))
+    INSTALLED.lock().expect("redactor lock poisoned").clone()
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {

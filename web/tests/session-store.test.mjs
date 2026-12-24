@@ -57,6 +57,7 @@ const makeSnapshot = (id, seq, settings = {}) => ({
     permission_mode: "default",
     fast_mode: null,
     fake_client: null,
+    redact_enabled: false,
     mcp_servers: [],
     models: [],
     ...settings,
@@ -367,6 +368,23 @@ test("reusing the current empty draft keeps receiving session events", async () 
   assert.equal(app.store.sessionTransition, null);
   latestSource().emit("turn_started", { seq: 101, session_id: "A", type: "turn_started", payload: {} });
   assert.equal(app.store.snapshot.session.status, "running");
+});
+
+test("redaction reflects the session update after saving the setting", async () => {
+  override = (url, init) => {
+    if (url.pathname === "/v1/settings" && init?.method === "PATCH") {
+      assert.equal(JSON.parse(init.body).redact_enabled, true);
+      return new Response(null, { status: 202 });
+    }
+  };
+  assert.equal(await app.toggleRedact(), true);
+  assert.equal(app.store.snapshot.settings.redact_enabled, false);
+
+  latestSource().emit("settings_changed", {
+    seq: 101, session_id: "A", type: "settings_changed",
+    payload: { ...snapshots.get("A").settings, redact_enabled: true },
+  });
+  assert.equal(app.store.snapshot.settings.redact_enabled, true);
 });
 
 test("creating a session inherits the previous session settings", async () => {

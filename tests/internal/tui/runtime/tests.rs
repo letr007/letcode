@@ -3865,7 +3865,7 @@ fn history_navigation_keeps_live_tasks_and_child_questions_until_session_replace
         runtime_context: event_context("s", 0),
         expert_models: indexmap::IndexMap::new(),
     };
-    runtime.apply_session_transport_event(resume(SessionResumeSource::History { draft: None }));
+    runtime.apply_session_transport_event(resume(SessionResumeSource::Current { draft: None }));
     assert!(runtime.state().has_running_child_session());
     assert_eq!(runtime.state().background_shells[0].task_id, "bg");
     assert_eq!(runtime.state().phase, AppPhase::WaitingForPermission);
@@ -7812,13 +7812,32 @@ fn open_editable_config() -> (TuiRuntime, std::path::PathBuf) {
 }
 
 #[test]
-fn redact_switch_updates_the_config_file() {
-    let (runtime, path) = runtime_with_config_path(EDITABLE_CONFIG);
-    runtime
-        .persist_redact_switch(false)
-        .expect("persist redact");
-    let text = std::fs::read_to_string(&path).expect("read config");
-    assert!(text.contains("redact = false"));
+fn redact_toggles_the_saved_setting_and_displays_the_session_setting() {
+    let (mut runtime, path) = runtime_with_config_path(EDITABLE_CONFIG);
+    runtime.state_mut().redact_enabled = true;
+    for (saved, key) in [
+        (false, "runtime.redact_saved_off"),
+        (true, "runtime.redact_saved_on"),
+    ] {
+        runtime.state_mut().set_input("/redact");
+        runtime.handle_input_action(InputAction::Submit).unwrap();
+        assert_eq!(
+            crate::config::AppConfig::load_from_path(&path)
+                .unwrap()
+                .global
+                .redact,
+            saved
+        );
+        assert!(runtime.state().redact_enabled);
+        assert_eq!(
+            runtime.state().toast().unwrap().message,
+            runtime.state().t(key)
+        );
+    }
+    for enabled in [false, true] {
+        runtime.apply_session_transport_event(SessionTransportEvent::RedactionChanged { enabled });
+        assert_eq!(runtime.state().redact_enabled, enabled);
+    }
 }
 
 fn toggle_config_retry(runtime: &mut TuiRuntime) {
@@ -8075,7 +8094,7 @@ fn config_editor_custom_choice_displays_the_edit_buffer_and_cursor() {
 }
 
 #[test]
-fn deferred_settings_use_last_write_wins_per_category() {
+fn deferred_settings_keep_each_assignment_in_submission_order() {
     let mut commands = VecDeque::new();
     enqueue_deferred_command(
         &mut commands,
@@ -8105,6 +8124,10 @@ fn deferred_settings_use_last_write_wins_per_category() {
 
     assert!(matches!(
         commands.pop_front(),
+        Some(SessionEngineCommand::SetModel(model)) if model == "first"
+    ));
+    assert!(matches!(
+        commands.pop_front(),
         Some(SessionEngineCommand::SetPermissionMode(
             crate::permission::PermissionMode::Safe
         ))
@@ -8116,13 +8139,18 @@ fn deferred_settings_use_last_write_wins_per_category() {
     assert!(matches!(
         commands.pop_front(),
         Some(SessionEngineCommand::SetExpertAllowedModels { agent_name, model_ids, .. })
+            if agent_name == "explorer" && model_ids == vec!["allowed-first"]
+    ));
+    assert!(matches!(
+        commands.pop_front(),
+        Some(SessionEngineCommand::SetExpertAllowedModels { agent_name, model_ids, .. })
             if agent_name == "explorer" && model_ids == vec!["allowed-last"]
     ));
     assert!(commands.is_empty());
 }
 
 #[test]
-fn last_write_wins_does_not_cross_relative_command_barriers() {
+fn fast_mode_toggle_keeps_its_position_between_model_changes() {
     let mut commands = VecDeque::new();
     enqueue_deferred_command(
         &mut commands,
@@ -8147,7 +8175,7 @@ fn last_write_wins_does_not_cross_relative_command_barriers() {
 }
 
 #[test]
-fn last_write_wins_does_not_cross_prompt_barriers() {
+fn queued_prompt_keeps_its_position_between_model_changes() {
     let mut commands = VecDeque::new();
     enqueue_deferred_command(
         &mut commands,
@@ -8178,7 +8206,7 @@ fn last_write_wins_does_not_cross_prompt_barriers() {
 }
 
 #[test]
-fn reasoning_last_write_wins_does_not_cross_toggle_barriers() {
+fn reasoning_changes_keep_their_order_around_a_fast_mode_toggle() {
     let mut commands = VecDeque::new();
     enqueue_deferred_command(
         &mut commands,
@@ -10585,7 +10613,7 @@ fn user_shell_transport_events_drive_timeline_lifecycle() {
 
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "s".into(),
-        source: SessionResumeSource::History { draft: None },
+        source: SessionResumeSource::Current { draft: None },
         branch_id: ROOT_CONTEXT_BRANCH_ID.into(),
         messages: Vec::new(),
         records: vec![TranscriptRecord {
