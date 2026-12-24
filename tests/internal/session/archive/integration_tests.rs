@@ -1,5 +1,5 @@
 use super::*;
-use crate::transcript::TranscriptRecorder;
+use crate::session::TranscriptRecorder;
 
 fn write_session(base_dir: &Path, model: &str) -> (String, PathBuf) {
     let mut recorder = TranscriptRecorder::create(base_dir).unwrap();

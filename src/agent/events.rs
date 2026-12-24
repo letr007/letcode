@@ -6,7 +6,7 @@ use crate::config::ApiProtocol;
 use crate::protocol_frames::AssistantPart;
 use crate::tool::{ToolOutputStream, ToolResult};
 
-pub use crate::transcript::{
+pub use crate::event_store::{
     ContextCompactionEvent, LlmRequestErrorClass, LlmRequestTelemetry, LlmRequestTelemetryPhase,
     ProviderUsageCompleteness, TokenUsageEstimate, ToolExecutionSummaryEvent, TurnFinalizedEvent,
     TurnStartedEvent, ValidationAdvisory,
@@ -223,7 +223,6 @@ impl CacheUsageReport {
 
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
-    TurnStarted(TurnStartedEvent),
     ContextCompactionStarted {
         #[cfg_attr(not(test), allow(dead_code))]
         trigger: CompactionTrigger,
@@ -273,7 +272,7 @@ pub enum AgentEvent {
     },
     InternalContinuation {
         text: String,
-        source: crate::transcript::InternalContinuationSource,
+        source: crate::event_store::InternalContinuationSource,
     },
     ToolCallPending {
         call_id: String,

@@ -167,7 +167,7 @@ impl TuiRuntime {
 
     pub(super) fn open_history_tree_dialog(
         &mut self,
-        entries: &[transcript_projection::SessionHistoryEntry],
+        entries: &[crate::projection::SessionHistoryEntry],
     ) {
         if entries.is_empty() {
             self.push_command_notice(self.state.t("runtime.no_transcript_entries"));

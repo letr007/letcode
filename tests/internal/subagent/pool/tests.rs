@@ -762,7 +762,7 @@ mod integration_tests {
             )
             .unwrap();
         let root_records =
-            crate::transcript::read_records(recorder.lock().unwrap().path()).unwrap();
+            crate::event_store::read_records(recorder.lock().unwrap().path()).unwrap();
         let timed_target = first.run.child_session_id.clone();
         let timed_path = first
             .run
@@ -831,7 +831,7 @@ mod integration_tests {
                 .member_message_pending(&root_id, &timed_target)
                 .unwrap()
         );
-        let timeout_records = crate::transcript::read_records(&timed_path).unwrap();
+        let timeout_records = crate::event_store::read_records(&timed_path).unwrap();
         assert!(timeout_records.iter().any(|record| matches!(&record.event, TranscriptEvent::Error { message } if message.contains("queued message") && message.contains("timed_out"))));
         assert!(!timeout_records.iter().any(|record| matches!(&record.event, TranscriptEvent::UserMessage { content } if content.text == "pending old message")));
         assert!(
@@ -868,7 +868,7 @@ mod integration_tests {
             1
         );
         assert!(runtime.wait_until_idle().await);
-        let resumed_records = crate::transcript::read_records(&timed_path).unwrap();
+        let resumed_records = crate::event_store::read_records(&timed_path).unwrap();
         assert_eq!(
             resumed_records
                 .iter()
@@ -1046,7 +1046,7 @@ mod integration_tests {
             file: std::fs::File,
             stage: u8,
         }
-        impl crate::transcript::JournalSink for FailingSink {
+        impl crate::event_store::JournalSink for FailingSink {
             fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
                 match self.stage {
                     0 => Err(std::io::Error::other("activation write failed")),
@@ -1186,7 +1186,7 @@ mod integration_tests {
             let result = pool.completed_result(&run_id).unwrap();
             assert_eq!(result.status, SubagentStatus::Failed);
             assert!(result.summary.contains(expected));
-            let records = crate::transcript::read_records(&root_path).unwrap();
+            let records = crate::event_store::read_records(&root_path).unwrap();
             for runtime in [pool.clone(), SubagentPool::new()] {
                 let snapshot = runtime.swarm_snapshot(dir.path(), &records).unwrap();
                 assert_eq!(snapshot.members.len(), usize::from(stage >= 2));
@@ -1198,7 +1198,7 @@ mod integration_tests {
                 );
                 assert_eq!(snapshot.runs.len(), usize::from(stage >= 2));
             }
-            let child_records = crate::transcript::read_records(&path).unwrap();
+            let child_records = crate::event_store::read_records(&path).unwrap();
             assert!(child_records.iter().any(|record| matches!(&record.event,
                 TranscriptEvent::SubagentLifecycle { run_id: recorded, status, detail: Some(detail), .. }
                 if recorded == &run_id && status == "failed" && detail.contains(expected)

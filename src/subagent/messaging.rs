@@ -114,7 +114,7 @@ impl SubagentPool {
     pub(crate) fn resume_swarm(
         &self,
         sessions_dir: &Path,
-        records: &[crate::transcript::TranscriptRecord],
+        records: &[crate::event_store::TranscriptRecord],
     ) -> Result<()> {
         let snapshot = self.swarm_snapshot(sessions_dir, records)?;
         let root = &snapshot.root.session_id;
@@ -145,7 +145,7 @@ impl SubagentPool {
 
     pub(crate) fn install_message_host(
         &self,
-        records: &[crate::transcript::TranscriptRecord],
+        records: &[crate::event_store::TranscriptRecord],
         host: MessageHost,
     ) -> Result<()> {
         let snapshot = self.swarm_snapshot(&host.sessions_dir, records)?;
@@ -168,7 +168,7 @@ impl SubagentPool {
     pub(crate) fn enqueue_member_message(
         &self,
         sessions_dir: &Path,
-        records: &[crate::transcript::TranscriptRecord],
+        records: &[crate::event_store::TranscriptRecord],
         target: &str,
         message: &str,
     ) -> Result<usize> {

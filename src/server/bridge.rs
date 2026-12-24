@@ -13,6 +13,7 @@ use crate::fake::FakeClient;
 use crate::fast_mode::FastModeTier;
 use crate::mcp::{McpServerCatalogEntry, McpServerStatus};
 use crate::permission::PermissionMode;
+use crate::projection::restore_latest_todo_snapshot;
 use crate::request_builder::ModelReasoningEffort;
 use crate::session::runner::PermissionResponse;
 use crate::session::{
@@ -20,7 +21,6 @@ use crate::session::{
     SessionEngineIngress, SessionEvent, SessionTransportEvent, ToolOutcome, TurnOutcome,
 };
 use crate::tool::{QuestionRequest, QuestionResponse};
-use crate::transcript::restore_latest_todo_snapshot;
 use crate::user_content::{UserAttachment, UserMessageContent, UserMessageSubmission};
 use crate::workflow_state::TodoStatus;
 
@@ -385,7 +385,7 @@ impl ServerBridge {
         context_branch: Option<String>,
         todos: Vec<TodoItemView>,
         token_usage: Option<TokenUsageView>,
-        mut records: Vec<crate::transcript::TranscriptRecord>,
+        mut records: Vec<crate::event_store::TranscriptRecord>,
     ) {
         super::routes::restore_transcript_records(&mut records);
         let shells = super::routes::project_shell_views(&records);
@@ -2090,7 +2090,7 @@ impl ServerBridge {
             } => {
                 self.clear_pending_interactions();
                 let restored_title = records.iter().rev().find_map(|record| match &record.event {
-                    crate::transcript::TranscriptEvent::SessionTitle { title } => {
+                    crate::event_store::TranscriptEvent::SessionTitle { title } => {
                         let restored = crate::redact::restore_session_text(&session_id, title);
                         let trimmed = restored.trim();
                         (!trimmed.is_empty()).then(|| trimmed.to_string())

@@ -209,9 +209,10 @@ where
         user_content = agent
             .prepare_user_content(UserMessageContent::from(message))
             .await?;
-        agent.member_message_recorder.as_ref().ok_or_else(|| {
+        let record = agent.member_message_recorder.clone().ok_or_else(|| {
             anyhow!("member user recording is unavailable in this execution entry")
-        })?(&user_content.text)?;
+        })?;
+        agent.begin_turn(|start| record(&user_content, start))?;
     }
 }
 
@@ -246,13 +247,6 @@ where
         agent.turn.current_turn_start_index = previous_turn_start_index;
         return Err(error);
     }
-    Agent::emit_audit_event(
-        &mut on_event,
-        AgentEvent::TurnStarted(agent.turn_started_event()),
-        "turn_started",
-    )
-    .await;
-
     let limits = TurnLimits {
         max_iterations: agent.max_iterations.unwrap_or(usize::MAX),
         max_tool_calls: agent.max_tool_calls,
@@ -1503,7 +1497,7 @@ where
         .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
         (self.on_event)(AgentEvent::InternalContinuation {
             text: continuation,
-            source: crate::transcript::InternalContinuationSource::StreamRecovery,
+            source: crate::event_store::InternalContinuationSource::StreamRecovery,
         })
         .await
         .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;

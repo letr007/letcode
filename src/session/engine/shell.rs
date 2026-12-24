@@ -6,9 +6,11 @@ use anyhow::{Result, anyhow, ensure};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+use crate::event_store::TranscriptEvent;
 use crate::session::SessionTransportEvent;
+use crate::session::TranscriptRecorder;
+use crate::session::navigation::Fork;
 use crate::tool::command::{ShellProcess, ShellResult};
-use crate::transcript::TranscriptRecorder;
 
 use super::control::{SessionEngineCommand, SessionEngineControl};
 
@@ -31,28 +33,46 @@ impl UserShells {
         transcript: &Arc<Mutex<TranscriptRecorder>>,
         events: &mpsc::UnboundedSender<SessionTransportEvent>,
         controls: &mpsc::UnboundedSender<SessionEngineControl>,
-    ) -> Result<()> {
+    ) -> Result<Option<(String, u64)>> {
         ensure!(!id.trim().is_empty(), "shell request id is empty");
         ensure!(!command.trim().is_empty(), "shell command is empty");
         ensure!(
             !self.running.contains_key(&id),
             "shell request {id} already exists"
         );
-        let (session_id, branch_id) = {
-            let recorder = transcript
-                .lock()
-                .map_err(|_| anyhow!("transcript recorder poisoned"))?;
-            (
-                recorder.session_id().to_string(),
-                recorder.current_context_branch_id().map(str::to_owned),
-            )
-        };
-        let command = crate::redact::restore_session_text(&session_id, &command);
-        let stored_command = mask_text(&session_id, &command)?;
-        let sequence = transcript
+        let session_id = transcript
             .lock()
             .map_err(|_| anyhow!("transcript recorder poisoned"))?
-            .record_user_shell_started(id.clone(), stored_command.clone(), branch_id.clone())?;
+            .session_id()
+            .to_owned();
+        let command = crate::redact::restore_session_text(&session_id, &command);
+        let stored_command = mask_text(&session_id, &command)?;
+        let (sequence, branch_id, checkout) = {
+            let mut recorder = transcript
+                .lock()
+                .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+            let before = recorder.records().len();
+            let sequence = if let Some(fork) = Fork::at_cursor(&recorder)? {
+                fork.commit(
+                    &mut recorder,
+                    [TranscriptEvent::UserShellStarted {
+                        id: id.clone(),
+                        command: stored_command.clone(),
+                    }],
+                )?
+            } else {
+                let branch = recorder.current_context_branch_id().map(str::to_owned);
+                recorder
+                    .record_user_shell_started(id.clone(), stored_command.clone(), branch)?
+                    .sequence
+            };
+            (
+                sequence,
+                recorder.current_context_branch_id().map(str::to_owned),
+                crate::projection::latest_checkout(&recorder.records()[before..])
+                    .map(|(id, sequence)| (id.to_owned(), sequence)),
+            )
+        };
         let process = match root {
             Some(root) => ShellProcess::spawn(&command, root),
             None => std::env::current_dir()
@@ -126,7 +146,7 @@ impl UserShells {
                 task,
             },
         );
-        Ok(())
+        Ok(checkout)
     }
 
     pub(super) fn cancel(&mut self, id: &str) -> Result<()> {

@@ -10,14 +10,16 @@ use anyhow::{Result, bail};
 
 use crate::agent::Agent;
 use crate::config::ModelRoute;
+use crate::event_store::TranscriptRecord;
 use crate::permission::PermissionMode;
-use crate::session::context_scope::{apply_prepared_context_scope, prepare_context_scope};
-use crate::session::lifecycle::{cleanup_replaced_empty_session, replace_live_transcript};
-use crate::transcript::transcript_projection::{
+use crate::projection::{
     RuntimeRestoreSnapshot, SessionContextCursor, project_recorded_runtime_restore_snapshot,
     project_runtime_restore_snapshot, resolve_branch_records,
 };
-use crate::transcript::{TranscriptRecord, TranscriptRecorder, list_child_sessions_for_parent};
+use crate::session::TranscriptRecorder;
+use crate::session::child_view::list_child_sessions_for_parent;
+use crate::session::context_scope::{apply_prepared_context_scope, prepare_context_scope};
+use crate::session::lifecycle::{cleanup_replaced_empty_session, replace_live_transcript};
 
 /// Attempts to open a transcript whose archive state may change while a
 /// background archive pass is running.
@@ -101,7 +103,7 @@ pub struct PreparedResume {
     pub session_id: String,
     pub subagents_policy: crate::config::SubagentsConfig,
     pub snapshot: RuntimeRestoreSnapshot,
-    pub recorder: crate::transcript::TranscriptRecorder,
+    pub recorder: crate::session::TranscriptRecorder,
 }
 
 #[derive(Debug)]
@@ -147,37 +149,22 @@ pub fn prepare_resume_package(
             "restored an archived session family for resume"
         );
     }
-    let (mut records, mut recorder) = load_and_open_for_resume(sessions_dir, &session_id)?;
-    let subagents_policy = crate::transcript::restore_subagents_policy(&records)?;
+    let (records, mut recorder) = load_and_open_for_resume(sessions_dir, &session_id)?;
+    let subagents_policy = crate::projection::restore_subagents_policy(&records)?;
     if subagents_policy.mode == crate::config::SubagentMode::Swarm {
         crate::subagent::swarm::project(sessions_dir, &records)?;
     }
-    let mut snapshot =
-        project_recorded_resume_snapshot(&session_id, records.clone(), sessions_dir)?;
+    let mut snapshot = project_recorded_resume_snapshot(&session_id, records, sessions_dir)?;
     recorder.adopt_legacy_linear_branch(&snapshot.branch_id)?;
 
-    if let Some(turn_id) = snapshot.snapshot.current_turn_id {
-        for (call_id, name) in
-            super::interrupt::unfinished_tool_calls_in_active_turn(&snapshot.records)
-        {
-            recorder.record_tool_call_cancelled(call_id, name)?;
-        }
-        for run in super::interrupt::unfinished_subagent_runs_in_active_turn(&snapshot.records) {
-            recorder.record_subagent_result_structured(
-                run.run_id,
-                run.parent_session_id,
-                run.parent_run_id,
-                run.child_session_id,
-                run.agent_name,
-                "cancelled",
-                "Interrupted while resuming the parent session",
-                false,
-                None,
-            )?;
-        }
-        recorder.record_turn_interrupted(Some(turn_id))?;
-        records = recorder.records().to_vec();
-        snapshot = project_recorded_resume_snapshot(&session_id, records.clone(), sessions_dir)?;
+    let events = super::interrupt::recovery_events(&recorder);
+    if !events.is_empty() {
+        recorder.append_transaction(events)?;
+        snapshot = project_recorded_resume_snapshot(
+            &session_id,
+            recorder.records().to_vec(),
+            sessions_dir,
+        )?;
     }
 
     Ok(PreparedResume {
@@ -344,7 +331,7 @@ pub(crate) fn apply_restored_reasoning_effort(
     records: &[TranscriptRecord],
 ) -> Option<String> {
     let model_id = agent.route_display_name();
-    let effort = crate::transcript::restore_latest_reasoning_effort(records, &model_id)?;
+    let effort = crate::projection::restore_latest_reasoning_effort(records, &model_id)?;
     match agent.set_reasoning_effort(effort.clone()) {
         Ok(()) => None,
         Err(error) => Some(format!(

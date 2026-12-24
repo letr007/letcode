@@ -92,14 +92,14 @@ impl HistoryPublication {
 }
 
 impl HistoryArchive {
-    pub fn from_records(records: &[crate::transcript::TranscriptRecord]) -> Result<Self> {
+    pub fn from_records(records: &[crate::event_store::TranscriptRecord]) -> Result<Self> {
         let mut archive = Self::default();
         for record in records {
             match &record.event {
-                crate::transcript::TranscriptEvent::HistoryPublished(p) => {
+                crate::event_store::TranscriptEvent::HistoryPublished(p) => {
                     archive.publish(p.clone())?
                 }
-                crate::transcript::TranscriptEvent::HistoryApplied(a) => {
+                crate::event_store::TranscriptEvent::HistoryApplied(a) => {
                     archive.apply(a.clone())?
                 }
                 _ => {}
@@ -381,7 +381,7 @@ pub fn select_tiers(
 #[path = "../tests/internal/context_history/tests.rs"]
 mod tests;
 
-pub fn read_sources(cursor: &HistoryCursor) -> Result<Vec<crate::transcript::TranscriptRecord>> {
+pub fn read_sources(cursor: &HistoryCursor) -> Result<Vec<crate::event_store::TranscriptRecord>> {
     ensure!(
         !cursor.session_id.is_empty()
             && cursor
@@ -393,13 +393,13 @@ pub fn read_sources(cursor: &HistoryCursor) -> Result<Vec<crate::transcript::Tra
     let root = crate::session::configured_sessions_dir()?;
     let path = root.join(format!("{}.jsonl", cursor.session_id));
     let records = if path.is_file() {
-        crate::transcript::read_records(&path)?
+        crate::event_store::read_records(&path)?
     } else {
-        crate::transcript::read_child_session_records(&root, &cursor.session_id)?
+        crate::event_store::read_child_session_records(&root, &cursor.session_id)?
     };
-    crate::transcript::transcript_projection::selected_source_records(
+    crate::projection::selected_source_records(
         &records,
-        crate::transcript::transcript_projection::SessionContextCursor {
+        crate::projection::SessionContextCursor {
             branch_id: Some(cursor.branch_id.clone()),
             leaf_sequence: cursor.leaf_sequence,
         },
@@ -415,9 +415,9 @@ pub struct HistorySearchEntry {
 }
 
 pub fn source_entries(
-    records: &[crate::transcript::TranscriptRecord],
+    records: &[crate::event_store::TranscriptRecord],
 ) -> Result<Vec<HistorySearchEntry>> {
-    use crate::transcript::TranscriptEvent;
+    use crate::event_store::TranscriptEvent;
     let mut entries = Vec::new();
     for record in records {
         let included = matches!(
@@ -451,8 +451,7 @@ pub fn source_entries(
             }
         }
     }
-    for (id, item) in crate::transcript::transcript_projection::raw_protocol_source_entries(records)
-    {
+    for (id, item) in crate::projection::raw_protocol_source_entries(records) {
         if let Some(existing) = entries.iter_mut().find(|e| e.id == id) {
             // A canonical entry can merge consecutive legacy tool starts. Its
             // identity covers the whole protocol group, not only the first row.
@@ -469,7 +468,7 @@ pub fn source_entries(
     let archive = HistoryArchive::from_records(records)?;
     let effective_facts: BTreeSet<_> = archive.effective_fact_ids(&[]).into_iter().collect();
     for record in records {
-        if let crate::transcript::TranscriptEvent::HistoryPublished(p) = &record.event {
+        if let crate::event_store::TranscriptEvent::HistoryPublished(p) = &record.event {
             for f in &p.facts {
                 entries.push(HistorySearchEntry {
                     id: format!("fact:{}", f.id),

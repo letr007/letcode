@@ -290,7 +290,8 @@ tools = true
                     let records: Vec<Value> = std::str::from_utf8(&bytes)
                         .unwrap()
                         .lines()
-                        .map(|line| serde_json::from_str(line).unwrap())
+                        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                        .filter(|entry| entry["journal_entry"] != "transaction_commit")
                         .collect();
                     if records
                         .first()

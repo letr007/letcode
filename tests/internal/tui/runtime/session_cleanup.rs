@@ -3,9 +3,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use anyhow::{Result, anyhow};
 
-use crate::transcript::{
-    TranscriptRecorder, any_record_where, record_is_session_content, remove_empty_session_file,
-};
+use crate::event_store::{any_record_where, record_is_session_content, remove_empty_session_file};
+use crate::session::TranscriptRecorder;
 
 pub(super) fn empty_session_path(path: &Path) -> Option<PathBuf> {
     (!any_record_where(path, record_is_session_content).ok()?).then(|| path.to_path_buf())

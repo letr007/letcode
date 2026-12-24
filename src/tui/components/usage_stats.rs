@@ -11,7 +11,7 @@ use ratatui::{
 use super::{
     composer::mix_color, picker, semantic_spans::truncate_display_width, sidebar::compact_count,
 };
-use crate::transcript::usage_stats::{REPORT_WEEKS, UsageReport, UsageStats};
+use crate::event_store::usage_stats::{REPORT_WEEKS, UsageReport, UsageStats};
 use crate::tui::{
     measure::display_width,
     state::{SessionPickerScope, TuiState},
@@ -637,7 +637,6 @@ fn civil_date(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcript::usage_stats::UsageStats;
     use crate::tui::i18n::Language;
     use crate::tui::state::{DialogKind, DialogState};
     use crate::tui::theme::{FrameStyle, SeparatorStyle};

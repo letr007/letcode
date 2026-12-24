@@ -11,6 +11,7 @@ use crate::command::{
     ChildNavigation as SharedChildNavigation, CommandIntent, DisplayMode, FakeCommand, PanelMode,
     ThemeCommand, TranscriptScrollbarMode, parse_command,
 };
+use crate::event_store::{SessionSummary, read_records};
 use crate::mcp;
 use crate::permission::PermissionMode;
 use crate::request_builder::ModelReasoningEffort;
@@ -18,7 +19,6 @@ use crate::session::archive::{
     self, ArchiveBudget, ArchiveRunReport, delete_session_family, merged_session_summaries,
 };
 use crate::skills::SkillCard;
-use crate::transcript::{SessionSummary, read_records, transcript_projection};
 use crate::user_content::{UserAttachment, UserMessageSubmission};
 
 #[cfg(test)]
@@ -242,7 +242,7 @@ pub struct TuiRuntime {
     /// reaches the UI for sessions that exhausted their archive attempts.
     archive_pass_rx: Option<mpsc::UnboundedReceiver<anyhow::Result<ArchiveRunReport>>>,
     usage_stats_rx: Option<
-        mpsc::UnboundedReceiver<anyhow::Result<crate::transcript::usage_stats::UsageReport>>,
+        mpsc::UnboundedReceiver<anyhow::Result<crate::event_store::usage_stats::UsageReport>>,
     >,
     current_turn_output_tokens: u64,
     output_rate_samples: Vec<OutputRateSample>,
@@ -325,7 +325,7 @@ impl TuiRuntime {
     }
 
     pub fn set_workspace_dir(&mut self, workspace_dir: PathBuf) {
-        self.workspace_key = Some(crate::transcript::workspace_root(&workspace_dir));
+        self.workspace_key = Some(crate::event_store::workspace_root(&workspace_dir));
         self.branch_poller.set_workspace_dir(workspace_dir);
         self.poll_git_branch();
     }
@@ -1420,9 +1420,6 @@ impl TuiRuntime {
                         .cloned()
                         .unwrap_or_else(|| self.state.model_id.clone());
                 }
-                if let Some(mode) = crate::transcript::restore_latest_permission_mode(records) {
-                    self.state.set_permission_mode_label(mode);
-                }
                 self.state.set_current_context_branch(branch_id.clone());
                 let resuming_message = self.state.t("runtime.resuming_session");
                 if self
@@ -1593,7 +1590,7 @@ impl TuiRuntime {
                 // A newly created, still-empty session remains on the dashboard.
                 self.state.active_session = false;
                 self.state
-                    .set_current_context_branch(crate::transcript::ROOT_CONTEXT_BRANCH_ID);
+                    .set_current_context_branch(crate::event_store::ROOT_CONTEXT_BRANCH_ID);
             }
             SessionTransportEvent::McpToolsDiscovered(servers) => {
                 self.state.set_mcp_servers(servers.clone());
@@ -3775,16 +3772,15 @@ impl TuiRuntime {
                     "{}.jsonl",
                     self.state.session_id.as_deref().unwrap_or_default()
                 )))?;
-                let entries = transcript_projection::project_session_history_tree(&records);
+                let entries = crate::projection::project_session_history_tree(&records);
                 let Some(entry) = entries.into_iter().find(|entry| entry.id == selected.id) else {
                     return Ok(None);
                 };
-                let target_id =
-                    if entry.kind == transcript_projection::SessionHistoryEntryKind::User {
-                        entry.parent_id.clone().or_else(|| Some("entry-0".into()))
-                    } else {
-                        Some(entry.id.clone())
-                    };
+                let target_id = if entry.kind == crate::projection::SessionHistoryEntryKind::User {
+                    entry.parent_id.clone().or_else(|| Some("entry-0".into()))
+                } else {
+                    Some(entry.id.clone())
+                };
                 if let Some(content) = entry.user_content {
                     self.state.set_composer_content(content);
                 }

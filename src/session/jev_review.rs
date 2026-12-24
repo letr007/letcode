@@ -9,16 +9,15 @@ use crate::agent::{
 };
 #[cfg(test)]
 use crate::config::JevReviewConfig;
+use crate::event_store::{TranscriptEvent, TranscriptRecord, read_records_allow_partial_tail};
 #[cfg(test)]
 use crate::permission::PermissionRequest;
+#[cfg(test)]
+use crate::session::TranscriptRecorder;
 #[cfg(test)]
 use crate::subagent::{SubagentPool, SubagentRunGovernance};
 #[cfg(test)]
 use crate::tool::NormalizedSubagentInput;
-#[cfg(test)]
-use crate::transcript::{
-    TranscriptEvent, TranscriptRecord, TranscriptRecorder, read_records_allow_partial_tail,
-};
 #[cfg(test)]
 use anyhow::{Context, Result, anyhow, bail};
 #[cfg(test)]

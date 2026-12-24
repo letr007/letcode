@@ -1,7 +1,12 @@
 use super::*;
-use crate::agent::event_journal::persist_agent_event;
 use crate::context_tree::{ContextNodeStatus, ContextTreeState};
 use crate::context_view::{ContextBlockId, ContextViewProjection};
+use crate::event_store::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord, read_records};
+use crate::projection::{
+    SessionContextCursor, project_context_tree, project_context_view,
+    project_runtime_restore_snapshot,
+};
+use crate::projection::{restore_runtime_snapshot, restore_session_history};
 use crate::protocol_frames::AssistantPart;
 use crate::protocol_frames::ProtocolFrameItem;
 use crate::request_builder::{ModelRequestMetadata, TestRequestBuilderInput, build_test_request};
@@ -10,14 +15,8 @@ use crate::runtime_context::{
     RuntimeFrame, RuntimeFrameIdSeed, RuntimeFrameKind, RuntimeFrameProvenance, RuntimeSource,
     SourceSpan,
 };
-use crate::transcript::transcript_projection::{
-    SessionContextCursor, project_context_tree, project_context_view,
-    project_runtime_restore_snapshot,
-};
-use crate::transcript::{
-    ActiveContextExperiment, ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord,
-    TranscriptRecorder, read_records, restore_runtime_snapshot, restore_session_history,
-};
+use crate::session::journal::persist_agent_event;
+use crate::session::{ActiveContextExperiment, TranscriptRecorder};
 use async_trait::async_trait;
 use serde_json::json;
 use std::fs;
@@ -3206,10 +3205,10 @@ mod integration_tests {
                 },
             },
         ];
-        let projected = crate::transcript::transcript_projection::project_runtime_restore_snapshot(
+        let projected = crate::projection::project_runtime_restore_snapshot(
             "s".into(),
             records,
-            crate::transcript::transcript_projection::SessionContextCursor {
+            crate::projection::SessionContextCursor {
                 branch_id: None,
                 leaf_sequence: None,
             },
@@ -5683,38 +5682,23 @@ mod integration_tests {
             record.rejection,
             Some(ToolExecutionRejection::InvalidJsonArguments)
         );
-        for mode in [
-            crate::config::SubagentMode::Expert,
-            crate::config::SubagentMode::Swarm,
-        ] {
-            let mut agent = test_agent();
-            agent.set_subagents_policy(crate::config::SubagentsConfig {
-                mode,
-                ..Default::default()
-            });
-            let mut finalized = 0;
-            let result = agent
-                .continue_or_finalize_no_tool_reply(
-                    &mut |event| {
-                        assert!(matches!(event, AgentEvent::TurnFinalized(_)));
-                        finalized += 1;
-                        std::future::ready(Err(anyhow!("turn close rejected")))
-                    },
-                    0,
-                    &mut 0,
-                )
-                .await;
-            assert_eq!(finalized, 1);
-            match mode {
-                crate::config::SubagentMode::Expert => assert!(!result.unwrap()),
-                crate::config::SubagentMode::Swarm => assert!(
-                    result
-                        .unwrap_err()
-                        .to_string()
-                        .contains("turn close rejected")
-                ),
-            }
-        }
+    }
+
+    #[tokio::test]
+    async fn turn_completion_requires_the_final_record() {
+        let mut agent = test_agent();
+        let error = agent
+            .continue_or_finalize_no_tool_reply(
+                &mut |event| {
+                    assert!(matches!(event, AgentEvent::TurnFinalized(_)));
+                    std::future::ready(Err(anyhow!("turn close rejected")))
+                },
+                0,
+                &mut 0,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "turn close rejected");
     }
 }
 

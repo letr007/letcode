@@ -25,8 +25,8 @@ use serde::Deserialize;
 use tracing::warn;
 
 pub(crate) use crate::config::SessionArchiveConfig;
-use crate::transcript::archive_index::{self, ArchivedSession};
-use crate::transcript::{
+use crate::event_store::archive_index::{self, ArchivedSession};
+use crate::event_store::{
     SessionSummary, TranscriptEvent, TranscriptRecord, TranscriptWriterLock, child_sessions_dir,
     list_sessions, read_records_allow_partial_tail, summarize_session_reader,
 };
@@ -793,7 +793,7 @@ pub(crate) fn delete_session_family(sessions_dir: &Path, session_id: &str) -> Re
     }
 
     // Rows first: a row failure leaves every transcript in place; a missing row is rebuilt on the next listing.
-    crate::transcript::remove_session_index_row(sessions_dir, session_id);
+    crate::event_store::remove_session_index_row(sessions_dir, session_id);
     archive_index::remove(sessions_dir, session_id)?;
 
     for id in &family {

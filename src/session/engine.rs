@@ -24,11 +24,11 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::json;
 use tokio::task::JoinHandle;
 
-use crate::agent::event_journal::persist_agent_event;
 use crate::agent::{Agent, AgentEvent, ConfiguredPrimaryRouteFactory, ManualCompactionOutcome};
 use crate::config::{AppConfig, ModelRoute, ProviderConfig, SubmitWhileRunning};
 use crate::mcp;
 use crate::runtime_context::RuntimeActiveContext;
+use crate::session::journal::persist_agent_event;
 use crate::session::runner::{ModelCatalogEntry, ModelCatalogReasoning, ModelCatalogUpdatedEvent};
 use crate::session::{
     AgentRunner, ErrorEvent, ErrorId, NoticeEvent, NoticeId, NoticeKind, RuntimeContextDisposition,
@@ -42,10 +42,10 @@ mod config_reload;
 mod control;
 mod shell;
 
-use crate::transcript::{
-    ChildSessionSummary, TranscriptEvent, TranscriptRecorder, read_records,
-    remove_empty_session_file, sync_recorder_branch, transcript_projection,
+use crate::event_store::{
+    ChildSessionSummary, TranscriptEvent, read_records, remove_empty_session_file,
 };
+use crate::session::{TranscriptRecorder, sync_recorder_branch};
 pub(crate) use config_reload::*;
 pub(crate) use control::*;
 
@@ -509,7 +509,7 @@ fn current_runtime_context(
             recorder.records().to_vec(),
             recorder
                 .current_context_branch_id()
-                .unwrap_or(crate::transcript::ROOT_CONTEXT_BRANCH_ID)
+                .unwrap_or(crate::event_store::ROOT_CONTEXT_BRANCH_ID)
                 .to_string(),
         )
     };
@@ -548,14 +548,14 @@ fn record_manual_compaction_failure(
 }
 
 fn runtime_context_from_records(
-    records: &[crate::transcript::TranscriptRecord],
+    records: &[crate::event_store::TranscriptRecord],
     session_id: &str,
     branch_id: Option<&str>,
 ) -> Result<RuntimeActiveContext> {
-    transcript_projection::project_runtime_active_context(
+    crate::projection::project_runtime_active_context(
         session_id,
         records,
-        transcript_projection::SessionContextCursor {
+        crate::projection::SessionContextCursor {
             branch_id: branch_id.map(str::to_string),
             leaf_sequence: None,
         },
@@ -691,7 +691,7 @@ pub(crate) fn record_interrupt_transcript(
             active_turn_id,
         ));
     }
-    let parent_tool_calls = if recorder.sequence == interrupt.transcript_revision {
+    let parent_tool_calls = if recorder.sequence() == interrupt.transcript_revision {
         interrupt.parent_tool_calls.clone()
     } else {
         recorder.unfinished_tool_calls_in_active_turn()?
@@ -720,7 +720,7 @@ pub(crate) fn record_interrupt_transcript(
     if events.is_empty() {
         return Ok(());
     }
-    recorder.append_transaction(events)
+    recorder.append_transaction(events).map(|_| ())
 }
 
 pub(crate) fn close_failed_turn(
@@ -753,7 +753,7 @@ where
     let snapshot = crate::session::project_runtime_restore_snapshot_with_children(
         &session_id,
         records,
-        transcript_projection::SessionContextCursor {
+        crate::projection::SessionContextCursor {
             branch_id: None,
             leaf_sequence: None,
         },
@@ -806,18 +806,16 @@ where
                 .lock()
                 .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?;
             let records = read_records(transcript.path())?;
-            Ok(
-                crate::transcript::transcript_projection::project_runtime_restore_snapshot(
-                    transcript.session_id().to_string(),
-                    records,
-                    crate::transcript::transcript_projection::SessionContextCursor {
-                        branch_id: transcript.current_context_branch_id().map(str::to_string),
-                        leaf_sequence: None,
-                    },
-                    &[],
-                )?
-                .snapshot,
-            )
+            Ok(crate::projection::project_runtime_restore_snapshot(
+                transcript.session_id().to_string(),
+                records,
+                crate::projection::SessionContextCursor {
+                    branch_id: transcript.current_context_branch_id().map(str::to_string),
+                    leaf_sequence: None,
+                },
+                &[],
+            )?
+            .snapshot)
         }));
     }
     let event_transcript = Arc::clone(&transcript);
@@ -1047,7 +1045,7 @@ where
     shutdown
 }
 
-fn session_title_from_records(records: &[crate::transcript::TranscriptRecord]) -> Option<String> {
+fn session_title_from_records(records: &[crate::event_store::TranscriptRecord]) -> Option<String> {
     let session_id = records.first().map(|record| record.session_id.as_str());
     records.iter().rev().find_map(|record| match &record.event {
         TranscriptEvent::SessionTitle { title } => Some(
@@ -1079,7 +1077,7 @@ pub(crate) struct VisibleChildViewState {
 }
 
 fn apply_engine_view_child(
-    transcript: &std::sync::Arc<std::sync::Mutex<crate::transcript::TranscriptRecorder>>,
+    transcript: &std::sync::Arc<std::sync::Mutex<crate::session::TranscriptRecorder>>,
     session_transport_tx: &tokio::sync::mpsc::UnboundedSender<
         crate::session::SessionTransportEvent,
     >,
@@ -1200,7 +1198,7 @@ async fn refresh_visible_child_session_view(
                 .map(|(session_id, _)| {
                     (
                         session_id.clone(),
-                        journal_fingerprint(&crate::transcript::child_session_path(
+                        journal_fingerprint(&crate::event_store::child_session_path(
                             sessions_dir,
                             session_id,
                         )),
@@ -1222,7 +1220,7 @@ async fn refresh_visible_child_session_view(
     if settled && visible_child_view_state.is_some() {
         return;
     }
-    let records = match crate::transcript::read_child_session_records_allow_partial_tail(
+    let records = match crate::event_store::read_child_session_records_allow_partial_tail(
         sessions_dir,
         child_session_id,
     ) {
@@ -1544,8 +1542,12 @@ async fn run_engine_loop(
 
                 match &command {
                     SessionEngineCommand::RunShell { id, command } => {
-                        if let Err(error) = user_shells.start(id.clone(), command.clone(), config.workspace_dir.as_deref(), &transcript, &session_transport_tx, &control_tx) {
-                            let _ = session_transport_tx.send(SessionTransportEvent::UserShellRejected { id: id.clone(), session_id: peer_client.info().address.session_id.clone(), error: error.to_string() });
+                        match user_shells.start(id.clone(), command.clone(), config.workspace_dir.as_deref(), &transcript, &session_transport_tx, &control_tx) {
+                            Ok(Some((branch, revision))) => agent.adopt_fork(branch, revision),
+                            Ok(None) => {}
+                            Err(error) => {
+                                let _ = session_transport_tx.send(SessionTransportEvent::UserShellRejected { id: id.clone(), session_id: peer_client.info().address.session_id.clone(), error: error.to_string() });
+                            }
                         }
                         continue;
                     }
@@ -1804,11 +1806,17 @@ async fn run_engine_loop(
                             Some(config.sessions_dir.as_path()),
                             &child_live_text,
                         );
-                        if let Err(error) = dispatch_result {
-                            let _ = session_transport_tx.send(SessionTransportEvent::Error(
-                                ErrorEvent::new(format!("failed to dispatch session command: {error}")),
-                            ));
-                            continue;
+                        match dispatch_result {
+                            Ok(crate::session::coordinator::IdleDispatch::HistoryNavigated) => {
+                                close_shell_deliveries(&mut background_deliveries, &peer_client.info().address.session_id);
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                let _ = session_transport_tx.send(SessionTransportEvent::Error(
+                                    ErrorEvent::new(format!("failed to dispatch session command: {error}")),
+                                ));
+                                continue;
+                            }
                         }
                         if matches!(command, SessionEngineCommand::ViewParent) {
                             visible_child_session_id = None;
@@ -1821,40 +1829,19 @@ async fn run_engine_loop(
                 if let SessionEngineCommand::BackgroundShellCompleted { outcome } = command {
                     if observe_background_shell_completion(
                         &transcript,
-                        &mut background_deliveries,
+                        &background_deliveries,
                         &outcome,
                     ) {
-                        let prompt = format_background_shell_completion(&outcome);
-                        if let Err(error) = agent
-                            .begin_internal_continuation_turn()
-                            .and_then(|()| {
-                                let prompt = agent.prepare_text(&prompt)?;
-                                transcript
-                                    .lock()
-                                    .map_err(|_| anyhow!("transcript recorder poisoned"))
-                                    .and_then(|mut recorder| {
-                                        recorder.record_internal_continuation(
-                                            prompt.clone(),
-                                            crate::transcript::InternalContinuationSource::ShellCompletion,
-                                        )
-                                    })
-                                    .and_then(|()| agent.append_prepared_history_item(crate::request_builder::HistoryItem::internal_continuation(prompt)))
-                            })
-                        {
-                            let _ = session_transport_tx.send(SessionTransportEvent::Error(
-                                ErrorEvent::new(format!(
-                                    "failed to record background shell completion: {error}"
-                                )),
-                            ));
-                            continue;
-                        }
-                        deferred_commands.push_front(SessionEngineCommand::ContinueSession);
+                        deferred_commands.push_front(SessionEngineCommand::ContinueSession(
+                            BackgroundCompletion::Shell(outcome),
+                        ));
                     }
                     continue;
                 }
 
                 if let SessionEngineCommand::BackgroundSubagentCompleted {
                     generation,
+                    launch_revision,
                     parent_session_id,
                     parent_tool_call_id,
                     result,
@@ -1869,59 +1856,21 @@ async fn run_engine_loop(
                         &parent_session_id,
                         parent_tool_call_id,
                         &result,
-                    ) {
+                    ) || navigated_since_launch(&transcript, launch_revision) {
                         continue;
                     }
-                    let delivered_run = result.as_ref().ok().map(|result| result.run_id.clone());
-                    let prompt = match result {
-                        Ok(result) => {
-                            if background_deliveries.get(&result.run_id).is_some_and(|delivery| delivery.delivered) {
-                                continue;
-                            }
-                            if let Err(error) = agent.install_background_subagent_result(&result) {
-                                let _ = session_transport_tx.send(SessionTransportEvent::Error(
-                                    ErrorEvent::new(format!(
-                                        "failed to install background subagent result: {error}"
-                                    )),
-                                ));
-                                continue;
-                            }
-                            format_background_subagent_completion(&result)
-                        }
-                        Err(error) => format!(
-                            "A background subagent failed before producing a structured result.\n\n{error}\n\nContinue the user's task and account for this failure."
-                        ),
-                    };
-                    if let Err(error) = agent
-                        .begin_internal_continuation_turn()
-                        .and_then(|()| {
-                            let prompt = agent.prepare_text(&prompt)?;
-                            transcript
-                                .lock()
-                                .map_err(|_| anyhow!("transcript recorder poisoned"))
-                                .and_then(|mut recorder| {
-                                    recorder.record_internal_continuation(
-                                        prompt.clone(),
-                                        crate::transcript::InternalContinuationSource::SubagentCompletion,
-                                    )
-                                })
-                                .and_then(|()| agent.append_prepared_history_item(crate::request_builder::HistoryItem::internal_continuation(prompt)))
-                        })
+                    if let Ok(result) = &result
+                        && background_deliveries.get(&result.run_id).is_some_and(|delivery| delivery.delivery_closed)
                     {
-                        let _ = session_transport_tx.send(SessionTransportEvent::Error(
-                            ErrorEvent::new(format!(
-                                "failed to record background subagent continuation: {error}"
-                            )),
-                        ));
                         continue;
                     }
-                    deferred_commands.push_front(SessionEngineCommand::ContinueSession);
-                    if let Some(run_id) = delivered_run {
-                        background_deliveries.entry(run_id).or_default().mark_delivered();
-                    }
+                    deferred_commands.push_front(SessionEngineCommand::ContinueSession(
+                        BackgroundCompletion::Subagent(result),
+                    ));
                     continue;
                 }
 
+                let mut continuation = None;
                 let prompt = match command {
                     SessionEngineCommand::ToggleMcpServer(server_name) => {
                         let Some(server_config) = config.mcp_config.get(&server_name).cloned() else {
@@ -2068,7 +2017,10 @@ async fn run_engine_loop(
                             Some(config.sessions_dir.as_path()),
                             &child_live_text,
                         ) {
-                            Ok(crate::session::coordinator::IdleDispatch::HistoryNavigated) => prompt,
+                            Ok(crate::session::coordinator::IdleDispatch::HistoryNavigated) => {
+                                close_shell_deliveries(&mut background_deliveries, &peer_client.info().address.session_id);
+                                prompt
+                            }
                             Ok(_) => continue,
                             Err(error) => {
                                 let _ = session_transport_tx.send(SessionTransportEvent::Error(
@@ -2115,7 +2067,8 @@ async fn run_engine_loop(
                         }
                         continue;
                     }
-                    SessionEngineCommand::ContinueSession => {
+                    SessionEngineCommand::ContinueSession(completion) => {
+                        continuation = Some(completion);
                         crate::user_content::UserMessageSubmission::new(
                             "internal-continuation",
                             crate::user_content::UserMessageContent::default(),
@@ -2247,7 +2200,7 @@ async fn run_engine_loop(
                                 let records = read_records(recorder.path())?;
                                 let snapshot = crate::session::restore::project_runtime_restore_snapshot_with_children(
                                     session_id.clone(), records.clone(),
-                                    crate::transcript::transcript_projection::SessionContextCursor { branch_id: recorder.current_context_branch_id().map(str::to_string), leaf_sequence: None }, &config.sessions_dir)?;
+                                    crate::projection::SessionContextCursor { branch_id: recorder.current_context_branch_id().map(str::to_string), leaf_sequence: None }, &config.sessions_dir)?;
                                 drop(recorder);
                                 let runtime_context = RuntimeActiveContext::try_from(&snapshot.snapshot)?;
                                 subagent_runtime.resume_swarm(&config.sessions_dir, &records)?;
@@ -2399,7 +2352,7 @@ async fn run_engine_loop(
                             ));
                         }
                         let restored_fake_client =
-                            crate::transcript::restore_latest_fake_client(&resumed_event_records);
+                            crate::projection::restore_latest_fake_client(&resumed_event_records);
                         agent.set_fake_client(restored_fake_client);
                         let _ = session_transport_tx.send(
                             SessionTransportEvent::FakeClientChanged {
@@ -2625,8 +2578,6 @@ async fn run_engine_loop(
                     continue;
                 }
 
-                let _ = session_transport_tx.send(SessionTransportEvent::TurnStarted);
-
                 let turn_continuation_queue = Arc::new(StdMutex::new(
                     crate::agent::TurnContinuationQueue::default(),
                 ));
@@ -2665,11 +2616,19 @@ async fn run_engine_loop(
                     let run: std::pin::Pin<
                         Box<dyn std::future::Future<Output = Result<String>> + Send + '_>,
                     > =
-                        if prompt.content.is_empty() {
-                            Box::pin(runner.run_existing_history_with_continuations(
-                                &mut agent,
-                                Arc::clone(&turn_continuation_queue),
-                            ))
+                        if let Some(completion) = continuation {
+                            match completion.start(&runner, &mut agent) {
+                                Ok(task_id) => {
+                                    if let Some(task_id) = task_id {
+                                        background_deliveries.entry(task_id).or_default().close_delivery();
+                                    }
+                                    Box::pin(runner.run_background_continuation(
+                                        &mut agent,
+                                        Arc::clone(&turn_continuation_queue),
+                                    ))
+                                }
+                                Err(error) => Box::pin(std::future::ready(Err(error))),
+                            }
                         } else {
                             Box::pin(runner.run_prompt_with_continuations(
                                 &mut agent,
@@ -2870,6 +2829,7 @@ async fn run_engine_loop(
                                 }
                                 Some(SessionEngineCommand::BackgroundSubagentCompleted {
                                     generation,
+                                    launch_revision,
                                     parent_session_id,
                                     parent_tool_call_id,
                                     result,
@@ -2883,13 +2843,13 @@ async fn run_engine_loop(
                                         &parent_session_id,
                                         parent_tool_call_id,
                                         &result,
-                                    ) {
+                                    ) || navigated_since_launch(&transcript, launch_revision) {
                                         continue;
                                     }
                                     let delivered_run = result.as_ref().ok().map(|result| result.run_id.clone());
                                     let (text, continuation) = match result {
                                         Ok(result) => {
-                                            if background_deliveries.get(&result.run_id).is_some_and(|delivery| delivery.delivered) {
+                                            if background_deliveries.get(&result.run_id).is_some_and(|delivery| delivery.delivery_closed) {
                                                 continue;
                                             }
                                             (
@@ -2919,7 +2879,7 @@ async fn run_engine_loop(
                                             .map_err(|_| anyhow!("transcript recorder poisoned"))?
                                             .record_internal_continuation(
                                                 text,
-                                                crate::transcript::InternalContinuationSource::SubagentCompletion,
+                                                crate::event_store::InternalContinuationSource::SubagentCompletion,
                                             )
                                         })
                                         .and_then(|()| {
@@ -2930,7 +2890,7 @@ async fn run_engine_loop(
                                         }) {
                                         Ok(()) => {
                                             if let Some(run_id) = delivered_run {
-                                                background_deliveries.entry(run_id).or_default().mark_delivered();
+                                                background_deliveries.entry(run_id).or_default().close_delivery();
                                             }
                                         }
                                         Err(error) => {
@@ -2945,7 +2905,7 @@ async fn run_engine_loop(
                                 Some(SessionEngineCommand::BackgroundShellCompleted { outcome }) => {
                                     if !observe_background_shell_completion(
                                         &transcript,
-                                        &mut background_deliveries,
+                                        &background_deliveries,
                                         &outcome,
                                     ) {
                                         continue;
@@ -2963,7 +2923,7 @@ async fn run_engine_loop(
                                             .map_err(|_| anyhow!("transcript recorder poisoned"))?
                                             .record_internal_continuation(
                                                 text,
-                                                crate::transcript::InternalContinuationSource::ShellCompletion,
+                                                crate::event_store::InternalContinuationSource::ShellCompletion,
                                             )
                                         })
                                         .and_then(|()| {
@@ -2977,7 +2937,9 @@ async fn run_engine_loop(
                                                     })
                                                 })
                                         }) {
-                                        Ok(()) => {}
+                                        Ok(()) => {
+                                            background_deliveries.entry(outcome.task_id).or_default().close_delivery();
+                                        }
                                         Err(error) => {
                                             let _ = session_transport_tx.send(
                                                 SessionTransportEvent::Error(ErrorEvent::new(format!(
@@ -3320,10 +3282,52 @@ async fn run_engine_loop(
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum BackgroundCompletion {
+    Shell(crate::tool::background::TaskOutcome),
+    Subagent(Result<crate::subagent::SubagentRunSummary, String>),
+}
+
+impl BackgroundCompletion {
+    fn start(self, runner: &AgentRunner, agent: &mut Agent) -> Result<Option<String>> {
+        use crate::event_store::InternalContinuationSource;
+
+        match self {
+            Self::Shell(outcome) => {
+                runner.start_background_turn(
+                    agent,
+                    format_background_shell_completion(&outcome),
+                    InternalContinuationSource::ShellCompletion,
+                )?;
+                Ok(Some(outcome.task_id))
+            }
+            Self::Subagent(result) => {
+                let text = match &result {
+                    Ok(result) => format_background_subagent_completion(result),
+                    Err(error) => format!(
+                        "A background subagent failed before producing a structured result.\n\n{error}\n\nContinue the user's task and account for this failure."
+                    ),
+                };
+                runner.start_background_turn(
+                    agent,
+                    text,
+                    InternalContinuationSource::SubagentCompletion,
+                )?;
+                if let Ok(result) = result {
+                    agent.install_background_subagent_result(&result)?;
+                    Ok(Some(result.run_id))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct BackgroundDelivery {
     notified: bool,
-    delivered: bool,
+    delivery_closed: bool,
 }
 
 impl BackgroundDelivery {
@@ -3332,9 +3336,25 @@ impl BackgroundDelivery {
         !std::mem::replace(&mut self.notified, true)
     }
 
-    pub(crate) fn mark_delivered(&mut self) {
-        self.delivered = true;
+    fn close_delivery(&mut self) {
+        self.delivery_closed = true;
     }
+}
+
+fn close_shell_deliveries(deliveries: &mut HashMap<String, BackgroundDelivery>, session_id: &str) {
+    for task_id in crate::tool::background::session_task_ids(session_id) {
+        deliveries.entry(task_id).or_default().close_delivery();
+    }
+}
+
+fn navigated_since_launch(transcript: &Arc<StdMutex<TranscriptRecorder>>, revision: u64) -> bool {
+    let recorder = transcript.lock().unwrap_or_else(|error| error.into_inner());
+    recorder
+        .records()
+        .iter()
+        .rev()
+        .take_while(|record| record.sequence > revision)
+        .any(|record| matches!(record.event, TranscriptEvent::HistoryNavigation { .. }))
 }
 
 /// Report a terminal background run once; returns whether it is deliverable.
@@ -3456,10 +3476,9 @@ fn register_background_shell_notifier(
     );
 }
 
-/// Claim a terminal background shell task once; returns whether it is deliverable.
 pub(crate) fn observe_background_shell_completion(
     transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    background_deliveries: &mut HashMap<String, BackgroundDelivery>,
+    background_deliveries: &HashMap<String, BackgroundDelivery>,
     outcome: &crate::tool::background::TaskOutcome,
 ) -> bool {
     let current_session_id = transcript
@@ -3469,13 +3488,10 @@ pub(crate) fn observe_background_shell_completion(
     if outcome.session_id.as_deref() != Some(current_session_id.as_str()) {
         return false;
     }
-    if !crate::tool::background::should_deliver_completion(outcome) {
-        return false;
-    }
     background_deliveries
-        .entry(outcome.task_id.clone())
-        .or_default()
-        .mark_notified()
+        .get(&outcome.task_id)
+        .is_none_or(|delivery| !delivery.delivery_closed)
+        && crate::tool::background::should_deliver_completion(outcome)
 }
 
 pub(crate) fn format_background_shell_completion(

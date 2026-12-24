@@ -154,7 +154,7 @@ where
     };
 
     // Every item retired by this event is present in this summarization request.
-    let summary = crate::transcript::transcript_projection::sanitize_compaction_summary_body(
+    let summary = crate::projection::sanitize_compaction_summary_body(
         &generate_context_summary(
             agent,
             trigger,

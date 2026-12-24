@@ -1,6 +1,7 @@
 use super::*;
+use crate::event_store::TranscriptEvent;
 use crate::request_builder::HistoryToolCall;
-use crate::transcript::{TranscriptEvent, TranscriptRecorder};
+use crate::session::TranscriptRecorder;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -89,25 +90,25 @@ max_output_tokens=128
             let projected = recorder.clone();
             agent.set_runtime_snapshot_provider(Arc::new(move || {
                 let recorder = projected.lock().unwrap();
-                Ok(crate::transcript::transcript_projection::project_runtime_restore_snapshot(recorder.session_id().into(),crate::transcript::read_records(recorder.path())?,crate::transcript::transcript_projection::SessionContextCursor {branch_id:None,leaf_sequence:None},&[])?.snapshot)
+                Ok(crate::projection::project_runtime_restore_snapshot(recorder.session_id().into(),crate::event_store::read_records(recorder.path())?,crate::projection::SessionContextCursor {branch_id:None,leaf_sequence:None},&[])?.snapshot)
             }));
             agent.reload_runtime_snapshot_from_provider().unwrap();
             agent.turn.current_turn_start_index = Some(0);
             assert!(pressure_successor_request(&mut agent, ApiProtocol::Responses, &[], &[]).is_err());
             let observed = recorder.clone();
             let mut events = move |event| {
-                let result = crate::agent::event_journal::persist_agent_event(&mut observed.lock().unwrap(), &event).map(|_| ());
+                let result = crate::session::journal::persist_agent_event(&mut observed.lock().unwrap(), &event).map(|_| ());
                 Box::pin(std::future::ready(result)) as BoxFuture<'_, Result<()>>
             };
             let successor = compact_for_request_pressure_with_callback(&mut agent, ApiProtocol::Responses, &[], &[], &mut events).await;
             server.abort();
             let successor = successor.unwrap();
             assert!(!successor.build.budget.truncated);
-            let records = crate::transcript::read_records(recorder.lock().unwrap().path()).unwrap();
+            let records = crate::event_store::read_records(recorder.lock().unwrap().path()).unwrap();
             assert!(records.iter().filter(|r| matches!(r.event, TranscriptEvent::HistoryPublished(_))).count() >= 2);
             assert!(!records.iter().any(|r| matches!(r.event, TranscriptEvent::ContextCompaction(_))));
             let first_apply = records.iter().position(|r| matches!(r.event, TranscriptEvent::HistoryApplied(_))).unwrap();
-            agent.runtime_snapshot = crate::transcript::transcript_projection::project_runtime_restore_snapshot(records[0].session_id.clone(), records[..=first_apply].to_vec(), crate::transcript::transcript_projection::SessionContextCursor {branch_id:None,leaf_sequence:None}, &[]).unwrap().snapshot;
+            agent.runtime_snapshot = crate::projection::project_runtime_restore_snapshot(records[0].session_id.clone(), records[..=first_apply].to_vec(), crate::projection::SessionContextCursor {branch_id:None,leaf_sequence:None}, &[]).unwrap().snapshot;
             agent.clear_active_epoch();
             let first_successor = pressure_successor_request(&mut agent, ApiProtocol::Responses, &[], &[]).err().expect("the first partial publication must still exceed the protected budget");
             assert!(is_recognized_request_budget_overflow(&first_successor));

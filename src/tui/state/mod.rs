@@ -23,12 +23,8 @@ use crate::runtime_context::RuntimeActiveContext;
 use crate::skills::SkillCard;
 use crate::tool::{QuestionOption, QuestionRequest, QuestionResponse, QuestionSpec};
 
-#[cfg(test)]
-use crate::transcript::transcript_projection;
-use crate::transcript::{
-    TranscriptEvent, TranscriptRecord, restore_latest_auto_continue_state,
-    restore_latest_todo_snapshot,
-};
+use crate::event_store::{TranscriptEvent, TranscriptRecord};
+use crate::projection::{restore_latest_auto_continue_state, restore_latest_todo_snapshot};
 use crate::user_content::{
     UserAttachment, UserMessageContent, UserMessagePart, UserMessageSubmission,
 };
@@ -693,7 +689,7 @@ impl ChildTranscriptState {
 pub struct DialogState {
     pub kind: DialogKind,
     pub help: Option<HelpState>,
-    pub usage_stats: Option<Box<crate::transcript::usage_stats::UsageReport>>,
+    pub usage_stats: Option<Box<crate::event_store::usage_stats::UsageReport>>,
     pub title: String,
     pub description: Option<String>,
     pub items: Vec<DialogItem>,
@@ -1647,7 +1643,7 @@ impl Default for TuiState {
             historian_status: None,
             historian_report_options: Default::default(),
             git_branch: None,
-            current_context_branch: crate::transcript::ROOT_CONTEXT_BRANCH_ID.into(),
+            current_context_branch: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
             active_tool_call_id: None,
             latest_auto_continue: AutoContinueState::default(),
             latest_todo: None,

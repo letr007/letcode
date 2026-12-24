@@ -1,0 +1,80 @@
+mod branch;
+mod checkpoint;
+mod context_tree;
+mod history;
+mod job_board;
+mod restore;
+mod runtime;
+mod session_tree;
+mod snapshot;
+mod validation;
+mod workflow;
+
+pub(crate) use branch::effective_branch_id_at_frontier;
+pub(crate) use context_tree::replay_context_tree;
+pub(crate) use history::raw_protocol_source_entries;
+pub(crate) use history::{
+    restore_latest_fake_client_projection, restore_latest_model_projection,
+    restore_latest_permission_mode_projection, restore_latest_reasoning_effort_projection,
+    restore_max_turn_id_projection, restore_session_history_projection,
+};
+pub(crate) use job_board::{project_child_session_summaries, project_subagent_jobs};
+pub(crate) use restore::restore_subagents_policy;
+pub use restore::{
+    format_context_experiment_return, restore_latest_auto_continue_state,
+    restore_latest_fake_client, restore_latest_model, restore_latest_reasoning_effort,
+    restore_latest_todo_snapshot,
+};
+pub(crate) use session_tree::{
+    SessionHistoryEntry, SessionHistoryEntryKind, fork_point, history_navigation_state,
+    latest_checkout, project_session_history_tree,
+};
+pub(crate) use snapshot::{
+    RuntimeRestoreSnapshot, SessionContextCursor, build_session_context_snapshot,
+    project_recorded_runtime_restore_snapshot, project_runtime_active_context,
+    project_runtime_restore_snapshot, resolve_branch_records, selected_source_records,
+};
+pub(crate) use validation::{
+    context_compaction_validation_scope, validate_context_compaction_event_in_scope,
+    validate_history_event_in_scope, validated_branch_tip_records,
+};
+pub(crate) use workflow::project_workflow_state;
+
+use branch::{
+    branch_parent_id, branch_tip_for_records, build_branch_index, collect_branch_path_records,
+    resolve_active_branch_id, resolve_branch_context,
+};
+use history::{
+    active_turn_segment_from_lifecycle_records, checkpoint_spans_from_history,
+    restore_history_projection,
+};
+use runtime::runtime_projection_records;
+use snapshot::{ResolvedBranchContext, context_scope_revision};
+
+#[cfg(test)]
+pub(crate) use branch::list_context_branches;
+#[cfg(test)]
+pub(crate) use checkpoint::{
+    prepare_logical_checkpoint_candidate, validate_logical_checkpoint_candidate,
+};
+#[cfg(test)]
+pub(crate) use context_tree::project_context_tree;
+#[cfg(test)]
+pub(crate) use restore::{
+    restore_compacted_conversation_messages, restore_conversation_messages,
+    restore_latest_permission_mode, restore_max_turn_id, restore_runtime_snapshot,
+    restore_session_history, restore_session_protocol_frames,
+};
+#[cfg(test)]
+pub(crate) use session_tree::HistoryNavigationState;
+#[cfg(test)]
+pub(crate) use snapshot::{
+    ContextBranchInfo, project_context_tree_for_active_branch, project_context_view,
+    project_session_restore_snapshot, restore_session_protocol_frames_projection,
+};
+#[cfg(test)]
+pub(crate) use validation::{sanitize_compaction_summary_body, validate_context_projection_events};
+
+#[cfg(test)]
+#[path = "../tests/internal/projection/projection_tests.rs"]
+mod tests;

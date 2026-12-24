@@ -198,7 +198,7 @@ fn add_child(
     run_id: &str,
     pool_ordinal: u32,
 ) -> String {
-    let child_dir = crate::transcript::child_sessions_dir(sessions_dir);
+    let child_dir = crate::event_store::child_sessions_dir(sessions_dir);
     let mut child = TranscriptRecorder::create(child_dir).expect("create child transcript");
     let child_session_id = child.session_id().to_string();
     child
@@ -447,6 +447,22 @@ fn stub_text_sse() -> String {
     .collect()
 }
 
+fn assert_initial_turn_transaction(recorder: &TranscriptRecorder, trigger: &str) {
+    let journal = fs::read_to_string(recorder.path()).unwrap();
+    let rows = journal
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    let pair = rows
+        .windows(2)
+        .find(|pair| pair[1]["kind"] == "turn_started")
+        .unwrap();
+    assert_eq!(pair[0]["kind"], trigger);
+    assert_eq!(pair[1]["turn_id"], 1);
+    assert_eq!(pair[1]["transaction_count"], 2);
+    assert_eq!(pair[0]["transaction_id"], pair[1]["transaction_id"]);
+}
+
 fn open_tool_call_batch_recorded(transcript: &Arc<StdMutex<TranscriptRecorder>>) -> Result<bool> {
     let path = transcript
         .lock()
@@ -551,6 +567,22 @@ mod integration_tests {
             rx.try_recv().is_err(),
             "the still-running child stays untouched"
         );
+    }
+
+    #[test]
+    fn background_subagent_effects_belong_to_the_turn_it_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = AgentRunner::silent_with_transcript(parent_transcript(dir.path()));
+        let mut agent = Agent::new("model", 1, 1);
+        let mut result = run_summary("run", "child", "fixer", SubagentStatus::Completed);
+        result.structured_result.files_changed = vec!["src/main.rs".into()];
+        result.structured_result.validation = vec!["cargo test failed".into()];
+
+        BackgroundCompletion::Subagent(Ok(result))
+            .start(&runner, &mut agent)
+            .unwrap();
+
+        assert_eq!(agent.child_effect_counts_for_test(), (1, 1, 1));
     }
 
     #[test]
@@ -816,17 +848,17 @@ max_depth = 4
             assert_eq!(effort, Some(ModelReasoningEffort::High));
 
             let records =
-                crate::transcript::read_records(transcript.lock().unwrap().path()).unwrap();
+                crate::event_store::read_records(transcript.lock().unwrap().path()).unwrap();
             assert_eq!(
-                crate::transcript::restore_subagents_policy(&records).unwrap(),
+                crate::projection::restore_subagents_policy(&records).unwrap(),
                 config.subagents
             );
             assert_eq!(
-                crate::transcript::restore_latest_fake_client(&records),
+                crate::projection::restore_latest_fake_client(&records),
                 Some(crate::fake::FakeClient::Codex)
             );
             assert_eq!(
-                crate::transcript::restore_latest_reasoning_effort(&records, "test/current",),
+                crate::projection::restore_latest_reasoning_effort(&records, "test/current",),
                 Some(ModelReasoningEffort::High)
             );
             #[cfg(unix)]
@@ -940,7 +972,7 @@ base_url = "http://{address}"
             recorder.record_session_started("test/model").unwrap();
             recorder.record_user_message("Earlier prompt").unwrap();
             recorder.record_assistant_message("Earlier answer").unwrap();
-            let target_entry_id = format!("entry-{}", recorder.sequence);
+            let target_entry_id = format!("entry-{}", recorder.sequence());
             recorder.record_user_message("Original prompt").unwrap();
             let transcript = Arc::new(StdMutex::new(recorder));
             let factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
@@ -1014,20 +1046,20 @@ base_url = "http://{address}"
                     _ => {}
                 }
             }
-            let records = crate::transcript::read_records(transcript.lock().unwrap().path()).unwrap();
-            let selected = crate::transcript::transcript_projection::selected_source_records(
+            let records = crate::event_store::read_records(transcript.lock().unwrap().path()).unwrap();
+            let selected = crate::projection::selected_source_records(
                 &records,
-                crate::transcript::transcript_projection::SessionContextCursor { branch_id: None, leaf_sequence: None },
+                crate::projection::SessionContextCursor { branch_id: None, leaf_sequence: None },
             ).unwrap();
             let user_texts = selected.iter().filter_map(|record| match &record.event {
-                crate::transcript::TranscriptEvent::UserMessage { content } => Some(content.text.as_str()),
+                crate::event_store::TranscriptEvent::UserMessage { content } => Some(content.text.as_str()),
                 _ => None,
             }).collect::<Vec<_>>();
             assert_eq!(user_texts, ["Earlier prompt", "Edited prompt"]);
             assert!(records.iter().any(|record| matches!(&record.event,
-                crate::transcript::TranscriptEvent::UserMessage { content } if content.text == "Original prompt")));
+                crate::event_store::TranscriptEvent::UserMessage { content } if content.text == "Original prompt")));
             let edited = selected.iter().find(|record| matches!(&record.event,
-                crate::transcript::TranscriptEvent::UserMessage { content } if content.text == "Edited prompt")).unwrap();
+                crate::event_store::TranscriptEvent::UserMessage { content } if content.text == "Edited prompt")).unwrap();
             assert_eq!(message_id, Some(format!("seq-{}", edited.sequence)));
             assert!(edited.context_branch_id.as_ref().is_some_and(|id| id.starts_with("history-")));
             ingress.shutdown().unwrap();
@@ -1113,7 +1145,7 @@ base_url = "http://{address}"
                 assert!(matches!(initial, SessionTransportEvent::SessionTitleUpdated { session_id: id, title } if id == session_id && title == expected_initial));
                 let titles = || {
                     transcript.lock().unwrap().records().iter().filter_map(|record| match &record.event {
-                        crate::transcript::TranscriptEvent::SessionTitle { title } => Some(title.clone()),
+                        crate::event_store::TranscriptEvent::SessionTitle { title } => Some(title.clone()),
                         _ => None,
                     }).collect::<Vec<_>>()
                 };
@@ -1457,7 +1489,7 @@ base_url = "http://127.0.0.1:1"
         );
 
         let mut child = TranscriptRecorder::open(
-            crate::transcript::child_sessions_dir(&sessions_dir),
+            crate::event_store::child_sessions_dir(&sessions_dir),
             visible_child.clone(),
         )
         .expect("open the visible child transcript");
@@ -1533,7 +1565,7 @@ base_url = "http://127.0.0.1:1"
             let parent_id = parent.lock().unwrap().session_id().to_string();
             let child_id = add_child(parent, &sessions_dir, run_id, ordinal);
             let mut child = TranscriptRecorder::open(
-                crate::transcript::child_sessions_dir(&sessions_dir),
+                crate::event_store::child_sessions_dir(&sessions_dir),
                 child_id.clone(),
             )
             .unwrap();
@@ -1753,7 +1785,7 @@ base_url = "http://127.0.0.1:1/v1"
         )
         .unwrap();
         assert_eq!(
-            crate::transcript::restore_subagents_policy(&prepared.snapshot.records).unwrap(),
+            crate::projection::restore_subagents_policy(&prepared.snapshot.records).unwrap(),
             expected
         );
         crate::session::lifecycle::prepare_new_session_install_with_route(
@@ -2862,6 +2894,7 @@ max_output_tokens = 4096
 
             let completion = || SessionEngineCommand::BackgroundSubagentCompleted {
                 generation: None,
+                launch_revision: 0,
                 parent_session_id: session_id.clone(),
                 parent_tool_call_id: Some("call-1".into()),
                 result: Ok(crate::subagent::SubagentRunSummary {
@@ -2899,6 +2932,7 @@ max_output_tokens = 4096
                         }
                         SessionTransportEvent::TurnStarted => {
                             assert_eq!(deliveries, 1, "the recorded result is delivered before execution");
+                            assert_initial_turn_transaction(&transcript.lock().unwrap(), "internal_continuation");
                             break;
                         }
                         SessionTransportEvent::AssistantDelta(_)
@@ -2980,7 +3014,7 @@ max_output_tokens = 4096
                     .filter(|record| matches!(
                         &record.event,
                         TranscriptEvent::InternalContinuation {
-                            source: crate::transcript::InternalContinuationSource::SubagentCompletion,
+                            source: crate::event_store::InternalContinuationSource::SubagentCompletion,
                             ..
                         }
                     ))
@@ -3143,6 +3177,7 @@ max_output_tokens = 4096
             ingress
                 .submit_transitional(SessionEngineCommand::BackgroundSubagentCompleted {
                     generation: None,
+                    launch_revision: 0,
                     parent_session_id: session_id.clone(),
                     parent_tool_call_id: Some("call-1".into()),
                     result: Ok(crate::subagent::SubagentRunSummary {
@@ -3182,7 +3217,7 @@ max_output_tokens = 4096
                     matches!(
                         &record.event,
                         TranscriptEvent::InternalContinuation {
-                            source: crate::transcript::InternalContinuationSource::SubagentCompletion,
+                            source: crate::event_store::InternalContinuationSource::SubagentCompletion,
                             ..
                         }
                     )
@@ -3233,7 +3268,7 @@ max_output_tokens = 4096
                 "{errors:?}"
             );
             let history =
-                crate::transcript::transcript_projection::restore_session_history_projection(
+                crate::projection::restore_session_history_projection(
                     &records,
                 );
             crate::protocol_frames::validate_history_items_complete(&history, None)
@@ -3398,7 +3433,7 @@ max_output_tokens = 4096
                     matches!(
                         &record.event,
                         TranscriptEvent::InternalContinuation {
-                            source: crate::transcript::InternalContinuationSource::ShellCompletion,
+                            source: crate::event_store::InternalContinuationSource::ShellCompletion,
                             ..
                         }
                     )
@@ -3449,7 +3484,7 @@ max_output_tokens = 4096
                 "{errors:?}"
             );
             let history =
-                crate::transcript::transcript_projection::restore_session_history_projection(&records);
+                crate::projection::restore_session_history_projection(&records);
             crate::protocol_frames::validate_history_items_complete(&history, None)
                 .expect("the recorded turn stays projectable");
             let output = history
@@ -3472,6 +3507,11 @@ max_output_tokens = 4096
                 })
                 .expect("shell completion notice");
             assert!(output < notice, "{history:?}");
+            assert_initial_turn_transaction(&transcript.lock().unwrap(), "user_message");
+            assert_eq!(
+                records.iter().filter(|record| matches!(record.event, TranscriptEvent::TurnStarted(_))).count(),
+                1
+            );
 
             ingress.shutdown().unwrap();
             engine.join().await.unwrap();

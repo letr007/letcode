@@ -22,17 +22,17 @@ use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
+use crate::event_store::{
+    TranscriptEvent, TranscriptRecord, read_child_session_records_allow_partial_tail, read_records,
+};
+use crate::projection::{
+    SessionContextCursor, SessionHistoryEntryKind, project_session_history_tree,
+    selected_source_records,
+};
 use crate::session::archive::{delete_session_family, merged_session_summaries};
 use crate::session::child_view::project_session_members;
 use crate::session::lifecycle::ResolveSessionError;
 use crate::session::resolve_session_prefix;
-use crate::transcript::transcript_projection::{
-    SessionContextCursor, SessionHistoryEntryKind, project_session_history_tree,
-    selected_source_records,
-};
-use crate::transcript::{
-    TranscriptEvent, TranscriptRecord, read_child_session_records_allow_partial_tail, read_records,
-};
 use crate::user_content::{
     AttachmentMedia, MAX_BINARY_ATTACHMENT_BYTES, UserAttachment, UserMessageContent,
 };
@@ -414,9 +414,9 @@ async fn ensure_session_id_in_workspace(
     if session_id == "current" {
         return Ok(());
     }
-    let expected = crate::transcript::workspace_root(&state.workspace_dir);
+    let expected = crate::event_store::workspace_root(&state.workspace_dir);
     if let Some(workspace) = state.sessions.loaded_workspace(session_id) {
-        if crate::transcript::workspace_root(&workspace) != expected {
+        if crate::event_store::workspace_root(&workspace) != expected {
             return Err(ApiError::not_found("session not found in this workspace"));
         }
         return Ok(());
@@ -982,20 +982,20 @@ struct UsageReportQuery {
 async fn get_usage_report(
     State(state): State<AppState>,
     Query(query): Query<UsageReportQuery>,
-) -> Result<Json<crate::transcript::usage_stats::UsageReport>, ApiError> {
+) -> Result<Json<crate::event_store::usage_stats::UsageReport>, ApiError> {
     if !(-14 * 60..=14 * 60).contains(&query.utc_offset_minutes) {
         return Err(ApiError::bad_request(
             "utc_offset_minutes must be within ±14 hours",
         ));
     }
     let sessions_dir = state.sessions_dir.clone();
-    let workspace = crate::transcript::workspace_root(&state.workspace_dir);
+    let workspace = crate::event_store::workspace_root(&state.workspace_dir);
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
     let report = tokio::task::spawn_blocking(move || {
-        crate::transcript::usage_stats::usage_report(
+        crate::event_store::usage_stats::usage_report(
             &sessions_dir,
             Some(workspace),
             query.utc_offset_minutes,
@@ -1016,7 +1016,7 @@ async fn list_sessions(
         .sessions
         .resolve_session_id(query.session_id.as_deref());
     let sessions_dir = state.sessions_dir.clone();
-    let workspace_root = crate::transcript::workspace_root(&state.workspace_dir);
+    let workspace_root = crate::event_store::workspace_root(&state.workspace_dir);
     let summaries = tokio::task::spawn_blocking(move || merged_session_summaries(&sessions_dir))
         .await
         .map_err(|error| ApiError::internal(format!("session list join failed: {error}")))?

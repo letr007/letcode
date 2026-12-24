@@ -178,7 +178,7 @@ fn active_turn_rejects_retry_from_history_without_parking() {
             .as_nanos()
     ));
     let transcript = Arc::new(StdMutex::new(
-        crate::transcript::TranscriptRecorder::create(&base_dir).expect("create transcript"),
+        crate::session::TranscriptRecorder::create(&base_dir).expect("create transcript"),
     ));
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut parked = VecDeque::new();
@@ -222,7 +222,7 @@ fn active_turn_rename_records_the_title_without_parking() {
             .as_nanos()
     ));
     let transcript = Arc::new(StdMutex::new(
-        crate::transcript::TranscriptRecorder::create(&base_dir).expect("create transcript"),
+        crate::session::TranscriptRecorder::create(&base_dir).expect("create transcript"),
     ));
     let session_id = transcript
         .lock()
@@ -255,10 +255,10 @@ fn active_turn_rename_records_the_title_without_parking() {
 
     let records = {
         let recorder = transcript.lock().expect("recorder");
-        crate::transcript::read_records(recorder.path()).expect("read records")
+        crate::event_store::read_records(recorder.path()).expect("read records")
     };
     assert!(matches!(
         records.last().map(|record| &record.event),
-        Some(crate::transcript::TranscriptEvent::SessionTitle { title }) if title == "Renamed mid-turn"
+        Some(crate::event_store::TranscriptEvent::SessionTitle { title }) if title == "Renamed mid-turn"
     ));
 }

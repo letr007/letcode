@@ -50,7 +50,7 @@ fn temp_dir() -> std::path::PathBuf {
     ))
 }
 
-use crate::transcript::{
+use crate::event_store::{
     JOURNAL_SCHEMA_VERSION, JournalRecordEnvelope, TranscriptAssistantTurn, TranscriptEvent,
     TranscriptRecord, journal_scope_for, serialize_journal_record,
 };
@@ -477,12 +477,24 @@ fn prepare_resume_interrupts_orphaned_active_turn() {
         .record_tool_call_started("call-orphan", "agent__oracle", serde_json::json!({}))
         .expect("record tool start");
     let session_id = recorder.session_id().to_string();
-    let child_dir = crate::transcript::child_sessions_dir(&sessions_dir);
+    let child_dir = crate::event_store::child_sessions_dir(&sessions_dir);
     let mut child = TranscriptRecorder::create(&child_dir).expect("create child transcript");
     child
         .record_session_started("gpt-5.5")
         .expect("record child session start");
     let child_session_id = child.session_id().to_string();
+    child
+        .record_subagent_lifecycle(
+            "run-orphan",
+            &session_id,
+            "turn-7",
+            "oracle",
+            "completed",
+            Some("done".into()),
+        )
+        .unwrap();
+    let child_path = child.path().to_owned();
+    let child_contents = std::fs::read(&child_path).unwrap();
     drop(child);
     recorder
         .record_subagent_started(
@@ -506,7 +518,7 @@ fn prepare_resume_interrupts_orphaned_active_turn() {
             .child_sessions
             .iter()
             .any(|child| {
-                child.child_session_id == child_session_id && child.status == "cancelled"
+                child.child_session_id == child_session_id && child.status == "interrupted"
             })
     );
     let history =
@@ -514,33 +526,39 @@ fn prepare_resume_interrupts_orphaned_active_turn() {
     crate::protocol_frames::validate_history_items_complete(&history, None)
         .expect("repaired history is protocol-complete");
 
-    let records = crate::transcript::read_records(prepared.recorder.path())
+    let records = crate::event_store::read_records(prepared.recorder.path())
         .expect("read repaired transcript");
     assert!(matches!(
         &records[records.len() - 3].event,
-        crate::transcript::TranscriptEvent::ToolCallCancelled { call_id, name }
+        crate::event_store::TranscriptEvent::ToolCallCancelled { call_id, name }
             if call_id == "call-orphan" && name == "agent__oracle"
     ));
     assert!(matches!(
         &records[records.len() - 2].event,
-        crate::transcript::TranscriptEvent::SubagentResult {
+        crate::event_store::TranscriptEvent::SubagentResult {
             run_id,
             child_session_id: result_child_session_id,
             status,
             ..
         } if run_id == "run-orphan"
             && result_child_session_id == &child_session_id
-            && status == "cancelled"
+            && status == "interrupted"
     ));
     assert!(matches!(
         records.last().map(|record| &record.event),
-        Some(crate::transcript::TranscriptEvent::TurnInterrupted { turn_id: Some(7) })
+        Some(crate::event_store::TranscriptEvent::TurnInterrupted { turn_id: Some(7) })
     ));
     assert!(
         crate::subagent::SubagentPool::child_sessions(&sessions_dir, &records)
             .iter()
-            .any(|child| child.child_session_id == child_session_id && child.status == "cancelled")
+            .any(
+                |child| child.child_session_id == child_session_id && child.status == "interrupted"
+            )
     );
+    let jobs = crate::projection::project_subagent_jobs(&records);
+    assert_eq!(jobs[0].status, "interrupted");
+    assert!(!jobs[0].active);
+    assert_eq!(std::fs::read(child_path).unwrap(), child_contents);
     let repaired_record_count = records.len();
     drop(prepared);
 
@@ -548,11 +566,106 @@ fn prepare_resume_interrupts_orphaned_active_turn() {
         prepare_resume_package(&sessions_dir, &session_id).expect("prepare repaired session again");
     assert_eq!(prepared.snapshot.snapshot.current_turn_id, None);
     assert_eq!(
-        crate::transcript::read_records(prepared.recorder.path())
+        crate::event_store::read_records(prepared.recorder.path())
             .expect("read idempotently repaired transcript")
             .len(),
         repaired_record_count
     );
+}
+
+#[test]
+fn resume_commits_tasks_from_all_branches_after_the_launching_turn_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut recorder = TranscriptRecorder::create(dir.path()).unwrap();
+    let id = recorder.session_id().to_owned();
+    recorder.record_session_started("test").unwrap();
+    recorder.record_user_message("base").unwrap();
+    recorder
+        .record_turn_started(crate::agent::TurnStartedEvent { turn_id: 1 })
+        .unwrap();
+    recorder
+        .record_subagent_started("run", &id, "turn-1", "child", "oracle", "inspect", 1)
+        .unwrap();
+    recorder.record_turn_interrupted(Some(1)).unwrap();
+    recorder
+        .record_context_branch_created("other", "main", 2, None)
+        .unwrap();
+    recorder.record_context_checkout("other", 2).unwrap();
+    recorder
+        .record_user_shell_started("shell".into(), "pwd".into(), Some("other".into()))
+        .unwrap();
+    let before = recorder.records().len();
+    drop(recorder);
+
+    let prepared = prepare_resume_package(dir.path(), &id).unwrap();
+    assert_eq!(prepared.snapshot.branch_id, "other");
+    let path = prepared.recorder.path();
+    let records = crate::event_store::read_records(path).unwrap();
+    assert!(matches!(
+        &records[before..],
+        [
+            TranscriptRecord { event: TranscriptEvent::SubagentResult { run_id, status, .. }, context_branch_id: None, .. },
+            TranscriptRecord { event: TranscriptEvent::UserShellFinished { id, command, result: Err(reason) }, context_branch_id: Some(branch), .. }
+        ] if run_id == "run" && status == "interrupted" && id == "shell" && command == "pwd"
+            && reason.contains("Interrupted") && branch == "other"
+    ));
+    let journal = std::fs::read_to_string(path).unwrap();
+    let commit: serde_json::Value = serde_json::from_str(journal.lines().last().unwrap()).unwrap();
+    assert_eq!(commit["transaction_count"], 2);
+    drop(prepared);
+
+    let reopened = prepare_resume_package(dir.path(), &id).unwrap();
+    assert_eq!(reopened.recorder.records().len(), records.len());
+}
+
+#[test]
+fn resume_closes_an_inherited_turn_once_on_each_visible_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut recorder = TranscriptRecorder::create(dir.path()).unwrap();
+    let id = recorder.session_id().to_owned();
+    recorder.record_session_started("test").unwrap();
+    recorder.record_user_message("question").unwrap();
+    recorder.set_current_context_branch_id(Some("main".into()));
+    recorder
+        .record_turn_started(crate::agent::TurnStartedEvent { turn_id: 1 })
+        .unwrap();
+    recorder.record_assistant_message("answer").unwrap();
+    recorder
+        .record_context_branch_created("other", "main", 4, None)
+        .unwrap();
+    recorder.record_context_checkout("other", 4).unwrap();
+    let before = recorder.records().len();
+    drop(recorder);
+
+    let prepared = prepare_resume_package(dir.path(), &id).unwrap();
+    assert!(prepared.snapshot.snapshot.current_turn_id.is_none());
+    assert!(
+        prepared
+            .snapshot
+            .records
+            .iter()
+            .any(|record| matches!(&record.event, TranscriptEvent::AssistantTurn(_)))
+    );
+    let appended = &prepared.recorder.records()[before..];
+    assert_eq!(appended.len(), 2);
+    assert!(appended.iter().all(|record| matches!(
+        record.event,
+        TranscriptEvent::TurnInterrupted { turn_id: Some(1) }
+    )));
+    assert!(
+        appended
+            .iter()
+            .any(|record| record.context_branch_id.is_none())
+    );
+    assert!(
+        appended
+            .iter()
+            .any(|record| record.context_branch_id.as_deref() == Some("other"))
+    );
+    drop(prepared);
+
+    let reopened = prepare_resume_package(dir.path(), &id).unwrap();
+    assert_eq!(reopened.recorder.records().len(), before + 2);
 }
 
 #[test]
@@ -577,7 +690,7 @@ fn prepare_resume_reads_a_completion_recorded_while_a_tool_call_was_open() {
     recorder
         .record_internal_continuation(
             "A background subagent has completed.",
-            crate::transcript::InternalContinuationSource::SubagentCompletion,
+            crate::event_store::InternalContinuationSource::SubagentCompletion,
         )
         .expect("record completion");
     recorder
@@ -656,19 +769,19 @@ fn prepare_resume_repairs_orphaned_turn_on_selected_branch() {
     assert_eq!(prepared.snapshot.branch_id, "history-1");
     assert_eq!(prepared.snapshot.snapshot.current_turn_id, None);
 
-    let records = crate::transcript::read_records(prepared.recorder.path())
+    let records = crate::event_store::read_records(prepared.recorder.path())
         .expect("read repaired transcript");
     for record in &records[records.len() - 2..] {
         assert_eq!(record.context_branch_id.as_deref(), Some("history-1"));
     }
     assert!(matches!(
         &records[records.len() - 2].event,
-        crate::transcript::TranscriptEvent::ToolCallCancelled { call_id, .. }
+        crate::event_store::TranscriptEvent::ToolCallCancelled { call_id, .. }
             if call_id == "call-branch-orphan"
     ));
     assert!(matches!(
         records.last().map(|record| &record.event),
-        Some(crate::transcript::TranscriptEvent::TurnInterrupted { turn_id: Some(8) })
+        Some(crate::event_store::TranscriptEvent::TurnInterrupted { turn_id: Some(8) })
     ));
 }
 
@@ -828,8 +941,8 @@ fn subagents_policy_prepare_rejects_invalid_snapshots_without_changing_live_sess
         let live = live.lock().unwrap();
         assert_eq!(live.session_id(), live_id);
         assert_eq!(
-            crate::transcript::restore_subagents_policy(
-                &crate::transcript::read_records(live.path()).unwrap()
+            crate::projection::restore_subagents_policy(
+                &crate::event_store::read_records(live.path()).unwrap()
             )
             .unwrap(),
             active_policy
@@ -869,7 +982,7 @@ fn resume_restores_an_archived_session_before_loading_it() {
     assert!(!prepared.snapshot.records.is_empty());
     assert!(transcript_path.is_file());
     assert!(
-        !crate::transcript::archive_index::transcript_path(&sessions_dir, &prepared.session_id)
+        !crate::event_store::archive_index::transcript_path(&sessions_dir, &prepared.session_id)
             .exists()
     );
 }
@@ -914,7 +1027,7 @@ fn resume_recovers_when_a_background_archive_moves_the_session() {
     assert!(!records.is_empty());
     assert!(transcript_path.is_file(), "the transcript comes back");
     assert!(
-        crate::transcript::archive_index::archived_ids(&sessions_dir)
+        crate::event_store::archive_index::archived_ids(&sessions_dir)
             .unwrap()
             .is_empty()
     );

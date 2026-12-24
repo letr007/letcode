@@ -133,7 +133,7 @@ mod integration_tests {
         assert!(!agent.active_model_metadata().supports_tools);
         assert!(!agent.retry_config_for_test().enabled);
         let records =
-            transcript::read_records(recorder.lock().expect("transcript recorder").path())
+            event_store::read_records(recorder.lock().expect("transcript recorder").path())
                 .expect("read transcript");
         let model_change = serde_json::to_value(
             records

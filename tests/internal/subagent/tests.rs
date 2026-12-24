@@ -148,8 +148,8 @@ fn tool_call_budget_failures_are_promoted_to_budget_exhausted_status() {
 }
 
 use crate::config::ApiProtocol;
+use crate::event_store::{JournalSink, read_records};
 use crate::session::SessionTransportEvent;
-use crate::transcript::{JournalSink, read_records};
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::{Barrier, oneshot};
@@ -950,14 +950,14 @@ mod integration_tests {
             .complete_started_run_with_executor(started, move |agent, _, transcript, _, _, _| {
                 assert_eq!(agent.subagents_policy(), &expected_policy);
                 let records =
-                    crate::transcript::read_records(transcript.lock().unwrap().path()).unwrap();
+                    crate::event_store::read_records(transcript.lock().unwrap().path()).unwrap();
                 assert_eq!(
-                    crate::transcript::restore_subagents_policy(&records).unwrap(),
+                    crate::projection::restore_subagents_policy(&records).unwrap(),
                     expected_policy
                 );
                 assert!(records.iter().any(|record| matches!(
                     record.event,
-                    crate::transcript::TranscriptEvent::SubagentDelegation { .. }
+                    crate::event_store::TranscriptEvent::SubagentDelegation { .. }
                 )));
                 let snapshot = agent.runtime_snapshot_for_test();
                 assert_eq!(
@@ -966,7 +966,7 @@ mod integration_tests {
                 );
                 assert_eq!(
                     snapshot.active_context.branch_id,
-                    crate::transcript::ROOT_CONTEXT_BRANCH_ID
+                    crate::event_store::ROOT_CONTEXT_BRANCH_ID
                 );
                 assert_eq!(snapshot.context_scope_revision, 0);
                 async { Ok("ok".into()) }.boxed()
@@ -1552,12 +1552,15 @@ parallel_tool_calls = true
         let mut parent_recorder = TranscriptRecorder::create(dir.path()).unwrap();
         let parent_id = parent_recorder.session_id().to_string();
         let mut child_recorder =
-            TranscriptRecorder::create(crate::transcript::child_sessions_dir(dir.path())).unwrap();
+            TranscriptRecorder::create(crate::event_store::child_sessions_dir(dir.path())).unwrap();
         let child_id = child_recorder.session_id().to_string();
         child_recorder
             .record_session_started("primary/shared")
             .unwrap();
-        for recorder in [&mut parent_recorder, &mut child_recorder] {
+        for (recorder, status) in [
+            (&mut parent_recorder, "interrupted"),
+            (&mut child_recorder, "completed"),
+        ] {
             recorder
                 .record_subagent_started(
                     "legacy-run",
@@ -1576,7 +1579,7 @@ parallel_tool_calls = true
                     "turn-1",
                     &child_id,
                     "explorer",
-                    "completed",
+                    status,
                     "done",
                 )
                 .unwrap();
@@ -1633,7 +1636,7 @@ parallel_tool_calls = true
                     let records = read_records(transcript.lock().unwrap().path()).unwrap();
                     assert!(records.iter().any(|record| matches!(
                         record.event,
-                        crate::transcript::TranscriptEvent::SubagentDelegation { .. }
+                        crate::event_store::TranscriptEvent::SubagentDelegation { .. }
                     )));
                     async { Ok("done".into()) }.boxed()
                 },
@@ -2460,7 +2463,7 @@ parallel_tool_calls = true
         assert_eq!(run_summary.status, SubagentStatus::Completed);
         assert_eq!(parent_records.len(), 2);
         match &parent_records[0].event {
-            crate::transcript::TranscriptEvent::SubagentStarted {
+            crate::event_store::TranscriptEvent::SubagentStarted {
                 run_id,
                 child_session_id,
                 summary,
@@ -2473,7 +2476,7 @@ parallel_tool_calls = true
             other => panic!("unexpected parent event: {other:?}"),
         }
         match &parent_records[1].event {
-            crate::transcript::TranscriptEvent::SubagentResult {
+            crate::event_store::TranscriptEvent::SubagentResult {
                 status,
                 summary,
                 child_session_id,
@@ -2538,7 +2541,7 @@ parallel_tool_calls = true
         let run_id = records
             .iter()
             .find_map(|record| match &record.event {
-                crate::transcript::TranscriptEvent::SubagentStarted { run_id, .. } => {
+                crate::event_store::TranscriptEvent::SubagentStarted { run_id, .. } => {
                     Some(run_id.clone())
                 }
                 _ => None,
@@ -2546,14 +2549,13 @@ parallel_tool_calls = true
             .expect("recovery writes parent ownership");
         assert!(records.iter().any(|record| matches!(
             &record.event,
-            crate::transcript::TranscriptEvent::SubagentResult {
+            crate::event_store::TranscriptEvent::SubagentResult {
                 run_id: recorded,
                 status,
                 ..
             } if recorded == &run_id && status == "failed"
         )));
-        let jobs = crate::transcript::project_subagent_jobs(&sessions_dir, &records)
-            .expect("project repaired terminal job");
+        let jobs = crate::projection::project_subagent_jobs(&records);
         assert!(
             jobs.iter()
                 .any(|job| { job.run_id == run_id && !job.active && job.status == "failed" }),
@@ -2617,15 +2619,15 @@ parallel_tool_calls = true
         assert_eq!(records.len(), 3);
         assert!(matches!(
             records[0].event,
-            crate::transcript::TranscriptEvent::SubagentStarted { .. }
+            crate::event_store::TranscriptEvent::SubagentStarted { .. }
         ));
         assert!(matches!(
             records[1].event,
-            crate::transcript::TranscriptEvent::SubagentStarted { .. }
+            crate::event_store::TranscriptEvent::SubagentStarted { .. }
         ));
         assert!(matches!(
             records[2].event,
-            crate::transcript::TranscriptEvent::SubagentResult { .. }
+            crate::event_store::TranscriptEvent::SubagentResult { .. }
         ));
     }
 
@@ -2763,13 +2765,13 @@ parallel_tool_calls = true
             .expect("aborted run publishes a terminal result");
         assert_eq!(abandoned.status, SubagentStatus::Cancelled);
         let child_records = read_records(
-            crate::transcript::child_sessions_dir(&sessions_dir)
+            crate::event_store::child_sessions_dir(&sessions_dir)
                 .join(format!("{}.jsonl", abandoned.child_session_id)),
         )
         .expect("read abandoned child transcript");
         assert!(child_records.iter().any(|record| matches!(
             &record.event,
-            crate::transcript::TranscriptEvent::SubagentLifecycle { status, .. }
+            crate::event_store::TranscriptEvent::SubagentLifecycle { status, .. }
                 if status == "cancelled"
         )));
 

@@ -1,5 +1,5 @@
 use super::DialogItem;
-use crate::transcript::transcript_projection::{SessionHistoryEntry, SessionHistoryEntryKind};
+use crate::projection::{SessionHistoryEntry, SessionHistoryEntryKind};
 
 pub(super) fn history_tree_dialog_items(entries: &[SessionHistoryEntry]) -> Vec<DialogItem> {
     entries

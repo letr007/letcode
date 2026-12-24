@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::ContextCompactionEvent;
-use crate::transcript::TranscriptAssistantTurn;
+use crate::event_store::TranscriptAssistantTurn;
 use crate::tui::timeline::{TimelineItem, ToolExecutionStatus};
 use crate::user_content::{UserAttachment, UserMessageContent};
 use serde_json::json;

@@ -1,7 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::*;
-use crate::transcript::usage_stats::{UsageReport, usage_report};
+use crate::event_store::usage_stats::{UsageReport, usage_report};
 
 impl TuiRuntime {
     pub(super) fn show_usage_stats_dialog(&mut self) -> Result<Option<SubmittedCommand>> {

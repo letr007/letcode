@@ -1,5 +1,5 @@
 use super::*;
-use crate::transcript::SubagentRunSummary;
+use crate::event_store::SubagentRunSummary;
 
 fn test_model_config(protocol: crate::config::ApiProtocol) -> crate::config::ModelConfig {
     crate::config::ModelConfig {
@@ -217,11 +217,11 @@ fn review_prompt_is_masked_once_for_journal_and_oneshot_input() {
         .expect("transcript")
         .session_id()
         .to_string();
-    let restore = crate::transcript::transcript_projection::project_runtime_restore_snapshot(
+    let restore = crate::projection::project_runtime_restore_snapshot(
         session_id,
         read_records_allow_partial_tail(transcript.lock().expect("transcript").path())
             .expect("transcript records"),
-        crate::transcript::transcript_projection::SessionContextCursor {
+        crate::projection::SessionContextCursor {
             branch_id: None,
             leaf_sequence: None,
         },
@@ -327,7 +327,7 @@ mod integration_tests {
         assert!(error.to_string().contains("Set REVIEWER_API_KEY"));
         assert!(reviewer.sticky_child_id().is_empty());
         assert!(
-            !crate::transcript::child_sessions_dir(&dir).exists(),
+            !crate::event_store::child_sessions_dir(&dir).exists(),
             "credential preflight must happen before child transcript creation"
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -356,7 +356,7 @@ mod integration_tests {
             Arc::new(Mutex::new(indexmap::IndexMap::new())),
             "Set the provider API key".into(),
         );
-        let child_dir = crate::transcript::child_sessions_dir(&dir);
+        let child_dir = crate::event_store::child_sessions_dir(&dir);
         let mut child = TranscriptRecorder::create(&child_dir).expect("child transcript");
         let child_session_id = child.session_id().to_string();
         child

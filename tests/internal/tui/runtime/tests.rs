@@ -8,8 +8,10 @@ use crate::context_tree::{ContextNodeId, ContextTreeOp, ContextTreeState};
 use crate::context_view::{
     ContextBlock, ContextBlockId, ContextBlockKind, ContextBlockSource, ContextViewProjection,
 };
+use crate::event_store::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord, read_records};
 use crate::request_builder::HistoryItem;
 use crate::runtime_context::RuntimeActiveContext;
+use crate::session::TranscriptRecorder;
 use crate::session::engine::{
     ActiveSessionOperation, InterruptRequest, ManualCompactionNavigation,
     ManualCompactionOperation, SessionEngineCommand, SessionEngineControl,
@@ -22,14 +24,11 @@ use crate::session::engine::{
 };
 use crate::session::restore::restored_session_token_usage;
 use crate::session::runner::{ModelCatalogEntry, ModelCatalogReasoning, ModelCatalogUpdatedEvent};
+use crate::session::sync_recorder_branch;
 use crate::session::{ErrorId, NoticeId, ProcessIssueEvent};
 use crate::session::{
     PermissionResponse, RunnerPermissionRequest, SessionTransportEvent, TokenUsageEvent,
     TurnOutcome,
-};
-use crate::transcript::sync_recorder_branch;
-use crate::transcript::{
-    ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord, TranscriptRecorder, read_records,
 };
 use crate::tui::events::{ErrorEvent, NoticeEvent};
 use crate::tui::help::HelpAction;
@@ -49,7 +48,7 @@ use tokio::sync::{mpsc, oneshot};
 
 fn event_context(session_id: &str, leaf_sequence: u64) -> RuntimeActiveContext {
     let mut snapshot =
-        crate::runtime_context::RuntimeSnapshot::new(crate::transcript::ROOT_CONTEXT_BRANCH_ID)
+        crate::runtime_context::RuntimeSnapshot::new(crate::event_store::ROOT_CONTEXT_BRANCH_ID)
             .with_session_id(session_id)
             .with_leaf_sequence(leaf_sequence);
     snapshot.active_context.active_node_id = snapshot
@@ -3798,17 +3797,17 @@ fn session_resumed_event_replaces_timeline_not_appends() {
 
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "session-1".into(),
-        branch_id: crate::transcript::ROOT_CONTEXT_BRANCH_ID.into(),
+        branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
         messages: vec![crate::agent::ConversationMessage {
             role: crate::agent::ConversationRole::User,
             content: "old prompt".into(),
         }],
-        records: vec![crate::transcript::TranscriptRecord {
+        records: vec![crate::event_store::TranscriptRecord {
             session_id: "session-1".into(),
             sequence: 1,
             timestamp_ms: 0,
             context_branch_id: None,
-            event: crate::transcript::TranscriptEvent::UserMessage {
+            event: crate::event_store::TranscriptEvent::UserMessage {
                 content: "old prompt".into(),
             },
         }],
@@ -3850,7 +3849,7 @@ fn session_resume_projection_failure_clears_pending_and_reports_error() {
 
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "session-1".into(),
-        branch_id: crate::transcript::ROOT_CONTEXT_BRANCH_ID.into(),
+        branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
         messages: Vec::new(),
         records: vec![TranscriptRecord {
             session_id: "different-session".into(),
@@ -3894,14 +3893,14 @@ fn session_resumed_event_restores_recorded_model() {
         session_id: "session-1".into(),
         branch_id: "feature-a".into(),
         messages: Vec::new(),
-        records: vec![crate::transcript::TranscriptRecord {
+        records: vec![crate::event_store::TranscriptRecord {
             session_id: "session-1".into(),
             sequence: 1,
             timestamp_ms: 0,
             context_branch_id: None,
-            event: crate::transcript::TranscriptEvent::ContextBranchCreated {
+            event: crate::event_store::TranscriptEvent::ContextBranchCreated {
                 branch_id: "feature-a".into(),
-                parent_branch_id: crate::transcript::ROOT_CONTEXT_BRANCH_ID.into(),
+                parent_branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
                 base_sequence: 0,
                 label: None,
             },
@@ -3958,7 +3957,7 @@ fn session_resume_expert_snapshot_clears_previous_session_route() {
 
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "session-1".into(),
-        branch_id: crate::transcript::ROOT_CONTEXT_BRANCH_ID.into(),
+        branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
         messages: Vec::new(),
         records: Vec::new(),
         model_id: Some("p/main".into()),
@@ -4046,7 +4045,7 @@ fn invalid_lifecycle_timeline_does_not_clear_parent_permission() {
 
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "new-session".into(),
-        branch_id: crate::transcript::ROOT_CONTEXT_BRANCH_ID.into(),
+        branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
         messages: Vec::new(),
         records: vec![TranscriptRecord {
             session_id: "wrong-session".into(),
@@ -4451,7 +4450,7 @@ fn resumed_session_restores_latest_todo_state_from_records() {
 
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "s".into(),
-        branch_id: crate::transcript::ROOT_CONTEXT_BRANCH_ID.into(),
+        branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
         messages: Vec::new(),
         records,
         model_id: None,
@@ -4497,7 +4496,7 @@ fn empty_todo_snapshot_clears_restored_todo_state() {
     ];
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
         session_id: "s".into(),
-        branch_id: crate::transcript::ROOT_CONTEXT_BRANCH_ID.into(),
+        branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
         messages: Vec::new(),
         records,
         model_id: None,
@@ -8389,6 +8388,7 @@ mod integration_tests {
             &mut parked_commands,
             SessionEngineCommand::BackgroundSubagentCompleted {
                 generation: None,
+                launch_revision: 0,
                 parent_session_id: "parent".into(),
                 parent_tool_call_id: None,
                 result: Err("failed".into()),
@@ -8452,6 +8452,7 @@ mod integration_tests {
         crate::session::engine::handle_active_turn_command(
             SessionEngineCommand::BackgroundSubagentCompleted {
                 generation: None,
+                launch_revision: 0,
                 parent_session_id: session_id,
                 parent_tool_call_id: Some("call-1".into()),
                 result: Ok(completed_run_summary()),
@@ -8974,7 +8975,7 @@ mod integration_tests {
             .record_tool_call_started("call-2", "fs__read", serde_json::json!({}))
             .expect("start second tool in same turn");
         assert_ne!(
-            transcript.lock().expect("lock transcript").sequence,
+            transcript.lock().expect("lock transcript").sequence(),
             plan.transcript_revision
         );
         record_interrupt_transcript(&transcript, &plan).expect("persist refreshed interrupt plan");
@@ -9108,7 +9109,7 @@ mod integration_tests {
         let path = runtime.sessions_dir.join(format!("{session_id}.jsonl"));
         let records = read_records(&path).expect("records");
         runtime.apply_session_transport_event(SessionTransportEvent::SessionHistoryLoaded {
-            entries: transcript_projection::project_session_history_tree(&records),
+            entries: crate::projection::project_session_history_tree(&records),
         });
         let dialog = runtime.state().dialog().expect("history dialog");
         assert_eq!(dialog.kind, DialogKind::HistoryTree);
@@ -9126,7 +9127,7 @@ mod integration_tests {
         assert_eq!(runtime.state().input_buffer, "second");
 
         runtime.apply_session_transport_event(SessionTransportEvent::SessionHistoryLoaded {
-            entries: transcript_projection::project_session_history_tree(&records),
+            entries: crate::projection::project_session_history_tree(&records),
         });
         runtime
             .state_mut()
@@ -9518,7 +9519,7 @@ service_tier = true
         recorder
             .record_context_branch_created(
                 "feature",
-                crate::transcript::ROOT_CONTEXT_BRANCH_ID,
+                crate::event_store::ROOT_CONTEXT_BRANCH_ID,
                 2,
                 None,
             )
@@ -9536,14 +9537,14 @@ service_tier = true
         let records = read_records(&path).expect("read records");
         drop(recorder);
         let snapshot =
-            transcript_projection::project_session_restore_snapshot(session_id.clone(), records)
+            crate::projection::project_session_restore_snapshot(session_id.clone(), records)
                 .expect("snapshot");
         let mut reopened =
             TranscriptRecorder::open_existing(&sessions_dir, &session_id).expect("reopen recorder");
         sync_recorder_branch(&mut reopened, &snapshot.branch_id);
         assert_eq!(reopened.current_context_branch_id(), Some("feature"));
 
-        sync_recorder_branch(&mut reopened, crate::transcript::ROOT_CONTEXT_BRANCH_ID);
+        sync_recorder_branch(&mut reopened, crate::event_store::ROOT_CONTEXT_BRANCH_ID);
         assert_eq!(reopened.current_context_branch_id(), None);
 
         let mut fresh = TranscriptRecorder::create(&sessions_dir).expect("fresh recorder");
@@ -9562,7 +9563,7 @@ service_tier = true
                 .as_nanos()
         ));
         let mut parent = TranscriptRecorder::create(&sessions_dir).expect("create parent");
-        let child_dir = crate::transcript::child_sessions_dir(&sessions_dir);
+        let child_dir = crate::event_store::child_sessions_dir(&sessions_dir);
         let mut child = TranscriptRecorder::create(&child_dir).expect("create child");
         let parent_session_id = parent.session_id().to_string();
         let child_session_id = child.session_id().to_string();

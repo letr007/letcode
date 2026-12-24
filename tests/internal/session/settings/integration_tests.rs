@@ -67,10 +67,10 @@ fn reasoning_effort_change_is_session_local() {
         std::fs::read_to_string(&config_path).expect("read config after change"),
         before
     );
-    let records = crate::transcript::read_records(transcript.lock().expect("transcript").path())
+    let records = crate::event_store::read_records(transcript.lock().expect("transcript").path())
         .expect("read transcript");
     assert_eq!(
-        crate::transcript::restore_latest_reasoning_effort(&records, "gpt-5.5"),
+        crate::projection::restore_latest_reasoning_effort(&records, "gpt-5.5"),
         Some(ModelReasoningEffort::High)
     );
 }
@@ -87,14 +87,14 @@ fn restored_reasoning_effort_is_scoped_to_model_route() {
             .record_reasoning_effort_changed("other/gpt-5.5", ModelReasoningEffort::Low)
             .expect("record other effort");
     }
-    let records = crate::transcript::read_records(transcript.lock().expect("transcript").path())
+    let records = crate::event_store::read_records(transcript.lock().expect("transcript").path())
         .expect("read transcript");
     assert_eq!(
-        crate::transcript::restore_latest_reasoning_effort(&records, "primary/gpt-5.5"),
+        crate::projection::restore_latest_reasoning_effort(&records, "primary/gpt-5.5"),
         Some(ModelReasoningEffort::High)
     );
     assert_eq!(
-        crate::transcript::restore_latest_reasoning_effort(&records, "other/gpt-5.5"),
+        crate::projection::restore_latest_reasoning_effort(&records, "other/gpt-5.5"),
         Some(ModelReasoningEffort::Low)
     );
 }
@@ -216,7 +216,7 @@ protocol = "responses"
         Some(&ModelRoute::new("primary", "gpt-5.5"))
     );
     assert!(
-        crate::transcript::read_records(base_dir.join(format!("{session_id}.jsonl")))
+        crate::event_store::read_records(base_dir.join(format!("{session_id}.jsonl")))
             .expect("read records")
             .is_empty()
     );

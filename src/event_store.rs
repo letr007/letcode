@@ -1,0 +1,92 @@
+pub(crate) mod archive_index;
+mod files;
+mod journal;
+mod read;
+mod record;
+mod session_index;
+mod summary;
+pub(crate) mod usage_stats;
+mod writer;
+
+pub use crate::runtime_context::{HistoryArchive, HistoryPublication};
+pub(crate) use files::{
+    child_session_path, read_child_session_records_allow_partial_tail, remove_session_index_row,
+};
+pub use files::{
+    child_sessions_dir, read_child_session_records, remove_empty_session_file, workspace_root,
+};
+#[cfg(test)]
+pub(crate) use record::{
+    CompactionCheckpoint, CompactionFileOperations, LogicalCheckpointRetainedItemV1,
+};
+pub use record::{
+    ContextCompactionEvent, ConversationMessage, ConversationRole, HistorianExchangeEvent,
+    HistoryNavigationOperation, LlmRequestErrorClass, LlmRequestTelemetry,
+    LlmRequestTelemetryPhase, NormalizedSubagentInput, ProviderUsageCompleteness,
+    StructuredSubagentResult, SubagentFailureKind, SubagentJob, SubagentRunSummary, SubagentStatus,
+    SwarmMember, TokenUsageEstimate, ToolError, ToolExecutionSummaryEvent, ToolResult,
+    TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord, TurnFinalizedEvent,
+    TurnStartedEvent, ValidationAdvisory,
+};
+pub use record::{
+    InternalContinuationSource, LogicalCheckpointAuditSourceV1, LogicalCheckpointEventV1,
+    LogicalCheckpointRetainedKindV1, LogicalCheckpointSourceSpanV1,
+};
+pub(crate) use record::{
+    record_is_session_content, record_is_session_title, record_is_user_message,
+};
+pub(crate) use summary::summarize_session_reader;
+pub use summary::{
+    ChildSessionSummary, SessionSummary, list_sessions, resolve_session_id,
+    sort_child_session_summaries,
+};
+
+pub(crate) use crate::context_tree::ROOT_CONTEXT_BRANCH_ID;
+#[cfg(test)]
+pub use journal::read_resumable_records;
+#[cfg(test)]
+pub(crate) use journal::{
+    JOURNAL_SCHEMA_VERSION, JOURNAL_TRANSACTION_COMMIT, JournalRecordEnvelope, JournalScope,
+    JournalSink, JournalTransactionCommit, LEGACY_JOURNAL_SCHEMA_VERSION, journal_scope_for,
+    serialize_journal_record, transcript_records_match, validate_journal_entries,
+};
+pub(crate) use journal::{
+    ParsedJournalLine, parse_journal_line, parse_records_content, transaction_fields,
+};
+pub use journal::{read_records, read_records_allow_partial_tail};
+pub(crate) use read::any_record_where;
+pub(crate) use summary::truncate_text;
+#[cfg(test)]
+pub(crate) use writer::RecorderHealth;
+pub(crate) use writer::{EventTransaction, EventWriter, TranscriptWriterLock};
+
+#[cfg(test)]
+use crate::context_tree::{
+    ContextBlockRef, ContextNodeId, ContextNodeStatus, ContextSourceRef, ContextTreeOp,
+};
+#[cfg(test)]
+use crate::request_builder::{HistoryItem, HistoryToolCall};
+#[cfg(test)]
+use crate::user_content::UserMessageContent;
+#[cfg(test)]
+use crate::workflow_state::{AutoContinueState, TodoItem};
+#[cfg(test)]
+use files::unix_timestamp_ms;
+#[cfg(test)]
+use serde_json::Value;
+#[cfg(test)]
+use std::fs::OpenOptions;
+#[cfg(test)]
+use std::io::{self, Write};
+#[cfg(test)]
+use std::{fs, path::PathBuf};
+#[cfg(test)]
+use summary::summarize_session_file;
+
+#[cfg(test)]
+#[path = "../tests/internal/event_store/event_store_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "../tests/internal/event_store/event_store_user_shell_tests.rs"]
+mod user_shell_tests;

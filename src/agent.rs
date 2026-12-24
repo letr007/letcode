@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{Instrument, debug, warn};
 
 use crate::config::{ApiProtocol, CompactionConfig, ModelRoute, ProviderConfig, RetryConfig};
+use crate::event_store::ROOT_CONTEXT_BRANCH_ID;
 use crate::model_runtime::{ResolvedModelRoute, ResolvedRuntimeCatalog};
 #[cfg(test)]
 use crate::permission::ToolScope;
@@ -28,6 +29,7 @@ use crate::runtime_context::{
     FrameVisibility, RuntimeFrame, RuntimeFrameIdSeed, RuntimeFrameKind, RuntimeFrameProvenance,
     RuntimeSnapshot, RuntimeSource, SourceSpan,
 };
+use crate::session::ContextScopeState;
 use crate::skills::{
     SkillCard, SkillRegistry, SkillResourceListTool, SkillResourceReadTool, SkillTool,
     reconcile_loaded_skill_material as reconcile_snapshot_skill_material,
@@ -40,7 +42,6 @@ use crate::tool::{
 };
 use crate::tool_format::format_tool_call;
 use crate::tool_names;
-use crate::transcript::{ContextScopeState, ROOT_CONTEXT_BRANCH_ID};
 use crate::user_content::UserMessageContent;
 use indexmap::IndexMap;
 
@@ -50,8 +51,6 @@ mod auto_review;
 mod catalog;
 #[path = "agent/compaction.rs"]
 pub(crate) mod compaction;
-#[path = "agent/event_journal.rs"]
-pub(crate) mod event_journal;
 #[path = "agent/events.rs"]
 mod events;
 #[path = "agent/fake_context.rs"]
@@ -68,7 +67,7 @@ pub(crate) use crate::permission::{AutoReviewOutcome, AutoReviewResolution};
 pub(crate) use auto_review::{AutoReviewService, REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA};
 
 #[cfg(test)]
-pub(crate) use crate::transcript::{CompactionCheckpoint, CompactionFileOperations};
+pub(crate) use crate::event_store::{CompactionCheckpoint, CompactionFileOperations};
 pub use crate::workflow_state::{AutoContinueState, TodoItem, TodoStatus};
 pub use catalog::{AgentFactory, AgentTemplate};
 pub(crate) use catalog::{
@@ -506,12 +505,12 @@ pub trait SubagentDelegate: Send + Sync {
 
     fn for_child(
         &self,
-        _transcript: Arc<Mutex<crate::transcript::TranscriptRecorder>>,
+        _transcript: Arc<Mutex<crate::session::TranscriptRecorder>>,
     ) -> Result<Arc<dyn SubagentDelegate>> {
         bail!("recursive delegation is unavailable in this subagent runtime")
     }
 
-    fn take_completed(&self) -> Result<Vec<crate::transcript::SubagentRunSummary>> {
+    fn take_completed(&self) -> Result<Vec<crate::event_store::SubagentRunSummary>> {
         Ok(Vec::new())
     }
 
@@ -546,7 +545,7 @@ pub struct SubagentInvocation {
     pub parent_tool_call_id: Option<String>,
 }
 
-pub use crate::transcript::{ConversationMessage, ConversationRole};
+pub use crate::event_store::{ConversationMessage, ConversationRole};
 
 const DEFAULT_AGENT_PRELUDE: &str = r#"你是运行在本地仓库中的编程代理。
 基于项目真实状态工作。改代码前先读相关文件，做符合现有模式、最小且正确的改动，改完运行与改动相称的验证。
@@ -617,7 +616,7 @@ impl TurnContinuationQueue {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PendingTurnContinuation {
-    pub result: Option<crate::transcript::SubagentRunSummary>,
+    pub result: Option<crate::event_store::SubagentRunSummary>,
     pub resume: bool,
 }
 
@@ -665,7 +664,8 @@ pub struct Agent {
     context_scope_state: Arc<std::sync::Mutex<ContextScopeState>>,
     runtime_snapshot_provider: Option<RuntimeSnapshotProvider>,
     turn_continuation_provider: Option<TurnContinuationProvider>,
-    member_message_recorder: Option<Arc<dyn Fn(&str) -> Result<()> + Send + Sync>>,
+    member_message_recorder:
+        Option<Arc<dyn Fn(&UserMessageContent, TurnStartedEvent) -> Result<()> + Send + Sync>>,
     member_message_start: bool,
     logical_request_observations: LogicalRequestObservationTracker,
     active_epoch: Option<ActiveEpoch>,
@@ -1036,6 +1036,12 @@ impl Agent {
 
     pub(crate) fn session_id(&self) -> Option<&str> {
         self.runtime_snapshot.session_id.as_deref()
+    }
+
+    pub(crate) fn adopt_fork(&mut self, branch_id: String, checkout_sequence: u64) {
+        let context = &mut self.runtime_snapshot.active_context;
+        context.parent_branch_id = Some(std::mem::replace(&mut context.branch_id, branch_id));
+        self.runtime_snapshot.context_scope_revision = checkout_sequence;
     }
 
     pub(crate) async fn prepare_user_content(
@@ -2227,7 +2233,7 @@ impl Agent {
 
     pub(crate) fn set_member_message_recorder(
         &mut self,
-        recorder: Arc<dyn Fn(&str) -> Result<()> + Send + Sync>,
+        recorder: Arc<dyn Fn(&UserMessageContent, TurnStartedEvent) -> Result<()> + Send + Sync>,
     ) {
         self.member_message_recorder = Some(recorder);
     }
@@ -2261,7 +2267,7 @@ impl Agent {
 
     pub(crate) fn child_delegate(
         &self,
-        transcript: Arc<Mutex<crate::transcript::TranscriptRecorder>>,
+        transcript: Arc<Mutex<crate::session::TranscriptRecorder>>,
     ) -> Result<Arc<dyn SubagentDelegate>> {
         self.subagent_delegate
             .as_ref()
@@ -3829,16 +3835,18 @@ impl Agent {
 
     #[cfg(test)]
     fn try_prepare_turn_prelude(&mut self) -> Result<Vec<PromptMessage>> {
+        self.begin_turn(|_| Ok(()))?;
         self.try_prepare_turn_prelude_with_skills(&[])
     }
 
-    fn try_prepare_turn_prelude_with_skills(
+    pub(crate) fn begin_turn(
         &mut self,
-        selected_skills: &[String],
-    ) -> Result<Vec<PromptMessage>> {
-        let manual_skill_material = self.manual_skill_material_messages(selected_skills)?;
+        commit: impl FnOnce(TurnStartedEvent) -> Result<()>,
+    ) -> Result<()> {
+        let turn_id = self.next_turn_id.saturating_add(1);
+        commit(TurnStartedEvent { turn_id })?;
         self.invalidate_request_projection();
-        self.next_turn_id = self.next_turn_id.saturating_add(1);
+        self.next_turn_id = turn_id;
         self.turn = TurnRuntimeState::new(self.next_turn_id);
         self.turn.redaction_enabled = self
             .pending_redaction_enabled
@@ -3849,7 +3857,14 @@ impl Agent {
             self.turn.pressure_compaction.suppress();
         }
         self.runtime_snapshot.current_turn_id = Some(self.next_turn_id);
+        Ok(())
+    }
 
+    fn try_prepare_turn_prelude_with_skills(
+        &mut self,
+        selected_skills: &[String],
+    ) -> Result<Vec<PromptMessage>> {
+        let manual_skill_material = self.manual_skill_material_messages(selected_skills)?;
         let fake_protocol = self
             .resolved_model_route()
             .map(|route| route.protocol_id.clone());
@@ -4017,7 +4032,7 @@ impl Agent {
                 let text = self.append_internal_continuation(text)?;
                 on_event(AgentEvent::InternalContinuation {
                     text,
-                    source: crate::transcript::InternalContinuationSource::AutoContinue,
+                    source: crate::event_store::InternalContinuationSource::AutoContinue,
                 })
                 .await?;
                 on_event(AgentEvent::AutoContinuationScheduled {
@@ -4055,12 +4070,7 @@ impl Agent {
             *continuation_count,
             validation_advisory_emitted,
         ));
-        if self.subagents_policy().mode == crate::config::SubagentMode::Swarm {
-            on_event(finalized).await?;
-        } else {
-            Self::emit_audit_event(on_event, finalized, "turn_finalized").await;
-        }
-
+        on_event(finalized).await?;
         self.finish_current_turn()?;
 
         Ok(false)
@@ -4113,12 +4123,6 @@ impl Agent {
                 event_kind,
                 "audit event handler failed; continuing agent turn"
             );
-        }
-    }
-
-    fn turn_started_event(&self) -> TurnStartedEvent {
-        TurnStartedEvent {
-            turn_id: self.turn.turn_id,
         }
     }
 
@@ -4262,14 +4266,9 @@ impl Agent {
         Ok(text)
     }
 
-    pub(crate) fn begin_internal_continuation_turn(&mut self) -> Result<()> {
-        let _ = self.try_prepare_turn_prelude_with_skills(&[])?;
-        Ok(())
-    }
-
     pub(crate) fn install_background_subagent_result(
         &mut self,
-        result: &crate::transcript::SubagentRunSummary,
+        result: &crate::event_store::SubagentRunSummary,
     ) -> Result<()> {
         self.record_background_subagent_effects(result);
         Ok(())
@@ -4277,7 +4276,7 @@ impl Agent {
 
     fn record_background_subagent_effects(
         &mut self,
-        result: &crate::transcript::SubagentRunSummary,
+        result: &crate::event_store::SubagentRunSummary,
     ) {
         let parent_tool = subagent_tool_name_for_agent_name(&result.agent_name)
             .map(ToString::to_string)
@@ -4313,7 +4312,7 @@ impl Agent {
     }
 
     #[cfg(test)]
-    fn child_effect_counts_for_test(&self) -> (usize, usize, usize) {
+    pub(crate) fn child_effect_counts_for_test(&self) -> (usize, usize, usize) {
         (
             self.turn.counters.child_write_effects,
             self.turn.counters.child_validation_effects,
@@ -4342,7 +4341,7 @@ impl Agent {
             .and_then(|data| data.get("structured_result"))
             .cloned()
             .and_then(|value| {
-                serde_json::from_value::<crate::transcript::StructuredSubagentResult>(value).ok()
+                serde_json::from_value::<crate::event_store::StructuredSubagentResult>(value).ok()
             })
         else {
             return;

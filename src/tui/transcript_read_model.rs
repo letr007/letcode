@@ -13,8 +13,8 @@ use super::timeline::{
     DelegationView, MessageRole, PermissionPromptStatus, Timeline, restored_tool_summary,
 };
 use crate::agent::AutoContinueState;
+use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::tool_format::format_tool_call;
-use crate::transcript::{TranscriptEvent, TranscriptRecord};
 use crate::user_content::UserMessageSubmission;
 
 pub(crate) fn timeline_from_transcript_records(records: &[TranscriptRecord]) -> Timeline {
@@ -186,7 +186,7 @@ impl TranscriptTimelineProjection {
                 ..
             } => self.timeline.push_restored_message(
                 MessageRole::Assistant,
-                crate::transcript::format_context_experiment_return(
+                crate::projection::format_context_experiment_return(
                     branch_id,
                     outcome,
                     summary,

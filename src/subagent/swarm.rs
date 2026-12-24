@@ -4,9 +4,9 @@ use std::path::Path;
 use anyhow::{Result, anyhow, ensure};
 use serde::Serialize;
 
-use crate::transcript::{TranscriptEvent, TranscriptRecord};
+use crate::event_store::{TranscriptEvent, TranscriptRecord};
 
-pub use crate::transcript::SwarmMember;
+pub use crate::event_store::SwarmMember;
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct SwarmJob {
@@ -92,21 +92,21 @@ pub(super) fn read_session(
     child: bool,
 ) -> Result<Vec<TranscriptRecord>> {
     let live = if child {
-        crate::transcript::child_session_path(sessions_dir, session_id)
+        crate::event_store::child_session_path(sessions_dir, session_id)
     } else {
         sessions_dir.join(format!("{session_id}.jsonl"))
     };
     if live.exists() {
-        return crate::transcript::read_records_allow_partial_tail(live);
+        return crate::event_store::read_records_allow_partial_tail(live);
     }
     let archived = if child {
-        crate::transcript::archive_index::child_transcript_path(sessions_dir, session_id)
+        crate::event_store::archive_index::child_transcript_path(sessions_dir, session_id)
     } else {
-        crate::transcript::archive_index::transcript_path(sessions_dir, session_id)
+        crate::event_store::archive_index::transcript_path(sessions_dir, session_id)
     };
     let file = std::fs::File::open(&archived)?;
     let content = zstd::stream::decode_all(file)?;
-    crate::transcript::parse_records_content(&archived, std::str::from_utf8(&content)?, true)
+    crate::event_store::parse_records_content(&archived, std::str::from_utf8(&content)?, true)
 }
 
 pub(crate) fn project(
@@ -132,7 +132,7 @@ pub(crate) fn project(
         "swarm root is a member"
     );
     ensure!(
-        crate::transcript::restore_subagents_policy(&root_records)?.mode
+        crate::projection::restore_subagents_policy(&root_records)?.mode
             == crate::config::SubagentMode::Swarm,
         "swarm root policy mismatch"
     );
@@ -147,7 +147,7 @@ pub(crate) fn project(
         }
     }
     let mut snapshot = SwarmSnapshot {
-        policy: crate::transcript::restore_subagents_policy(&root_records)?,
+        policy: crate::projection::restore_subagents_policy(&root_records)?,
         root: SwarmJob {
             session_id: root_id.to_string(),
             child_session_id: None,

@@ -1,11 +1,11 @@
 use crate::historian::{HistorianOutput, HistorianOutputSink, HistorianRuntime};
+use crate::session::TranscriptRecorder;
 use crate::session::child_view::ChildLiveText;
 use crate::session::runner::{
     SessionTransportEvent, SessionTransportEventSender, subagent_event_sender,
 };
 use crate::session::{AssistantDeltaEvent, SessionEvent, TurnOutcome};
 use crate::subagent::{SubagentPool, SubagentRunSummary};
-use crate::transcript::TranscriptRecorder;
 use anyhow::Result;
 use std::sync::{Arc, Mutex};
 

@@ -3,7 +3,11 @@ use std::sync::Arc;
 use crate::agent::AutoReviewOutcome;
 #[cfg(test)]
 use crate::agent::{Agent, AgentTemplate, AutoReviewResolution, AutoReviewService};
+#[cfg(test)]
+use crate::event_store::{TranscriptEvent, read_records_allow_partial_tail};
 use crate::permission::{PermissionRequest, ResolutionSink};
+#[cfg(test)]
+use crate::session::TranscriptRecorder;
 use crate::session::event::PermissionResolutionEvent;
 use crate::session::runner::{
     SessionTransportEvent, SessionTransportEventSender, subagent_event_sender,
@@ -13,8 +17,6 @@ use crate::subagent::events::SubagentEventSender;
 use crate::subagent::{SubagentPool, SubagentRunGovernance, SubagentStatus};
 #[cfg(test)]
 use crate::tool::NormalizedSubagentInput;
-#[cfg(test)]
-use crate::transcript::{TranscriptEvent, TranscriptRecorder, read_records_allow_partial_tail};
 #[cfg(test)]
 use crate::user_content::UserMessageContent;
 #[cfg(test)]

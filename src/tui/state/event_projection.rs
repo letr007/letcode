@@ -445,8 +445,8 @@ pub(super) fn project_child_timeline_state(
 
 #[cfg(test)]
 pub(super) fn project_context_pane(records: &[TranscriptRecord]) -> Result<ContextPaneState> {
-    let tree = transcript_projection::project_context_tree(records)?;
-    let view = transcript_projection::project_context_view(records)?;
+    let tree = crate::projection::project_context_tree(records)?;
+    let view = crate::projection::project_context_view(records)?;
     let open_detail = view
         .view_state
         .open_detail_block_id()

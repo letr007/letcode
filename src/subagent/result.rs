@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use crate::tagged_text::{bounded, recover_blocks};
 
-pub use crate::transcript::{
+pub use crate::event_store::{
     StructuredSubagentResult, SubagentFailureKind, SubagentRunSummary, SubagentStatus,
 };
 

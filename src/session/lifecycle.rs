@@ -12,15 +12,15 @@ use std::sync::{Arc, LazyLock, Mutex};
 use anyhow::{Result, anyhow};
 
 use crate::agent::{Agent, PreparedPrimaryRoute};
+use crate::event_store::{
+    ROOT_CONTEXT_BRANCH_ID, read_records, remove_empty_session_file, resolve_session_id,
+};
+use crate::projection::{RuntimeRestoreSnapshot, SessionContextCursor};
 use crate::runtime_context::{RuntimeActiveContext, RuntimeSnapshot};
+use crate::session::TranscriptRecorder;
 use crate::session::archive::merged_session_summaries;
 use crate::session::context_scope::{apply_prepared_context_scope, prepare_context_scope};
 use crate::session::restore::project_runtime_restore_snapshot_with_children;
-use crate::transcript::transcript_projection::{RuntimeRestoreSnapshot, SessionContextCursor};
-use crate::transcript::{
-    ROOT_CONTEXT_BRANCH_ID, TranscriptRecorder, read_records, remove_empty_session_file,
-    resolve_session_id,
-};
 
 static SESSIONS_DIR: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
 
@@ -48,7 +48,7 @@ pub fn bootstrap_new_transcript(
     let recorded = (|| -> Result<()> {
         recorder.record_session_started(model.into())?;
         if let Some(workspace) = workspace {
-            recorder.record_session_workspace(crate::transcript::workspace_root(workspace))?;
+            recorder.record_session_workspace(crate::event_store::workspace_root(workspace))?;
         }
         Ok(())
     })();
@@ -284,7 +284,7 @@ pub fn resolve_session_prefix(
 pub fn load_session_records(
     sessions_dir: impl AsRef<Path>,
     session_id: &str,
-) -> Result<Vec<crate::transcript::TranscriptRecord>> {
+) -> Result<Vec<crate::event_store::TranscriptRecord>> {
     read_records(sessions_dir.as_ref().join(format!("{session_id}.jsonl")))
 }
 
@@ -303,7 +303,7 @@ pub fn open_resume_transcript(
 pub fn open_resume_transcript_with_records(
     sessions_dir: impl AsRef<Path>,
     session_id: &str,
-    records: &[crate::transcript::TranscriptRecord],
+    records: &[crate::event_store::TranscriptRecord],
 ) -> Result<TranscriptRecorder> {
     TranscriptRecorder::open_existing_with_records(sessions_dir.as_ref(), session_id, records)
 }

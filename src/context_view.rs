@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::context_tree::{ContextNodeId, ContextTreeOp, ContextTreeState};
+use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::protocol_frames::SourceSpan;
-use crate::transcript::{TranscriptEvent, TranscriptRecord};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -497,7 +497,7 @@ fn sorted_context_blocks(
 
 #[cfg(test)]
 pub(crate) fn project_context_view(records: &[TranscriptRecord]) -> Result<ContextViewProjection> {
-    crate::transcript::transcript_projection::validate_context_projection_events(records)?;
+    crate::projection::validate_context_projection_events(records)?;
     project_context_view_unvalidated(records)
 }
 

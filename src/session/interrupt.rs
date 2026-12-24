@@ -1,87 +1,66 @@
-use crate::transcript::{TranscriptEvent, TranscriptRecord};
+use std::collections::HashSet;
 
-fn active_turn_start_index(records: &[TranscriptRecord]) -> Option<usize> {
-    let mut active_turn = None;
-    for (index, record) in records.iter().enumerate() {
-        match &record.event {
-            TranscriptEvent::TurnStarted(event) => active_turn = Some((event.turn_id, index)),
-            TranscriptEvent::TurnInterrupted { turn_id }
-                if active_turn.is_none()
-                    || turn_id.is_none()
-                    || active_turn.map(|(id, _)| id) == *turn_id =>
-            {
-                active_turn = None;
-            }
-            TranscriptEvent::TurnFinalized(event)
-                if active_turn.map(|(id, _)| id) == Some(event.turn_id) =>
-            {
-                active_turn = None;
-            }
-            _ => {}
+use crate::event_store::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord};
+use crate::session::TranscriptRecorder;
+
+pub(super) fn recovery_events(
+    recorder: &TranscriptRecorder,
+) -> Vec<(TranscriptEvent, Option<String>)> {
+    let mut turns = recorder
+        .active_turn_trackers
+        .iter()
+        .filter_map(|(branch, tracker)| {
+            Some((tracker.turn_id?, branch, &tracker.unfinished_tool_calls))
+        })
+        .collect::<Vec<_>>();
+    turns.sort_unstable_by_key(|(id, branch, _)| (*id, *branch));
+
+    let mut events = Vec::new();
+    let mut interrupted = Vec::new();
+    for (turn_id, branch, calls) in turns {
+        let branch = (branch != ROOT_CONTEXT_BRANCH_ID).then(|| branch.clone());
+        for (call_id, name) in calls {
+            events.push((
+                TranscriptEvent::ToolCallCancelled {
+                    call_id: call_id.clone(),
+                    name: name.clone(),
+                },
+                branch.clone(),
+            ));
         }
+        interrupted.push((
+            TranscriptEvent::TurnInterrupted {
+                turn_id: Some(turn_id),
+            },
+            branch,
+        ));
     }
-    active_turn.map(|(_, index)| index)
+    events.extend(interrupted_tasks(recorder.records()));
+    events.extend(interrupted);
+    events
 }
 
-/// Returns tool calls started by the currently active turn that have not reached
-/// a terminal transcript event.
-pub(crate) fn unfinished_tool_calls_in_active_turn(
-    records: &[TranscriptRecord],
-) -> Vec<(String, String)> {
-    let Some(start_index) = active_turn_start_index(records) else {
-        return Vec::new();
-    };
-
-    let mut unfinished = Vec::new();
-    for record in &records[start_index + 1..] {
-        match &record.event {
-            TranscriptEvent::AssistantTurn(turn) => {
-                for call in turn.calls() {
-                    if !unfinished.iter().any(|(id, _)| id == &call.call_id) {
-                        unfinished.push((call.call_id.clone(), call.name.clone()));
-                    }
+fn interrupted_tasks(records: &[TranscriptRecord]) -> Vec<(TranscriptEvent, Option<String>)> {
+    let mut finished_shells = HashSet::new();
+    let mut seen_runs = HashSet::new();
+    let mut events = Vec::new();
+    for record in records.iter().rev() {
+        let event = match &record.event {
+            TranscriptEvent::UserShellFinished { id, .. } => {
+                finished_shells.insert(id);
+                continue;
+            }
+            TranscriptEvent::UserShellStarted { id, command } if !finished_shells.remove(id) => {
+                TranscriptEvent::UserShellFinished {
+                    id: id.clone(),
+                    command: command.clone(),
+                    result: Err("Interrupted while resuming the session".into()),
                 }
             }
-            TranscriptEvent::AssistantToolCallBatch { calls, .. } => {
-                for call in calls {
-                    if !unfinished.iter().any(|(id, _)| id == &call.call_id) {
-                        unfinished.push((call.call_id.clone(), call.name.clone()));
-                    }
-                }
+            TranscriptEvent::SubagentResult { run_id, .. } => {
+                seen_runs.insert(run_id);
+                continue;
             }
-            TranscriptEvent::ToolCallStarted { call_id, name, .. }
-                if !unfinished.iter().any(|(id, _)| id == call_id) =>
-            {
-                unfinished.push((call_id.clone(), name.clone()));
-            }
-            TranscriptEvent::ToolCallFinished { call_id, .. }
-            | TranscriptEvent::ToolCallCancelled { call_id, .. } => {
-                unfinished.retain(|(id, _)| id != call_id);
-            }
-            _ => {}
-        }
-    }
-    unfinished
-}
-
-pub(crate) struct UnfinishedSubagentRun {
-    pub run_id: String,
-    pub parent_session_id: String,
-    pub parent_run_id: String,
-    pub child_session_id: String,
-    pub agent_name: String,
-}
-
-pub(crate) fn unfinished_subagent_runs_in_active_turn(
-    records: &[TranscriptRecord],
-) -> Vec<UnfinishedSubagentRun> {
-    let Some(start_index) = active_turn_start_index(records) else {
-        return Vec::new();
-    };
-
-    let mut unfinished = Vec::new();
-    for record in &records[start_index + 1..] {
-        match &record.event {
             TranscriptEvent::SubagentStarted {
                 run_id,
                 parent_session_id,
@@ -89,25 +68,25 @@ pub(crate) fn unfinished_subagent_runs_in_active_turn(
                 child_session_id,
                 agent_name,
                 ..
-            } if !unfinished
-                .iter()
-                .any(|run: &UnfinishedSubagentRun| run.run_id == *run_id) =>
-            {
-                unfinished.push(UnfinishedSubagentRun {
+            } if parent_session_id == &record.session_id && seen_runs.insert(run_id) => {
+                TranscriptEvent::SubagentResult {
                     run_id: run_id.clone(),
                     parent_session_id: parent_session_id.clone(),
                     parent_run_id: parent_run_id.clone(),
                     child_session_id: child_session_id.clone(),
                     agent_name: agent_name.clone(),
-                });
+                    status: "interrupted".into(),
+                    summary: "Interrupted while resuming the parent session".into(),
+                    background: false,
+                    structured_result: None,
+                }
             }
-            TranscriptEvent::SubagentResult { run_id, .. } => {
-                unfinished.retain(|run| run.run_id != *run_id);
-            }
-            _ => {}
-        }
+            _ => continue,
+        };
+        events.push((event, record.context_branch_id.clone()));
     }
-    unfinished
+    events.reverse();
+    events
 }
 
 #[cfg(test)]

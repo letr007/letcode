@@ -9,13 +9,13 @@ use serde_json::json;
 use crate::agent::{
     Agent, SubagentDelegate, SubagentInvocation, subagent_tool_name_for_agent_name,
 };
+use crate::session::TranscriptRecorder;
 use crate::session::child_view::ChildLiveText;
 use crate::session::engine::{SessionEngineCommand, SessionEngineControl};
 use crate::subagent::{
     ChildCompletions, SubagentControl, SubagentFailureKind, SubagentPool, SubagentStatus,
 };
 use crate::tool::ToolResult;
-use crate::transcript::TranscriptRecorder;
 
 use super::events::{SessionTransportEvent, SessionTransportEventSender};
 use super::formatting::compact_subagent_summary;
@@ -110,7 +110,7 @@ impl RunnerSubagentDelegate {
             .transcript
             .lock()
             .map_err(|_| anyhow!("transcript recorder poisoned"))
-            .and_then(|recorder| crate::transcript::read_records(recorder.path()))?;
+            .and_then(|recorder| crate::event_store::read_records(recorder.path()))?;
         let child = SubagentPool::child_sessions(&self.sessions_dir, &parent_records)
             .into_iter()
             .find(|child| child.child_session_id == target_child_session_id)
@@ -125,12 +125,12 @@ impl RunnerSubagentDelegate {
                 child.agent_name
             );
         }
-        let child_records = crate::transcript::read_records_allow_partial_tail(
-            crate::transcript::child_sessions_dir(&self.sessions_dir)
+        let child_records = crate::event_store::read_records_allow_partial_tail(
+            crate::event_store::child_sessions_dir(&self.sessions_dir)
                 .join(format!("{target_child_session_id}.jsonl")),
         )?;
         let recorded_route =
-            crate::transcript::restore_latest_model(&child_records).ok_or_else(|| {
+            crate::projection::restore_latest_model(&child_records).ok_or_else(|| {
                 anyhow!(
                     "takeover failed: child `{target_child_session_id}` has no recorded model route"
                 )
@@ -173,12 +173,12 @@ impl RunnerSubagentDelegate {
         ToolResult::err_with_data(tool_name, summary, data)
     }
 
-    fn parent_records(&self) -> Result<Vec<crate::transcript::TranscriptRecord>> {
+    fn parent_records(&self) -> Result<Vec<crate::event_store::TranscriptRecord>> {
         self.transcript
             .lock()
             .map_err(|_| anyhow!("transcript recorder poisoned"))
             .and_then(|recorder| {
-                crate::transcript::read_records_allow_partial_tail(recorder.path())
+                crate::event_store::read_records_allow_partial_tail(recorder.path())
             })
     }
 
@@ -268,7 +268,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
         let Some(first) = records.first() else {
             return Ok(false);
         };
-        if crate::transcript::restore_subagents_policy(&records)?.mode
+        if crate::projection::restore_subagents_policy(&records)?.mode
             != crate::config::SubagentMode::Swarm
         {
             return Ok(false);
@@ -287,7 +287,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
         let Some(first) = records.first() else {
             return Ok(None);
         };
-        if crate::transcript::restore_subagents_policy(&records)?.mode
+        if crate::projection::restore_subagents_policy(&records)?.mode
             != crate::config::SubagentMode::Swarm
         {
             return Ok(None);
@@ -377,7 +377,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                     .map_err(|_| anyhow!("transcript recorder poisoned"))?
                     .record_internal_continuation(
                         text,
-                        crate::transcript::InternalContinuationSource::SubagentCompletion,
+                        crate::event_store::InternalContinuationSource::SubagentCompletion,
                     )?;
                 completed.push(result.clone());
                 Ok(())
@@ -431,8 +431,8 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                 )));
             }
             let target_child_session_id = invocation.input.target_child_session_id.clone();
-            let parent_session_id = match self.transcript.lock() {
-                Ok(recorder) => recorder.session_id().to_string(),
+            let (parent_session_id, launch_revision) = match self.transcript.lock() {
+                Ok(recorder) => (recorder.session_id().to_string(), recorder.sequence()),
                 Err(_) => {
                     let summary = "transcript recorder poisoned".to_string();
                     let data = json!({
@@ -535,6 +535,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                             let _ = control_tx.send(SessionEngineControl::Command(
                                 SessionEngineCommand::BackgroundSubagentCompleted {
                                     generation,
+                                    launch_revision,
                                     parent_session_id,
                                     parent_tool_call_id,
                                     result,

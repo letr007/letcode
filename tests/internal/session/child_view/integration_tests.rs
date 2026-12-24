@@ -13,9 +13,9 @@ fn child(id: &str) -> ChildSessionSummary {
     }
 }
 
-use crate::transcript::{
+use crate::event_store::{
     JOURNAL_SCHEMA_VERSION, JournalRecordEnvelope, TranscriptAssistantTurn, TranscriptEvent,
-    TranscriptRecord, journal_scope_for, serialize_journal_record,
+    TranscriptRecord, child_sessions_dir, journal_scope_for, serialize_journal_record,
 };
 
 fn journal_line(session_id: &str, sequence: u64, event: TranscriptEvent) -> String {
@@ -100,6 +100,40 @@ fn project_child(dir: &Path, child_id: &str) -> ChildViewProjection {
     )
     .expect("project the child view")
     .expect("a child to view")
+}
+
+#[test]
+fn session_members_show_a_recovered_child_result_only_after_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut parent = TranscriptRecorder::create(dir.path()).unwrap();
+    let parent_id = parent.session_id().to_owned();
+    let child = TranscriptRecorder::create(child_sessions_dir(dir.path())).unwrap();
+    parent
+        .record_subagent_started(
+            "run",
+            &parent_id,
+            "turn",
+            child.session_id(),
+            "explorer",
+            "inspect",
+            1,
+        )
+        .unwrap();
+    let events = crate::session::interrupt::recovery_events(&parent);
+    parent.append_transaction(events).unwrap();
+    let path = parent.path().to_owned();
+    drop(parent);
+
+    let journal = std::fs::read_to_string(&path).unwrap();
+    let (pending, _) = journal.trim_end().rsplit_once('\n').unwrap();
+    std::fs::write(&path, format!("{pending}\n")).unwrap();
+    let children = project_session_members(dir.path(), &parent_id).unwrap();
+    assert_eq!(children[0].status, "running");
+    assert_eq!(children[0].summary, "inspect");
+
+    std::fs::write(&path, journal).unwrap();
+    let children = project_session_members(dir.path(), &parent_id).unwrap();
+    assert_eq!(children[0].status, "interrupted");
 }
 
 /// The from-file child view drops a torn assistant tail instead of showing it as in-progress.

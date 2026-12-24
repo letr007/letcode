@@ -27,7 +27,7 @@ pub struct SpawnedServerSession {
     pub context_branch: Option<String>,
     pub todos: Vec<TodoItemView>,
     pub token_usage: Option<TokenUsageView>,
-    pub records: Vec<crate::transcript::TranscriptRecord>,
+    pub records: Vec<crate::event_store::TranscriptRecord>,
 }
 
 pub type ServerSessionFactory =

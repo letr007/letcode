@@ -5,15 +5,19 @@ use anyhow::{Result, anyhow};
 use tokio::sync::oneshot;
 use tracing::warn;
 
-use crate::agent::event_journal::{ContextProjection, JournalEffect, persist_agent_event};
 use crate::agent::{Agent, AgentEvent, SubagentDelegate};
+use crate::event_store::{
+    InternalContinuationSource, TranscriptEvent, any_record_where, record_is_session_title,
+    record_is_user_message,
+};
 use crate::permission::PermissionApproval;
+use crate::session::TranscriptRecorder;
 use crate::session::child_view::ChildLiveText;
+use crate::session::journal::{
+    ContextProjection, JournalEffect, persist_agent_event, persist_turn_start,
+};
 use crate::subagent::SubagentPool;
 use crate::subagent::events::SubagentEventSender;
-use crate::transcript::{
-    TranscriptRecorder, any_record_where, record_is_session_title, record_is_user_message,
-};
 use crate::user_content::{UserMessageContent, UserMessageSubmission};
 
 #[path = "events.rs"]
@@ -339,32 +343,39 @@ where {
                 .map_err(|_| anyhow!("turn continuation queue poisoned"))?;
             Ok(queue.drain_ready())
         }));
-        self.run_prompt_with_options(continuation_guard.agent(), prompt, true)
+        self.run_user_prompt(continuation_guard.agent(), prompt)
             .await
     }
 
-    #[cfg(test)]
-    pub async fn continue_session(&self, agent: &mut Agent) -> Result<String>
-where {
-        let queue = Arc::new(Mutex::new(crate::agent::TurnContinuationQueue::default()));
-        self.run_existing_history_with_continuations(agent, queue)
-            .await
+    fn start_turn(&self, agent: &mut Agent, trigger: TranscriptEvent) -> Result<Option<u64>> {
+        let mut sequence = None;
+        let mut checkout = None;
+        agent
+            .begin_turn(|start| {
+                self.record(|recorder| {
+                    let before = recorder.records().len();
+                    sequence = Some(persist_turn_start(recorder, trigger, start)?);
+                    checkout = crate::projection::latest_checkout(&recorder.records()[before..])
+                        .map(|(id, sequence)| (id.to_owned(), sequence));
+                    Ok(())
+                })
+            })
+            .or_else(|error| self.finish_with_error(error))?;
+        if let Some((branch, revision)) = checkout {
+            agent.adopt_fork(branch, revision);
+        }
+        if self.child_session_id.is_none() {
+            self.emit(SessionTransportEvent::TurnStarted)?;
+        }
+        Ok(sequence)
     }
 
-    #[cfg(test)]
-    pub(crate) async fn run_existing_history(&self, agent: &mut Agent) -> Result<String>
-where {
-        let queue = Arc::new(Mutex::new(crate::agent::TurnContinuationQueue::default()));
-        self.run_existing_history_with_continuations(agent, queue)
-            .await
-    }
-
-    pub(crate) async fn run_existing_history_with_continuations(
+    pub(crate) fn start_background_turn(
         &self,
         agent: &mut Agent,
-        turn_continuation_queue: Arc<Mutex<crate::agent::TurnContinuationQueue>>,
-    ) -> Result<String>
-where {
+        text: String,
+        source: InternalContinuationSource,
+    ) -> Result<()> {
         if let Some(transcript) = self.transcript.clone() {
             agent.clear_logical_checkpoint_candidate_provider();
             agent.set_runtime_snapshot_provider(Arc::new(move || {
@@ -372,10 +383,10 @@ where {
                     .lock()
                     .map_err(|_| anyhow!("transcript recorder poisoned"))?;
                 Ok(
-                    crate::transcript::transcript_projection::project_recorded_runtime_restore_snapshot(
+                    crate::projection::project_recorded_runtime_restore_snapshot(
                         transcript.session_id().to_string(),
                         transcript.records().to_vec(),
-                        crate::transcript::transcript_projection::SessionContextCursor {
+                        crate::projection::SessionContextCursor {
                             branch_id: transcript.current_context_branch_id().map(str::to_string),
                             leaf_sequence: None,
                         },
@@ -385,11 +396,35 @@ where {
                 )
             }));
         }
-        if let Some(delegate) = self.subagent_delegate.clone() {
-            agent.set_subagent_delegate(delegate);
-        }
-        agent.prepare_subagent_runtime()?;
+        self.prepare_subagent_runtime(agent)
+            .or_else(|error| self.finish_with_error(error))?;
         self.install_member_message_recorder(agent);
+        let redaction_enabled = crate::redact::active().is_some();
+        agent.set_pending_redaction_enabled(redaction_enabled);
+        self.record(|recorder| recorder.record_session_redaction(redaction_enabled))
+            .or_else(|error| self.finish_with_error(error))?;
+        let text = agent
+            .prepare_text(&text)
+            .or_else(|error| self.finish_with_error(error))?;
+        self.start_turn(
+            agent,
+            TranscriptEvent::InternalContinuation {
+                text: text.clone(),
+                source,
+            },
+        )?;
+        agent
+            .append_prepared_history_item(
+                crate::request_builder::HistoryItem::internal_continuation(text),
+            )
+            .or_else(|error| self.finish_with_error(error))
+    }
+
+    pub(crate) async fn run_background_continuation(
+        &self,
+        agent: &mut Agent,
+        turn_continuation_queue: Arc<Mutex<crate::agent::TurnContinuationQueue>>,
+    ) -> Result<String> {
         let continuation_queue = Arc::clone(&turn_continuation_queue);
         let mut continuation_guard = agent.turn_continuation_provider_guard(Arc::new(move || {
             let mut queue = continuation_queue
@@ -398,9 +433,6 @@ where {
             Ok(queue.drain_ready())
         }));
         let agent = continuation_guard.agent();
-        let redaction_enabled = crate::redact::active().is_some();
-        agent.set_pending_redaction_enabled(redaction_enabled);
-        self.record(|recorder| recorder.record_session_redaction(redaction_enabled))?;
         let sender = self.event_tx.clone();
         let response = agent
             .run_prepared_stream_content_with_interactions_async(
@@ -567,11 +599,10 @@ where {
         }
     }
 
-    async fn run_prompt_with_options(
+    async fn run_user_prompt(
         &self,
         agent: &mut Agent,
         prompt: UserMessageSubmission,
-        record_user_prompt: bool,
     ) -> Result<String>
 where {
         let prompt_content = prompt.content.clone();
@@ -582,10 +613,10 @@ where {
                     .lock()
                     .map_err(|_| anyhow!("transcript recorder poisoned"))?;
                 Ok(
-                    crate::transcript::transcript_projection::project_recorded_runtime_restore_snapshot(
+                    crate::projection::project_recorded_runtime_restore_snapshot(
                         transcript.session_id().to_string(),
                         transcript.records().to_vec(),
-                        crate::transcript::transcript_projection::SessionContextCursor {
+                        crate::projection::SessionContextCursor {
                             branch_id: transcript.current_context_branch_id().map(str::to_string),
                             leaf_sequence: None,
                         },
@@ -603,44 +634,33 @@ where {
         }
         agent.prepare_subagent_runtime()?;
         self.install_member_message_recorder(agent);
-        let prompt_content = match agent.prepare_user_content(prompt_content).await {
-            Ok(content) => content,
-            Err(error) => {
-                self.finish_with_error(error)?;
-                unreachable!()
-            }
-        };
+        let prompt_content = agent
+            .prepare_user_content(prompt_content)
+            .await
+            .or_else(|error| self.finish_with_error(error))?;
         let redaction_enabled = agent.pending_redaction_enabled();
         self.record(|recorder| recorder.record_session_redaction(redaction_enabled))
             .or_else(|error| self.finish_with_error(error))?;
-        let pending_title = match self.pending_session_title(agent, record_user_prompt) {
-            Ok(pending_title) => pending_title,
-            Err(error) => {
-                self.finish_with_error(error)?;
-                unreachable!("finish_with_error always returns an error");
-            }
-        };
-        if record_user_prompt {
-            let mut recorded_user_sequence = None;
-            self.record(|recorder| {
-                recorder.record_user_message_content(prompt_content.clone())?;
-                recorded_user_sequence = Some(recorder.sequence);
-                Ok(())
-            })
+        let pending_title = self
+            .pending_session_title(agent)
             .or_else(|error| self.finish_with_error(error))?;
-            emit_context_projection_updates(
-                &self.event_tx,
-                &self.transcript,
-                self.child_session_id.as_deref(),
-                self.permission_origin.as_deref(),
-                self.parent_tool_call_id.as_deref(),
-            )
-            .or_else(|error| self.finish_with_error(error))?;
-            let mut user_event = UserMessageEvent::from_submission(prompt.clone());
-            user_event.message_id =
-                recorded_user_sequence.map(|sequence| format!("seq-{sequence}"));
-            self.emit(SessionTransportEvent::UserMessage(user_event))?;
-        }
+        let recorded_user_sequence = self.start_turn(
+            agent,
+            TranscriptEvent::UserMessage {
+                content: prompt_content.clone(),
+            },
+        )?;
+        emit_context_projection_updates(
+            &self.event_tx,
+            &self.transcript,
+            self.child_session_id.as_deref(),
+            self.permission_origin.as_deref(),
+            self.parent_tool_call_id.as_deref(),
+        )
+        .or_else(|error| self.finish_with_error(error))?;
+        let mut user_event = UserMessageEvent::from_submission(prompt.clone());
+        user_event.message_id = recorded_user_sequence.map(|sequence| format!("seq-{sequence}"));
+        self.emit(SessionTransportEvent::UserMessage(user_event))?;
         if let Some((session_id, mut title_agent)) = pending_title {
             if let Err(error) = self
                 .record_initial_session_title(&session_id, &prompt.content.text, redaction_enabled)
@@ -717,8 +737,6 @@ where {
             Arc::new(tokio::sync::Mutex::new(ToolBatchReconciliation::default()));
         let child_live_text = self.child_live_text.clone();
         let delta_live_text = child_live_text.clone();
-        let required_turn_close =
-            agent.subagents_policy().mode == crate::config::SubagentMode::Swarm;
         let response = agent
             .run_prepared_stream_content_with_interactions_async(
                 prompt_content.clone(),
@@ -784,13 +802,7 @@ where {
                                     })
                                 {
                                     Ok(effect) => effect,
-                                    Err(error)
-                                        if matches!(
-                                            event,
-                                            AgentEvent::TurnStarted(_)
-                                                | AgentEvent::ToolExecutionSummary(_)
-                                                | AgentEvent::TurnFinalized(_)
-                                        ) && !(required_turn_close && matches!(event, AgentEvent::TurnFinalized(_))) => {
+                                    Err(error) if matches!(event, AgentEvent::ToolExecutionSummary(_)) => {
                                             warn!(error = %error, "failed to record agent audit event; continuing runner");
                                             JournalEffect {
                                                 persisted: false,
@@ -922,9 +934,6 @@ where {
                                         parent_tool_call_id.as_deref(),
                                         SessionTransportEvent::RetryStarted(retry_lifecycle_event(retry)),
                                     )?;
-                                }
-                                AgentEvent::TurnStarted(event) => {
-                                    let _ = event;
                                 }
                                 AgentEvent::ReasoningDelta { item_id, delta } => {
                                     send_scoped_event(
@@ -1306,8 +1315,7 @@ where {
                         "{} (additionally failed to record transcript error: {})",
                         error_message, record_error
                     );
-                    self.finish_with_error(anyhow!(composite_message.clone()))?;
-                    return Err(anyhow!(composite_message));
+                    return self.finish_with_error(anyhow!(composite_message));
                 }
                 if let Err(projection_error) = emit_context_projection_updates(
                     &self.event_tx,
@@ -1321,7 +1329,7 @@ where {
                         error_message,
                         projection_error
                     );
-                    self.finish_with_error(composite)?;
+                    return self.finish_with_error(composite);
                 }
                 self.emit(SessionTransportEvent::Error(event))?;
                 self.emit(SessionTransportEvent::Done)?;
@@ -1392,35 +1400,33 @@ where {
         let child = self.child_session_id.clone();
         let origin = self.permission_origin.clone();
         let parent_call = self.parent_tool_call_id.clone();
-        agent.set_member_message_recorder(Arc::new(move |message| {
-            let display = match &transcript {
-                Some(transcript) => {
-                    let recorder = transcript
-                        .lock()
-                        .map_err(|_| anyhow!("transcript recorder poisoned"))?;
-                    crate::redact::restore_session_text(recorder.session_id(), message)
-                }
-                None => message.to_string(),
-            };
-            let submission = UserMessageSubmission::new(
+        agent.set_member_message_recorder(Arc::new(move |message, start| {
+            let mut event = UserMessageEvent::from_submission(UserMessageSubmission::new(
                 crate::subagent::generate_message_id(),
-                UserMessageContent::from(display),
-            );
-            let event =
-                SessionTransportEvent::UserMessage(UserMessageEvent::from_submission(submission));
-            let event = match &child {
-                Some(child) => wrap_child_session_transport_event(
-                    child.clone(),
-                    origin.clone(),
-                    parent_call.clone(),
-                    event,
-                ),
-                None => event,
-            };
-            send_optional_event(&sender, event)?;
+                message.clone(),
+            ));
             record_transcript(&transcript, |recorder| {
-                recorder.record_user_message(message)
+                let sequence = persist_turn_start(
+                    recorder,
+                    TranscriptEvent::UserMessage {
+                        content: message.clone(),
+                    },
+                    start,
+                )?;
+                event.message_id = Some(format!("seq-{sequence}"));
+                event.content = UserMessageContent::from(crate::redact::restore_session_text(
+                    recorder.session_id(),
+                    &message.text,
+                ));
+                Ok(())
             })?;
+            send_scoped_event(
+                &sender,
+                child.as_deref(),
+                origin.as_deref(),
+                parent_call.as_deref(),
+                SessionTransportEvent::UserMessage(event),
+            )?;
             emit_context_projection_updates(
                 &sender,
                 &transcript,
@@ -1455,19 +1461,15 @@ where {
         record_transcript(&self.transcript, f)
     }
 
-    fn finish_with_error(&self, error: anyhow::Error) -> Result<()> {
+    fn finish_with_error<T>(&self, error: anyhow::Error) -> Result<T> {
         self.emit(SessionTransportEvent::Error(error_event(&error)))?;
         self.emit(SessionTransportEvent::Done)?;
         Err(error)
     }
 
-    fn pending_session_title(
-        &self,
-        agent: &Agent,
-        record_user_prompt: bool,
-    ) -> Result<Option<(String, Agent)>>
+    fn pending_session_title(&self, agent: &Agent) -> Result<Option<(String, Agent)>>
 where {
-        if !record_user_prompt || self.child_session_id.is_some() {
+        if self.child_session_id.is_some() {
             return Ok(None);
         }
         let Some(transcript) = &self.transcript else {
@@ -1507,7 +1509,7 @@ fn persist_runner_event(
         )
     {
         let _ = sender.send(SessionTransportEvent::AssistantPersisted {
-            sequence: recorder.sequence,
+            sequence: recorder.sequence(),
         });
     }
     Ok(effect)

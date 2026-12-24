@@ -11,40 +11,17 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Result, anyhow};
 
 use crate::agent::Agent;
+use crate::session::TranscriptRecorder;
 use crate::session::child_view::{
     ChildLiveText, project_child_session_view_from_file, project_parent_session_view,
     sessions_dir_from_transcript,
 };
 use crate::session::command::SessionCommand;
 use crate::session::event::{ErrorEvent, NoticeEvent, NoticeId};
-use crate::session::restore::{
-    apply_prepared_restored_route, apply_restored_permission_mode, apply_restored_reasoning_effort,
-    prepare_restored_model_route, restored_messages_from_protocol_frames,
-};
+use crate::session::restore::restored_messages_from_protocol_frames;
 use crate::session::runner::SessionTransportEvent;
 use crate::session::settings::{apply_permission_mode, apply_reasoning_effort};
-use crate::transcript::TranscriptRecorder;
 
-#[derive(Debug)]
-struct NavigationError {
-    error: anyhow::Error,
-    fast_mode_auto_disabled: bool,
-}
-
-impl NavigationError {
-    fn before_fast_mode_reconciliation(error: anyhow::Error) -> Self {
-        Self {
-            error,
-            fast_mode_auto_disabled: false,
-        }
-    }
-}
-
-impl From<anyhow::Error> for NavigationError {
-    fn from(error: anyhow::Error) -> Self {
-        Self::before_fast_mode_reconciliation(error)
-    }
-}
 use tokio::sync::mpsc;
 
 /// Outcome of attempting to run a [`SessionCommand`] as idle session work.
@@ -135,7 +112,7 @@ impl SessionCoordinator {
         mut prepare_history: F,
     ) -> Result<IdleDispatch>
     where
-        F: FnMut(&crate::transcript::transcript_projection::RuntimeRestoreSnapshot) -> Result<()>,
+        F: FnMut(&crate::projection::RuntimeRestoreSnapshot) -> Result<()>,
     {
         match command {
             SessionCommand::ShowHistoryTree => {
@@ -143,12 +120,10 @@ impl SessionCoordinator {
                     let recorder = transcript
                         .lock()
                         .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?;
-                    let records = crate::transcript::read_records(recorder.path())?;
-                    Ok::<_, anyhow::Error>(
-                        crate::transcript::transcript_projection::project_session_history_tree(
-                            &records,
-                        ),
-                    )
+                    let records = crate::event_store::read_records(recorder.path())?;
+                    Ok::<_, anyhow::Error>(crate::projection::project_session_history_tree(
+                        &records,
+                    ))
                 })();
                 match entries {
                     Ok(entries) => {
@@ -170,7 +145,7 @@ impl SessionCoordinator {
                         transcript,
                         event_tx,
                         target_sequence,
-                        crate::transcript::HistoryNavigationOperation::Navigate,
+                        crate::event_store::HistoryNavigationOperation::Navigate,
                         Vec::new(),
                         &mut prepare_history,
                     ),
@@ -366,29 +341,26 @@ impl SessionCoordinator {
         prepare_history: &mut F,
     ) -> bool
     where
-        F: FnMut(&crate::transcript::transcript_projection::RuntimeRestoreSnapshot) -> Result<()>,
+        F: FnMut(&crate::projection::RuntimeRestoreSnapshot) -> Result<()>,
     {
         let result = (|| -> Result<(u64, Vec<u64>), NavigationFailure> {
             let recorder = transcript
                 .lock()
                 .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?;
-            let records = crate::transcript::read_records(recorder.path())?;
-            let entries =
-                crate::transcript::transcript_projection::project_session_history_tree(&records);
-            let navigation =
-                crate::transcript::transcript_projection::history_navigation_state(&records);
+            let records = crate::event_store::read_records(recorder.path())?;
+            let entries = crate::projection::project_session_history_tree(&records);
+            let navigation = crate::projection::history_navigation_state(&records);
             let current = match navigation.as_ref() {
                 Some(navigation) => navigation.target_sequence,
                 None => {
-                    let snapshot =
-                        crate::transcript::transcript_projection::build_session_context_snapshot(
-                            recorder.session_id().to_string(),
-                            records.clone(),
-                            crate::transcript::transcript_projection::SessionContextCursor {
-                                branch_id: recorder.current_context_branch_id().map(str::to_string),
-                                leaf_sequence: None,
-                            },
-                        )?;
+                    let snapshot = crate::projection::build_session_context_snapshot(
+                        recorder.session_id().to_string(),
+                        records.clone(),
+                        crate::projection::SessionContextCursor {
+                            branch_id: recorder.current_context_branch_id().map(str::to_string),
+                            leaf_sequence: None,
+                        },
+                    )?;
                     let visible_sequences = snapshot
                         .records
                         .iter()
@@ -409,9 +381,7 @@ impl SessionCoordinator {
                 .iter()
                 .find(|entry| entry.sequence == current)
                 .ok_or(NavigationFailure::TargetUnavailable)?;
-            while turn_root.kind
-                != crate::transcript::transcript_projection::SessionHistoryEntryKind::User
-            {
+            while turn_root.kind != crate::projection::SessionHistoryEntryKind::User {
                 let parent_id = turn_root
                     .parent_id
                     .as_deref()
@@ -437,7 +407,7 @@ impl SessionCoordinator {
                 transcript,
                 event_tx,
                 target,
-                crate::transcript::HistoryNavigationOperation::Undo,
+                crate::event_store::HistoryNavigationOperation::Undo,
                 redo_stack,
                 prepare_history,
             ),
@@ -455,23 +425,22 @@ impl SessionCoordinator {
         prepare_history: &mut F,
     ) -> bool
     where
-        F: FnMut(&crate::transcript::transcript_projection::RuntimeRestoreSnapshot) -> Result<()>,
+        F: FnMut(&crate::projection::RuntimeRestoreSnapshot) -> Result<()>,
     {
         let result = (|| -> Result<(u64, Vec<u64>), NavigationFailure> {
             let recorder = transcript
                 .lock()
                 .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?;
-            let records = crate::transcript::read_records(recorder.path())?;
-            let mut state =
-                crate::transcript::transcript_projection::history_navigation_state(&records)
-                    .ok_or(NavigationFailure::NothingToRedo)?;
+            let records = crate::event_store::read_records(recorder.path())?;
+            let mut state = crate::projection::history_navigation_state(&records)
+                .ok_or(NavigationFailure::NothingToRedo)?;
             let target = state
                 .redo_stack
                 .pop()
                 .ok_or(NavigationFailure::NothingToRedo)?;
             // Ensure a corrupt navigation event cannot make redo guess a sibling.
             if target != 0
-                && !crate::transcript::transcript_projection::project_session_history_tree(&records)
+                && !crate::projection::project_session_history_tree(&records)
                     .iter()
                     .any(|entry| entry.sequence == target)
             {
@@ -485,7 +454,7 @@ impl SessionCoordinator {
                 transcript,
                 event_tx,
                 target,
-                crate::transcript::HistoryNavigationOperation::Redo,
+                crate::event_store::HistoryNavigationOperation::Redo,
                 redo_stack,
                 prepare_history,
             ),
@@ -494,14 +463,6 @@ impl SessionCoordinator {
                 false
             }
         }
-    }
-
-    fn emit_fast_mode_auto_disabled(event_tx: &mpsc::UnboundedSender<SessionTransportEvent>) {
-        let _ = event_tx.send(SessionTransportEvent::FastModeChanged { enabled: false });
-        let _ = event_tx.send(SessionTransportEvent::Notice(
-            NoticeEvent::info("Fast mode auto-disabled: current model is unavailable")
-                .with_message_id(NoticeId::FastModeAutoDisabled),
-        ));
     }
 
     fn entry_sequence(entry_id: &str) -> Result<u64> {
@@ -517,78 +478,59 @@ impl SessionCoordinator {
         transcript: &Arc<Mutex<TranscriptRecorder>>,
         event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
         target_sequence: u64,
-        operation: crate::transcript::HistoryNavigationOperation,
+        operation: crate::event_store::HistoryNavigationOperation,
         redo_stack: Vec<u64>,
         prepare_history: &mut F,
     ) -> bool
     where
-        F: FnMut(&crate::transcript::transcript_projection::RuntimeRestoreSnapshot) -> Result<()>,
+        F: FnMut(&crate::projection::RuntimeRestoreSnapshot) -> Result<()>,
     {
-        let result = (|| -> std::result::Result<_, NavigationError> {
+        let result = (|| -> Result<_> {
             let mut recorder = transcript
                 .lock()
                 .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?;
-            let records = crate::transcript::read_records(recorder.path())?;
-            let entries =
-                crate::transcript::transcript_projection::project_session_history_tree(&records);
-            let parent_branch_id = if target_sequence == 0 {
-                crate::transcript::ROOT_CONTEXT_BRANCH_ID.into()
+            let mut records = recorder.records().to_vec();
+            let branch_id = if target_sequence == 0 {
+                crate::event_store::ROOT_CONTEXT_BRANCH_ID.into()
             } else {
-                entries
-                    .iter()
+                crate::projection::project_session_history_tree(&records)
+                    .into_iter()
                     .find(|entry| entry.sequence == target_sequence)
-                    .map(|entry| entry.branch_id.clone())
+                    .map(|entry| entry.branch_id)
                     .ok_or_else(|| {
                         anyhow::anyhow!("history target {target_sequence} is unavailable")
                     })?
             };
-            let branch_sequence = records
-                .iter()
-                .map(|record| record.sequence)
-                .max()
-                .unwrap_or(0)
-                .checked_add(1)
-                .ok_or_else(|| anyhow::anyhow!("transcript sequence overflow"))?;
-            let branch_id = format!("history-{branch_sequence}");
-            let mut candidate_records = records.clone();
-            for (offset, event) in [
-                crate::transcript::TranscriptEvent::ContextBranchCreated {
-                    branch_id: branch_id.clone(),
-                    parent_branch_id: parent_branch_id.clone(),
-                    base_sequence: target_sequence,
-                    label: None,
-                },
-                crate::transcript::TranscriptEvent::ContextCheckout {
-                    branch_id: branch_id.clone(),
-                    leaf_sequence: target_sequence,
-                },
-                crate::transcript::TranscriptEvent::HistoryNavigation {
-                    operation,
-                    target_sequence,
-                    redo_stack: redo_stack.clone(),
-                    redo_target_sequence: None,
-                },
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                candidate_records.push(crate::transcript::TranscriptRecord {
-                    session_id: recorder.session_id().to_string(),
-                    sequence: branch_sequence + offset as u64,
-                    timestamp_ms: 0,
-                    context_branch_id: None,
-                    event,
-                });
-            }
+            let session_id = recorder.session_id().to_owned();
             let sessions_dir = recorder
                 .path()
                 .parent()
-                .ok_or_else(|| anyhow::anyhow!("transcript path has no parent directory"))?;
+                .ok_or_else(|| anyhow::anyhow!("transcript path has no parent directory"))?
+                .to_owned();
+            let transaction = recorder.prepare_transaction(vec![
+                (
+                    crate::event_store::TranscriptEvent::ContextCheckout {
+                        branch_id: branch_id.clone(),
+                        leaf_sequence: target_sequence,
+                    },
+                    None,
+                ),
+                (
+                    crate::event_store::TranscriptEvent::HistoryNavigation {
+                        operation,
+                        target_sequence,
+                        redo_stack,
+                        redo_target_sequence: None,
+                    },
+                    None,
+                ),
+            ])?;
+            records.extend_from_slice(transaction.records());
             let snapshot = crate::session::project_runtime_restore_snapshot_with_children(
-                recorder.session_id(),
-                candidate_records,
-                crate::transcript::transcript_projection::SessionContextCursor {
-                    branch_id: Some(branch_id.clone()),
+                session_id,
+                records,
+                crate::projection::SessionContextCursor {
+                    branch_id: Some(branch_id),
                     leaf_sequence: None,
                 },
                 sessions_dir,
@@ -596,75 +538,29 @@ impl SessionCoordinator {
             let runtime_context =
                 crate::runtime_context::RuntimeActiveContext::try_from(&snapshot.snapshot)?;
             prepare_history(&snapshot)?;
-            let runtime_snapshot =
-                agent.validate_runtime_snapshot_restore(snapshot.snapshot.clone())?;
-            let protocol_frames = runtime_snapshot.active_protocol_frames();
-            let route = prepare_restored_model_route(agent, snapshot.latest_model.as_deref(), None);
-            let prepared_fast_mode_disable =
-                crate::session::restore::prepare_restored_fast_mode(agent, route.as_ref());
-            let fast_mode_auto_disabled = prepared_fast_mode_disable.is_some();
+            let runtime_snapshot = agent.validate_runtime_snapshot_restore(
+                snapshot
+                    .snapshot
+                    .clone()
+                    .with_latest_model(agent.route_display_name()),
+            )?;
             #[cfg(test)]
             if FAIL_HISTORY_NAVIGATION_COMMIT.with(|fail| fail.replace(false)) {
-                return Err(NavigationError {
-                    error: anyhow::anyhow!("injected history navigation commit failure"),
-                    fast_mode_auto_disabled: false,
-                });
+                anyhow::bail!("injected history navigation commit failure");
             }
-            recorder.preflight_history_navigation_transaction(
-                branch_id.clone(),
-                parent_branch_id.clone(),
-                target_sequence,
-                operation,
-                redo_stack.clone(),
-            )?;
-            if let Some(prepared_fast_mode_disable) = prepared_fast_mode_disable {
-                prepared_fast_mode_disable.commit();
-            }
-            recorder
-                .record_history_navigation_transaction(
-                    branch_id.clone(),
-                    parent_branch_id,
-                    target_sequence,
-                    operation,
-                    redo_stack,
-                )
-                .map_err(|error| NavigationError {
-                    error,
-                    fast_mode_auto_disabled,
-                })?;
-            crate::transcript::sync_recorder_branch(&mut recorder, &branch_id);
-            Ok((
-                snapshot,
-                runtime_context,
-                protocol_frames,
-                runtime_snapshot,
-                route,
-                fast_mode_auto_disabled,
-            ))
+            let committed = transaction.commit()?;
+            let branch_id = crate::projection::latest_checkout(committed)
+                .map(|(id, _)| id)
+                .filter(|id| *id != crate::event_store::ROOT_CONTEXT_BRANCH_ID)
+                .map(str::to_owned);
+            recorder.set_current_context_branch_id(branch_id);
+            Ok((snapshot, runtime_context, runtime_snapshot))
         })();
         match result {
-            Ok((
-                snapshot,
-                runtime_context,
-                protocol_frames,
-                runtime_snapshot,
-                route,
-                fast_mode_auto_disabled,
-            )) => {
-                agent.clear_session_reasoning_efforts();
-                apply_prepared_restored_route(agent, route);
-                let restored_permission_mode = snapshot.latest_permission_mode.is_some();
-                apply_restored_permission_mode(agent, snapshot.latest_permission_mode.as_deref());
-                let reasoning_notice = apply_restored_reasoning_effort(agent, &snapshot.records);
+            Ok((snapshot, runtime_context, runtime_snapshot)) => {
+                let protocol_frames = runtime_snapshot.active_protocol_frames();
                 agent.install_validated_runtime_snapshot(runtime_snapshot);
                 agent.restore_turn_sequence(snapshot.max_turn_id);
-                if fast_mode_auto_disabled {
-                    Self::emit_fast_mode_auto_disabled(event_tx);
-                }
-                if let Some(message) = reasoning_notice {
-                    let _ =
-                        event_tx.send(SessionTransportEvent::Notice(NoticeEvent::info(message)));
-                }
                 let expert_models = crate::delegation::supported_agent_names()
                     .filter_map(|name| {
                         let template = crate::agent::AgentTemplate::from_name(name)?;
@@ -675,17 +571,6 @@ impl SessionCoordinator {
                         Some((name.to_string(), route.display_name()))
                     })
                     .collect();
-                // Navigating can install a recorded permission mode, and that mode
-                // may differ from the one this process runs with. Frontends build
-                // their navigation report from `SessionResumed`, so the mode is
-                // announced before it, exactly as resuming a session does —
-                // otherwise a client would show the pre-navigation mode until the
-                // next edit. A session that recorded no mode keeps the live one.
-                if restored_permission_mode {
-                    let _ = event_tx.send(SessionTransportEvent::PermissionModeChanged {
-                        mode: agent.permission_mode().to_string(),
-                    });
-                }
                 let _ = event_tx.send(SessionTransportEvent::SessionResumed {
                     session_id: snapshot.session_id,
                     branch_id: snapshot.branch_id,
@@ -702,25 +587,18 @@ impl SessionCoordinator {
                 true
             }
             Err(error) => {
-                if error.fast_mode_auto_disabled {
-                    Self::emit_fast_mode_auto_disabled(event_tx);
-                }
-                let message = format!("failed to navigate session history: {}", error.error);
-                let event = if error.fast_mode_auto_disabled {
-                    SessionTransportEvent::Error(ErrorEvent::new(message))
-                } else {
-                    match operation {
-                        crate::transcript::HistoryNavigationOperation::Undo
-                        | crate::transcript::HistoryNavigationOperation::Redo => {
-                            SessionTransportEvent::Notice(
-                                NoticeEvent::info(message)
-                                    .with_message_id(NoticeId::HistoryNavigationFailed)
-                                    .with_args([("error", error.error.to_string())]),
-                            )
-                        }
-                        crate::transcript::HistoryNavigationOperation::Navigate => {
-                            SessionTransportEvent::Error(ErrorEvent::new(message))
-                        }
+                let message = format!("failed to navigate session history: {error}");
+                let event = match operation {
+                    crate::event_store::HistoryNavigationOperation::Undo
+                    | crate::event_store::HistoryNavigationOperation::Redo => {
+                        SessionTransportEvent::Notice(
+                            NoticeEvent::info(message)
+                                .with_message_id(NoticeId::HistoryNavigationFailed)
+                                .with_args([("error", error.to_string())]),
+                        )
+                    }
+                    crate::event_store::HistoryNavigationOperation::Navigate => {
+                        SessionTransportEvent::Error(ErrorEvent::new(message))
                     }
                 };
                 let _ = event_tx.send(event);

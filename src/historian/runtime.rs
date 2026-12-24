@@ -1,10 +1,11 @@
 use crate::agent::{Agent, AgentTemplate, HistorianFailure, HistoryCoordinator, HistoryWork};
 use crate::context_history::HistoryPublication;
+use crate::event_store::{HistorianExchangeEvent, TranscriptEvent};
 use crate::model_runtime::ModelFailure;
+use crate::session::TranscriptRecorder;
 use crate::subagent::events::SubagentEventSender;
 use crate::subagent::{SubagentPool, SubagentRunGovernance, SubagentRunSummary, SubagentStatus};
 use crate::tool::NormalizedSubagentInput;
-use crate::transcript::{HistorianExchangeEvent, TranscriptEvent, TranscriptRecorder};
 use anyhow::{Result, anyhow, ensure};
 use futures_util::FutureExt;
 use std::sync::{Arc, Mutex};
@@ -412,11 +413,12 @@ impl HistorianRuntime {
                 ensure!(
                     recorder
                         .current_context_branch_id()
-                        .unwrap_or(crate::transcript::ROOT_CONTEXT_BRANCH_ID)
+                        .unwrap_or(crate::event_store::ROOT_CONTEXT_BRANCH_ID)
                         == work.branch_id,
                     "historian branch changed"
                 );
-                recorder.record_history_event(
+                crate::session::journal::record_history_event(
+                    &mut recorder,
                     TranscriptEvent::HistoryPublished(publication.clone()),
                     work.revision,
                 )?;

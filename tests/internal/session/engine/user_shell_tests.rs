@@ -2,12 +2,13 @@ use super::*;
 
 use crate::agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory};
 use crate::config::{AppConfig, ModelRoute};
+use crate::event_store::{TranscriptEvent, read_records};
 use crate::request_builder::HistoryItem;
+use crate::session::TranscriptRecorder;
 use crate::session::engine::SessionEngineCommand;
 use crate::session::{
     SessionCommand, SessionEngine, SessionEngineIngress, SessionTransportEvent, TurnOutcome,
 };
-use crate::transcript::{TranscriptEvent, TranscriptRecorder, read_records};
 use crate::user_content::{UserMessageContent, UserMessageSubmission};
 use std::fs;
 use std::net::SocketAddr;
@@ -221,9 +222,130 @@ max_output_tokens = 4096
 
 #[cfg(unix)]
 #[tokio::test]
+async fn undo_and_redo_keep_earlier_background_results_available_without_waking_the_model() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let mut harness = harness(FirstResponse::Text, None).await;
+        let (session_id, before) = {
+            let recorder = harness.transcript.lock().unwrap();
+            (recorder.session_id().to_owned(), recorder.sequence())
+        };
+        let tools = crate::tool::ToolRegistry::default_tools();
+        let mut context = crate::tool::ToolExecutionContext::default();
+        context.session_id = Some(session_id.clone());
+        context.can_background_shell = true;
+        let gate = harness.workspace.join("finish");
+        let command = format!(
+            "n=0; while [ ! -f '{}' ]; do n=$((n+1)); [ $n -le 100 ] || exit 1; sleep 0.05; done; printf ready",
+            gate.display()
+        );
+        let shell = tools
+            .call_with_context(
+                "shell__exec",
+                json!({"command": command, "background": true, "timeout_secs": 10}),
+                context.clone(),
+            )
+            .await;
+        assert!(shell.ok, "{shell:?}");
+        let task_id = shell.data.unwrap()["task_id"].as_str().unwrap().to_owned();
+        let completion =
+            |run: &str, launch_revision| SessionEngineCommand::BackgroundSubagentCompleted {
+                generation: None,
+                launch_revision,
+                parent_session_id: session_id.clone(),
+                parent_tool_call_id: None,
+                result: Ok(run_summary(
+                    run,
+                    "child",
+                    "explorer",
+                    SubagentStatus::Completed,
+                )),
+            };
+
+        harness.ingress.submit(SessionCommand::Undo).unwrap();
+        harness.ingress.submit(SessionCommand::Redo).unwrap();
+        harness
+            .ingress
+            .submit_transitional(completion("earlier", before))
+            .unwrap();
+        let mut resumed = 0;
+        loop {
+            match harness.events.recv().await.unwrap() {
+                SessionTransportEvent::SessionResumed { .. } => resumed += 1,
+                SessionTransportEvent::BackgroundSubagentCompleted { result, .. }
+                    if result.run_id == "earlier" =>
+                {
+                    break;
+                }
+                SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                _ => {}
+            }
+        }
+        assert_eq!(resumed, 2);
+        fs::write(gate, "").unwrap();
+        loop {
+            match harness.events.recv().await.unwrap() {
+                SessionTransportEvent::BackgroundShellCompleted { task_id: id }
+                    if id == task_id =>
+                {
+                    break;
+                }
+                SessionTransportEvent::TurnStarted => panic!("old delegation started a turn"),
+                SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                _ => {}
+            }
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        harness
+            .ingress
+            .submit_transitional(SessionEngineCommand::InspectHistory(tx))
+            .unwrap();
+        rx.await.unwrap();
+        assert!(harness.requests.lock().unwrap().is_empty());
+        let output = tools
+            .call_with_context(
+                "shell__output",
+                json!({"task_id": task_id, "offset": 0}),
+                context,
+            )
+            .await;
+        assert!(
+            output.data.unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .contains("ready")
+        );
+
+        let after = harness.transcript.lock().unwrap().sequence();
+        harness
+            .ingress
+            .submit_transitional(completion("later", after))
+            .unwrap();
+        loop {
+            match harness.events.recv().await.unwrap() {
+                SessionTransportEvent::TurnFinished { outcome } => {
+                    assert_eq!(outcome, TurnOutcome::Completed);
+                    break;
+                }
+                SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                _ => {}
+            }
+        }
+        assert_eq!(harness.requests.lock().unwrap().len(), 1);
+        harness.ingress.shutdown().unwrap();
+        harness.engine.join().await.unwrap();
+        harness.stub.abort();
+        crate::tool::background::end_session(&session_id);
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn idle_user_shell_runs_in_the_workspace_without_waking_the_model() {
     tokio::time::timeout(Duration::from_secs(30), async {
         let mut harness = harness(FirstResponse::Text, None).await;
+        harness.ingress.submit(SessionCommand::Undo).unwrap();
         let marker = "user-shell-idle-evidence-7421";
         let command =
             format!("printf '{marker}\\n' > user_shell_cwd.txt; printf '{marker}\\n'; exit 7");
@@ -250,6 +372,33 @@ async fn idle_user_shell_runs_in_the_workspace_without_waking_the_model() {
             }
         };
         let shell = result.expect("the shell process reports a result");
+        {
+            let recorder = harness.transcript.lock().unwrap();
+            let branch = recorder.current_context_branch_id().expect("shell branch");
+            let records = recorder.records();
+            let [created, checkout, started, finished] = &records[records.len() - 4..] else {
+                unreachable!()
+            };
+            assert!(
+                matches!(&created.event, TranscriptEvent::ContextBranchCreated {
+                branch_id, base_sequence: 0, ..
+            } if branch_id == branch)
+            );
+            assert!(
+                matches!(&checkout.event, TranscriptEvent::ContextCheckout { branch_id, .. }
+                if branch_id == branch)
+            );
+            assert!(matches!(
+                started.event,
+                TranscriptEvent::UserShellStarted { .. }
+            ));
+            assert!(matches!(
+                finished.event,
+                TranscriptEvent::UserShellFinished { .. }
+            ));
+            assert_eq!(started.context_branch_id.as_deref(), Some(branch));
+            assert_eq!(finished.context_branch_id, started.context_branch_id);
+        }
         assert_eq!(shell.exit_code, Some(7));
         assert!(!shell.cancelled);
         assert!(shell.stdout.text.contains(marker), "{shell:?}");

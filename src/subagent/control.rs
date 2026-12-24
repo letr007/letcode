@@ -4,9 +4,10 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
+use crate::event_store::TranscriptEvent;
+use crate::session::TranscriptRecorder;
 use crate::subagent::{SubagentJob, SubagentPool, SubagentRunSummary};
 use crate::tool::ToolResult;
-use crate::transcript::{TranscriptEvent, TranscriptRecorder};
 
 #[derive(Clone, Default)]
 pub(crate) struct ChildCompletions {
@@ -57,7 +58,7 @@ impl SubagentControl {
             match tool_name {
                 crate::tool_names::TOOL_AGENT_JOBS => {
                     let parent_records = self.parent_records()?;
-                    if crate::transcript::restore_subagents_policy(&parent_records)?.mode
+                    if crate::projection::restore_subagents_policy(&parent_records)?.mode
                         == crate::config::SubagentMode::Swarm
                     {
                         let snapshot = self
@@ -68,16 +69,13 @@ impl SubagentControl {
                             json!({"jobs": snapshot.latest_jobs()}),
                         ));
                     }
-                    let mut jobs = crate::transcript::project_subagent_jobs(
-                        &self.sessions_dir,
-                        &parent_records,
-                    )?;
+                    let mut jobs = crate::projection::project_subagent_jobs(&parent_records);
                     merge_live_jobs(&mut jobs, self.runtime.active_jobs(), &parent_records);
                     Ok(ToolResult::ok(tool_name, json!({"jobs": jobs})))
                 }
                 crate::tool_names::TOOL_AGENT_STATUS => {
                     let records = self.parent_records()?;
-                    if crate::transcript::restore_subagents_policy(&records)?.mode
+                    if crate::projection::restore_subagents_policy(&records)?.mode
                         == crate::config::SubagentMode::Swarm
                     {
                         let (key, value) = swarm_status_selector(args)?;
@@ -220,7 +218,7 @@ impl SubagentControl {
 
     fn job(&self, run_id: &str) -> Result<Option<SubagentJob>> {
         let parent_records = self.parent_records()?;
-        if crate::transcript::restore_subagents_policy(&parent_records)?.mode
+        if crate::projection::restore_subagents_policy(&parent_records)?.mode
             == crate::config::SubagentMode::Swarm
         {
             let snapshot = self
@@ -282,24 +280,22 @@ impl SubagentControl {
         }) {
             return Ok(Some(job));
         }
-        Ok(
-            crate::transcript::project_subagent_jobs(&self.sessions_dir, &parent_records)?
-                .into_iter()
-                .find(|job| job.run_id == run_id),
-        )
+        Ok(crate::projection::project_subagent_jobs(&parent_records)
+            .into_iter()
+            .find(|job| job.run_id == run_id))
     }
 
-    fn parent_records(&self) -> Result<Vec<crate::transcript::TranscriptRecord>> {
+    fn parent_records(&self) -> Result<Vec<crate::event_store::TranscriptRecord>> {
         self.transcript
             .lock()
             .map_err(|_| anyhow!("transcript recorder poisoned"))
             .and_then(|recorder| {
-                crate::transcript::read_records_allow_partial_tail(recorder.path())
+                crate::event_store::read_records_allow_partial_tail(recorder.path())
             })
     }
 }
 
-fn pool_ordinal_for_run(records: &[crate::transcript::TranscriptRecord], run_id: &str) -> u32 {
+fn pool_ordinal_for_run(records: &[crate::event_store::TranscriptRecord], run_id: &str) -> u32 {
     records
         .iter()
         .find_map(|record| match &record.event {
@@ -345,7 +341,7 @@ fn swarm_status_selector(args: &serde_json::Value) -> Result<(&str, &str)> {
 fn merge_live_jobs(
     jobs: &mut Vec<SubagentJob>,
     live: Vec<SubagentJob>,
-    parent_records: &[crate::transcript::TranscriptRecord],
+    parent_records: &[crate::event_store::TranscriptRecord],
 ) {
     for live_job in live {
         if pool_ordinal_for_run(parent_records, &live_job.run_id) == 0 {

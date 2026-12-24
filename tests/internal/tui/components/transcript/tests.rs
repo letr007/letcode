@@ -8,8 +8,8 @@ use super::{
 };
 use crate::{
     agent::{AutoContinueState, TodoItem, TodoStatus},
+    event_store::{TranscriptEvent, TranscriptRecord},
     tool::ToolResult,
-    transcript::{TranscriptEvent, TranscriptRecord},
     tui::{
         AssistantDeltaEvent, ErrorEvent, PermissionRequestEvent, ReasoningDeltaEvent,
         ReasoningDoneEvent, SessionEvent, ToolFinishedEvent, ToolOutcome, ToolStartedEvent,

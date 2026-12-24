@@ -1,6 +1,7 @@
 use super::*;
+use crate::event_store::{TranscriptEvent as E, TranscriptRecord};
+use crate::projection::restore_session_history;
 use crate::request_builder::HistoryItem;
-use crate::transcript::{TranscriptEvent as E, TranscriptRecord, restore_session_history};
 fn record(sequence: u64, event: E) -> TranscriptRecord {
     TranscriptRecord {
         session_id: "history-test".into(),
@@ -114,7 +115,7 @@ fn history_branch_scope_cannot_read_sibling_sources() {
         4,
         E::ContextBranchCreated {
             branch_id: "other".into(),
-            parent_branch_id: crate::transcript::ROOT_CONTEXT_BRANCH_ID.into(),
+            parent_branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
             base_sequence: 2,
             label: None,
         },
@@ -127,10 +128,10 @@ fn history_branch_scope_cannot_read_sibling_sources() {
     );
     sibling.context_branch_id = Some("other".into());
     records.push(sibling);
-    let selected = crate::transcript::transcript_projection::selected_source_records(
+    let selected = crate::projection::selected_source_records(
         &records,
-        crate::transcript::transcript_projection::SessionContextCursor {
-            branch_id: Some(crate::transcript::ROOT_CONTEXT_BRANCH_ID.into()),
+        crate::projection::SessionContextCursor {
+            branch_id: Some(crate::event_store::ROOT_CONTEXT_BRANCH_ID.into()),
             leaf_sequence: None,
         },
     )

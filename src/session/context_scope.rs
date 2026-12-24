@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::agent::Agent;
-use crate::transcript::{ContextScopeState, TranscriptRecorder};
+use crate::session::{ContextScopeState, TranscriptRecorder};
 use anyhow::Result;
 
 /// Prepared context-scope state ready to apply onto an agent.

@@ -354,12 +354,12 @@ fn child_view_renders_read_only_status_bar_instead_of_input_composer() {
     let mut state = TuiState::new("gpt-5.5", "GPT-5.5", "default");
     state.set_provider_label("CLI Proxy API");
     state.replace_child_timeline_from_records(
-        &[crate::transcript::TranscriptRecord {
+        &[crate::event_store::TranscriptRecord {
             session_id: "child-session".into(),
             sequence: 1,
             timestamp_ms: 0,
             context_branch_id: None,
-            event: crate::transcript::TranscriptEvent::SessionStarted {
+            event: crate::event_store::TranscriptEvent::SessionStarted {
                 model: "gpt-5.5-mini".into(),
             },
         }],

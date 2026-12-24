@@ -50,7 +50,7 @@ pub(crate) trait HistoryCoordinator: Send + Sync {
         session: &str,
         branch: &str,
         revision: u64,
-    ) -> Result<Option<crate::transcript::HistoryPublication>>;
+    ) -> Result<Option<crate::event_store::HistoryPublication>>;
 }
 
 fn historian_chunk_tokens(main_budget: u64, helper_budget: u64, manual: bool) -> u64 {
@@ -543,7 +543,7 @@ where
         let text = agent.append_internal_continuation(text)?;
         on_event(AgentEvent::InternalContinuation {
             text,
-            source: crate::transcript::InternalContinuationSource::CompactionReminder,
+            source: crate::event_store::InternalContinuationSource::CompactionReminder,
         })
         .await?;
     }

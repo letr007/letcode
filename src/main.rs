@@ -20,6 +20,7 @@ mod context_history;
 mod context_tree;
 mod context_view;
 mod delegation;
+mod event_store;
 mod fake;
 mod fast_mode;
 mod historian;
@@ -29,6 +30,7 @@ mod memory;
 pub(crate) mod model_runtime;
 mod peer;
 mod permission;
+mod projection;
 mod protocol_frames;
 mod redact;
 mod request_builder;
@@ -41,7 +43,6 @@ mod tagged_text;
 mod tool;
 mod tool_format;
 mod tool_names;
-mod transcript;
 mod tui;
 mod updater;
 mod user_content;
@@ -51,6 +52,7 @@ use agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory as _};
 use anyhow::{Context, Result, anyhow, bail};
 use config::AppConfig;
 use delegation::supported_agent_names;
+use event_store::read_records;
 use fast_mode::FastMode;
 use indexmap::IndexMap;
 use opentelemetry::KeyValue;
@@ -61,6 +63,7 @@ use opentelemetry_sdk::runtime::Tokio;
 use opentelemetry_sdk::trace::{
     SdkTracerProvider, span_processor_with_async_runtime::BatchSpanProcessor,
 };
+use session::TranscriptRecorder;
 use skills::SkillRegistry;
 use std::collections::HashMap;
 use std::env;
@@ -75,7 +78,6 @@ use tracing_subscriber::{
     layer::{Layer, SubscriberExt},
     util::SubscriberInitExt,
 };
-use transcript::{TranscriptRecorder, read_records};
 use tui::runtime::{AvailableExpert, AvailableModel};
 
 #[tokio::main]
@@ -264,7 +266,7 @@ async fn main() -> Result<()> {
         let mut recorder = recorder.lock().expect("transcript recorder poisoned");
         recorder.record_session_started(active_route.display_name())?;
         recorder.record_subagents_policy(agent.subagents_policy())?;
-        recorder.record_session_workspace(transcript::workspace_root(&workspace_dir))?;
+        recorder.record_session_workspace(event_store::workspace_root(&workspace_dir))?;
         if let Some(fake_client) = options.fake_client {
             recorder.record_fake_client_changed(None, Some(fake_client))?;
         }
@@ -557,7 +559,7 @@ fn spawn_server_session(
                 let mut recorder = recorder.lock().expect("transcript recorder poisoned");
                 recorder.record_session_started(active_route.display_name())?;
                 recorder.record_subagents_policy(agent.subagents_policy())?;
-                recorder.record_session_workspace(transcript::workspace_root(workspace_dir))?;
+                recorder.record_session_workspace(event_store::workspace_root(workspace_dir))?;
                 sync_agent_context_scope_from_recorder(&mut agent, &recorder)?;
             }
             let model_label = active_provider.model_label(&active_route.model);
@@ -602,12 +604,12 @@ fn spawn_server_session(
             );
             agent.set_subagents_policy(prepared.subagents_policy.clone());
             let restored_fake_client =
-                transcript::restore_latest_fake_client(&prepared.snapshot.records);
+                projection::restore_latest_fake_client(&prepared.snapshot.records);
             agent.set_fake_client(restored_fake_client);
 
             let context_branch = (!prepared.snapshot.branch_id.trim().is_empty())
                 .then_some(prepared.snapshot.branch_id.clone());
-            let todos = transcript::restore_latest_todo_snapshot(&prepared.snapshot.records)
+            let todos = projection::restore_latest_todo_snapshot(&prepared.snapshot.records)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|item| server::TodoItemView {
@@ -1121,18 +1123,16 @@ fn configure_agent_runtime_snapshot_provider(
             .lock()
             .map_err(|_| anyhow!("transcript recorder poisoned"))?;
         let records = read_records(recorder.path())?;
-        Ok(
-            transcript::transcript_projection::project_runtime_restore_snapshot(
-                recorder.session_id().to_string(),
-                records,
-                transcript::transcript_projection::SessionContextCursor {
-                    branch_id: recorder.current_context_branch_id().map(str::to_string),
-                    leaf_sequence: None,
-                },
-                &[],
-            )?
-            .snapshot,
-        )
+        Ok(crate::projection::project_runtime_restore_snapshot(
+            recorder.session_id().to_string(),
+            records,
+            crate::projection::SessionContextCursor {
+                branch_id: recorder.current_context_branch_id().map(str::to_string),
+                leaf_sequence: None,
+            },
+            &[],
+        )?
+        .snapshot)
     }));
 }
 

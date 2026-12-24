@@ -3,14 +3,14 @@ use super::*;
 use crate::agent::{ToolExecutionSummaryEvent, ValidationAdvisory};
 use crate::context_tree::ContextNodeStatus;
 use crate::context_view::{ContextBlockId, ContextViewStatus};
-use crate::protocol_frames::AssistantPart;
-use crate::runtime_context::RuntimeChildSession;
-use crate::tool::ToolResult;
-use crate::transcript::transcript_projection::{
+use crate::event_store::{TranscriptEvent, TranscriptRecord};
+use crate::projection::{
     project_context_tree, project_context_view as project_restored_context_view,
     project_session_restore_snapshot, restore_session_history_projection,
 };
-use crate::transcript::{TranscriptEvent, TranscriptRecord};
+use crate::protocol_frames::AssistantPart;
+use crate::runtime_context::RuntimeChildSession;
+use crate::tool::ToolResult;
 use crate::user_content::{UserAttachment, UserMessagePart};
 use serde_json::json;
 

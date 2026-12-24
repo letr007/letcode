@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::{AutoContinueState, TodoItem, TodoStatus};
+use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::tool::{QuestionOption, QuestionRequest, QuestionSpec};
-use crate::transcript::{TranscriptEvent, TranscriptRecord};
 use crate::tui::components::layout::SIDEBAR_WIDTH;
 use crate::tui::events::{
     AutoContinueChangedEvent, ErrorEvent, NoticeEvent, NoticeKind, PermissionResolutionEvent,
@@ -196,11 +196,11 @@ fn runtime_context(
     revision: u64,
     leaf: u64,
 ) -> RuntimeActiveContext {
-    let snapshot = crate::transcript::transcript_projection::project_runtime_restore_snapshot(
+    let snapshot = crate::projection::project_runtime_restore_snapshot(
         session_id.into(),
         Vec::new(),
-        crate::transcript::transcript_projection::SessionContextCursor {
-            branch_id: Some(crate::transcript::ROOT_CONTEXT_BRANCH_ID.into()),
+        crate::projection::SessionContextCursor {
+            branch_id: Some(crate::event_store::ROOT_CONTEXT_BRANCH_ID.into()),
             leaf_sequence: None,
         },
         &[],

@@ -14,11 +14,13 @@ use super::governance::SubagentRunGovernance;
 use crate::agent::{Agent, AgentFactory, AgentTemplate, SubagentInvocation};
 use crate::config::ModelRoute;
 use crate::tool::{NormalizedSubagentInput, SubagentPathScope};
-use crate::transcript::transcript_projection;
-use crate::transcript::{
-    ChildSessionSummary, TranscriptEvent, TranscriptRecorder, child_sessions_dir,
-    list_child_sessions_for_parent, read_records_allow_partial_tail, sort_child_session_summaries,
+
+use crate::event_store::{
+    ChildSessionSummary, TranscriptEvent, child_sessions_dir, read_records_allow_partial_tail,
+    sort_child_session_summaries,
 };
+use crate::session::TranscriptRecorder;
+use crate::session::child_view::list_child_sessions_for_parent;
 
 use super::result::{
     SubagentFailureKind, SubagentRunSummary, SubagentStatus, build_completed_summary,
@@ -59,7 +61,7 @@ impl std::fmt::Display for SubagentCapacityExceeded {
 
 impl std::error::Error for SubagentCapacityExceeded {}
 
-pub use crate::transcript::SubagentJob;
+pub use crate::event_store::SubagentJob;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SubagentCancelOutcome {
@@ -562,7 +564,7 @@ impl SubagentPool {
     pub(crate) fn swarm_snapshot(
         &self,
         sessions_dir: &Path,
-        records: &[crate::transcript::TranscriptRecord],
+        records: &[crate::event_store::TranscriptRecord],
     ) -> Result<super::swarm::SwarmSnapshot> {
         let mut state = self
             .state
@@ -1134,7 +1136,7 @@ impl SubagentPool {
 
     pub fn child_sessions(
         sessions_dir: impl AsRef<Path>,
-        parent_records: &[crate::transcript::TranscriptRecord],
+        parent_records: &[crate::event_store::TranscriptRecord],
     ) -> Vec<ChildSessionSummary> {
         Self::child_sessions_from_summaries(list_child_sessions_for_parent(
             sessions_dir,
@@ -1411,7 +1413,7 @@ impl SubagentPool {
             .transpose()?;
         let recorded_policy = recorded_parent
             .as_ref()
-            .map(|records| crate::transcript::restore_subagents_policy(records))
+            .map(|records| crate::projection::restore_subagents_policy(records))
             .transpose()?;
         let recorded_member = recorded_parent
             .as_ref()
@@ -1540,30 +1542,13 @@ impl SubagentPool {
                 .transpose()?,
         )?;
 
-        let mut existing_children = if swarm_snapshot.is_some() {
-            let recorder = parent_transcript
-                .as_ref()
-                .expect("swarm parent recorder")
+        let mut existing_children = if let Some(recorder) = &parent_transcript {
+            let recorder = recorder
                 .lock()
                 .map_err(|_| anyhow!("transcript recorder poisoned"))?;
-            Self::child_sessions(
-                &sessions_dir,
-                &read_records_allow_partial_tail(recorder.path())?,
-            )
+            Self::child_sessions(&sessions_dir, recorder.records())
         } else {
-            parent_transcript
-                .as_ref()
-                .and_then(|recorder| recorder.lock().ok())
-                .map(|recorder| recorder.path().to_path_buf())
-                .and_then(|parent_path| {
-                    transcript_projection::project_child_session_summaries_from_file(
-                        &child_sessions_dir(&sessions_dir),
-                        &parent_path,
-                    )
-                    .ok()
-                })
-                .map(SubagentPool::child_sessions_from_summaries)
-                .unwrap_or_default()
+            Vec::new()
         };
         if let Some(snapshot) = &swarm_snapshot {
             let jobs = snapshot.latest_jobs();
@@ -1610,6 +1595,7 @@ impl SubagentPool {
                         | "budget_exhausted"
                         | "cancelled"
                         | "timed_out"
+                        | "interrupted"
                         | "error"
                         | "errored"
                 );
@@ -1651,8 +1637,8 @@ impl SubagentPool {
                     .lock()
                     .map_err(|_| anyhow!("child transcript recorder poisoned"))?;
                 let child_records = read_records_allow_partial_tail(child_recorder.path())?;
-                let subagents_policy = crate::transcript::restore_subagents_policy(&child_records)?;
-                let recorded_route = crate::transcript::restore_latest_model(&child_records)
+                let subagents_policy = crate::projection::restore_subagents_policy(&child_records)?;
+                let recorded_route = crate::projection::restore_latest_model(&child_records)
                     .ok_or_else(|| {
                         anyhow!("takeover failed: child `{target_id}` has no recorded model route")
                     })?;
@@ -1681,10 +1667,10 @@ impl SubagentPool {
                 child_agent.set_subagents_policy(subagents_policy);
                 child_agent.set_subagent_path_scope(scope.clone().map(Arc::new));
                 child_agent.set_context_scope_state(child_recorder.context_scope_state());
-                let snapshot = transcript_projection::project_runtime_restore_snapshot(
+                let snapshot = crate::projection::project_runtime_restore_snapshot(
                     target_id.clone(),
                     child_records,
-                    transcript_projection::SessionContextCursor {
+                    crate::projection::SessionContextCursor {
                         branch_id: None,
                         leaf_sequence: None,
                     },
@@ -1770,10 +1756,10 @@ impl SubagentPool {
                 )?;
                 child_recorder
                     .record_subagent_delegation(run_id.clone(), governance.input.clone())?;
-                let snapshot = transcript_projection::project_runtime_restore_snapshot(
+                let snapshot = crate::projection::project_runtime_restore_snapshot(
                     child_session_id.clone(),
                     read_records_allow_partial_tail(child_recorder.path())?,
-                    transcript_projection::SessionContextCursor {
+                    crate::projection::SessionContextCursor {
                         branch_id: None,
                         leaf_sequence: None,
                     },

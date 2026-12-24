@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::transcript::{TranscriptEvent, TranscriptRecord};
+use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::tui::state::McpDiscoveryState;
 use crate::user_content::{AttachmentMedia, UserAttachment};
 

@@ -10,7 +10,7 @@ use crate::agent::{
 };
 #[cfg(test)]
 use crate::agent::{ConversationMessage, ConversationRole};
-use crate::transcript::TranscriptRecord;
+use crate::event_store::TranscriptRecord;
 use crate::user_content::UserAttachment;
 use unicode_segmentation::UnicodeSegmentation;
 

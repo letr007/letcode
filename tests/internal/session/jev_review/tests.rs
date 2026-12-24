@@ -303,7 +303,7 @@ base_url = "http://127.0.0.1:1"
             assert_eq!(first.outcome, AutoReviewOutcome::AllowOnce);
 
             let child_session_id = reviewer.sticky_child_id().expect("reviewer child session");
-            let child_path = crate::transcript::child_sessions_dir(sessions.path())
+            let child_path = crate::event_store::child_sessions_dir(sessions.path())
                 .join(format!("{child_session_id}.jsonl"));
             let child_records =
                 read_records_allow_partial_tail(&child_path).expect("child records");

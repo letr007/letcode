@@ -4,10 +4,12 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
 
-use crate::agent::event_journal::persist_agent_event;
 use crate::agent::{Agent, AgentEvent};
+use crate::event_store::{TranscriptEvent, read_records_allow_partial_tail};
 use crate::permission::{PermissionApproval, PermissionRequest};
-use crate::transcript::{TranscriptRecorder, read_records_allow_partial_tail};
+use crate::session::TranscriptRecorder;
+use crate::session::journal::persist_agent_event;
+use crate::session::journal::persist_turn_start;
 
 type SubagentPromptFuture = Pin<Box<dyn Future<Output = Result<String>> + Send>>;
 type EmitFn = Arc<dyn Fn(String) -> Result<()> + Send + Sync>;
@@ -106,33 +108,48 @@ pub async fn run_child_prompt(
                 .lock()
                 .map_err(|_| anyhow!("transcript recorder poisoned"))?;
             let records = read_records_allow_partial_tail(recorder.path())?;
-            Ok(
-                crate::transcript::transcript_projection::project_runtime_restore_snapshot(
-                    recorder.session_id().to_string(),
-                    records,
-                    crate::transcript::transcript_projection::SessionContextCursor {
-                        branch_id: recorder.current_context_branch_id().map(str::to_string),
-                        leaf_sequence: None,
-                    },
-                    &[],
-                )?
-                .snapshot,
-            )
+            Ok(crate::projection::project_runtime_restore_snapshot(
+                recorder.session_id().to_string(),
+                records,
+                crate::projection::SessionContextCursor {
+                    branch_id: recorder.current_context_branch_id().map(str::to_string),
+                    leaf_sequence: None,
+                },
+                &[],
+            )?
+            .snapshot)
         }));
     }
 
     let user_transcript = transcript.clone();
-    agent.set_member_message_recorder(Arc::new(move |message| {
+    agent.set_member_message_recorder(Arc::new(move |message, start| {
         record_transcript(&user_transcript, |recorder| {
-            recorder.record_user_message(message)
+            persist_turn_start(
+                recorder,
+                TranscriptEvent::UserMessage {
+                    content: message.clone(),
+                },
+                start,
+            )
+            .map(|_| ())
         })
     }));
     let prompt = agent
         .prepare_user_content(crate::user_content::UserMessageContent::from(prompt))
         .await?;
-    record_transcript(&transcript, |recorder| {
-        recorder.record_session_redaction(agent.pending_redaction_enabled())?;
-        recorder.record_user_message_content(prompt.clone())
+    let redaction_enabled = agent.pending_redaction_enabled();
+    agent.begin_turn(|start| {
+        record_transcript(&transcript, |recorder| {
+            recorder.record_session_redaction(redaction_enabled)?;
+            persist_turn_start(
+                recorder,
+                TranscriptEvent::UserMessage {
+                    content: prompt.clone(),
+                },
+                start,
+            )
+            .map(|_| ())
+        })
     })?;
 
     let response = agent
@@ -157,8 +174,7 @@ pub async fn run_child_prompt(
                             | AgentEvent::LlmRequestTelemetry(_)
                             | AgentEvent::FastModeChanged { .. }
                             | AgentEvent::LlmRetryScheduled(_)
-                            | AgentEvent::LlmRetryStarted(_)
-                            | AgentEvent::TurnStarted(_) => {}
+                            | AgentEvent::LlmRetryStarted(_) => {}
                             AgentEvent::ModelStreamIssue { .. }
                             | AgentEvent::AssistantMessage { .. }
                             | AgentEvent::AssistantToolCallBatch { .. }

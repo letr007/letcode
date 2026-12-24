@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::{ContextCompactionEvent, ToolExecutionSummaryEvent, ValidationAdvisory};
+use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::tool::ToolResult;
-use crate::transcript::{TranscriptEvent, TranscriptRecord};
 use crate::user_content::UserMessageContent;
 use serde_json::json;
 

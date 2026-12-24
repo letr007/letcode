@@ -37,8 +37,11 @@ pub mod event;
 pub(crate) mod historian;
 pub mod interrupt;
 pub(crate) mod jev_review;
+pub(crate) mod journal;
 pub mod lifecycle;
+mod navigation;
 pub mod ports;
+mod recorder;
 pub mod restore;
 pub mod runner;
 pub mod settings;
@@ -64,6 +67,9 @@ pub use event::{
     TokenUsageEvent, ToolCancelledEvent, ToolFinishedEvent, ToolOutcome, ToolOutputDeltaEvent,
     ToolPendingEvent, ToolStartedEvent, TurnOutcome, UserMessageEvent,
 };
+#[cfg(test)]
+pub(crate) use recorder::ActiveContextExperiment;
+pub(crate) use recorder::{ContextScopeState, TranscriptRecorder, sync_recorder_branch};
 
 pub(crate) use lifecycle::configured_sessions_dir;
 pub use lifecycle::{prepare_new_session_package, resolve_session_prefix, set_sessions_dir};

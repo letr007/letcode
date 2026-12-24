@@ -6,14 +6,15 @@ use futures_util::FutureExt;
 use crate::agent::{
     Agent, AgentTemplate, AutoReviewOutcome, AutoReviewResolution, AutoReviewService,
 };
+use crate::event_store::{TranscriptEvent, read_records_allow_partial_tail};
 use crate::permission::{
     ParsedReview, PermissionRequest, ResolutionSink, ReviewOutput, build_review_prompt, one_line,
     parse_review_output, prepare_review_prompt, record_auto_decision,
 };
+use crate::session::TranscriptRecorder;
 use crate::subagent::events::SubagentEventSender;
 use crate::subagent::{SubagentPool, SubagentRunGovernance, SubagentStatus};
 use crate::tool::NormalizedSubagentInput;
-use crate::transcript::{TranscriptEvent, TranscriptRecorder, read_records_allow_partial_tail};
 
 #[derive(Clone)]
 pub(crate) struct StickyAutoReviewer {
@@ -69,10 +70,10 @@ impl StickyAutoReviewer {
         let recorded_route = takeover_child_session_id
             .map(|child_session_id| -> Result<_> {
                 let records = read_records_allow_partial_tail(
-                    crate::transcript::child_sessions_dir(&self.sessions_dir)
+                    crate::event_store::child_sessions_dir(&self.sessions_dir)
                         .join(format!("{child_session_id}.jsonl")),
                 )?;
-                let route = crate::transcript::restore_latest_model(&records).ok_or_else(|| {
+                let route = crate::projection::restore_latest_model(&records).ok_or_else(|| {
                     anyhow!(
                         "takeover failed: child `{child_session_id}` has no recorded model route"
                     )
@@ -353,7 +354,7 @@ pub(crate) fn expert_review_prompt(
 }
 
 pub(crate) fn parse_reviewer_output(
-    summary: &crate::transcript::SubagentRunSummary,
+    summary: &crate::event_store::SubagentRunSummary,
     full_output: Option<&str>,
     can_allow_always: bool,
 ) -> Result<ParsedReview> {

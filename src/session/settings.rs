@@ -12,7 +12,7 @@ use crate::agent::Agent;
 use crate::config::ModelRoute;
 use crate::permission::PermissionMode;
 use crate::request_builder::ModelReasoningEffort;
-use crate::transcript::TranscriptRecorder;
+use crate::session::TranscriptRecorder;
 
 /// The result of a model apply that can disable Fast Mode before transcript
 /// provenance is recorded.

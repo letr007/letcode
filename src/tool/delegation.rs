@@ -16,7 +16,7 @@ use super::{
     PreparedWritableLeaf,
 };
 
-pub use crate::transcript::NormalizedSubagentInput;
+pub use crate::event_store::NormalizedSubagentInput;
 
 impl NormalizedSubagentInput {
     pub fn render_for_delegate(&self, tool_name: &str) -> String {

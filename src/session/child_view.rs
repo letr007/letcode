@@ -10,19 +10,19 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Result, anyhow};
 
 use crate::command::ChildNavigation;
+use crate::event_store::{
+    ChildSessionSummary, TranscriptRecord, read_child_session_records_allow_partial_tail,
+    read_records,
+};
+use crate::projection::{
+    RuntimeRestoreSnapshot, SessionContextCursor, project_runtime_restore_snapshot,
+};
 use crate::runtime_context::RuntimeActiveContext;
+use crate::session::TranscriptRecorder;
 use crate::session::restore::{
     default_resume_cursor, project_runtime_restore_snapshot_with_children,
 };
 use crate::subagent::SubagentPool;
-use crate::transcript::transcript_projection::project_runtime_restore_snapshot;
-use crate::transcript::transcript_projection::{
-    RuntimeRestoreSnapshot, SessionContextCursor, project_child_session_summaries_from_file,
-};
-use crate::transcript::{
-    ChildSessionSummary, TranscriptRecord, TranscriptRecorder, child_sessions_dir,
-    read_child_session_records_allow_partial_tail, read_records,
-};
 
 /// Streaming assistant text of a child session that is still in flight.
 ///
@@ -156,7 +156,6 @@ pub fn project_parent_session_view(
     })
 }
 
-/// Project a child view while discovering parent children from a streaming scan.
 pub fn project_child_session_view_from_file(
     sessions_dir: impl AsRef<Path>,
     parent_session_id: impl Into<String>,
@@ -177,13 +176,26 @@ pub fn project_child_session_view_from_file(
     )
 }
 
+pub(crate) fn list_child_sessions_for_parent(
+    base_dir: impl AsRef<Path>,
+    parent_records: &[TranscriptRecord],
+) -> Vec<ChildSessionSummary> {
+    let dir = crate::event_store::child_sessions_dir(base_dir);
+    let mut children = crate::projection::project_child_session_summaries(parent_records);
+    children.retain(|child| {
+        dir.join(format!("{}.jsonl", child.child_session_id))
+            .exists()
+    });
+    children
+}
+
 pub(crate) fn project_session_members(
     sessions_dir: &Path,
     root_session_id: &str,
 ) -> Result<Vec<ChildSessionSummary>> {
     let parent_path = sessions_dir.join(format!("{root_session_id}.jsonl"));
-    let records = crate::transcript::read_records_allow_partial_tail(&parent_path)?;
-    if crate::transcript::restore_subagents_policy(&records)?.mode
+    let records = crate::event_store::read_records_allow_partial_tail(parent_path)?;
+    if crate::projection::restore_subagents_policy(&records)?.mode
         == crate::config::SubagentMode::Swarm
     {
         let snapshot = crate::subagent::swarm::project(sessions_dir, &records)?;
@@ -204,9 +216,7 @@ pub(crate) fn project_session_members(
             })
             .collect());
     }
-    let children =
-        project_child_session_summaries_from_file(&child_sessions_dir(sessions_dir), &parent_path)?;
-    Ok(SubagentPool::child_sessions_from_summaries(children))
+    Ok(SubagentPool::child_sessions(sessions_dir, &records))
 }
 
 fn project_child_session_view_with_children(

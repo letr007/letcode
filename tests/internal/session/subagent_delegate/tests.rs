@@ -61,8 +61,8 @@ mod integration_tests {
     #[tokio::test]
     async fn swarm_discovery_restores_tree_identity_and_keeps_run_history() {
         use crate::config::{SubagentMode, SubagentsConfig};
+        use crate::event_store::{child_sessions_dir, read_records};
         use crate::subagent::SwarmMember;
-        use crate::transcript::{child_sessions_dir, read_records};
         let dir = tempfile::tempdir().unwrap();
         let policy = SubagentsConfig {
             mode: SubagentMode::Swarm,
@@ -169,7 +169,7 @@ mod integration_tests {
         );
         let archived_id = members[2].child_session_id.clone();
         let archived_path =
-            crate::transcript::archive_index::child_transcript_path(dir.path(), &archived_id);
+            crate::event_store::archive_index::child_transcript_path(dir.path(), &archived_id);
         std::fs::create_dir_all(archived_path.parent().unwrap()).unwrap();
         let grandchild = children.pop().unwrap();
         let grandchild_path = grandchild.path().to_path_buf();
@@ -265,7 +265,7 @@ mod integration_tests {
             assert!(jobs["jobs"][0].get(field).is_none());
         }
         assert_eq!(jobs["jobs"][3]["depth"], 2);
-        let child_records = read_records(crate::transcript::child_session_path(
+        let child_records = read_records(crate::event_store::child_session_path(
             dir.path(),
             &members[0].child_session_id,
         ))
@@ -436,7 +436,7 @@ mod integration_tests {
         let prepared = crate::session::prepare_resume_package(dir.path(), &root_id).unwrap();
         drop(prepared);
         let child_path =
-            crate::transcript::child_session_path(dir.path(), &members[0].child_session_id);
+            crate::event_store::child_session_path(dir.path(), &members[0].child_session_id);
         let original = std::fs::read_to_string(&child_path).unwrap();
         let live_path = other.path().to_path_buf();
         let live_content = std::fs::read(&live_path).unwrap();
@@ -463,7 +463,7 @@ mod integration_tests {
                 "{field}"
             );
             assert_eq!(
-                crate::transcript::restore_subagents_policy(&read_records(&root_path).unwrap())
+                crate::projection::restore_subagents_policy(&read_records(&root_path).unwrap())
                     .unwrap(),
                 policy
             );

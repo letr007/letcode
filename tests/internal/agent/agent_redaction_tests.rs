@@ -36,7 +36,7 @@ fn mixed_history_keeps_its_representation_in_requests_and_journal() {
             });
             let sessions = config.path().join("sessions");
             let transcript = Arc::new(Mutex::new(
-                crate::transcript::TranscriptRecorder::create(&sessions).unwrap(),
+                crate::session::TranscriptRecorder::create(&sessions).unwrap(),
             ));
             let mut agent = test_agent();
             install_active_epoch_route_at(

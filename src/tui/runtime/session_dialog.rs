@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Component, Path};
 
 use super::DialogItem;
-use crate::transcript::SessionSummary;
+use crate::event_store::SessionSummary;
 use crate::tui::state::SessionPickerScope;
 
 pub(super) fn session_dialog_items(

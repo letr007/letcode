@@ -548,17 +548,25 @@ fn read_output_chunk(task_id: &str, offset: u64, max_bytes: usize) -> Result<Out
     })
 }
 
+impl Registry {
+    fn task_ids(&self, session_id: &str) -> Vec<String> {
+        self.tasks
+            .iter()
+            .filter(|(_, task)| task.session_id.as_deref() == Some(session_id))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+}
+
+pub(crate) fn session_task_ids(session_id: &str) -> Vec<String> {
+    lock(registry()).task_ids(session_id)
+}
+
 pub(crate) fn end_session(session_id: &str) {
     let mut removed = Vec::new();
     {
         let mut registry = lock(registry());
-        let ids = registry
-            .tasks
-            .iter()
-            .filter(|(_, task)| task.session_id.as_deref() == Some(session_id))
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
-        for id in ids {
+        for id in registry.task_ids(session_id) {
             if let Some(task) = registry.tasks.remove(&id) {
                 removed.push(task);
             }

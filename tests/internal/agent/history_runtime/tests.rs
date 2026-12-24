@@ -1,5 +1,6 @@
 use super::*;
-use crate::transcript::{TranscriptEvent, TranscriptRecorder};
+use crate::event_store::TranscriptEvent;
+use crate::session::TranscriptRecorder;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -59,7 +60,7 @@ impl HistoryCoordinator for StubCoordinator {
         _session: &str,
         _branch: &str,
         _revision: u64,
-    ) -> Result<Option<crate::transcript::HistoryPublication>> {
+    ) -> Result<Option<crate::event_store::HistoryPublication>> {
         Ok(None)
     }
 }
@@ -114,19 +115,17 @@ generation={max_output_tokens=true}
     let projected = recorder.clone();
     agent.set_runtime_snapshot_provider(Arc::new(move || {
         let recorder = projected.lock().unwrap();
-        let records = crate::transcript::read_records(recorder.path())?;
-        Ok(
-            crate::transcript::transcript_projection::project_runtime_restore_snapshot(
-                recorder.session_id().to_string(),
-                records,
-                crate::transcript::transcript_projection::SessionContextCursor {
-                    branch_id: None,
-                    leaf_sequence: None,
-                },
-                &[],
-            )?
-            .snapshot,
-        )
+        let records = crate::event_store::read_records(recorder.path())?;
+        Ok(crate::projection::project_runtime_restore_snapshot(
+            recorder.session_id().to_string(),
+            records,
+            crate::projection::SessionContextCursor {
+                branch_id: None,
+                leaf_sequence: None,
+            },
+            &[],
+        )?
+        .snapshot)
     }));
     agent.reload_runtime_snapshot_from_provider().unwrap();
 
@@ -144,7 +143,7 @@ generation={max_output_tokens=true}
     let observed = recorder.clone();
     let mut events = move |event| {
         let result =
-            crate::agent::event_journal::persist_agent_event(&mut observed.lock().unwrap(), &event)
+            crate::session::journal::persist_agent_event(&mut observed.lock().unwrap(), &event)
                 .map(|_| ());
         std::future::ready(result)
     };
@@ -175,11 +174,12 @@ generation={max_output_tokens=true}
         ),
     )
     .unwrap();
-    recorder
-        .lock()
-        .unwrap()
-        .record_history_event(TranscriptEvent::HistoryPublished(pub1), first_work.revision)
-        .unwrap();
+    crate::session::journal::record_history_event(
+        &mut recorder.lock().unwrap(),
+        TranscriptEvent::HistoryPublished(pub1),
+        first_work.revision,
+    )
+    .unwrap();
     agent.reload_runtime_snapshot_from_provider().unwrap();
     coordinator.cancel();
 
@@ -196,14 +196,12 @@ generation={max_output_tokens=true}
             ),
         )
         .unwrap();
-        recorder
-            .lock()
-            .unwrap()
-            .record_history_event(
-                TranscriptEvent::HistoryPublished(next_pub),
-                next_work.revision,
-            )
-            .unwrap();
+        crate::session::journal::record_history_event(
+            &mut recorder.lock().unwrap(),
+            TranscriptEvent::HistoryPublished(next_pub),
+            next_work.revision,
+        )
+        .unwrap();
         agent.reload_runtime_snapshot_from_provider().unwrap();
     }
 
@@ -221,7 +219,7 @@ generation={max_output_tokens=true}
             .await
             .unwrap()
     );
-    let records = crate::transcript::read_records(recorder.lock().unwrap().path()).unwrap();
+    let records = crate::event_store::read_records(recorder.lock().unwrap().path()).unwrap();
     assert_eq!(
         records
             .iter()
@@ -353,10 +351,10 @@ max_output_tokens=4096
             let projected=recorder.clone();
             agent.set_runtime_snapshot_provider(Arc::new(move || {
                 let recorder=projected.lock().unwrap();
-                let records=crate::transcript::read_records(recorder.path())?;
-                Ok(crate::transcript::transcript_projection::project_runtime_restore_snapshot(
+                let records=crate::event_store::read_records(recorder.path())?;
+                Ok(crate::projection::project_runtime_restore_snapshot(
                     recorder.session_id().to_string(),records,
-                    crate::transcript::transcript_projection::SessionContextCursor {branch_id:None,leaf_sequence:None},&[],
+                    crate::projection::SessionContextCursor {branch_id:None,leaf_sequence:None},&[],
                 )?.snapshot)
             }));
             agent.reload_runtime_snapshot_from_provider().unwrap();
@@ -371,12 +369,12 @@ max_output_tokens=4096
             recorder.lock().unwrap().record_user_message("New work during history preparation").unwrap();
             let observed=recorder.clone();
             let mut events=move |event| {
-                let result=crate::agent::event_journal::persist_agent_event(&mut observed.lock().unwrap(),&event).map(|_|());
+                let result=crate::session::journal::persist_agent_event(&mut observed.lock().unwrap(),&event).map(|_|());
                 std::future::ready(result)
             };
             assert!(advance(&mut agent,true,true,&mut events).await.unwrap());
             assert!(agent.active_history_items().iter().any(|item|matches!(item,HistoryItem::UserMessage { content } if content.text.contains("New work"))));
-            let records=crate::transcript::read_records(recorder.lock().unwrap().path()).unwrap();
+            let records=crate::event_store::read_records(recorder.lock().unwrap().path()).unwrap();
             assert_eq!(records.iter().filter(|r|matches!(r.event,TranscriptEvent::HistoryPublished(_))).count(),1);
             assert_eq!(records.iter().filter(|r|matches!(r.event,TranscriptEvent::HistoryApplied(_))).count(),1);
             assert_eq!(agent.last_historian_work.as_deref(), Some(first_work_id.as_str()));
@@ -384,7 +382,7 @@ max_output_tokens=4096
                 TranscriptEvent::SubagentStarted { child_session_id, agent_name, .. } if agent_name == "historian" => Some(child_session_id),
                 _ => None,
             }).unwrap();
-            let child_records = crate::transcript::read_child_session_records(directory.path(), child_id).unwrap();
+            let child_records = crate::event_store::read_child_session_records(directory.path(), child_id).unwrap();
             let exchange = child_records.iter().find_map(|record| match &record.event {
                 TranscriptEvent::HistorianExchange(exchange) => Some(exchange.clone()),
                 _ => None,
@@ -407,7 +405,7 @@ max_output_tokens=4096
                     _ => {}
                 }
             }
-            let report = crate::transcript::restore_session_history(&child_records).unwrap().into_iter().find_map(|item| {
+            let report = crate::projection::restore_session_history(&child_records).unwrap().into_iter().find_map(|item| {
                 let HistoryItem::AssistantTurn { parts, .. } = item else { return None };
                 let content = crate::protocol_frames::assistant_parts_text(&parts)?;
                 serde_json::from_str::<crate::historian::HistorianReport>(&content).ok()
@@ -416,7 +414,7 @@ max_output_tokens=4096
             assert_eq!(report.source_session_id, recorder.lock().unwrap().session_id());
             assert!(matches!(report.usage.last(), Some(crate::historian::UsageUpdate::Usage { input_tokens:200, output_tokens:60, .. })));
             assert!(!records.iter().any(|r|matches!(r.event,TranscriptEvent::ContextCompaction(_))));
-            let restored=crate::transcript::restore_session_history(&records).unwrap();
+            let restored=crate::projection::restore_session_history(&records).unwrap();
             assert!(restored.iter().any(|item|matches!(item,HistoryItem::UserMessage {content} if content.text.contains("New work"))));
             agent.history_budget_limit=Some(128);
             let small=pending_application(&agent,true).unwrap().unwrap();
@@ -432,7 +430,7 @@ max_output_tokens=4096
             let second_work_id = second_work.id.clone();
             let observed = recorder.clone();
             let mut events = move |event| {
-                let result = crate::agent::event_journal::persist_agent_event(
+                let result = crate::session::journal::persist_agent_event(
                     &mut observed.lock().unwrap(),
                     &event,
                 )
@@ -463,7 +461,7 @@ max_output_tokens=4096
             assert_eq!(retry_work.id, second_work_id);
             let observed = recorder.clone();
             let mut events = move |event| {
-                let result = crate::agent::event_journal::persist_agent_event(
+                let result = crate::session::journal::persist_agent_event(
                     &mut observed.lock().unwrap(),
                     &event,
                 )
@@ -477,7 +475,7 @@ max_output_tokens=4096
                 "only the successful retry may record the work"
             );
             server.await.unwrap();
-            let cancelled_records=crate::transcript::read_records(recorder.lock().unwrap().path()).unwrap();
+            let cancelled_records=crate::event_store::read_records(recorder.lock().unwrap().path()).unwrap();
             assert_eq!(cancelled_records.iter().filter(|r|matches!(r.event,TranscriptEvent::HistoryPublished(_))).count(),2,"cancelled work must not publish late");
         }).await.expect("historian test timed out");
     }

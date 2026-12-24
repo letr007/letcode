@@ -46,11 +46,11 @@ fn rename_records_title_and_announces_it() {
 
     let records = {
         let recorder = transcript.lock().expect("recorder");
-        crate::transcript::read_records(recorder.path()).expect("read records")
+        crate::event_store::read_records(recorder.path()).expect("read records")
     };
     assert!(matches!(
         records.last().map(|record| &record.event),
-        Some(crate::transcript::TranscriptEvent::SessionTitle { title }) if title == "Renamed session"
+        Some(crate::event_store::TranscriptEvent::SessionTitle { title }) if title == "Renamed session"
     ));
     assert!(matches!(
         rx.try_recv().expect("title event"),
@@ -106,8 +106,7 @@ fn fast_mode_toggle_changes_memory_without_config_write() {
     assert!(rx.try_recv().is_err());
 }
 
-fn history_navigation_with_unsupported_model()
--> (Arc<Mutex<TranscriptRecorder>>, Agent, std::path::PathBuf) {
+fn history_with_a_different_model() -> (Arc<Mutex<TranscriptRecorder>>, Agent) {
     let transcript = temp_transcript();
     {
         let mut recorder = transcript.lock().expect("recorder");
@@ -118,42 +117,15 @@ fn history_navigation_with_unsupported_model()
         recorder.record_user_message("second").expect("second user");
     }
     let mut agent = crate::session::service_tier_fixture::routed_agent();
-    let fast_mode_dir = std::env::temp_dir().join(format!(
-        "letcode-session-coordinator-navigation-fast-mode-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("time ok")
-            .as_nanos()
-    ));
-    let fast_mode_config_path = fast_mode_dir.join("letcode.toml");
-    std::fs::create_dir_all(&fast_mode_dir).expect("create Fast Mode config directory");
-    std::fs::write(
-        &fast_mode_config_path,
-        r#"config_version = 1
-active_provider = "primary"
-
-[providers.primary]
-base_url = "https://primary.invalid/v1"
-api_key = "primary-key"
-protocol = "responses"
-[providers.primary.models."gpt-5.5"]
-"#,
-    )
-    .expect("write Fast Mode config");
-    let fast_mode = crate::fast_mode::FastMode::load(&fast_mode_config_path, true);
-    agent.set_fast_mode(fast_mode);
-    (transcript, agent, fast_mode_config_path)
+    agent.set_fast_mode(crate::fast_mode::FastMode::new(Some(
+        crate::fast_mode::FastModeTier::Fast,
+    )));
+    (transcript, agent)
 }
 
 #[test]
-fn navigation_fast_mode_auto_disable_is_memory_only() {
-    let (transcript, mut agent, fast_mode_path) = history_navigation_with_unsupported_model();
-    let config_before =
-        std::fs::read_to_string(&fast_mode_path).expect("read config before navigation");
-    let records_before = {
-        let recorder = transcript.lock().expect("recorder");
-        crate::transcript::read_records(recorder.path()).expect("read initial records")
-    };
+fn history_navigation_keeps_the_current_model_and_fast_mode_tier() {
+    let (transcript, mut agent) = history_with_a_different_model();
     let (tx, mut rx) = mpsc::unbounded_channel();
 
     SessionCoordinator::dispatch_idle_command(
@@ -168,38 +140,25 @@ fn navigation_fast_mode_auto_disable_is_memory_only() {
     )
     .expect("dispatch");
 
-    assert_eq!(agent.model(), "claude-4");
-    assert!(!agent.fast_mode_enabled());
-    let after = {
-        let recorder = transcript.lock().expect("recorder");
-        crate::transcript::read_records(recorder.path()).expect("read final records")
-    };
-    assert!(after.len() > records_before.len());
+    assert_eq!(agent.model(), "gpt-5.5");
     assert_eq!(
-        std::fs::read_to_string(&fast_mode_path).expect("read config after navigation"),
-        config_before
+        agent.fast_mode().unwrap().tier(),
+        Some(crate::fast_mode::FastModeTier::Fast)
     );
     assert!(matches!(
         rx.try_recv().expect("navigation result"),
-        SessionTransportEvent::FastModeChanged { enabled: false }
-    ));
-    assert!(matches!(
-        rx.try_recv().expect("navigation notice"),
-        SessionTransportEvent::Notice(_)
-    ));
-    assert!(matches!(
-        rx.try_recv().expect("navigation result event"),
-        SessionTransportEvent::SessionResumed { .. }
+        SessionTransportEvent::SessionResumed { model_id: Some(model), .. }
+            if model == "primary/gpt-5.5"
     ));
     assert!(rx.try_recv().is_err());
 }
 
 #[test]
 fn navigation_commit_failure_keeps_fast_mode_unchanged() {
-    let (transcript, mut agent, _fast_mode_path) = history_navigation_with_unsupported_model();
+    let (transcript, mut agent) = history_with_a_different_model();
     let before = {
         let recorder = transcript.lock().expect("recorder");
-        crate::transcript::read_records(recorder.path()).expect("read initial records")
+        crate::event_store::read_records(recorder.path()).expect("read initial records")
     };
     FAIL_HISTORY_NAVIGATION_COMMIT.with(|fail| fail.set(true));
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -220,7 +179,7 @@ fn navigation_commit_failure_keeps_fast_mode_unchanged() {
     assert!(agent.fast_mode_enabled());
     let after = {
         let recorder = transcript.lock().expect("recorder");
-        crate::transcript::read_records(recorder.path()).expect("read final records")
+        crate::event_store::read_records(recorder.path()).expect("read final records")
     };
     assert_eq!(after.len(), before.len());
     assert!(matches!(
@@ -240,7 +199,7 @@ fn history_prepare_failure_prevents_navigation_commit() {
     }
     let before = {
         let recorder = transcript.lock().expect("recorder");
-        crate::transcript::read_records(recorder.path()).expect("records before navigation")
+        crate::event_store::read_records(recorder.path()).expect("records before navigation")
     };
     let mut agent = test_agent();
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -260,7 +219,7 @@ fn history_prepare_failure_prevents_navigation_commit() {
 
     let after = {
         let recorder = transcript.lock().expect("recorder");
-        crate::transcript::read_records(recorder.path()).expect("records after navigation")
+        crate::event_store::read_records(recorder.path()).expect("records after navigation")
     };
     assert_eq!(after.len(), before.len());
     assert!(matches!(
@@ -341,68 +300,54 @@ fn navigation_install_is_infallible_after_precommit_validation() {
     ));
     assert_eq!(
         agent.runtime_snapshot_for_test().active_context.branch_id,
-        "history-2"
+        crate::event_store::ROOT_CONTEXT_BRANCH_ID
     );
 }
 
 #[test]
-fn history_navigation_announces_the_permission_mode_it_restored() {
+fn undo_preserves_the_current_permission_and_reasoning_effort() {
     let transcript = temp_transcript();
     {
         let mut recorder = transcript.lock().expect("recorder");
-        recorder
-            .record_session_started("gpt-test")
-            .expect("started");
+        recorder.record_session_started("gpt-5.5").unwrap();
         recorder
             .record_permission_mode_changed("default", "yolo")
-            .expect("mode change");
-        recorder.record_user_message("first").expect("first user");
+            .unwrap();
         recorder
-            .record_assistant_message("first answer")
-            .expect("first answer");
-        recorder.record_user_message("second").expect("second user");
-        recorder
-            .record_assistant_message("second answer")
-            .expect("second answer");
+            .record_reasoning_effort_changed("gpt-5.5", ModelReasoningEffort::Medium)
+            .unwrap();
+        recorder.record_user_message("first").unwrap();
+        recorder.record_assistant_message("first answer").unwrap();
+        recorder.record_user_message("second").unwrap();
+        recorder.record_assistant_message("second answer").unwrap();
     }
     let mut agent = test_agent();
+    agent.set_permission_mode(PermissionMode::Safe);
+    agent.set_model_catalog(std::collections::HashMap::from([(
+        "gpt-5.5".into(),
+        crate::request_builder::ModelRequestMetadata {
+            supports_reasoning: true,
+            reasoning_effort: Some(ModelReasoningEffort::Medium),
+            reasoning_efforts: vec![ModelReasoningEffort::Medium, ModelReasoningEffort::High],
+            ..Default::default()
+        },
+    )]));
+    agent
+        .set_reasoning_effort(ModelReasoningEffort::High)
+        .unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
 
-    assert_eq!(
-        SessionCoordinator::dispatch_idle_command(
-            SessionCommand::Undo,
-            &mut agent,
-            &transcript,
-            &tx,
-            None,
-            &ChildLiveText::default(),
-        )
-        .expect("dispatch"),
-        IdleDispatch::HistoryNavigated
-    );
+    dispatch_navigation(SessionCommand::Undo, &mut agent, &transcript, &tx, &mut rx);
 
-    assert_eq!(agent.permission_mode().to_string(), "yolo");
-    let mut events = Vec::new();
-    while let Ok(event) = rx.try_recv() {
-        events.push(event);
-    }
-    let mode_index = events
-        .iter()
-        .position(|event| {
-            matches!(
-                event,
-                SessionTransportEvent::PermissionModeChanged { mode } if mode == "yolo"
-            )
-        })
-        .expect("the restored mode is announced");
-    let resumed_index = events
-        .iter()
-        .position(|event| matches!(event, SessionTransportEvent::SessionResumed { .. }))
-        .expect("navigation reports the session it installed");
-    assert!(
-        mode_index < resumed_index,
-        "the restored mode is announced before the session report: mode at {mode_index}, session at {resumed_index}"
-    );
+    assert_eq!(agent.permission_mode(), PermissionMode::Safe);
+    assert_eq!(agent.reasoning_effort(), Some(ModelReasoningEffort::High));
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        SessionTransportEvent::ReasoningEffortChanged {
+            effort: ModelReasoningEffort::High
+        }
+    ));
+    assert!(rx.try_recv().is_err());
 }
 
 fn dispatch_navigation(
@@ -432,9 +377,14 @@ fn dispatch_navigation(
 
 #[test]
 fn durable_navigation_reopens_with_multilevel_redo_and_preserves_siblings_on_new_prompt() {
-    let transcript = temp_transcript();
-    let path = transcript.lock().expect("recorder").path().to_path_buf();
-    {
+    use crate::event_store::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TurnStartedEvent};
+    use crate::projection::{
+        HistoryNavigationState, history_navigation_state, project_session_history_tree,
+    };
+    use crate::session::journal::persist_turn_start;
+
+    let mut transcript = temp_transcript();
+    let (path, session_id) = {
         let mut recorder = transcript.lock().expect("recorder");
         recorder
             .record_session_started("gpt-test")
@@ -447,78 +397,210 @@ fn durable_navigation_reopens_with_multilevel_redo_and_preserves_siblings_on_new
         recorder
             .record_assistant_message("second answer")
             .expect("second answer");
-    }
+        (recorder.path().to_owned(), recorder.session_id().to_owned())
+    };
     let mut agent = test_agent();
     let (tx, mut rx) = mpsc::unbounded_channel();
 
-    dispatch_navigation(SessionCommand::Undo, &mut agent, &transcript, &tx, &mut rx);
-    dispatch_navigation(SessionCommand::Undo, &mut agent, &transcript, &tx, &mut rx);
-    let records = crate::transcript::read_records(&path).expect("records after undo");
-    assert_eq!(
-        crate::transcript::transcript_projection::history_navigation_state(&records),
-        Some(
-            crate::transcript::transcript_projection::HistoryNavigationState {
-                target_sequence: 0,
-                redo_stack: vec![5, 3],
-            }
-        )
-    );
-    assert!(matches!(
-        records[8].event,
-        crate::transcript::TranscriptEvent::ContextBranchCreated { .. }
-    ));
-    assert!(matches!(
-        records[9].event,
-        crate::transcript::TranscriptEvent::ContextCheckout { .. }
-    ));
-    assert!(matches!(
-        records[10].event,
-        crate::transcript::TranscriptEvent::HistoryNavigation { .. }
-    ));
+    for (command, target_sequence, redo_stack) in [
+        (SessionCommand::Undo, 3, vec![5]),
+        (SessionCommand::Undo, 0, vec![5, 3]),
+        (SessionCommand::Redo, 3, vec![5]),
+        (SessionCommand::Redo, 5, vec![]),
+    ] {
+        let before = transcript.lock().unwrap().records().len();
+        dispatch_navigation(command, &mut agent, &transcript, &tx, &mut rx);
+        drop(transcript);
+        let prepared = crate::session::prepare_resume_package(path.parent().unwrap(), &session_id)
+            .expect("reopen at the selected position");
+        assert_eq!(prepared.snapshot.branch_id, ROOT_CONTEXT_BRANCH_ID);
+        assert_eq!(prepared.snapshot.leaf_sequence, target_sequence);
+        let records = prepared.recorder.records();
+        let [checkout, navigation] = &records[before..] else {
+            panic!("navigation must commit checkout and cursor together");
+        };
+        assert!(matches!(
+            &checkout.event,
+            TranscriptEvent::ContextCheckout { branch_id, leaf_sequence }
+                if branch_id == ROOT_CONTEXT_BRANCH_ID && *leaf_sequence == target_sequence
+        ));
+        assert!(matches!(
+            navigation.event,
+            TranscriptEvent::HistoryNavigation { .. }
+        ));
+        assert_eq!(
+            history_navigation_state(records),
+            Some(HistoryNavigationState {
+                target_sequence,
+                redo_stack,
+            })
+        );
+        transcript = Arc::new(Mutex::new(prepared.recorder));
+    }
 
-    let first_navigation = &records[5..8];
-    let transaction_id = match &first_navigation[0].event {
-        crate::transcript::TranscriptEvent::ContextBranchCreated { .. } => {
-            first_navigation[0].sequence
-        }
-        other => panic!("expected branch creation, got {other:?}"),
+    let user = |text: &str| TranscriptEvent::UserMessage {
+        content: text.into(),
     };
-    assert_eq!(transaction_id, 6);
-
-    let (sessions_dir, session_id) = {
-        let recorder = transcript.lock().expect("recorder");
-        (
-            recorder
-                .path()
-                .parent()
-                .expect("sessions directory")
-                .to_path_buf(),
-            recorder.session_id().to_string(),
+    {
+        let mut recorder = transcript.lock().unwrap();
+        let before = recorder.records().len();
+        let sequence = persist_turn_start(
+            &mut recorder,
+            user("third"),
+            TurnStartedEvent { turn_id: 3 },
         )
+        .unwrap();
+        let [prompt, start] = &recorder.records()[before..] else {
+            panic!("appending at the tip must keep the current branch");
+        };
+        assert_eq!(prompt.sequence, sequence);
+        assert!(matches!(prompt.event, TranscriptEvent::UserMessage { .. }));
+        assert!(matches!(start.event, TranscriptEvent::TurnStarted(_)));
+        assert_eq!(history_navigation_state(recorder.records()), None);
+        recorder.record_turn_interrupted(Some(3)).unwrap();
+    }
+
+    dispatch_navigation(
+        SessionCommand::NavigateHistory {
+            target_entry_id: "entry-3".into(),
+        },
+        &mut agent,
+        &transcript,
+        &tx,
+        &mut rx,
+    );
+    let mut recorder = transcript.lock().unwrap();
+    let before = recorder.records().len();
+    let sequence = persist_turn_start(
+        &mut recorder,
+        user("new branch"),
+        TurnStartedEvent { turn_id: 4 },
+    )
+    .unwrap();
+    let records = crate::event_store::read_records(&path).unwrap();
+    let [created, checkout, prompt, start] = &records[before..] else {
+        panic!("a prompt in the middle must fork at the cursor");
+    };
+    let TranscriptEvent::ContextBranchCreated {
+        branch_id,
+        parent_branch_id,
+        base_sequence,
+        ..
+    } = &created.event
+    else {
+        panic!("expected branch creation")
+    };
+    assert_eq!(parent_branch_id, ROOT_CONTEXT_BRANCH_ID);
+    assert_eq!(*base_sequence, 3);
+    assert!(matches!(
+        &checkout.event,
+        TranscriptEvent::ContextCheckout { branch_id: selected, leaf_sequence: 3 } if selected == branch_id
+    ));
+    assert_eq!(prompt.sequence, sequence);
+    assert!(matches!(prompt.event, TranscriptEvent::UserMessage { .. }));
+    assert!(matches!(start.event, TranscriptEvent::TurnStarted(_)));
+    assert_eq!(prompt.context_branch_id.as_ref(), Some(branch_id));
+    assert_eq!(start.context_branch_id.as_ref(), Some(branch_id));
+    assert_eq!(
+        recorder.current_context_branch_id(),
+        Some(branch_id.as_str())
+    );
+
+    let journal = std::fs::read_to_string(&path).unwrap();
+    let (uncommitted, _) = journal.trim_end().rsplit_once('\n').unwrap();
+    let visible = crate::event_store::parse_records_content(&path, uncommitted, false).unwrap();
+    assert_eq!(visible.len(), before);
+    assert_eq!(
+        history_navigation_state(&visible).unwrap().target_sequence,
+        3
+    );
+    assert_eq!(history_navigation_state(&records), None);
+
+    let entries = project_session_history_tree(&records);
+    let entry = |label: &str| entries.iter().find(|entry| entry.label == label).unwrap();
+    assert_eq!(entry("third").branch_id, ROOT_CONTEXT_BRANCH_ID);
+    assert_eq!(entry("third").parent_id.as_deref(), Some("entry-5"));
+    assert_eq!(entry("second").parent_id.as_deref(), Some("entry-3"));
+    assert_eq!(entry("new branch").parent_id, entry("second").parent_id);
+    assert_ne!(entry("new branch").branch_id, entry("second").branch_id);
+}
+
+#[test]
+fn manual_compaction_at_a_history_cursor_forks_on_commit_and_preserves_redo() {
+    use crate::context_history::{HistoryApplication, HistorySelection, HistoryTier};
+    use crate::event_store::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent};
+    use crate::session::journal::record_history_event;
+
+    let transcript = temp_transcript();
+    let (directory, session) = {
+        let mut recorder = transcript.lock().unwrap();
+        recorder.record_user_message("first").unwrap();
+        recorder.record_assistant_message("answer").unwrap();
+        recorder.record_user_message("later").unwrap();
+        recorder.record_assistant_message("later answer").unwrap();
+        (
+            recorder.path().parent().unwrap().to_owned(),
+            recorder.session_id().to_owned(),
+        )
+    };
+    let mut agent = test_agent();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    dispatch_navigation(SessionCommand::Undo, &mut agent, &transcript, &tx, &mut rx);
+    let branch = {
+        let mut recorder = transcript.lock().unwrap();
+        let revision = agent.runtime_snapshot_for_test().context_scope_revision;
+        let publication = crate::historian::parse_publication(
+            "compact",
+            &["raw:1".into(), "raw:2".into()],
+            "<episode><end>2</end><title>First</title><importance>70</importance><detailed>First answer</detailed><compact>First</compact><anchor>First</anchor></episode>",
+        ).unwrap();
+        let application = HistoryApplication {
+            publication_ids: vec![publication.id.clone()],
+            baseline: vec![HistorySelection {
+                compartment_id: publication.compartments[0].id.clone(),
+                tier: HistoryTier::Compact,
+            }],
+            delta: vec![],
+            baseline_fact_ids: vec![],
+            delta_fact_ids: vec![],
+            withdrawn_fact_ids: vec![],
+            first_kept_entry_id: None,
+            legacy_summary: None,
+        };
+        let before = recorder.sequence();
+        let event = TranscriptEvent::HistoryPublished(publication);
+        assert!(record_history_event(&mut recorder, event.clone(), revision - 1).is_err());
+        assert_eq!(recorder.sequence(), before);
+        assert_eq!(recorder.current_context_branch_id(), None);
+        record_history_event(&mut recorder, event, revision).unwrap();
+        let branch = recorder.current_context_branch_id().unwrap().to_owned();
+        let checkout = crate::projection::latest_checkout(recorder.records())
+            .unwrap()
+            .1;
+        record_history_event(
+            &mut recorder,
+            TranscriptEvent::HistoryApplied(application),
+            checkout,
+        )
+        .unwrap();
+        assert_eq!(recorder.current_context_branch_id(), Some(branch.as_str()));
+        branch
     };
     drop(transcript);
-    let reopened = Arc::new(Mutex::new(
-        TranscriptRecorder::open_existing(&sessions_dir, &session_id).expect("reopen"),
-    ));
-    dispatch_navigation(SessionCommand::Redo, &mut agent, &reopened, &tx, &mut rx);
-    dispatch_navigation(SessionCommand::Redo, &mut agent, &reopened, &tx, &mut rx);
-
-    {
-        let mut recorder = reopened.lock().expect("reopened recorder");
-        recorder
-            .record_user_message("new branch")
-            .expect("new prompt");
-    }
-    let records = crate::transcript::read_records(&path).expect("final records");
-    assert_eq!(
-        crate::transcript::transcript_projection::history_navigation_state(&records),
-        None,
-        "a new prompt invalidates persisted redo"
+    let resumed = crate::session::prepare_resume_package(directory, session).unwrap();
+    assert_eq!(resumed.snapshot.branch_id, branch);
+    assert!(
+        resumed
+            .snapshot
+            .snapshot
+            .history_archive
+            .applied_ids
+            .contains("compact")
     );
-    let entries = crate::transcript::transcript_projection::project_session_history_tree(&records);
-    assert!(entries.iter().any(|entry| entry.label == "second"));
-    assert!(entries.iter().any(|entry| entry.label == "new branch"));
-    assert!(entries.iter().any(|entry| {
-        entry.label == "new branch" && entry.parent_id.as_deref() == Some("entry-5")
-    }));
+    let transcript = Arc::new(Mutex::new(resumed.recorder));
+    dispatch_navigation(SessionCommand::Redo, &mut agent, &transcript, &tx, &mut rx);
+    let restored = agent.runtime_snapshot_for_test();
+    assert_eq!(restored.active_context.branch_id, ROOT_CONTEXT_BRANCH_ID);
+    assert!(restored.history_archive.applied_ids.is_empty());
+    assert_eq!(restored.leaf_sequence, Some(4));
 }

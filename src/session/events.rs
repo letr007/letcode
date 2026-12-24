@@ -5,12 +5,13 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::agent::{ConversationMessage, LlmRetryLifecycle};
+use crate::event_store::TranscriptRecord;
 use crate::permission::PermissionRequest;
 use crate::request_builder::ModelReasoningEffort;
 use crate::runtime_context::RuntimeActiveContext;
+use crate::session::TranscriptRecorder;
 use crate::tool::{QuestionRequest, QuestionResponse, ToolResult};
 use crate::tool_format::format_tool_call;
-use crate::transcript::{TranscriptRecord, TranscriptRecorder};
 use crate::user_content::UserMessageSubmission;
 
 use crate::session::{
@@ -318,7 +319,7 @@ pub(crate) enum SessionTransportEvent {
         expert_models: indexmap::IndexMap<String, String>,
     },
     SessionHistoryLoaded {
-        entries: Vec<crate::transcript::transcript_projection::SessionHistoryEntry>,
+        entries: Vec<crate::projection::SessionHistoryEntry>,
     },
     ChildSessionViewed {
         parent_session_id: String,
@@ -753,10 +754,10 @@ pub(super) fn emit_context_projection_update(
     let branch_id = recorder.current_context_branch_id().map(str::to_string);
     let records = recorder.records().to_vec();
     drop(recorder);
-    let context = crate::transcript::transcript_projection::project_runtime_active_context(
+    let context = crate::projection::project_runtime_active_context(
         &session_id,
         &records,
-        crate::transcript::transcript_projection::SessionContextCursor {
+        crate::projection::SessionContextCursor {
             branch_id,
             leaf_sequence: None,
         },

@@ -14,9 +14,10 @@ use tokio::sync::mpsc;
 
 use crate::agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory as _};
 use crate::config::{AppConfig, ModelRoute};
+use crate::event_store::read_records;
 use crate::request_builder::ModelReasoningEffort;
 use crate::session::SessionEngine;
-use crate::transcript::{TranscriptRecorder, read_records};
+use crate::session::TranscriptRecorder;
 
 /// A provider that is never reached: the handshake only exercises session
 /// setup and settings, which the engine resolves without a model request.
@@ -400,15 +401,15 @@ async fn handshake_applies_session_mode_and_config_options() {
                 )
                 .expect("read transcript");
                 assert_eq!(
-                    crate::transcript::restore_latest_permission_mode(&records).as_deref(),
+                    crate::projection::restore_latest_permission_mode(&records).as_deref(),
                     Some("yolo")
                 );
                 assert_eq!(
-                    crate::transcript::restore_latest_model(&records).as_deref(),
+                    crate::projection::restore_latest_model(&records).as_deref(),
                     Some("test/other")
                 );
                 assert_eq!(
-                    crate::transcript::restore_latest_reasoning_effort(&records, "test/model"),
+                    crate::projection::restore_latest_reasoning_effort(&records, "test/model"),
                     Some(ModelReasoningEffort::High)
                 );
                 Ok(())

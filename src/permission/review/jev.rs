@@ -25,14 +25,13 @@ use crate::agent::{
     REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA,
 };
 use crate::config::JevReviewConfig;
+use crate::event_store::{TranscriptEvent, TranscriptRecord, read_records_allow_partial_tail};
 use crate::permission::PermissionRequest;
 use crate::permission::{ResolutionSink, build_review_prompt, record_auto_decision};
+use crate::session::TranscriptRecorder;
 use crate::subagent::events::SubagentEventSender;
 use crate::subagent::{SubagentPool, SubagentRunGovernance};
 use crate::tool::NormalizedSubagentInput;
-use crate::transcript::{
-    TranscriptEvent, TranscriptRecord, TranscriptRecorder, read_records_allow_partial_tail,
-};
 
 /// The reviewer asks Jev exactly one question per call.
 const QUESTION: &str = "approval";

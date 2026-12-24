@@ -99,7 +99,7 @@ const COMMAND_TIMEOUT_SECS: u64 = 300;
 const MAX_SUBAGENT_TEXT_FIELD_CHARS: usize = 16_000;
 const MAX_SUBAGENT_LIST_ITEMS: usize = 128;
 
-pub use crate::transcript::{ToolError, ToolResult};
+pub use crate::event_store::{ToolError, ToolResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

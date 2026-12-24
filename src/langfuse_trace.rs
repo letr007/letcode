@@ -4,8 +4,8 @@ use serde_json::json;
 use serde_json::{Map, Value};
 use tracing::{Span, field};
 
+use crate::event_store::ToolResult;
 use crate::permission::ToolEffectKind;
-use crate::transcript::ToolResult;
 pub const TARGET: &str = "letcode::langfuse";
 
 /// The cache-specific Langfuse metadata for one request iteration.  This

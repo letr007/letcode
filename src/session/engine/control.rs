@@ -29,6 +29,7 @@ pub(crate) enum SessionEngineCommand {
     PeerMessage(crate::peer::PeerMessage),
     BackgroundSubagentCompleted {
         generation: Option<u64>,
+        launch_revision: u64,
         parent_session_id: String,
         parent_tool_call_id: Option<String>,
         result: Result<crate::subagent::SubagentRunSummary, String>,
@@ -40,7 +41,7 @@ pub(crate) enum SessionEngineCommand {
         root_session_id: String,
         generation: u64,
     },
-    ContinueSession,
+    ContinueSession(BackgroundCompletion),
     Compact,
     ShowHistoryTree,
     Undo,
@@ -181,7 +182,7 @@ pub(crate) fn session_engine_command_as_session_command(
         SessionEngineCommand::UserShellFinished { .. }
         | SessionEngineCommand::BackgroundSubagentCompleted { .. }
         | SessionEngineCommand::BackgroundShellCompleted { .. }
-        | SessionEngineCommand::ContinueSession => None,
+        | SessionEngineCommand::ContinueSession(_) => None,
         SessionEngineCommand::Compact => Some(crate::session::SessionCommand::Compact),
         SessionEngineCommand::SetModel(model) => {
             Some(crate::session::SessionCommand::SetModel(model.clone()))
@@ -256,6 +257,7 @@ pub(crate) fn handle_active_turn_command(
         parent_session_id,
         parent_tool_call_id,
         result,
+        ..
     } = &command
     {
         if *generation != subagent_runtime.swarm_generation(parent_session_id) {
@@ -405,7 +407,7 @@ fn deferred_command_key(command: &SessionEngineCommand) -> Option<DeferredComman
         | SessionEngineCommand::BackgroundSubagentCompleted { .. }
         | SessionEngineCommand::BackgroundShellCompleted { .. }
         | SessionEngineCommand::SwarmMessageReady { .. }
-        | SessionEngineCommand::ContinueSession
+        | SessionEngineCommand::ContinueSession(_)
         | SessionEngineCommand::Compact
         | SessionEngineCommand::ShowHistoryTree
         | SessionEngineCommand::Undo

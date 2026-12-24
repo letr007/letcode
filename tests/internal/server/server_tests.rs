@@ -25,6 +25,7 @@ use super::routes::{
     project_history_messages, project_shell_views,
 };
 use super::{can_show_pairing_qr, local_access_url};
+use crate::event_store::{TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord};
 use crate::fast_mode::FastModeTier;
 use crate::permission::PermissionMode;
 use crate::request_builder::{HistoryToolCall, ModelReasoningEffort};
@@ -35,7 +36,6 @@ use crate::session::{
     ToolStartedEvent, TurnOutcome,
 };
 use crate::tool::{QuestionOption, QuestionRequest, QuestionSpec};
-use crate::transcript::{TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord};
 use crate::user_content::UserMessageContent;
 
 #[test]
@@ -966,7 +966,7 @@ fn history_projection_combines_assistant_turns_and_tools() {
                 call_id: "c1".to_string(),
                 name: "fs__read".to_string(),
                 ok: true,
-                output: crate::transcript::ToolResult::ok("fs__read", json!({ "text": "ok" })),
+                output: crate::event_store::ToolResult::ok("fs__read", json!({ "text": "ok" })),
             },
         },
     ];
@@ -1559,17 +1559,16 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
             token_usage: None,
             messages: Vec::new(),
             runtime_context: {
-                let projected =
-                    crate::transcript::transcript_projection::project_runtime_restore_snapshot(
-                        "sess-resumed".to_string(),
-                        Vec::new(),
-                        crate::transcript::transcript_projection::SessionContextCursor {
-                            branch_id: Some(crate::transcript::ROOT_CONTEXT_BRANCH_ID.into()),
-                            leaf_sequence: None,
-                        },
-                        &[],
-                    )
-                    .unwrap();
+                let projected = crate::projection::project_runtime_restore_snapshot(
+                    "sess-resumed".to_string(),
+                    Vec::new(),
+                    crate::projection::SessionContextCursor {
+                        branch_id: Some(crate::event_store::ROOT_CONTEXT_BRANCH_ID.into()),
+                        leaf_sequence: None,
+                    },
+                    &[],
+                )
+                .unwrap();
                 crate::runtime_context::RuntimeActiveContext::try_from(&projected.snapshot).unwrap()
             },
         })
@@ -1759,7 +1758,7 @@ async fn history_tree_preserves_branches_and_messages_follow_checkout() {
             None,
             TranscriptEvent::ContextBranchCreated {
                 branch_id: "alternate".into(),
-                parent_branch_id: crate::transcript::ROOT_CONTEXT_BRANCH_ID.into(),
+                parent_branch_id: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
                 base_sequence: 2,
                 label: None,
             },

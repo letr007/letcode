@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::agent::Agent;
 use crate::permission::{PermissionApproval, PermissionRequest};
-use crate::transcript::TranscriptRecorder;
+use crate::session::TranscriptRecorder;
 use crate::user_content::UserMessageContent;
 
 pub(crate) const REVIEW_DECISION_VOCABULARY: &str = "execute|ask_user|refuse";

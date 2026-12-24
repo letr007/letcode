@@ -104,7 +104,7 @@ tools = true
         assert_eq!(users, ["initial", delivered.as_str()]);
         let turns: Vec<_> = records.iter().filter_map(|record| match &record.event { TranscriptEvent::TurnStarted(event) => Some(event.turn_id), _ => None }).collect();
         assert_eq!(turns, [1, 2]);
-        let mut child = TranscriptRecorder::create(crate::transcript::child_sessions_dir(&sessions)).unwrap();
+        let mut child = TranscriptRecorder::create(crate::event_store::child_sessions_dir(&sessions)).unwrap();
         child.record_session_started("test/model").unwrap();
         child.record_subagents_policy(&config.subagents).unwrap();
         let member = crate::subagent::SwarmMember { root_session_id: root.clone(), parent_session_id: root.clone(), child_session_id: child.session_id().into(), depth: 1, agent_name: "explorer".into(), pool_ordinal: 1 };
@@ -138,7 +138,7 @@ tools = true
             assert!(runtime.swarm_generation(&root).unwrap() > previous_generation);
             control.send(SessionEngineControl::Command(SessionEngineCommand::SwarmMessageReady { root_session_id: root.clone(), generation: previous_generation })).unwrap();
             for result in [Ok(run_summary("recorded-child", &member.child_session_id, "explorer", SubagentStatus::Completed)), Err("late failure".into())] {
-                control.send(SessionEngineControl::Command(SessionEngineCommand::BackgroundSubagentCompleted { generation: Some(previous_generation), parent_session_id: root.clone(), parent_tool_call_id: None, result })).unwrap();
+                control.send(SessionEngineControl::Command(SessionEngineCommand::BackgroundSubagentCompleted { generation: Some(previous_generation), launch_revision: 0, parent_session_id: root.clone(), parent_tool_call_id: None, result })).unwrap();
             }
             let records = read_records(transcript.lock().unwrap().path()).unwrap();
             runtime.enqueue_member_message(&sessions, &records, &root, message).unwrap();

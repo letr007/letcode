@@ -200,7 +200,7 @@ parallel_tool_calls = true
                 )
                 .unwrap();
             let target = started.receipt().child_session_id.clone();
-            let path = crate::transcript::child_session_path(dir.path(), &target);
+            let path = crate::event_store::child_session_path(dir.path(), &target);
             let runtime = runtime.clone();
             let user_attempts = user_attempts.clone();
             let rejected = rejected.clone();
@@ -297,7 +297,7 @@ parallel_tool_calls = true
         let before = read_records(&path).unwrap();
         assert!(!before.iter().any(|record| matches!(
             &record.event,
-            crate::transcript::TranscriptEvent::UserMessage { .. }
+            crate::event_store::TranscriptEvent::UserMessage { .. }
         )
             && serde_json::to_string(record).unwrap().contains("一二")));
         release_tx.send(()).unwrap();
@@ -314,7 +314,7 @@ parallel_tool_calls = true
                     .iter()
                     .filter(|record| matches!(
                         &record.event,
-                        crate::transcript::TranscriptEvent::SubagentActivated { .. }
+                        crate::event_store::TranscriptEvent::SubagentActivated { .. }
                     ))
                     .count(),
                 1
@@ -323,7 +323,7 @@ parallel_tool_calls = true
         let users: Vec<_> = records
             .iter()
             .filter_map(|record| match &record.event {
-                crate::transcript::TranscriptEvent::UserMessage { content, .. } => {
+                crate::event_store::TranscriptEvent::UserMessage { content, .. } => {
                     Some(content.text.clone())
                 }
                 _ => None,
@@ -342,7 +342,7 @@ parallel_tool_calls = true
             } else {
                 "1 queued message(s) failed"
             };
-            assert!(parent_records.iter().any(|record| matches!(&record.event, crate::transcript::TranscriptEvent::SubagentResult { summary, .. } if summary.contains(failed_pending))));
+            assert!(parent_records.iter().any(|record| matches!(&record.event, crate::event_store::TranscriptEvent::SubagentResult { summary, .. } if summary.contains(failed_pending))));
         } else {
             let header = format!("[Swarm message from session_id={root} to session_id={target}]");
             assert_eq!(
@@ -357,7 +357,7 @@ parallel_tool_calls = true
         let turns: Vec<_> = records
             .iter()
             .filter_map(|record| match &record.event {
-                crate::transcript::TranscriptEvent::TurnStarted(event) => Some(event.turn_id),
+                crate::event_store::TranscriptEvent::TurnStarted(event) => Some(event.turn_id),
                 _ => None,
             })
             .collect();
@@ -367,7 +367,7 @@ parallel_tool_calls = true
                 .iter()
                 .filter(|record| matches!(
                     &record.event,
-                    crate::transcript::TranscriptEvent::TurnFinalized(_)
+                    crate::event_store::TranscriptEvent::TurnFinalized(_)
                 ))
                 .count(),
             match stage {
@@ -747,7 +747,7 @@ tools = true
             .await
             .unwrap();
         assert!(
-            TranscriptRecorder::open(crate::transcript::child_sessions_dir(dir.path()), &target,)
+            TranscriptRecorder::open(crate::event_store::child_sessions_dir(dir.path()), &target,)
                 .is_ok()
         );
         let root_records = read_records(recorder.lock().unwrap().path()).unwrap();
@@ -769,7 +769,7 @@ tools = true
         for session_id in [&target, &descendant_id] {
             assert!(
                 TranscriptRecorder::open(
-                    crate::transcript::child_sessions_dir(dir.path()),
+                    crate::event_store::child_sessions_dir(dir.path()),
                     session_id,
                 )
                 .is_err()
@@ -786,13 +786,13 @@ tools = true
         for session_id in [&target, &descendant_id] {
             assert!(
                 TranscriptRecorder::open(
-                    crate::transcript::child_sessions_dir(dir.path()),
+                    crate::event_store::child_sessions_dir(dir.path()),
                     session_id,
                 )
                 .is_ok()
             );
         }
-        let child_records = read_records(crate::transcript::child_session_path(
+        let child_records = read_records(crate::event_store::child_session_path(
             dir.path(),
             &descendant_id,
         ))
@@ -800,7 +800,7 @@ tools = true
         let child_members: Vec<_> = child_records
             .iter()
             .filter_map(|record| match &record.event {
-                crate::transcript::TranscriptEvent::SubagentActivated { member, .. } => {
+                crate::event_store::TranscriptEvent::SubagentActivated { member, .. } => {
                     Some(member)
                 }
                 _ => None,
@@ -810,18 +810,18 @@ tools = true
         assert_eq!(child_members[0], child_members[1]);
         assert_eq!(child_members[1].parent_session_id, target);
         let records =
-            read_records(crate::transcript::child_session_path(dir.path(), &target)).unwrap();
+            read_records(crate::event_store::child_session_path(dir.path(), &target)).unwrap();
         let wrote = std::path::Path::new(&write_target).exists();
         if wrote {
             std::fs::remove_file(&write_target).unwrap();
         }
         assert!(!wrote);
         assert_eq!(permissions.load(Ordering::SeqCst), sender_backed);
-        assert!(records.iter().any(|record| matches!(&record.event, crate::transcript::TranscriptEvent::PermissionDecision { tool, allowed: false, reason, .. } if tool == "shell__exec" && (sender_backed || reason.as_deref() == Some("Denied in headless child execution")))));
+        assert!(records.iter().any(|record| matches!(&record.event, crate::event_store::TranscriptEvent::PermissionDecision { tool, allowed: false, reason, .. } if tool == "shell__exec" && (sender_backed || reason.as_deref() == Some("Denied in headless child execution")))));
         let activations: Vec<_> = records
             .iter()
             .filter_map(|record| match &record.event {
-                crate::transcript::TranscriptEvent::SubagentActivated { member, .. } => {
+                crate::event_store::TranscriptEvent::SubagentActivated { member, .. } => {
                     Some(member)
                 }
                 _ => None,
@@ -834,7 +834,7 @@ tools = true
         let turns: Vec<_> = records
             .iter()
             .filter_map(|record| match &record.event {
-                crate::transcript::TranscriptEvent::TurnStarted(event) => Some(event.turn_id),
+                crate::event_store::TranscriptEvent::TurnStarted(event) => Some(event.turn_id),
                 _ => None,
             })
             .collect();
@@ -842,7 +842,7 @@ tools = true
         let users: Vec<_> = records
             .iter()
             .filter_map(|record| match &record.event {
-                crate::transcript::TranscriptEvent::UserMessage { content } => {
+                crate::event_store::TranscriptEvent::UserMessage { content } => {
                     Some(content.text.as_str())
                 }
                 _ => None,
