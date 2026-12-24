@@ -497,8 +497,10 @@ protocol = "responses"
 
 ## 源码索引
 
-- `src/config.rs`：配置结构定义、默认值与加载校验逻辑。
-- `src/config/persistence.rs`：配置文件保格式读写、Schema 字段提取与原子落盘。
-- `src/config/schema.rs`：内置 JSON Schema 解析与字段元数据查询。
-- `src/tui/runtime.rs`：`/config` TUI 配置编辑器交互处理与状态管理。
-- `src/tui/recover.rs`：启动阶段错误配置文件交互式修复入口。
+- `src/config.rs` 定义配置结构和加载入口。
+- `src/config/model.rs` 选择默认服务商，处理审核模型的配置引用。
+- `src/config/persistence.rs` 负责保留文件格式、检查保存冲突和原子替换。
+- `src/config/watcher.rs` 合并文件通知，向各会话发布最近一次有效快照或加载错误。
+- `src/config/schema.rs` 解析内置 JSON Schema，提供字段信息。
+- `src/tui/runtime/config.rs` 处理终端配置编辑器的交互和草稿。
+- `src/tui/recover.rs` 提供启动时的配置修复入口。

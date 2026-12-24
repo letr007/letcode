@@ -35,7 +35,9 @@ fn official_defaults_and_explicit_controls_reach_the_wire() {
         route.generation_defaults.reasoning_effort.as_deref(),
         Some("max")
     );
-    let model = auto.providers["gateway"].models["kimi-k3"].request_metadata();
+    let model = crate::request_builder::ModelRequestMetadata::from(
+        &auto.providers["gateway"].models["kimi-k3"],
+    );
     let history = [HistoryItem::UserMessage {
         content: UserMessageContent::new("Hello", vec![]),
     }];
@@ -59,7 +61,9 @@ fn official_defaults_and_explicit_controls_reach_the_wire() {
         "[providers.gateway.generation]\nmax_output_tokens = \"omit\"\nreasoning_effort = \"omit\"",
     );
     let route = omit.runtime_catalog.route("gateway", "kimi-k3").unwrap();
-    let model = omit.providers["gateway"].models["kimi-k3"].request_metadata();
+    let model = crate::request_builder::ModelRequestMetadata::from(
+        &omit.providers["gateway"].models["kimi-k3"],
+    );
     let request = model_request_from_prompt_plan(route, &model, &build.prompt_plan, &[]).unwrap();
     let body: serde_json::Value =
         serde_json::from_slice(&route.binding.prepare_request(&request).unwrap().body).unwrap();
@@ -143,7 +147,9 @@ model="{model_id}"
         );
         let config = AppConfig::load_from_str_at_path(Path::new("letcode.toml"), &text).unwrap();
         let route = config.runtime_catalog.route("gateway", model_id).unwrap();
-        let mut metadata = config.providers["gateway"].models[model_id].request_metadata();
+        let mut metadata = crate::request_builder::ModelRequestMetadata::from(
+            &config.providers["gateway"].models[model_id],
+        );
         let history = [HistoryItem::UserMessage {
             content: UserMessageContent::new("Hello", vec![]),
         }];

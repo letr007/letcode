@@ -26,7 +26,7 @@ pub(crate) fn model_catalog_updated_event(config: &AppConfig) -> ModelCatalogUpd
             .iter()
             .flat_map(|(provider_name, provider)| {
                 provider.models.iter().map(move |(model_id, model)| {
-                    let metadata = model.request_metadata();
+                    let metadata = crate::request_builder::ModelRequestMetadata::from(model);
                     ModelCatalogEntry {
                         id: ModelRoute::new(provider_name, model_id).display_name(),
                         label: provider.model_label(model_id),
@@ -271,7 +271,12 @@ fn apply_model_settings(
         provider
             .models
             .iter()
-            .map(|(id, model)| (id.clone(), model.request_metadata()))
+            .map(|(id, model)| {
+                (
+                    id.clone(),
+                    crate::request_builder::ModelRequestMetadata::from(model),
+                )
+            })
             .collect::<HashMap<_, _>>()
     });
     let catalog_unchanged = current_provider.is_none_or(|provider| {

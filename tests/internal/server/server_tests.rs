@@ -4716,7 +4716,8 @@ async fn provider_credentials_and_generation_choices_round_trip_independently() 
     let config = crate::config::AppConfig::load_from_path(&path).unwrap();
     let route = config.runtime_catalog.route("local", "m").unwrap();
     assert!(route.capabilities.parallel_tool_calls);
-    let metadata = config.providers["local"].models["m"].request_metadata();
+    let metadata =
+        crate::request_builder::ModelRequestMetadata::from(&config.providers["local"].models["m"]);
     let build = crate::request_builder::build_test_request(
         crate::request_builder::TestRequestBuilderInput {
             model_id: "m",

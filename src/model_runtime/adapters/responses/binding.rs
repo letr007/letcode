@@ -75,16 +75,15 @@ impl ProtocolAdapter for ResponsesAdapter {
                     input.flavor.as_str()
                 ))
         })?;
-        let settings: ResponsesSettings = input
-            .protocol_settings
-            .value
-            .clone()
-            .try_into()
-            .map_err(|error| {
-                ModelFailure::new(FailurePhase::Bind, FailureKind::InvalidRequest)
-                    .with_code("invalid_responses_settings")
-                    .with_detail(error.to_string())
-            })?;
+        let settings: ResponsesSettings =
+            input
+                .protocol_settings
+                .deserialize_strict()
+                .map_err(|error| {
+                    ModelFailure::new(FailurePhase::Bind, FailureKind::InvalidRequest)
+                        .with_code("invalid_responses_settings")
+                        .with_detail(error.to_string())
+                })?;
         let mut generation_support = input.generation_support;
         generation_support.reasoning_summary = generation_support.reasoning;
         generation_support.text_verbosity = true;

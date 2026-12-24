@@ -1107,8 +1107,10 @@ fn minimax_provider_errors_preserve_code_and_message() {
 }
 
 fn qwen_binding(thinking_budget: u32) -> Arc<dyn ProtocolBinding> {
-    let settings =
-        toml::from_str::<toml::Value>(&format!("thinking_budget = {thinking_budget}")).unwrap();
+    let settings = toml::from_str::<serde_json::Map<String, serde_json::Value>>(&format!(
+        "thinking_budget = {thinking_budget}"
+    ))
+    .unwrap();
     CompletionsAdapter::new()
         .bind(ProtocolBindInput::new(
             BindingIdentity::new(

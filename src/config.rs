@@ -1,11 +1,11 @@
+pub use crate::model_runtime::{
+    ApiProtocol, PromptCacheRetention, ProviderConfig, RuntimeRetryConfig as RetryConfig,
+};
+#[cfg(test)]
+pub use crate::model_runtime::{ModelConfig, PromptCacheConfig, ProviderAuthMode};
 use crate::model_runtime::{
-    AuthScheme, CacheRetention, ProtocolRegistry, ProtocolSettings, ProviderReviewerBackend,
-    ResolvedModelRoute, ResolvedProvider, RuntimeConfig, RuntimeProviderConfig, RuntimeRetryConfig,
+    ModelProviderSettings, ModelReasoningEffort, ModelRetrySettings, ProviderReviewerBackend,
 };
-use crate::request_builder::{
-    ModelReasoningEffort, ModelReasoningSummary, ModelRequestMetadata, ModelTextVerbosity,
-};
-pub use crate::request_builder::{PromptCacheConfig, PromptCacheRetention};
 use anyhow::{Context, Result, anyhow, bail};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -15,36 +15,6 @@ use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-#[derive(Default)]
-pub enum ApiProtocol {
-    #[default]
-    Responses,
-    Completions,
-    Anthropic,
-    Google,
-}
-
-impl ApiProtocol {
-    #[cfg(test)]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Responses => "responses",
-            Self::Completions => "completions",
-            Self::Anthropic => "anthropic",
-            Self::Google => "google",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ProviderAuthMode {
-    ApiKey,
-    Bearer,
-}
 
 const DEFAULT_CONFIG_HOME_RELATIVE_PATH: &str = ".config/letcode/letcode.toml";
 const DEFAULT_MCP_TIMEOUT_MS: u64 = 5_000;
@@ -101,8 +71,6 @@ const RESERVED_FAKE_EXTRA_KEYS: &[&str] = &[
     "compaction",
 ];
 const DEFAULT_REDACT: bool = true;
-const MAX_RETRY_ATTEMPTS: usize = 9_000;
-const MAX_RECOVERY_ATTEMPTS: usize = 10;
 mod model;
 mod persistence;
 mod schema;
@@ -111,7 +79,7 @@ mod watcher;
 
 pub(crate) use watcher::{ConfigSnapshot, ConfigSubscription, ConfigUpdate, Configuration};
 
-use model::{RawProviderConfig, resolve_provider};
+use model::{apply_reviewer_backend, resolve_catalog};
 
 pub(crate) use persistence::{
     ConfigConflict, ConfigDocument, acquire_config_lock, read_config_document, replace_file,
@@ -250,36 +218,13 @@ impl AppConfig {
 
     pub(crate) fn load_from_str_at_path(config_path: &Path, config_text: &str) -> Result<Self> {
         let config_path = config_path.to_path_buf();
-        let raw: RawAppConfig = toml::from_str(config_text)
+        let mut raw: RawAppConfig = toml::from_str(config_text)
             .with_context(|| format!("failed to parse config file {}", config_path.display()))?;
         if raw.config_version != 1 {
             bail!("config_version must be 1, found {}", raw.config_version);
         }
         let config_dir = config_dir_of(&config_path);
-        let catalog = crate::model_runtime::catalog::Catalog::load(&config_dir)?;
-        let runtime_config = build_runtime_config(raw.clone(), &catalog)?;
-        let resolved_catalog = runtime_config
-            .resolve(&ProtocolRegistry::builtins())
-            .map_err(|error| anyhow!(error))?;
-        if resolved_catalog.providers.is_empty() {
-            bail!("resolved runtime catalog must not be empty");
-        }
-
-        if raw.providers.is_empty() {
-            bail!("config must define at least one provider under [providers]");
-        }
-
-        let active_provider = required_non_empty(
-            "active_provider",
-            raw.active_provider.clone().unwrap_or_else(|| {
-                raw.providers
-                    .keys()
-                    .next()
-                    .expect("providers should contain at least one entry")
-                    .clone()
-            }),
-        )?;
-
+        apply_reviewer_backend(&mut raw)?;
         let raw_global = raw.global.unwrap_or_default();
         let compaction = build_compaction_config(raw_global.compaction.unwrap_or_default())?;
         let global = GlobalConfig {
@@ -317,24 +262,20 @@ impl AppConfig {
             submit_while_running: raw_global.submit_while_running.unwrap_or_default(),
             redact: raw_global.redact.unwrap_or(DEFAULT_REDACT),
             compaction,
-            retry: build_retry_config(raw_global.retry.unwrap_or_default(), "global.retry")?,
+            retry: raw_global.retry.unwrap_or_default().global()?,
             session_archive: build_session_archive_config(
                 raw_global.session_archive.unwrap_or_default(),
             )?,
         };
 
-        let providers = resolved_catalog
-            .providers
-            .iter()
-            .map(|(name, provider)| Ok((name.clone(), project_provider_config(provider)?)))
-            .collect::<Result<IndexMap<_, _>>>()?;
-
-        if !providers.contains_key(&active_provider) {
-            bail!(
-                "active_provider '{}' does not exist under [providers]",
-                active_provider
-            );
-        }
+        let resolved_catalog = resolve_catalog(
+            &config_dir,
+            raw.active_provider,
+            raw.providers,
+            &global.retry,
+        )?;
+        let active_provider = resolved_catalog.active_provider.clone();
+        let providers = resolved_catalog.provider_configs()?;
 
         let permissions = build_permissions_config(raw.permissions.unwrap_or_default())?;
         let tools = build_tools_config(raw.tools.unwrap_or_default())?;
@@ -689,31 +630,6 @@ pub struct CompactionConfig {
     pub preserve_recent_tokens: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct RetryConfig {
-    pub enabled: bool,
-    pub max_attempts: usize,
-    pub max_recovery_attempts: usize,
-    pub initial_delay_secs: u64,
-    pub exponential_backoff: bool,
-    pub backoff_multiplier: f32,
-    pub jitter_secs: u64,
-}
-
-impl Default for RetryConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            max_attempts: 50,
-            max_recovery_attempts: 3,
-            initial_delay_secs: 1,
-            exponential_backoff: true,
-            backoff_multiplier: 2.0,
-            jitter_secs: 1,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PermissionMode {
@@ -875,104 +791,6 @@ pub struct McpRemoteServerConfig {
     pub oauth: bool,
 }
 
-#[derive(Clone, PartialEq)]
-pub struct ProviderConfig {
-    pub base_url: String,
-    pub jev_endpoint: Option<String>,
-    pub api_key: String,
-    pub auth_mode: ProviderAuthMode,
-    pub protocol: ApiProtocol,
-    pub default_model: String,
-    pub retry: Option<RetryConfig>,
-    pub reviewer: Option<ProviderReviewerBackend>,
-    pub models: IndexMap<String, ModelConfig>,
-}
-
-impl std::fmt::Debug for ProviderConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProviderConfig")
-            .field("base_url", &self.base_url)
-            .field("jev_endpoint", &self.jev_endpoint)
-            .field("api_key", &"<redacted>")
-            .field("auth_mode", &self.auth_mode)
-            .field("protocol", &self.protocol)
-            .field("default_model", &self.default_model)
-            .field("retry", &self.retry)
-            .field("reviewer", &self.reviewer)
-            .field("models", &self.models)
-            .finish()
-    }
-}
-
-impl ProviderConfig {
-    pub fn model_label(&self, model_id: &str) -> String {
-        self.models
-            .get(model_id)
-            .and_then(|model| model.display_name.as_deref())
-            .unwrap_or(model_id)
-            .to_string()
-    }
-
-    pub fn has_model(&self, model_id: &str) -> bool {
-        self.models.contains_key(model_id)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ModelConfig {
-    pub display_name: Option<String>,
-    pub protocol: ApiProtocol,
-    pub anthropic_thinking: crate::request_builder::AnthropicThinkingConfig,
-    pub anthropic_betas: Vec<String>,
-    pub context_window: Option<u64>,
-    pub input_limit: Option<u64>,
-    pub output_limit: Option<u64>,
-    pub output_auto: bool,
-    pub effective_input_limit_tokens: Option<u64>,
-    pub max_output_tokens: Option<u64>,
-    pub supports_tools: bool,
-    pub supports_input_images: bool,
-    pub supports_input_pdf: bool,
-    pub supports_reasoning: bool,
-    pub reasoning_effort: Option<ModelReasoningEffort>,
-    pub reasoning_efforts: Vec<ModelReasoningEffort>,
-    pub reasoning_summary: Option<ModelReasoningSummary>,
-    pub text_verbosity: Option<ModelTextVerbosity>,
-    pub temperature: Option<f32>,
-    pub top_p: Option<f32>,
-    pub prompt_cache: PromptCacheConfig,
-    pub parallel_tool_calls: bool,
-    pub service_tier: Option<crate::model_runtime::service_tier::ServiceTier>,
-}
-
-impl ModelConfig {
-    pub fn request_metadata(&self) -> ModelRequestMetadata {
-        ModelRequestMetadata {
-            context_window: self.context_window,
-            input_limit: self.input_limit,
-            output_limit: self.output_limit,
-            effective_input_limit_tokens: self.effective_input_limit_tokens,
-            max_output_tokens: self.max_output_tokens,
-            output_auto: self.output_auto,
-            supports_tools: self.supports_tools,
-            supports_input_images: self.supports_input_images,
-            supports_input_pdf: self.supports_input_pdf,
-            supports_reasoning: self.supports_reasoning,
-            reasoning_effort: self.reasoning_effort.clone(),
-            reasoning_efforts: self.reasoning_efforts.clone(),
-            reasoning_summary: self.reasoning_summary,
-            text_verbosity: self.text_verbosity,
-            temperature: self.temperature,
-            top_p: self.top_p,
-            prompt_cache: self.prompt_cache.clone(),
-            parallel_tool_calls: self.parallel_tool_calls,
-            service_tier: self.service_tier,
-            anthropic_thinking: self.anthropic_thinking,
-            anthropic_betas: self.anthropic_betas.clone(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawAppConfig {
@@ -992,7 +810,7 @@ struct RawAppConfig {
     #[serde(default)]
     mcp: IndexMap<String, RawMcpServerConfig>,
     #[serde(default)]
-    providers: IndexMap<String, RawProviderConfig>,
+    providers: IndexMap<String, ModelProviderSettings>,
     #[serde(default)]
     fake: Option<RawFakeConfig>,
     #[serde(default)]
@@ -1107,7 +925,7 @@ struct RawGlobalConfig {
     submit_while_running: Option<SubmitWhileRunning>,
     redact: Option<bool>,
     compaction: Option<RawCompactionConfig>,
-    retry: Option<RawRetryConfig>,
+    retry: Option<ModelRetrySettings>,
     session_archive: Option<RawSessionArchiveConfig>,
 }
 
@@ -1123,18 +941,6 @@ struct RawSessionArchiveConfig {
 #[serde(deny_unknown_fields)]
 struct RawCompactionConfig {
     preserve_recent_tokens: Option<u64>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawRetryConfig {
-    enabled: Option<bool>,
-    max_attempts: Option<usize>,
-    max_recovery_attempts: Option<usize>,
-    initial_delay_secs: Option<u64>,
-    exponential_backoff: Option<bool>,
-    backoff_multiplier: Option<f32>,
-    jitter_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1233,345 +1039,9 @@ enum RawMcpServerKind {
     Remote,
 }
 
-fn runtime_retry(
-    raw: Option<RawRetryConfig>,
-    base: &RetryConfig,
-    path: &str,
-) -> Result<RuntimeRetryConfig> {
-    let resolved = build_retry_config_overlay(raw.unwrap_or_default(), base, path)?;
-    Ok(RuntimeRetryConfig {
-        enabled: resolved.enabled,
-        max_attempts: resolved.max_attempts,
-        max_recovery_attempts: resolved.max_recovery_attempts,
-        initial_delay_secs: resolved.initial_delay_secs,
-        exponential_backoff: resolved.exponential_backoff,
-        backoff_multiplier: resolved.backoff_multiplier,
-        jitter_secs: resolved.jitter_secs,
-    })
-}
-
-fn apply_reviewer_backend(raw: &mut RawAppConfig) -> Result<()> {
-    let Some(reviewer) = raw
-        .agents
-        .as_ref()
-        .and_then(|agents| agents.reviewer.as_ref())
-    else {
-        return Ok(());
-    };
-    let Some(backend) = reviewer.backend else {
-        return Ok(());
-    };
-    let provider = reviewer.provider.clone().or_else(|| {
-        reviewer.allowed_models.first().and_then(|route| {
-            route
-                .split_once('/')
-                .map(|(provider, _)| provider.to_string())
-        })
-    });
-    let Some(provider) = provider else {
-        if backend == ReviewerBackend::Jev {
-            bail!(
-                "agents.reviewer.backend = \"jev\" requires agents.reviewer.provider or allowed_models"
-            );
-        }
-        return Ok(());
-    };
-    let provider = raw
-        .providers
-        .get_mut(&provider)
-        .ok_or_else(|| anyhow!("agents.reviewer references unknown provider '{provider}'"))?;
-    provider.reviewer = (backend == ReviewerBackend::Jev).then_some(ProviderReviewerBackend::Jev);
-    Ok(())
-}
-
-fn build_runtime_config(
-    mut raw: RawAppConfig,
-    catalog: &crate::model_runtime::catalog::Catalog,
-) -> Result<RuntimeConfig> {
-    apply_reviewer_backend(&mut raw)?;
-    if raw.providers.is_empty() {
-        bail!("config must define at least one provider under [providers]");
-    }
-    let active_provider = required_non_empty(
-        "active_provider",
-        raw.active_provider.clone().unwrap_or_else(|| {
-            raw.providers
-                .keys()
-                .next()
-                .expect("providers should contain at least one entry")
-                .clone()
-        }),
-    )?;
-    let global_retry = build_retry_config(
-        raw.global
-            .as_ref()
-            .and_then(|global| global.retry.clone())
-            .unwrap_or_default(),
-        "global.retry",
-    )?;
-    let providers = raw
-        .providers
-        .into_iter()
-        .map(|(name, provider)| {
-            let retry = runtime_retry(
-                provider.retry.clone(),
-                &global_retry,
-                &format!("providers.{name}.retry"),
-            )?;
-            let parts = resolve_provider(&name, provider, catalog)?;
-            Ok((
-                name.clone(),
-                RuntimeProviderConfig {
-                    protocol: parts.protocol,
-                    default_model: Some(parts.default_model),
-                    retry: Some(retry),
-                    protocol_settings: parts.protocol_settings,
-                    reviewer: parts.reviewer,
-                    auth: parts.auth,
-                    endpoints: parts.endpoints,
-                    transport: parts.transport,
-                    headers: parts.headers,
-                    query: parts.query,
-                    models: parts.models,
-                },
-            ))
-        })
-        .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
-    let runtime_config = RuntimeConfig {
-        active_provider,
-        providers,
-    };
-    runtime_config
-        .clone()
-        .validate()
-        .map_err(|error| anyhow!(error))?;
-    Ok(runtime_config)
-}
-
 /// Reasoning levels the runtime names; providers may also accept their own.
 pub const REASONING_EFFORTS: [&str; 7] =
     ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-
-fn parse_reasoning_effort(value: &str) -> Result<ModelReasoningEffort> {
-    Ok(match value {
-        "none" => ModelReasoningEffort::None,
-        "minimal" => ModelReasoningEffort::Minimal,
-        "low" => ModelReasoningEffort::Low,
-        "medium" => ModelReasoningEffort::Medium,
-        "high" => ModelReasoningEffort::High,
-        "xhigh" => ModelReasoningEffort::Xhigh,
-        "max" => ModelReasoningEffort::Max,
-        value => ModelReasoningEffort::Custom(value.to_owned()),
-    })
-}
-
-fn parse_reasoning_summary(value: &str) -> Result<ModelReasoningSummary> {
-    match value {
-        "auto" => Ok(ModelReasoningSummary::Auto),
-        "concise" => Ok(ModelReasoningSummary::Concise),
-        "detailed" => Ok(ModelReasoningSummary::Detailed),
-        other => bail!("unknown reasoning summary '{other}'"),
-    }
-}
-
-fn parse_text_verbosity(value: &str) -> Result<ModelTextVerbosity> {
-    match value {
-        "low" => Ok(ModelTextVerbosity::Low),
-        "medium" => Ok(ModelTextVerbosity::Medium),
-        "high" => Ok(ModelTextVerbosity::High),
-        other => bail!("unknown text verbosity '{other}'"),
-    }
-}
-
-fn runtime_protocol(value: Option<&str>) -> Result<ApiProtocol> {
-    match value.unwrap_or("responses") {
-        "responses" => Ok(ApiProtocol::Responses),
-        "completions" => Ok(ApiProtocol::Completions),
-        "anthropic" => Ok(ApiProtocol::Anthropic),
-        "google" => Ok(ApiProtocol::Google),
-        other => bail!("unknown protocol '{other}'"),
-    }
-}
-
-fn protocol_setting<T: for<'de> Deserialize<'de>>(
-    settings: &ProtocolSettings,
-    key: &str,
-) -> Result<Option<T>> {
-    let Some(value) = settings.value.get(key).cloned() else {
-        return Ok(None);
-    };
-    value
-        .try_into()
-        .map(Some)
-        .map_err(|error| anyhow!("invalid protocol setting {key}: {error}"))
-}
-
-fn project_resolved_model_config(model: &ResolvedModelRoute) -> Result<ModelConfig> {
-    let protocol = runtime_protocol(Some(model.protocol_id.as_str()))?;
-    let anthropic_override: Option<crate::request_builder::AnthropicThinkingConfig> =
-        protocol_setting(&model.protocol_settings, "anthropic_thinking")?;
-    let anthropic_thinking = anthropic_override.unwrap_or_default();
-    let anthropic_betas =
-        protocol_setting::<Vec<String>>(&model.protocol_settings, "anthropic_betas")?
-            .unwrap_or_default();
-    if protocol != ApiProtocol::Anthropic
-        && (!anthropic_betas.is_empty()
-            || anthropic_thinking.mode != crate::request_builder::AnthropicThinkingMode::Disabled)
-    {
-        bail!(
-            "providers.{}.models.{}.protocol_settings require anthropic protocol",
-            model.provider,
-            model.model
-        );
-    }
-    let reasoning_effort = model
-        .generation_defaults
-        .reasoning_effort
-        .as_deref()
-        .map(parse_reasoning_effort)
-        .transpose()?;
-    let reasoning_efforts = if model.generation_defaults.reasoning_efforts.is_empty() {
-        let mut efforts = model
-            .binding
-            .default_reasoning_efforts(&model.model_override)
-            .iter()
-            .map(|value| parse_reasoning_effort(value))
-            .collect::<Result<Vec<_>>>()?;
-        if let Some(effort) = &reasoning_effort
-            && !efforts.contains(effort)
-        {
-            efforts.push(effort.clone());
-        }
-        efforts
-    } else {
-        model
-            .generation_defaults
-            .reasoning_efforts
-            .iter()
-            .map(|value| parse_reasoning_effort(value))
-            .collect::<Result<Vec<_>>>()?
-    };
-    let reasoning_summary = model
-        .generation_defaults
-        .reasoning_summary
-        .as_deref()
-        .map(parse_reasoning_summary)
-        .transpose()?;
-    let text_verbosity = model
-        .generation_defaults
-        .text_verbosity
-        .as_deref()
-        .map(parse_text_verbosity)
-        .transpose()?;
-    if let Some(max_output_tokens) = model.generation_defaults.max_output_tokens
-        && max_output_tokens > u32::MAX as u64
-    {
-        bail!(
-            "providers.{}.models.{}.generation.max_output_tokens must be at most {}",
-            model.provider,
-            model.model,
-            u32::MAX
-        );
-    }
-    let retention = model.cache.retention.map(|value| match value {
-        CacheRetention::InMemory => PromptCacheRetention::InMemory,
-        CacheRetention::TwentyFourHours => PromptCacheRetention::TwentyFourHours,
-    });
-    let prompt_cache = PromptCacheConfig {
-        enabled: model.cache.enabled,
-        retention,
-        namespace: model.cache.namespace.clone(),
-    };
-    let reasoning_settable = model.generation.reasoning
-        && anthropic_override.is_none_or(|thinking| {
-            thinking.mode == crate::request_builder::AnthropicThinkingMode::Adaptive
-        });
-    let config = ModelConfig {
-        display_name: model.display.clone(),
-        protocol,
-        anthropic_thinking,
-        anthropic_betas,
-        context_window: model.context_window,
-        input_limit: model.input_limit,
-        output_limit: model.output_limit,
-        output_auto: model.output_auto,
-        effective_input_limit_tokens: model.effective_input_limit_tokens,
-        max_output_tokens: model.generation_defaults.max_output_tokens,
-        supports_tools: model.capabilities.tools,
-        supports_input_images: model.capabilities.input_images,
-        supports_input_pdf: model.capabilities.input_pdf,
-        supports_reasoning: model.capabilities.reasoning
-            && reasoning_settable
-            && !reasoning_efforts.is_empty(),
-        reasoning_effort,
-        reasoning_efforts,
-        reasoning_summary,
-        text_verbosity,
-        temperature: model.generation_defaults.temperature,
-        top_p: model.generation_defaults.top_p,
-        prompt_cache,
-        service_tier: model
-            .generation_defaults
-            .service_tier
-            .as_deref()
-            .map(|value| {
-                crate::model_runtime::service_tier::ServiceTier::parse(value)
-                    .ok_or_else(|| anyhow!("invalid generation.service_tier: {value}"))
-            })
-            .transpose()?,
-        parallel_tool_calls: model.capabilities.parallel_tool_calls
-            && model
-                .generation_defaults
-                .parallel_tool_calls
-                .unwrap_or(false),
-    };
-    Ok(config)
-}
-
-fn project_provider_config(provider: &ResolvedProvider) -> Result<ProviderConfig> {
-    let name = &provider.name;
-    let default_model = provider.default_model.clone();
-    let protocol = provider
-        .models
-        .get(&default_model)
-        .map(|route| route.protocol_id.as_str())
-        .map(|value| runtime_protocol(Some(value)))
-        .transpose()?
-        .unwrap_or(ApiProtocol::Responses);
-    if !provider.models.contains_key(&default_model) {
-        bail!("provider '{name}' default_model '{default_model}' is not defined");
-    }
-    let models = provider
-        .models
-        .iter()
-        .map(|(model_name, model)| Ok((model_name.clone(), project_resolved_model_config(model)?)))
-        .collect::<Result<IndexMap<_, _>>>()?;
-    let api_key = provider.auth.credential.clone().unwrap_or_default();
-    let auth_mode = match provider.auth.scheme {
-        AuthScheme::Header => ProviderAuthMode::ApiKey,
-        _ => ProviderAuthMode::Bearer,
-    };
-    let retry = provider.retry.as_ref().map(|retry| RetryConfig {
-        enabled: retry.enabled,
-        max_attempts: retry.max_attempts,
-        max_recovery_attempts: retry.max_recovery_attempts,
-        initial_delay_secs: retry.initial_delay_secs,
-        exponential_backoff: retry.exponential_backoff,
-        backoff_multiplier: retry.backoff_multiplier,
-        jitter_secs: retry.jitter_secs,
-    });
-    Ok(ProviderConfig {
-        base_url: provider.endpoint.clone(),
-        jev_endpoint: provider.jev_endpoint.clone(),
-        api_key,
-        auth_mode,
-        protocol,
-        default_model,
-        retry,
-        reviewer: provider.reviewer,
-        models,
-    })
-}
 
 fn build_permissions_config(raw: RawPermissionsConfig) -> Result<PermissionsConfig> {
     Ok(PermissionsConfig {
@@ -2049,11 +1519,8 @@ fn build_agent_config(
     let reasoning_effort = raw
         .reasoning_effort
         .map(|value| {
-            let value =
-                required_non_empty(&format!("agents.{agent_name}.reasoning_effort"), value)?;
-            parse_reasoning_effort(&value).with_context(|| {
-                format!("agents.{agent_name}.reasoning_effort is not a known level")
-            })
+            required_non_empty(&format!("agents.{agent_name}.reasoning_effort"), value)
+                .map(ModelReasoningEffort::from)
         })
         .transpose()?;
 
@@ -2144,13 +1611,6 @@ fn positive_u64(label: &str, value: u64) -> Result<u64> {
     Ok(value)
 }
 
-fn validate_f32_range(label: &str, value: f32, min: f32, max: f32) -> Result<()> {
-    if !value.is_finite() || value < min || value > max {
-        bail!("{label} must be between {min} and {max}");
-    }
-    Ok(())
-}
-
 fn build_session_archive_config(raw: RawSessionArchiveConfig) -> Result<SessionArchiveConfig> {
     let defaults = SessionArchiveConfig::default();
     Ok(SessionArchiveConfig {
@@ -2166,55 +1626,6 @@ fn build_session_archive_config(raw: RawSessionArchiveConfig) -> Result<SessionA
 fn build_compaction_config(raw: RawCompactionConfig) -> Result<CompactionConfig> {
     Ok(CompactionConfig {
         preserve_recent_tokens: raw.preserve_recent_tokens,
-    })
-}
-
-fn build_retry_config(raw: RawRetryConfig, path: &str) -> Result<RetryConfig> {
-    build_retry_config_overlay(raw, &RetryConfig::default(), path)
-}
-
-fn build_retry_config_overlay(
-    raw: RawRetryConfig,
-    base: &RetryConfig,
-    path: &str,
-) -> Result<RetryConfig> {
-    let max_attempts = positive_usize(
-        &format!("{path}.max_attempts"),
-        raw.max_attempts.unwrap_or(base.max_attempts),
-    )?;
-    if max_attempts > MAX_RETRY_ATTEMPTS {
-        bail!("{path}.max_attempts must be at most {MAX_RETRY_ATTEMPTS}");
-    }
-    let max_recovery_attempts = positive_usize(
-        &format!("{path}.max_recovery_attempts"),
-        raw.max_recovery_attempts
-            .unwrap_or(base.max_recovery_attempts),
-    )?;
-    if max_recovery_attempts > MAX_RECOVERY_ATTEMPTS {
-        bail!("{path}.max_recovery_attempts must be at most {MAX_RECOVERY_ATTEMPTS}");
-    }
-    let initial_delay_secs = positive_u64(
-        &format!("{path}.initial_delay_secs"),
-        raw.initial_delay_secs.unwrap_or(base.initial_delay_secs),
-    )?;
-    let jitter_secs = raw.jitter_secs.unwrap_or(base.jitter_secs);
-    let exponential_backoff = raw.exponential_backoff.unwrap_or(base.exponential_backoff);
-    let backoff_multiplier = raw.backoff_multiplier.unwrap_or(base.backoff_multiplier);
-    validate_f32_range(
-        &format!("{path}.backoff_multiplier"),
-        backoff_multiplier,
-        1.0,
-        10.0,
-    )?;
-
-    Ok(RetryConfig {
-        enabled: raw.enabled.unwrap_or(base.enabled),
-        max_attempts,
-        max_recovery_attempts,
-        initial_delay_secs,
-        exponential_backoff,
-        backoff_multiplier,
-        jitter_secs,
     })
 }
 

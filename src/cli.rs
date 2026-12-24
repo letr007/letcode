@@ -2108,7 +2108,7 @@ fn model_metadata(config: &AppConfig, model_display_name: &str) -> Option<ModelR
         .providers
         .get(provider_name)
         .and_then(|provider| provider.models.get(model_id))
-        .map(|model| model.request_metadata())
+        .map(crate::request_builder::ModelRequestMetadata::from)
 }
 
 pub(crate) fn reasoning_effort_status_label(effort: Option<ModelReasoningEffort>) -> String {

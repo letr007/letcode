@@ -2065,7 +2065,12 @@ base_url = "http://127.0.0.1:1/v1"
             provider
                 .models
                 .iter()
-                .map(|(id, model)| (id.clone(), model.request_metadata()))
+                .map(|(id, model)| {
+                    (
+                        id.clone(),
+                        crate::request_builder::ModelRequestMetadata::from(model),
+                    )
+                })
                 .collect(),
         );
         agent
@@ -2481,7 +2486,12 @@ base_url = "http://127.0.0.1:1/v1"
             provider
                 .models
                 .iter()
-                .map(|(id, model)| (id.clone(), model.request_metadata()))
+                .map(|(id, model)| {
+                    (
+                        id.clone(),
+                        crate::request_builder::ModelRequestMetadata::from(model),
+                    )
+                })
                 .collect(),
         );
         agent.install_provider_usage_anchor_for_test(crate::agent::TokenUsageEstimate {
@@ -2599,7 +2609,12 @@ base_url = "http://127.0.0.1:1/v1"
             provider
                 .models
                 .iter()
-                .map(|(id, model)| (id.clone(), model.request_metadata()))
+                .map(|(id, model)| {
+                    (
+                        id.clone(),
+                        crate::request_builder::ModelRequestMetadata::from(model),
+                    )
+                })
                 .collect(),
         );
         let usage = crate::agent::TokenUsageEstimate {

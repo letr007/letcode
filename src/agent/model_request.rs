@@ -10,6 +10,34 @@ use crate::request_builder::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
+impl From<&crate::model_runtime::ModelConfig> for crate::request_builder::ModelRequestMetadata {
+    fn from(model: &crate::model_runtime::ModelConfig) -> Self {
+        Self {
+            context_window: model.context_window,
+            input_limit: model.input_limit,
+            output_limit: model.output_limit,
+            effective_input_limit_tokens: model.effective_input_limit_tokens,
+            max_output_tokens: model.max_output_tokens,
+            output_auto: model.output_auto,
+            supports_tools: model.supports_tools,
+            supports_input_images: model.supports_input_images,
+            supports_input_pdf: model.supports_input_pdf,
+            supports_reasoning: model.supports_reasoning,
+            reasoning_effort: model.reasoning_effort.clone(),
+            reasoning_efforts: model.reasoning_efforts.clone(),
+            reasoning_summary: model.reasoning_summary,
+            text_verbosity: model.text_verbosity,
+            temperature: model.temperature,
+            top_p: model.top_p,
+            prompt_cache: model.prompt_cache.clone(),
+            parallel_tool_calls: model.parallel_tool_calls,
+            service_tier: model.service_tier,
+            anthropic_thinking: model.anthropic_thinking,
+            anthropic_betas: model.anthropic_betas.clone(),
+        }
+    }
+}
+
 pub(crate) fn model_request_from_prompt_plan(
     route: &ResolvedModelRoute,
     metadata: &ModelRequestMetadata,

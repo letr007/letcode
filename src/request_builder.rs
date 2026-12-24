@@ -1,3 +1,7 @@
+pub use crate::model_runtime::{
+    AnthropicThinkingConfig, AnthropicThinkingMode, ModelReasoningEffort, ModelReasoningSummary,
+    ModelTextVerbosity, PromptCacheConfig, PromptCacheRetention,
+};
 use anyhow::Result;
 #[path = "request_builder/history_budget.rs"]
 mod history_budget;
@@ -33,38 +37,6 @@ use serde_json::Value;
 #[cfg(test)]
 use crate::request_builder::prompt_plan::{PromptPlanBuildInput, build_prompt_plan};
 use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum AnthropicThinkingMode {
-    #[default]
-    Disabled,
-    Adaptive,
-    Budget,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct AnthropicThinkingConfig {
-    #[serde(default)]
-    pub mode: AnthropicThinkingMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget_tokens: Option<u64>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PromptCacheRetention {
-    InMemory,
-    #[serde(rename = "24h")]
-    TwentyFourHours,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PromptCacheConfig {
-    pub enabled: bool,
-    pub retention: Option<PromptCacheRetention>,
-    pub namespace: Option<String>,
-}
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ModelRequestMetadata {
@@ -179,77 +151,6 @@ impl ModelRequestMetadata {
     pub fn allows_reasoning_effort(&self, effort: &ModelReasoningEffort) -> bool {
         self.selectable_reasoning_efforts().contains(effort)
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ModelReasoningEffort {
-    None,
-    Minimal,
-    Low,
-    Medium,
-    High,
-    Xhigh,
-    Max,
-    Custom(String),
-}
-
-impl ModelReasoningEffort {
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::None => "none",
-            Self::Minimal => "minimal",
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::Xhigh => "xhigh",
-            Self::Max => "max",
-            Self::Custom(value) => value,
-        }
-    }
-}
-
-impl Serialize for ModelReasoningEffort {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for ModelReasoningEffort {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = String::deserialize(deserializer)?;
-        Ok(match value.as_str() {
-            "none" => Self::None,
-            "minimal" => Self::Minimal,
-            "low" => Self::Low,
-            "medium" => Self::Medium,
-            "high" => Self::High,
-            "xhigh" => Self::Xhigh,
-            "max" => Self::Max,
-            _ => Self::Custom(value),
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ModelReasoningSummary {
-    Auto,
-    Concise,
-    Detailed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ModelTextVerbosity {
-    Low,
-    Medium,
-    High,
 }
 
 /// Producer-defined tool origin; never infer it from tool names or descriptions.

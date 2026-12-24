@@ -108,6 +108,8 @@ Model 定义[配置解析接口](configuration.md#模型配置的解析与校验
 ## 当前源码入口
 
 - `src/model_runtime/mod.rs` 定义内部请求、事件、绑定和路由契约。
+- `src/model_runtime/settings.rs` 解析服务商设置、模型能力和默认值。
+- `src/model_runtime/metadata.rs` 根据已解析的路由生成服务商和模型信息。
 - `src/model_runtime/adapters.rs` 注册内置协议，具体实现位于同名目录。
 - `src/agent/model_request.rs` 将 Prompt 计划转换为内部请求。
 - `src/model_runtime/runtime.rs` 执行请求、组装有序输出并协调重试。

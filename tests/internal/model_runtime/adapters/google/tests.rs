@@ -259,7 +259,7 @@ fn google_adapter_decodes_json_content_filter_without_finish_reason() {
 fn google_adapter_surfaces_typed_optional_settings() {
     let (capabilities, generation) = all_support();
     let settings = crate::model_runtime::ProtocolSettings::new(
-        toml::from_str::<toml::Value>(
+        toml::from_str::<serde_json::Map<String, serde_json::Value>>(
             "cached_content = \"cachedContents/abc\"\nthinking_budget = 512\ninclude_thoughts = false",
         )
         .unwrap(),
@@ -433,7 +433,7 @@ fn google_adapter_requires_standard_flavor_and_empty_settings() {
     );
 
     let settings = crate::model_runtime::ProtocolSettings::new(
-        toml::from_str::<toml::Value>("unknown = 1").unwrap(),
+        toml::from_str::<serde_json::Map<String, serde_json::Value>>("unknown = 1").unwrap(),
     );
     let settings_error = GoogleAdapter::new()
         .bind(ProtocolBindInput::new(

@@ -531,7 +531,7 @@ fn protocol_settings_are_typed_and_fingerprints_redact_and_detect_credentials() 
             .unwrap()
             .protocol_settings
             .value["anthropic_betas"][0],
-        toml::Value::String("beta-one".into())
+        "beta-one"
     );
 
     let second = write_temp_config(config(
@@ -1406,10 +1406,11 @@ fn anthropic_reasoning_defaults_use_adaptive_thinking() {
         )))
         .expect("adaptive thinking should load");
     assert!(
-        !loaded.providers["vendor"].models["model"]
-            .request_metadata()
-            .selectable_reasoning_efforts()
-            .is_empty()
+        !crate::request_builder::ModelRequestMetadata::from(
+            &loaded.providers["vendor"].models["model"]
+        )
+        .selectable_reasoning_efforts()
+        .is_empty()
     );
 }
 
@@ -1418,9 +1419,10 @@ fn reasoning_effort_is_not_offered_when_the_route_cannot_express_it() {
     let efforts = |extra: &str| {
         let loaded = AppConfig::load_from_path(write_temp_config(config("vendor", "model", extra)))
             .expect("route should load");
-        loaded.providers["vendor"].models["model"]
-            .request_metadata()
-            .selectable_reasoning_efforts()
+        crate::request_builder::ModelRequestMetadata::from(
+            &loaded.providers["vendor"].models["model"],
+        )
+        .selectable_reasoning_efforts()
     };
 
     assert!(!efforts("protocol = \"anthropic\"\n[capabilities]\nreasoning = true").is_empty());
@@ -1459,7 +1461,9 @@ fn reasoning_effort_is_not_offered_when_the_route_cannot_express_it() {
         let loaded = AppConfig::load_from_path(write_temp_config(config("vendor", "alias", &format!(
             "protocol = \"{protocol}\"\nmodel_override = \"{model}\"\n[capabilities]\nreasoning = true\n[protocol_settings]\nvariant = \"{variant}\""
         )))).unwrap();
-        let metadata = loaded.providers["vendor"].models["alias"].request_metadata();
+        let metadata = crate::request_builder::ModelRequestMetadata::from(
+            &loaded.providers["vendor"].models["alias"],
+        );
         let choices = metadata.selectable_reasoning_efforts();
         assert_eq!(
             choices
@@ -1502,14 +1506,23 @@ fn reasoning_effort_is_not_offered_when_the_route_cannot_express_it() {
 }
 
 #[test]
-fn rejects_out_of_range_sampling_parameters() {
-    let error = AppConfig::load_from_path(write_temp_config(config(
-        "openai",
-        "model",
-        "[capabilities]\n\n[generation]\ntemperature = 3.0",
-    )))
-    .expect_err("load should fail");
-    assert!(format!("{error:#}").contains("temperature"));
+fn rejects_invalid_generation_and_protocol_numbers() {
+    for (settings, field) in [
+        ("[generation]\ntemperature = 3.0", "temperature"),
+        (
+            "protocol = \"google\"\n[protocol_settings.google]\nthinking_budget = nan",
+            "thinking_budget",
+        ),
+        (
+            "protocol = \"anthropic\"\n[protocol_settings.anthropic]\nanthropic_thinking = { mode = \"budget\", budget_tokens = inf }",
+            "anthropic_thinking",
+        ),
+    ] {
+        let error =
+            AppConfig::load_from_path(write_temp_config(config("vendor", "model", settings)))
+                .unwrap_err();
+        assert!(format!("{error:#}").contains(field), "{error:#}");
+    }
 }
 
 #[test]

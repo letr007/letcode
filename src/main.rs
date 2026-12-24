@@ -159,7 +159,7 @@ async fn main() -> Result<()> {
         .flat_map(|(provider_name, provider)| {
             provider.models.iter().map(move |(model_id, model)| {
                 let route = config::ModelRoute::new(provider_name, model_id);
-                let metadata = model.request_metadata();
+                let metadata = crate::request_builder::ModelRequestMetadata::from(model);
                 AvailableModel::with_context_window_and_reasoning(
                     route.display_name(),
                     provider.model_label(model_id),
@@ -193,7 +193,12 @@ async fn main() -> Result<()> {
     let model_catalog = active_provider
         .models
         .iter()
-        .map(|(model_id, model)| (model_id.clone(), model.request_metadata()))
+        .map(|(model_id, model)| {
+            (
+                model_id.clone(),
+                crate::request_builder::ModelRequestMetadata::from(model),
+            )
+        })
         .collect::<HashMap<_, _>>();
     agent.set_model_catalog(model_catalog);
     agent.set_primary_route(active_route.clone());
@@ -412,7 +417,7 @@ fn server_model_options(config: &AppConfig) -> Vec<server::ModelOptionView> {
         .iter()
         .flat_map(|(provider_name, provider)| {
             provider.models.iter().map(move |(model_id, model)| {
-                let metadata = model.request_metadata();
+                let metadata = crate::request_builder::ModelRequestMetadata::from(model);
                 server::ModelOptionView {
                     id: config::ModelRoute::new(provider_name, model_id).display_name(),
                     label: provider.model_label(model_id),
@@ -494,7 +499,12 @@ fn spawn_server_session(
     let model_catalog = active_provider
         .models
         .iter()
-        .map(|(model_id, model)| (model_id.clone(), model.request_metadata()))
+        .map(|(model_id, model)| {
+            (
+                model_id.clone(),
+                crate::request_builder::ModelRequestMetadata::from(model),
+            )
+        })
         .collect::<HashMap<_, _>>();
     agent.set_model_catalog(model_catalog);
     agent.set_primary_route(active_route.clone());

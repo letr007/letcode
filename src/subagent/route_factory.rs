@@ -67,7 +67,12 @@ impl ExpertRouteFactory {
             provider
                 .models
                 .iter()
-                .map(|(id, model)| (id.clone(), model.request_metadata()))
+                .map(|(id, model)| {
+                    (
+                        id.clone(),
+                        crate::request_builder::ModelRequestMetadata::from(model),
+                    )
+                })
                 .collect(),
             provider
                 .retry

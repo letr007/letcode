@@ -41,9 +41,7 @@ impl ProtocolAdapter for GoogleAdapter {
         let settings: GoogleSettings =
             input
                 .protocol_settings
-                .value
-                .clone()
-                .try_into()
+                .deserialize_strict()
                 .map_err(|error| {
                     ModelFailure::new(FailurePhase::Bind, FailureKind::InvalidRequest)
                         .with_code("invalid_google_settings")

@@ -43,7 +43,7 @@ pub(crate) fn anthropic_binding_with(
     capabilities: RouteCapabilities,
     generation: GenerationSupport,
 ) -> Result<Arc<dyn ProtocolBinding>, ModelFailure> {
-    let settings = toml::from_str::<toml::Value>(settings).unwrap();
+    let settings = toml::from_str::<serde_json::Map<String, serde_json::Value>>(settings).unwrap();
     AnthropicAdapter::new().bind(ProtocolBindInput::new(
         BindingIdentity::new(
             ProtocolId::new("anthropic").unwrap(),

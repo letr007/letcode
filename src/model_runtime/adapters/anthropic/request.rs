@@ -185,10 +185,8 @@ impl AnthropicSettings {
 
     pub(super) fn parse(settings: &crate::model_runtime::ProtocolSettings) -> Result<Self, String> {
         let parsed: Self = settings
-            .value
-            .clone()
-            .try_into()
-            .map_err(|error: toml::de::Error| error.to_string())?;
+            .deserialize_strict()
+            .map_err(|error| error.to_string())?;
         parsed.validate()?;
         Ok(parsed)
     }

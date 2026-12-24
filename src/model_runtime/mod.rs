@@ -10,7 +10,11 @@ pub(crate) mod adapters;
 pub(crate) mod catalog;
 pub(crate) mod decorator;
 pub(crate) mod fixture;
+mod metadata;
 pub(crate) mod provider_models;
+mod settings;
+pub use metadata::*;
+pub(crate) use settings::{ModelProviderSettings, ModelRetrySettings, resolve_model_catalog};
 pub(crate) mod runtime;
 pub(crate) mod service_tier;
 pub(crate) mod tool_schema;
@@ -129,30 +133,19 @@ pub struct ProfileSettings {
     pub model: Option<String>,
 }
 
-/// Adapter-owned protocol settings preserved as typed TOML data.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ProtocolSettings {
-    pub value: toml::Value,
-}
-
-impl Default for ProtocolSettings {
-    fn default() -> Self {
-        Self {
-            value: toml::Value::Table(toml::map::Map::new()),
-        }
-    }
+    pub value: serde_json::Map<String, Value>,
 }
 
 impl ProtocolSettings {
-    pub fn new(value: toml::Value) -> Self {
+    pub fn new(value: serde_json::Map<String, Value>) -> Self {
         Self { value }
     }
 
-    /// Deserialize adapter-owned settings with the adapter's own strict schema.
-    /// The runtime deliberately does not interpret vendor fields itself.
-    pub fn deserialize_strict<T: DeserializeOwned>(&self) -> Result<T, toml::de::Error> {
-        self.value.clone().try_into()
+    pub fn deserialize_strict<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
+        serde_json::from_value(Value::Object(self.value.clone()))
     }
 }
 
@@ -1662,14 +1655,7 @@ fn effective_protocol_settings(
     model: &RuntimeModelConfig,
 ) -> ProtocolSettings {
     let mut value = provider.protocol_settings.value.clone();
-    if let (Some(target), Some(source)) = (
-        value.as_table_mut(),
-        model.protocol_settings.value.as_table(),
-    ) {
-        for (key, entry) in source {
-            target.insert(key.clone(), entry.clone());
-        }
-    }
+    value.extend(model.protocol_settings.value.clone());
     ProtocolSettings::new(value)
 }
 
@@ -1687,9 +1673,7 @@ fn protocol_variant(settings: &ProtocolSettings) -> Result<Option<BindingFlavor>
 
 fn without_variant(settings: &ProtocolSettings) -> ProtocolSettings {
     let mut value = settings.value.clone();
-    if let Some(table) = value.as_table_mut() {
-        table.remove("variant");
-    }
+    value.remove("variant");
     ProtocolSettings::new(value)
 }
 
@@ -1790,12 +1774,6 @@ impl RuntimeConfig {
             }
         })?;
         for (provider_name, provider) in &self.providers {
-            if !matches!(provider.protocol_settings.value, toml::Value::Table(_)) {
-                return Err(RuntimeConfigError::InvalidValue {
-                    field: format!("providers.{provider_name}.protocol_settings"),
-                    reason: "must be a table".into(),
-                });
-            }
             validate_config_identifier(provider_name).map_err(|reason| {
                 RuntimeConfigError::InvalidValue {
                     field: format!("providers.{provider_name}"),
@@ -1860,27 +1838,12 @@ impl RuntimeConfig {
                 )));
             }
             if let Some(retry) = &provider.retry {
-                if retry.max_attempts == 0 || retry.max_recovery_attempts == 0 {
-                    return Err(RuntimeConfigError::InvalidValue {
+                retry
+                    .validate(&format!("providers.{provider_name}.retry"))
+                    .map_err(|error| RuntimeConfigError::InvalidValue {
                         field: format!("providers.{provider_name}.retry"),
-                        reason: "attempt limits must be greater than zero".into(),
-                    });
-                }
-                if retry.max_attempts > 9000 || retry.max_recovery_attempts > 10 {
-                    return Err(RuntimeConfigError::InvalidValue {
-                        field: format!("providers.{provider_name}.retry"),
-                        reason: "attempt limits exceed configured maximum".into(),
-                    });
-                }
-                if retry.initial_delay_secs == 0
-                    || !retry.backoff_multiplier.is_finite()
-                    || !(1.0..=10.0).contains(&retry.backoff_multiplier)
-                {
-                    return Err(RuntimeConfigError::InvalidValue {
-                        field: format!("providers.{provider_name}.retry"),
-                        reason: "invalid delay or backoff multiplier".into(),
-                    });
-                }
+                        reason: error.to_string(),
+                    })?;
             }
             if provider.transport.connect_timeout_secs == 0 {
                 return Err(RuntimeConfigError::InvalidValue {
@@ -2007,14 +1970,6 @@ impl RuntimeConfig {
                             "providers.{provider_name}.models.{model_name}.cache.retention"
                         ),
                         reason: "is only supported for responses protocol".into(),
-                    });
-                }
-                if !matches!(model.protocol_settings.value, toml::Value::Table(_)) {
-                    return Err(RuntimeConfigError::InvalidValue {
-                        field: format!(
-                            "providers.{provider_name}.models.{model_name}.protocol_settings"
-                        ),
-                        reason: "must be a table".into(),
                     });
                 }
             }

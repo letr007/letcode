@@ -131,7 +131,12 @@ fn start_engine(
         config.providers["test"]
             .models
             .iter()
-            .map(|(model_id, model)| (model_id.clone(), model.request_metadata()))
+            .map(|(model_id, model)| {
+                (
+                    model_id.clone(),
+                    crate::request_builder::ModelRequestMetadata::from(model),
+                )
+            })
             .collect::<HashMap<_, _>>(),
     );
     agent.apply_prepared_route(factory.prepare_route(route.clone()).expect("prepare route"));
