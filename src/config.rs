@@ -109,15 +109,16 @@ mod schema_gen;
 
 use model::{RawProviderConfig, resolve_provider};
 
-use persistence::acquire_config_read_lock;
+pub(crate) use persistence::{
+    ConfigConflict, ConfigDocument, acquire_config_lock, read_config_document, replace_file,
+    resolve_config_target, save_config_document, update_config_document,
+};
 #[allow(unused_imports)]
 pub use persistence::{
     ConfigEntry, ConfigEntryKind, ConfigScalar, config_array_in, config_entries_in,
-    config_value_in, leaf_config_entry, persist_expert_allowed_models, persist_expert_settings,
-    persist_mcp_server_enabled, persist_redact_switch, remove_config_table, save_config_document,
-    set_config_item, set_config_scalar,
+    config_value_in, leaf_config_entry, persist_expert_settings, persist_mcp_server_enabled,
+    persist_redact_switch, remove_config_table, set_config_item, set_config_scalar,
 };
-pub(crate) use persistence::{acquire_config_lock, replace_file, resolve_config_target};
 #[cfg(test)]
 pub use schema::schema_keys;
 pub use schema::{
@@ -237,29 +238,8 @@ impl AppConfig {
     }
 
     pub fn load_from_path(path: impl AsRef<Path>) -> Result<Self> {
-        let config_path = path.as_ref().to_path_buf();
-        let config_target = resolve_config_target(&config_path).map_err(|error| {
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|cause| cause.kind() == std::io::ErrorKind::NotFound)
-            {
-                error.context(missing_config_message(&config_path))
-            } else {
-                error
-            }
-        })?;
-        let config_text = {
-            let _lock = acquire_config_read_lock(&config_target)?;
-            fs::read_to_string(&config_target).map_err(|error| {
-                let message = if error.kind() == std::io::ErrorKind::NotFound {
-                    missing_config_message(&config_path)
-                } else {
-                    format!("failed to read config file {}", config_path.display())
-                };
-                anyhow::Error::new(error).context(message)
-            })?
-        };
-        Self::load_from_str_at_path(&config_path, &config_text)
+        let path = path.as_ref();
+        Self::load_from_str_at_path(path, &persistence::read_config_text(path)?)
     }
 
     pub(crate) fn load_from_str_at_path(config_path: &Path, config_text: &str) -> Result<Self> {
@@ -2236,13 +2216,7 @@ fn build_retry_config_overlay(
 pub fn validate_config_file(path: impl AsRef<Path>) -> ConfigValidationReport {
     let path = path.as_ref();
     let path_display = path.display().to_string();
-    let loaded = (|| {
-        let target = resolve_config_target(path)?;
-        let _lock = acquire_config_read_lock(&target)?;
-        let text = fs::read_to_string(&target)?;
-        AppConfig::load_from_str_at_path(path, &text)
-    })();
-    match loaded {
+    match AppConfig::load_from_path(path) {
         Ok(config) => {
             let active_route = config.active_route();
             ConfigValidationReport {

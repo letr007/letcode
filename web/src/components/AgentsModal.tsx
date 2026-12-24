@@ -5,7 +5,8 @@ import { animatePanelSwitch, prefersReducedMotion, useNavIndicator } from "./use
 import * as api from "../api";
 import { t } from "../i18n";
 import { showNotice, store } from "../store";
-import type { ExpertAgentView } from "../types";
+import type { AgentsCatalogResponse, ExpertAgentView } from "../types";
+import { formatConfigError } from "./configError";
 import { SegmentedControl, SelectMenu } from "./SelectMenu";
 import { ToggleSwitch } from "./ToggleSwitch";
 
@@ -21,7 +22,8 @@ export function AgentsModal(props: AgentsModalProps) {
   let contentRef: HTMLDivElement | undefined;
   let panelAnimation: Animation | undefined;
   useCommandGrow(() => props.open, () => modalRef);
-  const [experts, setExperts] = createSignal<ExpertAgentView[]>([]);
+  const [catalog, setCatalog] = createSignal<AgentsCatalogResponse | null>(null);
+  const experts = () => catalog()?.experts ?? [];
   const [selectedName, setSelectedName] = createSignal<string | null>(null);
   const [draftModels, setDraftModels] = createSignal<string[]>([]);
   const [modelFilter, setModelFilter] = createSignal("");
@@ -35,7 +37,7 @@ export function AgentsModal(props: AgentsModalProps) {
     setError(null);
     try {
       const resp = await api.fetchAgents();
-      setExperts(resp.experts ?? []);
+      setCatalog(resp);
       const cur = selectedName();
       const target =
         (cur && resp.experts.find((item) => item.agent_name === cur)) ||
@@ -46,7 +48,7 @@ export function AgentsModal(props: AgentsModalProps) {
         setDraftModels([...target.allowed_models]);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("store.unexpectedError"));
+      setError(formatConfigError(err));
     } finally {
       setLoading(false);
     }
@@ -183,11 +185,13 @@ export function AgentsModal(props: AgentsModalProps) {
 
   async function saveRouteSetting(key: "reasoning_effort" | "backend" | "fallback_to_main", value: string | boolean) {
     const expert = selectedExpert();
-    if (!expert || saving()) return;
+    const current = catalog();
+    if (!expert || !current || saving()) return;
     setSaving(true);
     setError(null);
     try {
-      await api.updateConfig({
+      const next = await api.updateConfig({
+        revision: current.revision,
         set_entry: {
           path: ["agents", expert.agent_name, key],
           kind: typeof value === "boolean" ? "bool" : "text",
@@ -195,11 +199,17 @@ export function AgentsModal(props: AgentsModalProps) {
           delete: value === "",
         },
       });
-      const resp = await api.fetchAgents();
-      setExperts(resp.experts ?? []);
+      setCatalog({
+        revision: next.revision,
+        experts: current.experts.map((item) =>
+          item.agent_name === expert.agent_name
+            ? { ...item, [key]: value === "" ? undefined : value }
+            : item,
+        ),
+      });
       showNotice(t("agents.saved", { name: expert.agent_name }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("store.unexpectedError"));
+      setError(formatConfigError(err));
     } finally {
       setSaving(false);
     }
@@ -207,22 +217,17 @@ export function AgentsModal(props: AgentsModalProps) {
 
   async function saveAllowedModels(nextModels: string[]) {
     const expert = selectedExpert();
-    if (!expert || saving()) return;
+    const current = catalog();
+    if (!expert || !current || saving()) return;
     setSaving(true);
     setError(null);
     try {
-      await api.updateAgentModels(expert.agent_name, nextModels);
-      setExperts((prev) =>
-        prev.map((item) =>
-          item.agent_name === expert.agent_name
-            ? { ...item, allowed_models: [...nextModels] }
-            : item,
-        ),
-      );
+      const next = await api.updateAgentModels(expert.agent_name, nextModels, current.revision);
+      setCatalog(next);
       setDraftModels([...nextModels]);
       showNotice(t("agents.saved", { name: expert.agent_name }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("store.unexpectedError"));
+      setError(formatConfigError(err));
     } finally {
       setSaving(false);
     }

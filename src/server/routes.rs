@@ -47,7 +47,7 @@ use super::bridge::ReplayResult;
 use super::manager::SessionManager;
 use super::protocol::{
     AgentsCatalogResponse, ApiError, AttachmentUploadResponse, ChildSessionMessagesResponse,
-    ChildSessionView, ChildSessionsResponse, ConfigEntryView, ConfigSnapshotResponse,
+    ChildSessionView, ChildSessionsResponse, ConfigEdits, ConfigEntryView, ConfigSnapshotResponse,
     ExpertAgentView, HealthResponse, HistoryAttachmentView, HistoryDraft, HistoryEntryView,
     HistoryMessageView, HistoryToolView, LoginRequest, NavigateHistoryRequest, PROTOCOL_VERSION,
     PairExchangeRequest, PermissionDecisionRequest, ProviderConfigView, ProviderModelConfigView,
@@ -1633,91 +1633,114 @@ async fn global_get_agents(
     agents_catalog_response(&state.config_path).await
 }
 
+fn load_editor_config(
+    config_path: &Path,
+) -> anyhow::Result<(crate::config::ConfigDocument, crate::config::AppConfig)> {
+    let source = crate::config::read_config_document(config_path)?;
+    let config = crate::config::AppConfig::load_from_str_at_path(config_path, &source.text)?;
+    Ok((source, config))
+}
+
 async fn agents_catalog_response(
     config_path: &Path,
 ) -> Result<Json<AgentsCatalogResponse>, ApiError> {
     let config_path = config_path.to_path_buf();
-    let experts = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<ExpertAgentView>> {
-        let config = crate::config::AppConfig::load_from_path(&config_path)?;
-        Ok(crate::delegation::supported_agent_names()
-            .map(|agent_name| {
-                let route = config.expert_route_for(agent_name);
-                ExpertAgentView {
-                    agent_name: agent_name.to_string(),
-                    fallback_to_main: (agent_name == "historian")
-                        .then_some(config.agents.historian.fallback_to_main),
-                    route_id: route
-                        .as_ref()
-                        .map(|route| route.display_name())
-                        .unwrap_or_default(),
-                    allowed_models: config
-                        .agents
-                        .allowed_models_for(agent_name)
-                        .unwrap_or_default()
-                        .iter()
-                        .map(crate::config::ModelRoute::display_name)
-                        .collect(),
-                    reasoning_effort: config
-                        .agents
-                        .reasoning_effort_for(agent_name)
-                        .map(|effort| effort.as_str().to_string()),
-                    reasoning_efforts: route
-                        .as_ref()
-                        .and_then(|route| {
-                            config.runtime_catalog.route(&route.provider, &route.model)
-                        })
-                        .map(|route| route.generation_defaults.reasoning_efforts.clone())
-                        .unwrap_or_default(),
-                    backend: (agent_name == "reviewer").then(|| {
-                        let jev = route
-                            .as_ref()
-                            .and_then(|route| config.providers.get(&route.provider))
-                            .is_some_and(|provider| {
-                                provider.reviewer
-                                    == Some(crate::model_runtime::ProviderReviewerBackend::Jev)
-                            });
-                        if jev { "jev" } else { "chat" }.to_string()
-                    }),
-                }
-            })
-            .collect())
+    let catalog = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let (source, config) = load_editor_config(&config_path)?;
+        Ok(build_agents_catalog(source.revision, &config))
     })
     .await
     .map_err(|error| ApiError::internal(format!("agents read join failed: {error}")))?
     .map_err(|error| ApiError::internal(format!("failed to load agents config: {error:#}")))?;
+    Ok(Json(catalog))
+}
 
-    Ok(Json(AgentsCatalogResponse { experts }))
+fn build_agents_catalog(
+    revision: String,
+    config: &crate::config::AppConfig,
+) -> AgentsCatalogResponse {
+    let experts = crate::delegation::supported_agent_names()
+        .map(|agent_name| {
+            let route = config.expert_route_for(agent_name);
+            ExpertAgentView {
+                agent_name: agent_name.to_string(),
+                fallback_to_main: (agent_name == "historian")
+                    .then_some(config.agents.historian.fallback_to_main),
+                route_id: route
+                    .as_ref()
+                    .map(|route| route.display_name())
+                    .unwrap_or_default(),
+                allowed_models: config
+                    .agents
+                    .allowed_models_for(agent_name)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(crate::config::ModelRoute::display_name)
+                    .collect(),
+                reasoning_effort: config
+                    .agents
+                    .reasoning_effort_for(agent_name)
+                    .map(|effort| effort.as_str().to_string()),
+                reasoning_efforts: route
+                    .as_ref()
+                    .and_then(|route| config.runtime_catalog.route(&route.provider, &route.model))
+                    .map(|route| route.generation_defaults.reasoning_efforts.clone())
+                    .unwrap_or_default(),
+                backend: (agent_name == "reviewer").then(|| {
+                    let jev = route
+                        .as_ref()
+                        .and_then(|route| config.providers.get(&route.provider))
+                        .is_some_and(|provider| {
+                            provider.reviewer
+                                == Some(crate::model_runtime::ProviderReviewerBackend::Jev)
+                        });
+                    if jev { "jev" } else { "chat" }.to_string()
+                }),
+            }
+        })
+        .collect();
+    AgentsCatalogResponse { revision, experts }
 }
 
 async fn global_update_agent_models(
     State(state): State<GlobalState>,
     AxumPath(name): AxumPath<String>,
     Json(payload): Json<UpdateExpertModelsRequest>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<(StatusCode, Json<AgentsCatalogResponse>), ApiError> {
     let _guard = state.config_write.lock().await;
     let config_path = state.config_path.clone();
-    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-        let config = crate::config::AppConfig::load_from_path(&config_path)?;
-        let agent_name = name.trim();
-        if !crate::delegation::supported_agent_names().any(|supported| supported == agent_name) {
-            anyhow::bail!("unknown expert agent: {agent_name}");
-        }
-        let mut routes = Vec::with_capacity(payload.model_ids.len());
-        let mut seen = std::collections::HashSet::new();
-        for model_id in &payload.model_ids {
-            let route = crate::config::ModelRoute::parse(model_id)?;
-            config.resolve_route(&route)?;
-            if !seen.insert(route.display_name()) {
-                anyhow::bail!("duplicate model: {}", route.display_name());
-            }
-            routes.push(route);
-        }
-        crate::config::persist_expert_allowed_models(&config_path, agent_name, &routes)
+    let catalog = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let (source, config) = crate::config::update_config_document(
+            &config_path,
+            &payload.revision,
+            |mut document| {
+                let agent_name = name.trim();
+                if !crate::delegation::supported_agent_names()
+                    .any(|supported| supported == agent_name)
+                {
+                    anyhow::bail!("unknown expert agent: {agent_name}");
+                }
+                let models = payload
+                    .model_ids
+                    .iter()
+                    .map(|id| {
+                        crate::config::ModelRoute::parse(id).map(|route| route.display_name())
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                crate::config::set_config_scalar(
+                    &mut document,
+                    &["agents", agent_name, "allowed_models"],
+                    crate::config::ConfigScalar::Array(models),
+                )?;
+                Ok(document)
+            },
+        )?;
+        Ok(build_agents_catalog(source.revision, &config))
     })
     .await
     .map_err(|error| ApiError::internal(format!("agents update join failed: {error}")))?
-    .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
-    Ok(StatusCode::ACCEPTED)
+    .map_err(config_update_api_error)?;
+    Ok((StatusCode::ACCEPTED, Json(catalog)))
 }
 
 #[cfg(test)]
@@ -1737,10 +1760,13 @@ async fn config_snapshot_response(
     config_path: &Path,
 ) -> Result<Json<ConfigSnapshotResponse>, ApiError> {
     let config_path = config_path.to_path_buf();
-    let snapshot = tokio::task::spawn_blocking(move || build_config_snapshot(&config_path))
-        .await
-        .map_err(|error| ApiError::internal(format!("config read join failed: {error}")))?
-        .map_err(|error| ApiError::internal(format!("failed to load config: {error:#}")))?;
+    let snapshot = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let (source, config) = load_editor_config(&config_path)?;
+        Ok(build_config_snapshot(source, &config))
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("config read join failed: {error}")))?
+    .map_err(|error| ApiError::internal(format!("failed to load config: {error:#}")))?;
     Ok(Json(snapshot))
 }
 
@@ -1810,12 +1836,12 @@ fn resolve_provider_draft(
     if draft.default_model.trim().is_empty() {
         draft.default_model = DRAFT_MODEL_ID.to_string();
     }
-    let raw_text = std::fs::read_to_string(config_path)?;
+    let source = crate::config::read_config_document(config_path)?;
     let document = edit_config_document(
-        raw_text.parse()?,
-        UpdateConfigRequest {
+        source.document,
+        ConfigEdits {
             upsert_provider: Some(draft),
-            ..UpdateConfigRequest::default()
+            ..ConfigEdits::default()
         },
     )?;
     let mut config =
@@ -1830,6 +1856,9 @@ fn resolve_provider_draft(
 fn config_update_api_error(error: anyhow::Error) -> ApiError {
     use crate::model_runtime::RuntimeConfigError;
     let message = format!("{error:#}");
+    if error.is::<crate::config::ConfigConflict>() {
+        return ApiError::conflict(message);
+    }
     for cause in error.chain() {
         if let Some(config_error) = cause.downcast_ref::<RuntimeConfigError>() {
             return match config_error {
@@ -2635,10 +2664,11 @@ fn env_var_present(name: &str) -> bool {
         .is_some_and(|value| !value.trim().is_empty())
 }
 
-fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotResponse> {
-    let config = crate::config::AppConfig::load_from_path(config_path)?;
-    let raw_text = std::fs::read_to_string(config_path)?;
-    let document = raw_text.parse::<toml_edit::DocumentMut>()?;
+fn build_config_snapshot(
+    source: crate::config::ConfigDocument,
+    config: &crate::config::AppConfig,
+) -> ConfigSnapshotResponse {
+    let document = source.document;
     let (active_provider_name, _) = config.active_provider();
 
     let providers = config
@@ -2830,8 +2860,9 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
 
-    Ok(ConfigSnapshotResponse {
-        config_path: config_path.display().to_string(),
+    ConfigSnapshotResponse {
+        revision: source.revision,
+        config_path: config.config_path.display().to_string(),
         active_provider: active_provider_name.to_string(),
         subagents_mode: subagent_mode_str(config.subagents.mode).to_string(),
         submit_while_running: match config.global.submit_while_running {
@@ -2841,7 +2872,7 @@ fn build_config_snapshot(config_path: &Path) -> anyhow::Result<ConfigSnapshotRes
         .to_string(),
         providers,
         entries,
-    })
+    }
 }
 
 fn prune_empty_config_table(document: &mut toml_edit::DocumentMut, path: &[&str]) {
@@ -2943,15 +2974,16 @@ fn apply_config_update(
     config_path: &Path,
     payload: UpdateConfigRequest,
 ) -> anyhow::Result<ConfigSnapshotResponse> {
-    let raw_text = std::fs::read_to_string(config_path)?;
-    let document = edit_config_document(raw_text.parse()?, payload)?;
-    crate::config::save_config_document(config_path, &document)?;
-    build_config_snapshot(config_path)
+    let (source, config) =
+        crate::config::update_config_document(config_path, &payload.revision, |document| {
+            edit_config_document(document, payload.edits)
+        })?;
+    Ok(build_config_snapshot(source, &config))
 }
 
 fn edit_config_document(
     mut document: toml_edit::DocumentMut,
-    payload: UpdateConfigRequest,
+    payload: ConfigEdits,
 ) -> anyhow::Result<toml_edit::DocumentMut> {
     use crate::config::{ConfigScalar, remove_config_table, set_config_scalar};
 

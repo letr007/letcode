@@ -691,8 +691,8 @@ mod integration_tests {
         let path = directory.path().join("letcode.toml");
         let text = config("openai", "model", "");
         fs::write(&path, &text).unwrap();
-        let mut document = text.parse::<toml_edit::DocumentMut>().unwrap();
-        document["global"]["max_iterations"] = toml_edit::value(42);
+        let mut draft = read_config_document(&path).unwrap();
+        draft.document["global"]["max_iterations"] = toml_edit::value(42);
         let target = fs::canonicalize(&path).unwrap();
         let lock = acquire_config_lock(&target).unwrap();
         let original = target.with_extension("original");
@@ -702,7 +702,11 @@ mod integration_tests {
         let writer_path = path.clone();
         let writer = std::thread::spawn(move || {
             ready_tx.send(()).unwrap();
-            let _ = tx.send(save_config_document(&writer_path, &document));
+            let _ = tx.send(save_config_document(
+                &writer_path,
+                &draft.revision,
+                &draft.document,
+            ));
         });
         ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let before_unlock = rx.recv_timeout(Duration::from_millis(100));
@@ -1513,13 +1517,14 @@ fn persists_expert_allowed_models_without_rewriting_unrelated_config() {
     let path = write_temp_config(
         "# keep this comment\nconfig_version = 1\nactive_provider = \"primary\"\n\n[providers.primary]\nprotocol = \"responses\"\nmodel = \"old\"\n[providers.primary.auth]\ntype = \"bearer\"\ncredential = \"primary-key\"\n[providers.primary.endpoints]\nbase_url = \"https://primary.invalid/v1\"\n[providers.primary.models.old]\n\n[providers.expert]\nprotocol = \"responses\"\nmodel = \"shared\"\n[providers.expert.auth]\ntype = \"bearer\"\ncredential = \"expert-key\"\n[providers.expert.endpoints]\nbase_url = \"https://expert.invalid/v1\"\n[providers.expert.models.shared]\n\n[agents.explorer]\nprovider = \"primary\"\nmodel = \"old\"\n# preserve this trailing comment\n",
     );
-    persist_expert_allowed_models(
+    persist_expert_settings(
         &path,
         "explorer",
         &[
             ModelRoute::new("primary", "old"),
             ModelRoute::new("expert", "shared"),
         ],
+        None,
     )
     .expect("persist expert allowed models");
     persist_expert_settings(
@@ -1548,20 +1553,56 @@ fn persists_scalar_without_rewriting_unrelated_config() {
         "# keep this comment\n{}\n",
         config("openai", "model", "")
     ));
-    let mut document = fs::read_to_string(&path)
-        .unwrap()
-        .parse::<toml_edit::DocumentMut>()
-        .unwrap();
+    let mut draft = read_config_document(&path).unwrap();
     set_config_scalar(
-        &mut document,
+        &mut draft.document,
         &["global", "max_iterations"],
         ConfigScalar::Integer(42),
     )
     .expect("set scalar");
-    save_config_document(&path, &document).expect("save config");
+    let saved = save_config_document(&path, &draft.revision, &draft.document).expect("save config");
     let written = fs::read_to_string(&path).unwrap();
+    assert_eq!(saved.text, written);
+    assert_eq!(saved.revision, persistence::config_revision(&written));
     assert!(written.contains("# keep this comment"));
     assert!(written.contains("max_iterations = 42"));
+}
+
+#[test]
+fn config_drafts_conflict_across_fields_and_continue_from_the_last_save() {
+    let path = write_temp_config(config("openai", "model", ""));
+    let mut first = read_config_document(&path).unwrap();
+    let second = read_config_document(&path).unwrap();
+    first.document["global"]["max_iterations"] = toml_edit::value(12);
+    let saved = save_config_document(&path, &first.revision, &first.document).unwrap();
+    let edit = |mut document: toml_edit::DocumentMut| {
+        document["global"]["max_tool_calls"] = toml_edit::value(4);
+        Ok(document)
+    };
+    assert!(
+        update_config_document(&path, &second.revision, edit)
+            .is_err_and(|error| error.is::<ConfigConflict>())
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved.text);
+    let (next, config) = update_config_document(&path, &saved.revision, edit).unwrap();
+    assert_eq!(config.global.max_iterations, Some(12));
+    assert_eq!(config.global.max_tool_calls, Some(4));
+    assert_eq!(next.revision, read_config_document(&path).unwrap().revision);
+}
+
+#[test]
+fn config_draft_detects_external_changes_to_comments_and_whitespace() {
+    let path = write_temp_config(config("openai", "model", ""));
+    let draft = read_config_document(&path).unwrap();
+    for extra in ["# new comment\n", "\n"] {
+        let changed = format!("{extra}{}", draft.text);
+        fs::write(&path, &changed).unwrap();
+        assert!(
+            save_config_document(&path, &draft.revision, &draft.document)
+                .is_err_and(|error| error.is::<ConfigConflict>())
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+    }
 }
 
 #[cfg(unix)]
@@ -1572,8 +1613,24 @@ fn persists_through_config_symlink_without_replacing_it() {
         "{}\n\n[mcp.alpha]\ntype = \"local\"\ncommand = [\"alpha\"]",
         config("openai", "model", "")
     ));
-    let link = target.with_file_name("letcode-link.toml");
+    let alias_dir = target.parent().unwrap().join("alias");
+    fs::create_dir(&alias_dir).unwrap();
+    let link = alias_dir.join("letcode-link.toml");
     symlink(&target, &link).expect("create config symlink");
+    let draft = read_config_document(&link).unwrap();
+    let (_, saved) = update_config_document(&link, &draft.revision, |mut document| {
+        document["global"]["sessions_dir"] = toml_edit::value("history");
+        Ok(document)
+    })
+    .unwrap();
+    assert_eq!(saved.global.sessions_dir, alias_dir.join("history"));
+    assert_eq!(
+        saved.global.sessions_dir,
+        AppConfig::load_from_path(&link)
+            .unwrap()
+            .global
+            .sessions_dir
+    );
     persist_mcp_server_enabled(&link, "alpha", false).expect("persist through symlink");
     assert!(
         fs::symlink_metadata(&link)

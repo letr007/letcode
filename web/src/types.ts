@@ -429,6 +429,7 @@ export interface ExpertAgentView {
 }
 
 export interface AgentsCatalogResponse {
+  revision: string;
   experts: ExpertAgentView[];
 }
 
@@ -507,6 +508,7 @@ export interface ConfigEntryView {
 }
 
 export interface ConfigSnapshotResponse {
+  revision: string;
   config_path: string;
   active_provider: string;
   subagents_mode: string;
@@ -516,6 +518,7 @@ export interface ConfigSnapshotResponse {
 }
 
 export interface UpdateConfigRequest {
+  revision: string;
   active_provider?: string;
   subagents_mode?: string;
   submit_while_running?: string;

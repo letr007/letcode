@@ -2664,6 +2664,21 @@ async fn background_results_match_live_events_and_persist_without_duplicates() {
     }
 }
 
+async fn config_revision(client: &reqwest::Client, base: &str, token: &str) -> String {
+    let snapshot: Value = client
+        .get(format!("{base}/v1/config"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    snapshot["revision"].as_str().unwrap().to_owned()
+}
+
 #[tokio::test]
 async fn agents_and_config_endpoints_manage_providers_and_subagents() {
     let h = TestHarness::start(Vec::new(), false, 5).await;
@@ -2711,6 +2726,7 @@ credential = "sk-initial"
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": cfg["revision"],
             "subagents_mode": "swarm",
             "upsert_provider": {
                 "name": "anthropic",
@@ -2728,6 +2744,11 @@ credential = "sk-initial"
         .unwrap();
     assert_eq!(updated["subagents_mode"], "swarm");
     assert_eq!(updated["providers"].as_array().unwrap().len(), 2);
+    assert_ne!(updated["revision"], cfg["revision"]);
+    assert_eq!(
+        updated["revision"],
+        config_revision(&client, &h.base_url, &h.token).await
+    );
 
     let agents: Value = client
         .get(format!("{}/v1/agents", h.base_url))
@@ -2813,6 +2834,7 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": initial["revision"],
             "upsert_model": {
                 "provider": "edgeapp",
                 "model_id": "gpt-5-mini",
@@ -2868,6 +2890,7 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": upserted["revision"],
             "upsert_model": {
                 "provider": "edgeapp",
                 "model_id": "gpt-5-mini",
@@ -2898,6 +2921,7 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": edited["revision"],
             "upsert_model": {
                 "provider": "edgeapp",
                 "model_id": "gpt-5-mini",
@@ -2933,11 +2957,13 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
     assert_eq!(model["supports_reasoning"], true);
     assert_eq!(model["supports_input_images"], true);
 
+    let mut revision = cleared["revision"].clone();
     for display in [json!("updates"), Value::Null] {
         let updated: Value = client
             .patch(format!("{}/v1/config", h.base_url))
             .bearer_auth(&h.token)
             .json(&json!({
+                "revision": revision,
                 "upsert_model": {
                     "provider": "edgeapp",
                     "model_id": "budget-model",
@@ -2950,6 +2976,7 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
             .json()
             .await
             .unwrap();
+        revision = updated["revision"].clone();
         let model = updated["providers"][0]["models"]
             .as_array()
             .unwrap()
@@ -2972,6 +2999,7 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": revision,
             "upsert_model": {
                 "provider": "edgeapp",
                 "model_id": "gpt-5-mini",
@@ -3003,6 +3031,7 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": anthropic_switched["revision"],
             "upsert_model": {
                 "provider": "edgeapp",
                 "model_id": "gpt-5-mini",
@@ -3027,6 +3056,7 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": display_only["revision"],
             "upsert_model": {
                 "provider": "edgeapp",
                 "model_id": "gpt-5-mini",
@@ -3052,6 +3082,7 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": display_only["revision"],
             "upsert_model": {
                 "provider": "edgeapp",
                 "model_id": "gpt-5-mini",
@@ -3076,6 +3107,7 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": cleared_display["revision"],
             "upsert_model": {
                 "provider": "edgeapp",
                 "model_id": "gpt-5-mini",
@@ -3107,6 +3139,7 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": switched_back["revision"],
             "upsert_provider": {
                 "name": "edgeapp",
                 "protocol": "responses",
@@ -3133,6 +3166,7 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": credential_from_env["revision"],
             "upsert_provider": {
                 "name": "edgeapp",
                 "protocol": "responses",
@@ -3158,6 +3192,7 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": credential_from_env["revision"],
             "delete_model": { "provider": "edgeapp", "model_id": "gpt-5" }
         }))
         .send()
@@ -3175,7 +3210,10 @@ protocol_settings.anthropic.anthropic_thinking = { mode = "budget", budget_token
     let delete_provider = client
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
-        .json(&json!({ "delete_provider": "edgeapp" }))
+        .json(&json!({
+            "revision": credential_from_env["revision"],
+            "delete_provider": "edgeapp"
+        }))
         .send()
         .await
         .unwrap();
@@ -3231,6 +3269,7 @@ credential = "sk-ant-test"
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": initial["revision"],
             "upsert_model": {
                 "provider": "ant",
                 "model_id": "claude-sonnet-4-5",
@@ -3263,6 +3302,7 @@ credential = "sk-ant-test"
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": updated_model["revision"],
             "upsert_model": {
                 "provider": "ant",
                 "model_id": "claude-sonnet-4-5",
@@ -3294,6 +3334,7 @@ credential = "sk-ant-test"
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": cleared_model["revision"],
             "upsert_provider": {
                 "name": "ant",
                 "protocol": "anthropic",
@@ -3319,6 +3360,7 @@ credential = "sk-ant-test"
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": updated_provider["revision"],
             "set_entry": {
                 "path": ["global", "retry", "max_attempts"],
                 "kind": "integer",
@@ -3344,6 +3386,7 @@ credential = "sk-ant-test"
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
         .json(&json!({
+            "revision": set_global["revision"],
             "set_entry": {
                 "path": ["global", "retry", "max_attempts"],
                 "kind": "integer",
@@ -3993,14 +4036,70 @@ credential = "fixture-key"
     let vapid: Value = vapid.json().await.unwrap();
     assert_eq!(vapid["enabled"], true);
 
+    let catalog: Value = client
+        .get(format!("http://{addr}/v1/agents"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        catalog["revision"],
+        config_revision(&client, &format!("http://{addr}"), &token).await
+    );
     let patch_models = client
         .patch(format!("http://{addr}/v1/agents/explorer/models"))
         .bearer_auth(&token)
-        .json(&json!({ "model_ids": ["local/fixture-model"] }))
+        .json(&json!({ "revision": catalog["revision"], "model_ids": ["local/fixture-model"] }))
         .send()
         .await
         .unwrap();
     assert_eq!(patch_models.status(), StatusCode::ACCEPTED);
+    let updated: Value = patch_models.json().await.unwrap();
+    assert_ne!(updated["revision"], catalog["revision"]);
+    let explorer = updated["experts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["agent_name"] == "explorer")
+        .unwrap();
+    assert_eq!(explorer["allowed_models"], json!(["local/fixture-model"]));
+    for (agent, ids, reason) in [
+        ("missing", json!([]), "unknown expert agent"),
+        ("explorer", json!(["invalid"]), "provider/model"),
+        ("explorer", json!(["local/missing"]), "not defined"),
+        (
+            "explorer",
+            json!(["local/fixture-model", "local/fixture-model"]),
+            "duplicate",
+        ),
+    ] {
+        let response = client
+            .patch(format!("http://{addr}/v1/agents/{agent}/models"))
+            .bearer_auth(&token)
+            .json(&json!({ "revision": updated["revision"], "model_ids": ids }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let error: Value = response.json().await.unwrap();
+        assert!(
+            error["error"]["message"].as_str().unwrap().contains(reason),
+            "{error}"
+        );
+    }
+    let stale = client
+        .patch(format!("http://{addr}/v1/agents/explorer/models"))
+        .bearer_auth(&token)
+        .json(&json!({ "revision": catalog["revision"], "model_ids": [] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
     let config: toml::Value = std::fs::read_to_string(&config_path)
         .unwrap()
         .parse()
@@ -4413,10 +4512,11 @@ protocol_settings.anthropic.anthropic_version = "2023-06-01"
     )
     .unwrap();
     let client = h.client();
-    for patch in [
+    for mut patch in [
         json!({"upsert_provider":{"name":"edge","base_url":"https://example.test/v2","default_model":"known"}}),
         json!({"upsert_model":{"provider":"edge","model_id":"known","display_name":"Label"}}),
     ] {
+        patch["revision"] = json!(config_revision(&client, &h.base_url, &h.token).await);
         client
             .patch(format!("{}/v1/config", h.base_url))
             .bearer_auth(&h.token)
@@ -4445,7 +4545,10 @@ protocol_settings.anthropic.anthropic_version = "2023-06-01"
     let snapshot: Value = client
         .patch(format!("{}/v1/config", h.base_url))
         .bearer_auth(&h.token)
-        .json(&json!({"upsert_model":{"provider":"edge","model_id":"two","set_default":true}}))
+        .json(&json!({
+            "revision": config_revision(&client, &h.base_url, &h.token).await,
+            "upsert_model": {"provider":"edge","model_id":"two","set_default":true}
+        }))
         .send()
         .await
         .unwrap()
@@ -4488,7 +4591,10 @@ capabilities.reasoning = true
         client
             .patch(format!("{}/v1/config", h.base_url))
             .bearer_auth(&h.token)
-            .json(&json!({"upsert_model": fields}))
+            .json(&json!({
+                "revision": config_revision(&client, &h.base_url, &h.token).await,
+                "upsert_model": fields
+            }))
             .send()
             .await
             .unwrap()
@@ -4533,12 +4639,14 @@ async fn provider_credentials_and_generation_choices_round_trip_independently() 
     let base = "https://example.invalid/v1";
     let client = h.client();
     let url = format!("{}/v1/config", h.base_url);
-    let patch = |payload: Value| {
+    let patch = async |mut payload: Value| {
+        payload["revision"] = json!(config_revision(&client, &h.base_url, &h.token).await);
         client
             .patch(&url)
             .bearer_auth(&h.token)
             .json(&payload)
             .send()
+            .await
     };
     let original = format!(
         "config_version = 1\n[providers.local]\nbase_url = \"{base}\"\napi_key = \"test-key\"\nmodel = \"m\"\ncapabilities.parallel_tool_calls = true\n"
@@ -5020,13 +5128,16 @@ async fn provider_models_resolve_unsaved_drafts_and_import_selection() {
     client
         .patch(format!("{server}/v1/config"))
         .bearer_auth(&token)
-        .json(&json!({"upsert_provider": {
-            "name": "fresh",
-            "base_url": base,
-            "default_model": "beta",
-            "api_key": "draft-key",
-            "import_models": ["alpha", "beta"]
-        }}))
+        .json(&json!({
+            "revision": config_revision(&client, &server, &token).await,
+            "upsert_provider": {
+                "name": "fresh",
+                "base_url": base,
+                "default_model": "beta",
+                "api_key": "draft-key",
+                "import_models": ["alpha", "beta"]
+            }
+        }))
         .send()
         .await
         .unwrap()
@@ -5071,7 +5182,13 @@ async fn config_batch_entries_update_together_and_validate_once() {
             .send()
     };
 
-    let snapshot: Value = patch(json!({"set_entries": [
+    let revision = config_revision(&client, &base, &token).await;
+    let missing = patch(json!({"submit_while_running": "queue"}))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let snapshot: Value = patch(json!({"revision": revision, "set_entries": [
         {"path": ["permissions", "mode"], "kind": "text", "value": "safe"},
         {"path": ["global", "retry", "max_attempts"], "kind": "integer", "value": "7"},
         {"path": ["subagents", "max_descendants"], "kind": "integer", "delete": true},
@@ -5121,7 +5238,15 @@ async fn config_batch_entries_update_together_and_validate_once() {
     assert_eq!(find("permissions.mode")["is_default"], false);
     assert_eq!(find("global.retry.enabled")["is_default"], true);
 
-    let failed = patch(json!({"set_entries": [
+    let stale = patch(json!({"revision": revision, "submit_while_running": "queue"}))
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let body: Value = stale.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "conflict");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+
+    let failed = patch(json!({"revision": snapshot["revision"], "set_entries": [
         {"path": ["global", "retry", "initial_delay_secs"], "kind": "integer", "value": "3"},
         {"path": ["global", "retry", "max_attempts"], "kind": "integer", "value": "0"}
     ]}))
@@ -5130,6 +5255,14 @@ async fn config_batch_entries_update_together_and_validate_once() {
     assert_eq!(failed.status(), StatusCode::BAD_REQUEST);
     let after = std::fs::read_to_string(&path).unwrap();
     assert_eq!(after, saved, "a rejected batch leaves the file untouched");
+
+    let external = format!("# external edit\n{saved}");
+    std::fs::write(&path, &external).unwrap();
+    let stale = patch(json!({"revision": snapshot["revision"], "submit_while_running": "queue"}))
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
 
     server_task.abort();
 }

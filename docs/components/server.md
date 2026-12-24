@@ -155,7 +155,9 @@ Web Server 用 `request_id` 标识[发起交互的实例](session.md#审批与�
 | 用量统计 | `GET /v1/usage?utc_offset_minutes=` | 返回近 53 周的 token 用量统计，包含全部工作区和当前工作区两份，按请求方的 UTC 偏移划分日期（范围 ±14 小时） |
 | Web Push | `GET /v1/push/vapid-public-key`、`POST/DELETE /v1/push/subscriptions` | 获取 VAPID 公钥、注册与注销浏览器推送订阅 |
 
-`GET /v1/config` 返回配置视图和对应的文件内容标识。Web UI 保存草稿时，通过 `PATCH /v1/config` 一并提交修改项和加载草稿时取得的标识。Configuration 按[整份文件检查冲突](configuration.md#草稿保存冲突)。保存成功后，Web UI 使用返回的新标识。遇到冲突时，Web UI 保留草稿并提示用户。
+`GET /v1/config` 和 `GET /v1/agents` 在返回编辑视图时一并返回文件内容标识 `revision`。调用 `PATCH /v1/config` 或 `PATCH /v1/agents/{name}/models` 时，请求体必须带上加载草稿时取得的 `revision`。
+
+Configuration 按[整份文件检查冲突](configuration.md#草稿保存冲突)。保存成功后，Web UI 使用响应中的新 `revision`。文件已变更时，服务端返回 `409 Conflict`，Web UI 保留草稿并提示用户。
 
 `POST /v1/shells` 接收 `id`、`command`、`session_id` 和 `instance_id`。
 接受请求后返回 `202 Accepted`，输出和状态经 SSE 推送。

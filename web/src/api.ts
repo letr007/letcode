@@ -377,10 +377,11 @@ export async function fetchAgents(): Promise<AgentsCatalogResponse> {
 export async function updateAgentModels(
   agentName: string,
   modelIds: string[],
-): Promise<void> {
-  await request<void>(`/v1/agents/${encodeURIComponent(agentName)}/models`, {
+  revision: string,
+): Promise<AgentsCatalogResponse> {
+  return request<AgentsCatalogResponse>(`/v1/agents/${encodeURIComponent(agentName)}/models`, {
     method: "PATCH",
-    body: JSON.stringify({ model_ids: modelIds }),
+    body: JSON.stringify({ revision, model_ids: modelIds }),
   });
 }
 

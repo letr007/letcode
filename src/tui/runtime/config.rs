@@ -242,11 +242,7 @@ impl TuiRuntime {
                     let affordance = Self::config_affordance(&entry, &field);
                     let row = DialogItem::new(path.join("/"), entry.label, Some(entry.display))
                         .with_description(Self::config_description(&self.state, &path_refs))
-                        .with_modified(Self::config_field_modified(
-                            document,
-                            baseline.as_ref(),
-                            &path,
-                        ))
+                        .with_modified(Self::config_field_modified(document, baseline, &path))
                         .with_right_detail(affordance);
                     items.push(row);
                     fields.push(field);
@@ -328,7 +324,7 @@ impl TuiRuntime {
         let mut items = Vec::new();
         let mut fields = Vec::new();
         for entry in crate::config::config_entries_in(document) {
-            let modified = Self::config_field_modified(document, baseline.as_ref(), &entry.path);
+            let modified = Self::config_field_modified(document, baseline, &entry.path);
             if !Self::config_entry_visible(document, &entry.path)
                 || !entry.path.join(".").to_lowercase().contains(&needle)
             {
@@ -411,8 +407,10 @@ impl TuiRuntime {
         String::new()
     }
 
-    pub(super) fn config_baseline_document(&self) -> Option<toml_edit::DocumentMut> {
-        self.config_draft_baseline.as_deref()?.parse().ok()
+    fn config_baseline_document(&self) -> Option<&toml_edit::DocumentMut> {
+        self.config_draft_baseline
+            .as_ref()
+            .map(|base| &base.document)
     }
 
     pub(super) fn config_value_signature(
@@ -697,15 +695,9 @@ impl TuiRuntime {
         crate::config::persist_redact_switch(config_path, &self.sessions_dir, enabled)
     }
 
-    pub(super) fn load_config_draft(&mut self) {
-        let text = self
-            .config_path
-            .as_deref()
-            .and_then(|config_path| std::fs::read_to_string(config_path).ok());
-        self.config_draft = text
-            .as_deref()
-            .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok());
-        self.config_draft_baseline = text;
+    fn set_config_draft(&mut self, baseline: Option<crate::config::ConfigDocument>) {
+        self.config_draft = baseline.as_ref().map(|base| base.document.clone());
+        self.config_draft_baseline = baseline;
     }
 
     pub(super) fn edit_config_document(
@@ -727,30 +719,24 @@ impl TuiRuntime {
     }
 
     pub(super) fn save_config_draft(&mut self) -> bool {
-        let Some(config_path) = self.config_path.clone() else {
+        let (Some(config_path), Some(baseline), Some(document)) = (
+            self.config_path.as_deref(),
+            self.config_draft_baseline.as_ref(),
+            self.config_draft.as_ref(),
+        ) else {
             self.state
                 .show_toast(self.state.t("config.unavailable"), ToastKind::Error);
             return false;
         };
-        let Some(document) = self.config_draft.as_ref() else {
-            return false;
-        };
-        let saved_text = document.to_string();
-        let externally_changed = std::fs::read_to_string(&config_path).ok().as_deref()
-            != self.config_draft_baseline.as_deref();
-        match crate::config::save_config_document(&config_path, document) {
-            Ok(()) => {
-                self.config_draft_baseline = Some(saved_text);
+        match crate::config::save_config_document(config_path, &baseline.revision, document) {
+            Ok(saved) => {
+                self.set_config_draft(Some(saved));
                 if let Some(dialog) = self.state.dialog_mut() {
                     dialog.config_dirty = false;
                     dialog.config_error = None;
                 }
-                let key = if externally_changed {
-                    "config.saved_over_external"
-                } else {
-                    "config.saved_value"
-                };
-                self.state.show_toast(self.state.t(key), ToastKind::Info);
+                self.state
+                    .show_toast(self.state.t("config.saved_value"), ToastKind::Info);
                 self.refresh_config_dialog();
                 self.sync_config_dialog_description();
                 true
@@ -1677,14 +1663,14 @@ impl TuiRuntime {
                 0 => {
                     if self.save_config_draft() {
                         self.state.close_dialog();
-                        self.config_draft = None;
+                        self.set_config_draft(None);
                     } else if let Some(dialog) = self.state.dialog_mut() {
                         dialog.config_close_selected = None;
                     }
                 }
                 1 => {
                     self.state.close_dialog();
-                    self.config_draft = None;
+                    self.set_config_draft(None);
                     self.state
                         .show_toast(self.state.t("config.discarded"), ToastKind::Info);
                 }
@@ -2048,7 +2034,11 @@ impl TuiRuntime {
 
     pub(super) fn report_config_save_failure(&mut self, error: anyhow::Error) {
         tracing::warn!(%error, "failed to persist configuration change");
-        let error_text = format!("{error:#}");
+        let error_text = if error.is::<crate::config::ConfigConflict>() {
+            self.state.t("config.save_conflict")
+        } else {
+            format!("{error:#}")
+        };
         if let Some(dialog) = self.state.dialog_mut() {
             dialog.config_error = Some(error_text.clone());
         }
@@ -2069,7 +2059,18 @@ impl TuiRuntime {
         }
     }
     pub(super) fn show_config_dialog(&mut self) -> Result<Option<SubmittedCommand>> {
-        self.load_config_draft();
+        match self
+            .config_path
+            .as_deref()
+            .map(crate::config::read_config_document)
+            .transpose()
+        {
+            Ok(baseline) => self.set_config_draft(baseline),
+            Err(error) => {
+                self.state.show_toast(error.to_string(), ToastKind::Error);
+                return Ok(Some(SubmittedCommand::LocalOnly));
+            }
+        }
         let (items, fields) = self.config_dialog_items();
         let mut dialog = DialogState::new(
             DialogKind::ConfigEditor,

@@ -266,7 +266,7 @@ pub struct TuiRuntime {
     theme_preview_original: Option<(String, Option<Theme>)>,
     config_path: Option<PathBuf>,
     config_draft: Option<toml_edit::DocumentMut>,
-    config_draft_baseline: Option<String>,
+    config_draft_baseline: Option<crate::config::ConfigDocument>,
 }
 
 impl TuiRuntime {

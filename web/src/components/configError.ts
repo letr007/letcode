@@ -61,6 +61,7 @@ export function formatConfigError(err: unknown): string {
 
   const details = err.details;
   switch (err.code) {
+    case "conflict": return t("settings.configError.conflict");
     case "config_missing_field": {
       const field = detailString(details, "field");
       if (field) return t("settings.configError.missingField", { field });

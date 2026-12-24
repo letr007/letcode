@@ -660,11 +660,13 @@ pub(crate) struct ExpertAgentView {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct AgentsCatalogResponse {
+    pub revision: String,
     pub experts: Vec<ExpertAgentView>,
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct UpdateExpertModelsRequest {
+    pub revision: String,
     pub model_ids: Vec<String>,
 }
 
@@ -730,6 +732,7 @@ pub(crate) struct ConfigEntryView {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ConfigSnapshotResponse {
+    pub revision: String,
     pub config_path: String,
     pub active_provider: String,
     pub subagents_mode: String,
@@ -819,8 +822,15 @@ pub(crate) struct DeleteModelRequest {
     pub model_id: String,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub(crate) struct UpdateConfigRequest {
+    pub revision: String,
+    #[serde(flatten)]
+    pub edits: ConfigEdits,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ConfigEdits {
     #[serde(default)]
     pub active_provider: Option<String>,
     #[serde(default)]

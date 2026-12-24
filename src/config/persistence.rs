@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, anyhow, bail};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
@@ -13,35 +14,82 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 use super::{
     AppConfig, McpServerConfig, ModelRoute, RawAppConfig, RawMcpServerConfig,
-    build_mcp_server_config,
+    build_mcp_server_config, config_dir_of, missing_config_message,
 };
 
 static CONFIG_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-pub fn persist_redact_switch(config_path: &Path, sessions_dir: &Path, enabled: bool) -> Result<()> {
-    let text = fs::read_to_string(config_path)?;
-    let mut document = text.parse::<DocumentMut>()?;
-    set_config_scalar(
-        &mut document,
-        &["global", "redact"],
-        ConfigScalar::Bool(enabled),
-    )?;
-    save_config_document(config_path, &document)?;
-    let config_dir = resolve_config_target(config_path)?
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| anyhow!("configuration file has no directory"))?;
-    crate::redact::install(enabled, &config_dir, sessions_dir);
-    Ok(())
+pub(crate) struct ConfigDocument {
+    pub text: String,
+    pub document: DocumentMut,
+    pub revision: String,
 }
 
-/// Persist one expert's complete provider-qualified allowlist.
-pub fn persist_expert_allowed_models(
-    config_path: &Path,
-    agent_name: &str,
-    routes: &[ModelRoute],
-) -> Result<()> {
-    persist_expert_settings(config_path, agent_name, routes, None)
+impl ConfigDocument {
+    fn new(text: String, document: DocumentMut) -> Self {
+        let revision = config_revision(&text);
+        Self {
+            text,
+            document,
+            revision,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ConfigConflict;
+
+impl std::fmt::Display for ConfigConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Configuration changed on disk. Reload it before saving.")
+    }
+}
+
+impl std::error::Error for ConfigConflict {}
+
+pub(super) fn config_revision(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+pub(super) fn read_config_text(config_path: &Path) -> Result<String> {
+    let target = resolve_config_target(config_path).map_err(|error| {
+        if error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|cause| cause.kind() == std::io::ErrorKind::NotFound)
+        {
+            error.context(missing_config_message(config_path))
+        } else {
+            error
+        }
+    })?;
+    let _lock = acquire_config_read_lock(&target)?;
+    fs::read_to_string(&target).map_err(|error| {
+        let message = if error.kind() == std::io::ErrorKind::NotFound {
+            missing_config_message(config_path)
+        } else {
+            format!("failed to read config file {}", config_path.display())
+        };
+        anyhow::Error::new(error).context(message)
+    })
+}
+
+fn parse_config_document(config_path: &Path, text: &str) -> Result<DocumentMut> {
+    text.parse()
+        .with_context(|| format!("failed to parse config file {}", config_path.display()))
+}
+
+pub(crate) fn read_config_document(config_path: &Path) -> Result<ConfigDocument> {
+    let text = read_config_text(config_path)?;
+    let document = parse_config_document(config_path, &text)?;
+    Ok(ConfigDocument::new(text, document))
+}
+
+pub fn persist_redact_switch(config_path: &Path, sessions_dir: &Path, enabled: bool) -> Result<()> {
+    persist_config_document(config_path, "configuration", true, |document| {
+        set_config_scalar(document, &["global", "redact"], ConfigScalar::Bool(enabled))
+    })?;
+    crate::redact::install(enabled, &config_dir_of(config_path), sessions_dir);
+    Ok(())
 }
 
 pub fn persist_expert_settings(
@@ -272,36 +320,28 @@ fn persist_config_document(
     require_full_config: bool,
     edit: impl FnOnce(&mut DocumentMut) -> Result<()>,
 ) -> Result<()> {
-    let config_target = resolve_config_target(config_path)?;
-    let _lock = acquire_config_lock(&config_target)?;
-    let mut config_file = fs::File::open(&config_target)
-        .with_context(|| format!("failed to open config file {}", config_target.display()))?;
-    let original_metadata = config_file
-        .metadata()
-        .with_context(|| format!("failed to stat config file {}", config_target.display()))?;
-    let mut config_text = String::new();
-    config_file
-        .read_to_string(&mut config_text)
-        .with_context(|| format!("failed to read config file {}", config_target.display()))?;
-    let mut document = config_text
-        .parse::<DocumentMut>()
-        .with_context(|| format!("failed to parse config file {}", config_target.display()))?;
-    edit(&mut document)?;
-
-    let updated_config = document.to_string();
-    validate_updated_config_document(
-        &config_target,
-        &updated_config,
-        update_name,
-        require_full_config,
-    )?;
-    atomic_write_config_with_source(
-        &config_target,
-        &config_text,
-        &original_metadata,
-        updated_config.as_bytes(),
-        Some(config_file),
+    write_config_document(
+        config_path,
+        None,
+        |mut document| {
+            edit(&mut document)?;
+            Ok(document)
+        },
+        |text| {
+            if !require_full_config {
+                let raw: RawAppConfig = toml::from_str(text).with_context(|| {
+                    format!("failed to parse config file {}", config_path.display())
+                })?;
+                if raw.providers.is_empty() {
+                    return Ok(());
+                }
+            }
+            AppConfig::load_from_str_at_path(config_path, text)
+                .with_context(|| format!("failed to validate updated {update_name}"))?;
+            Ok(())
+        },
     )
+    .map(|_| ())
 }
 
 pub fn set_config_item(document: &mut DocumentMut, path: &[&str], item: Item) -> Result<()> {
@@ -344,7 +384,32 @@ pub fn remove_config_table(document: &mut DocumentMut, path: &[&str]) -> Result<
     Ok(())
 }
 
-pub fn save_config_document(config_path: &Path, document: &DocumentMut) -> Result<()> {
+pub(crate) fn save_config_document(
+    config_path: &Path,
+    expected_revision: &str,
+    document: &DocumentMut,
+) -> Result<ConfigDocument> {
+    update_config_document(config_path, expected_revision, |_| Ok(document.clone()))
+        .map(|(saved, _)| saved)
+}
+
+pub(crate) fn update_config_document(
+    config_path: &Path,
+    expected_revision: &str,
+    edit: impl FnOnce(DocumentMut) -> Result<DocumentMut>,
+) -> Result<(ConfigDocument, AppConfig)> {
+    write_config_document(config_path, Some(expected_revision), edit, |text| {
+        AppConfig::load_from_str_at_path(config_path, text)
+            .context("failed to validate updated configuration")
+    })
+}
+
+fn write_config_document<T>(
+    config_path: &Path,
+    expected_revision: Option<&str>,
+    edit: impl FnOnce(DocumentMut) -> Result<DocumentMut>,
+    validate: impl FnOnce(&str) -> Result<T>,
+) -> Result<(ConfigDocument, T)> {
     let config_target = resolve_config_target(config_path)?;
     let _lock = acquire_config_lock(&config_target)?;
     let mut config_file = fs::File::open(&config_target)
@@ -356,33 +421,20 @@ pub fn save_config_document(config_path: &Path, document: &DocumentMut) -> Resul
     config_file
         .read_to_string(&mut config_text)
         .with_context(|| format!("failed to read config file {}", config_target.display()))?;
-    let updated_config = document.to_string();
-    validate_updated_config_document(&config_target, &updated_config, "configuration", true)?;
+    if expected_revision.is_some_and(|revision| config_revision(&config_text) != revision) {
+        return Err(ConfigConflict.into());
+    }
+    let document = edit(parse_config_document(config_path, &config_text)?)?;
+    let updated = document.to_string();
+    let validated = validate(&updated)?;
     atomic_write_config_with_source(
         &config_target,
         &config_text,
         &original_metadata,
-        updated_config.as_bytes(),
+        updated.as_bytes(),
         Some(config_file),
-    )
-}
-
-fn validate_updated_config_document(
-    config_path: &Path,
-    config_text: &str,
-    update_name: &str,
-    require_full_config: bool,
-) -> Result<()> {
-    let raw: RawAppConfig = toml::from_str(config_text)
-        .with_context(|| format!("failed to parse config file {}", config_path.display()))?;
-
-    if raw.providers.is_empty() && !require_full_config {
-        return Ok(());
-    }
-
-    AppConfig::load_from_str_at_path(config_path, config_text)
-        .with_context(|| format!("failed to validate updated {update_name}"))?;
-    Ok(())
+    )?;
+    Ok((ConfigDocument::new(updated, document), validated))
 }
 
 /// Persist one configured MCP server's enabled state without rewriting unrelated
@@ -530,10 +582,7 @@ fn revalidate_config_source(
         || !config_metadata_matches(original_metadata, &current_metadata)
         || source_file.is_some_and(|source| !config_source_identity_matches(source, config_path))
     {
-        bail!(
-            "config file {} changed while updating configuration; refusing to overwrite it",
-            config_path.display()
-        );
+        return Err(ConfigConflict.into());
     }
     Ok(())
 }

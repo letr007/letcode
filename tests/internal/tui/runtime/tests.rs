@@ -10009,6 +10009,65 @@ service_tier = true
             runtime.state().toast.as_ref().expect("saved toast").message,
             "Configuration saved"
         );
+        runtime
+            .handle_input_action(InputAction::DialogAccept)
+            .unwrap();
+        assert!(runtime.save_config_draft());
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("enabled = false")
+        );
+    }
+
+    #[test]
+    fn config_editor_preserves_a_conflicting_draft_until_reopened() {
+        let (mut first, path) = open_editable_config();
+        let mut second = runtime();
+        second.set_config_path(path.clone());
+        second.show_config_dialog().unwrap();
+        let edit_limit = |document: &mut toml_edit::DocumentMut| {
+            document["global"]["max_iterations"] = toml_edit::value(7);
+            Ok(())
+        };
+        second.edit_config_document(edit_limit).unwrap();
+        toggle_config_retry(&mut first);
+        assert!(first.save_config_draft());
+        let written = std::fs::read_to_string(&path).unwrap();
+
+        second.handle_input_action(InputAction::ConfigSave).unwrap();
+        assert_eq!(
+            second.state().dialog().unwrap().config_error,
+            Some(second.state().t("config.save_conflict"))
+        );
+        second
+            .handle_input_action(InputAction::DialogCancel)
+            .unwrap();
+        second
+            .handle_input_action(InputAction::DialogAccept)
+            .unwrap();
+        let dialog = second.state().dialog().unwrap();
+        assert!(dialog.config_dirty);
+        assert_eq!(dialog.config_close_selected, None);
+        assert_eq!(
+            second.config_draft.as_ref().unwrap()["global"]["max_iterations"].as_integer(),
+            Some(7)
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+
+        second
+            .handle_input_action(InputAction::DialogCancel)
+            .unwrap();
+        second.handle_input_action(InputAction::DialogNext).unwrap();
+        second
+            .handle_input_action(InputAction::DialogAccept)
+            .unwrap();
+        second.show_config_dialog().unwrap();
+        second.edit_config_document(edit_limit).unwrap();
+        assert!(second.save_config_draft());
+        let saved = crate::config::AppConfig::load_from_path(&path).unwrap();
+        assert!(saved.global.retry.enabled);
+        assert_eq!(saved.global.max_iterations, Some(7));
     }
 
     #[test]

@@ -381,10 +381,11 @@ export function SettingsModal(props: SettingsModalProps) {
   }
 
   async function updateSubagentsMode(mode: "expert" | "swarm") {
-    if (subagentModeBusy()) return;
+    const config = configData();
+    if (!config || subagentModeBusy()) return;
     setSubagentModeBusy(true);
     try {
-      const next = await api.updateConfig({ subagents_mode: mode });
+      const next = await api.updateConfig({ revision: config.revision, subagents_mode: mode });
       setConfigData(next);
       showNotice(t("settings.providers.saved"));
     } catch (err) {
@@ -407,10 +408,12 @@ export function SettingsModal(props: SettingsModalProps) {
   };
 
   async function setDefaultPermissionMode(mode: string) {
-    if (permissionDefaultBusy()) return;
+    const config = configData();
+    if (!config || permissionDefaultBusy()) return;
     setPermissionDefaultBusy(true);
     try {
       const next = await api.updateConfig({
+        revision: config.revision,
         set_entry: { path: ["permissions", "mode"], kind: "text", value: mode },
       });
       setConfigData(next);
@@ -423,10 +426,11 @@ export function SettingsModal(props: SettingsModalProps) {
   }
 
   async function updateSubmitWhileRunning(mode: "insert" | "queue") {
-    if (submitWhileRunningBusy()) return;
+    const config = configData();
+    if (!config || submitWhileRunningBusy()) return;
     setSubmitWhileRunningBusy(true);
     try {
-      const next = await api.updateConfig({ submit_while_running: mode });
+      const next = await api.updateConfig({ revision: config.revision, submit_while_running: mode });
       setConfigData(next);
       showNotice(t("settings.providers.saved"));
     } catch (err) {

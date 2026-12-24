@@ -84,17 +84,19 @@ test("remote workspace probe and connect stay on global routes", async () => {
 
 test("client settings follow the selected server while sessions stay workspace-scoped", async () => {
   const urls = [];
-  globalThis.fetch = async (input) => {
+  const edits = [];
+  globalThis.fetch = async (input, init) => {
     urls.push(String(input));
-    return Response.json({ models: [] });
+    if (init.method === "PATCH") edits.push(JSON.parse(init.body));
+    return Response.json({ models: [], revision: "file-" + urls.length });
   };
   try {
     setWorkspaceScope("remote-1", true);
-    await api.fetchConfig();
-    await api.updateConfig({ active_provider: "dev" });
+    const config = await api.fetchConfig();
+    await api.updateConfig({ revision: config.revision, active_provider: "dev" });
     await api.listProviderModels({});
-    await api.fetchAgents();
-    await api.updateAgentModels("review", ["any"]);
+    const agents = await api.fetchAgents();
+    await api.updateAgentModels("review", ["any"], agents.revision);
     await api.updateSettings({ redact_enabled: true });
     await api.connectRemoteClient({ url: "http://10.0.0.2:8787", token: "tok" });
     await api.syncRemoteClient("remote-2");
@@ -105,6 +107,10 @@ test("client settings follow the selected server while sessions stay workspace-s
   } finally {
     setWorkspaceScope(null);
   }
+  assert.deepEqual(edits.slice(0, 2), [
+    { revision: "file-1", active_provider: "dev" },
+    { revision: "file-4", model_ids: ["any"] },
+  ]);
   assert.deepEqual(urls, [
     "/w/remote-1/v1/config", "/w/remote-1/v1/config", "/w/remote-1/v1/config/provider-models",
     "/w/remote-1/v1/agents", "/w/remote-1/v1/agents/review/models", "/w/remote-1/v1/settings",

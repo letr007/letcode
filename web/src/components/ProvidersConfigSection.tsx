@@ -446,14 +446,14 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
 
   async function submitProvider(e: Event) {
     e.preventDefault();
-    if (busy()) return;
+    if (!props.config || busy()) return;
     const upsert = buildProviderUpsert();
     if (!upsert) return;
     if (importIds().length > 0) upsert.import_models = importIds();
     setBusy(true);
     setError(null);
     try {
-      const next = await api.updateConfig({ upsert_provider: upsert });
+      const next = await api.updateConfig({ revision: props.config.revision, upsert_provider: upsert });
       props.onUpdated(next);
       closeForm(true);
       showNotice(t("settings.providers.saved"));
@@ -465,11 +465,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   }
 
   async function setActiveProvider(name: string) {
-    if (busy()) return;
+    if (!props.config || busy()) return;
     setBusy(true);
     setError(null);
     try {
-      const next = await api.updateConfig({ active_provider: name });
+      const next = await api.updateConfig({ revision: props.config.revision, active_provider: name });
       props.onUpdated(next);
       showNotice(t("settings.providers.saved"));
     } catch (err) {
@@ -480,11 +480,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   }
 
   async function deleteProvider(name: string) {
-    if (busy()) return;
+    if (!props.config || busy()) return;
     setBusy(true);
     setError(null);
     try {
-      const next = await api.updateConfig({ delete_provider: name });
+      const next = await api.updateConfig({ revision: props.config.revision, delete_provider: name });
       if (editingProvider() === name) {
         closeForm(true);
       }
@@ -736,7 +736,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   }
 
   async function submitModel(target: ModelEditorTarget, draft: ModelConfigDraft) {
-    if (busy()) return;
+    if (!props.config || busy()) return;
     if (
       target.mode === "create" &&
       hasConfiguredModel(props.config, target.provider, draft.modelId.trim())
@@ -764,7 +764,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     setBusy(true);
     setModelError(null);
     try {
-      const next = await api.updateConfig({ upsert_model: result.request });
+      const next = await api.updateConfig({ revision: props.config.revision, upsert_model: result.request });
       props.onUpdated(next);
       if (target.mode === "create") {
         setInspected({ provider: target.provider, model: result.request.model_id });
@@ -779,11 +779,12 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   }
 
   async function setModelDefault(providerName: string, id: string) {
-    if (busy()) return;
+    if (!props.config || busy()) return;
     setBusy(true);
     setError(null);
     try {
       const next = await api.updateConfig({
+        revision: props.config.revision,
         upsert_model: { provider: providerName, model_id: id, set_default: true },
       });
       props.onUpdated(next);
@@ -863,11 +864,12 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   });
 
   async function removeModel(providerName: string, id: string) {
-    if (busy()) return;
+    if (!props.config || busy()) return;
     setBusy(true);
     setError(null);
     try {
       const next = await api.updateConfig({
+        revision: props.config.revision,
         delete_model: { provider: providerName, model_id: id },
       });
       props.onUpdated(next);

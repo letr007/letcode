@@ -34,7 +34,7 @@ Configuration 解析 TOML，通过 [Model 的配置解析接口](model-runtime.m
 
 ## 草稿保存冲突
 
-TUI 和 Web UI 加载草稿时，以当时的 `letcode.toml` 全文为保存基准。保存时，Configuration 取得文件写锁，重新读取磁盘内容并与基准比较。
+TUI 和 Web UI 加载草稿时，以当时的 `letcode.toml` 全文为保存基准。注释和空白也参与比较。保存时，Configuration 取得文件写锁，重新读取磁盘内容并与基准比较。
 
 如果内容一致，Configuration 校验修改后的完整配置，写入成功后以新内容作为下次保存的基准。如果内容不同，Configuration 返回冲突错误，保留磁盘上的文件。前端提示冲突并保留未保存的草稿。
 
