@@ -147,22 +147,6 @@ fn assert_request_telemetry_is_terminal_once(events: &[LlmRequestTelemetry]) {
     );
 }
 
-fn test_skill_registry() -> Arc<SkillRegistry> {
-    Arc::new(
-        SkillRegistry::from_entries(vec![crate::guidance::skills::SkillEntry {
-            name: "rust-audit".into(),
-            description: "Inspect Rust code".into(),
-            body: "# Private body".into(),
-            content: "---\nname: rust-audit\ndescription: Inspect Rust code\n---\n# Private body\n"
-                .into(),
-            location: ".letcode/skills".into(),
-            path: PathBuf::from("/workspace/.letcode/skills/rust-audit/SKILL.md"),
-            base_dir: PathBuf::from("/workspace/.letcode/skills/rust-audit"),
-        }])
-        .expect("skill registry"),
-    )
-}
-
 fn test_agent() -> Agent {
     Agent::new("m1", 4, 4)
 }
@@ -265,9 +249,7 @@ fn fake_context_is_resolved_once_per_turn_and_has_no_provider_secret() {
     assert_eq!(first, second);
 
     // The next turn resolves again and is its own turn.
-    agent
-        .try_prepare_turn_prelude()
-        .expect("turn prelude can be prepared");
+    agent.prepare_turn_prelude();
     let next = codex_context(&agent);
     assert_eq!(next.session_id, first.session_id);
     assert_ne!(next.turn_id, first.turn_id);
@@ -318,9 +300,7 @@ fn the_anthropic_profile_prepends_the_client_blocks() {
     install_active_epoch_route(&mut agent, ApiProtocol::Anthropic);
     agent.set_fake_client(Some(crate::fake::FakeClient::Anthropic));
 
-    let prelude = agent
-        .try_prepare_turn_prelude_with_skills(&[])
-        .expect("the turn prelude is prepared");
+    let prelude = agent.turn_prelude();
     let first = prelude.first().expect("the prelude has a first message");
     assert!(
         first
@@ -1235,15 +1215,16 @@ fn image_usage_matches_cold_warm_and_provider_anchored_projections() {
 }
 
 #[test]
-fn skill_tool_output_invalidates_warm_projection_and_cold_plan_includes_detached_material() {
+fn skill_tool_output_appends_to_the_previous_request_prefix() {
     let tools = active_epoch_tools();
     let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
+    install_active_epoch_route(&mut agent, ApiProtocol::Responses);
     let cold = agent
         .preview_active_epoch(ApiProtocol::Responses, &[], &tools)
         .expect("initial cold preview");
     agent.commit_active_epoch(cold);
 
-    let skill_content = "detached skill material must reach the provider";
+    let skill_content = "review instructions from rust-audit";
     agent
         .append_history_item(HistoryItem::AssistantTurn {
             parts: vec![AssistantPart::ToolCall(HistoryToolCall {
@@ -1268,27 +1249,25 @@ fn skill_tool_output_invalidates_warm_projection_and_cold_plan_includes_detached
         })
         .expect("skill output frame appends");
 
-    agent
-        .reconcile_loaded_skill_material()
-        .expect("persisted skill output reconciles");
-
-    assert!(matches!(
-        agent
-            .prepare_active_epoch(ApiProtocol::Responses, &[], &tools)
-            .expect("skill material change is classified"),
-        ActiveEpochPreparation::ColdRequired(ColdRequiredReason::NoActiveEpoch)
-    ));
-    let rebuilt = agent
+    let next = agent
         .resolved_epoch_preview_for_test(ApiProtocol::Responses, &[], &tools)
-        .expect("cold rebuild includes detached skill material");
-    assert!(
-        rebuilt
-            .build
-            .prompt_plan
-            .segments
-            .iter()
-            .any(|segment| segment.text.contains(skill_content))
-    );
+        .expect("the skill call and its output append together");
+    assert!(matches!(
+        next.transition,
+        ActiveEpochTransition::Append { .. }
+    ));
+    let material: Vec<_> = next
+        .build
+        .prompt_plan
+        .segments
+        .iter()
+        .filter(|segment| segment.text.contains(skill_content))
+        .collect();
+    assert_eq!(material.len(), 1);
+    assert!(matches!(
+        material[0].role,
+        crate::request_builder::prompt_plan::PromptSegmentRole::Tool
+    ));
 }
 
 #[test]
@@ -2190,7 +2169,7 @@ fn candidate_session_usage_failure_leaves_live_agent_unchanged() {
     let next_turn_id = agent.next_turn_id;
 
     let error = agent
-        .candidate_session_token_usage("invalid-model", &target_snapshot)
+        .candidate_session_usage_with_composition("invalid-model", &target_snapshot, None)
         .expect_err("invalid target metadata must fail");
 
     assert!(
@@ -2640,35 +2619,6 @@ async fn auto_continue_stops_only_when_llm_disables_it() {
             )
             .await
             .expect("LLM disable must stop auto-continue")
-    );
-}
-
-#[test]
-fn selected_skill_injects_exact_turn_scoped_material() {
-    let mut agent = test_agent();
-    agent
-        .register_skill_registry(test_skill_registry())
-        .expect("register skills");
-
-    let prelude = agent
-        .try_prepare_turn_prelude_with_skills(&["rust-audit".into()])
-        .expect("selected skill resolves");
-    let material = prelude
-        .iter()
-        .find(|message| message.origin == PromptMessageOrigin::SkillMaterial)
-        .expect("skill material injected");
-    assert_eq!(
-        material.text,
-        test_skill_registry().get("rust-audit").unwrap().content
-    );
-
-    let error = agent
-        .try_prepare_turn_prelude_with_skills(&["missing".into()])
-        .expect_err("unknown selected skill fails");
-    assert!(
-        error
-            .to_string()
-            .contains("unknown selected skill: missing")
     );
 }
 

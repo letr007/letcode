@@ -51,20 +51,13 @@ fn restore_event(values: &crate::redact::RestoreMap, event: &mut TranscriptEvent
     use crate::redact::restore_text;
     match event {
         TranscriptEvent::UserMessage { content } => {
-            let skills = content.selected_skills.clone();
-            let mut parts = Vec::with_capacity(content.parts().len());
-            for part in content.parts() {
-                parts.push(match part {
-                    crate::user_content::UserMessagePart::Text { text } => {
-                        crate::user_content::UserMessagePart::Text {
-                            text: restore_text(values, &text),
-                        }
-                    }
-                    part => part,
-                });
+            let mut parts = content.parts();
+            for part in &mut parts {
+                if let crate::user_content::UserMessagePart::Text { text } = part {
+                    *text = restore_text(values, text);
+                }
             }
-            *content = crate::user_content::UserMessageContent::from_parts(parts)
-                .with_selected_skills(skills);
+            content.replace_parts(parts);
         }
         TranscriptEvent::AssistantMessage { content } => {
             *content = restore_text(values, content);

@@ -546,7 +546,7 @@ export function App() {
                               onToggle={() => setTodoOpen((v) => !v)}
                               onDismissEmpty={() => setTodoForceEmpty(false)}
                             />
-                            <QueuedPromptTray onEditQueued={(text) => composerRecall?.(text)} />
+                            <QueuedPromptTray onEditQueued={(prompt) => composerRecall?.(prompt)} />
                           </div>
                         </div>
                       </Show>

@@ -2,8 +2,14 @@ import { For, Show, createSignal } from "solid-js";
 import { t } from "../i18n";
 import { cancelPrompt, store } from "../store";
 import { useLeavingList } from "./useLeavingList";
+import type { QueuedPromptView } from "../types";
 
-export function QueuedPromptTray(props: { onEditQueued?: (text: string) => void }) {
+function promptLabel(item: QueuedPromptView): string {
+  const skills = (item.selected_skills ?? []).map((name) => "[Skill: " + name + "]");
+  return [item.text, ...skills].filter(Boolean).join(" ") || t("queue.attachmentsOnly");
+}
+
+export function QueuedPromptTray(props: { onEditQueued?: (prompt: QueuedPromptView) => void }) {
   const [open, setOpen] = createSignal(true);
   const [pendingIds, setPendingIds] = createSignal<Set<string>>(new Set());
   const queued = () => store.snapshot?.queued_prompts ?? [];
@@ -18,24 +24,11 @@ export function QueuedPromptTray(props: { onEditQueued?: (text: string) => void 
     });
   }
 
-  async function handleCancel(id: string) {
+  async function handleCancel(id: string, edit = false) {
     if (pendingIds().has(id)) return;
     setRowPending(id, true);
     try {
-      await cancelPrompt(id);
-    } finally {
-      setRowPending(id, false);
-    }
-  }
-
-  async function handleEdit(id: string, text: string) {
-    if (pendingIds().has(id)) return;
-    setRowPending(id, true);
-    try {
-      const ok = await cancelPrompt(id);
-      if (ok) {
-        props.onEditQueued?.(text);
-      }
+      await cancelPrompt(id, edit ? props.onEditQueued : undefined);
     } finally {
       setRowPending(id, false);
     }
@@ -67,7 +60,7 @@ export function QueuedPromptTray(props: { onEditQueued?: (text: string) => void 
             <Show when={!open() && queued()[0]}>
               {(item) => (
                 <span class="hidden min-w-0 truncate text-[11.5px] text-[var(--text-secondary)] sm:inline">
-                  · {item().text || t("queue.attachmentsOnly")}
+                  · {promptLabel(item())}
                 </span>
               )}
             </Show>
@@ -99,20 +92,20 @@ export function QueuedPromptTray(props: { onEditQueued?: (text: string) => void 
                     >
                       <span
                         class="min-w-0 flex-1 truncate text-[12px] text-[var(--text-primary)]"
-                        title={item.text || undefined}
+                        title={promptLabel(item)}
                       >
-                        {item.text || t("queue.attachmentsOnly")}
+                        {promptLabel(item)}
                       </span>
                       <Show when={item.attachment_count > 0}>
                         <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
                           {t("queue.attachments", { count: item.attachment_count })}
                         </span>
                       </Show>
-                      <Show when={props.onEditQueued && item.text}>
+                      <Show when={props.onEditQueued && (item.text || item.selected_skills?.length)}>
                         <button
                           type="button"
                           disabled={busy()}
-                          onClick={() => void handleEdit(item.submission_id, item.text)}
+                          onClick={() => void handleCancel(item.submission_id, true)}
                           class="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
                           title={t("queue.edit")}
                           aria-label={t("queue.edit")}

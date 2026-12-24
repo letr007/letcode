@@ -155,6 +155,17 @@ function MessageRow(props: {
                   $
                 </span>
                 <div class="min-w-0">
+                  <Show when={props.message.selected_skills?.length}>
+                    <div class="flex flex-wrap gap-1.5">
+                      <For each={props.message.selected_skills}>
+                        {(name) => (
+                          <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                            [Skill: {name}]
+                          </span>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
                   <Show when={attachments().length > 0}>
                     <div class="mb-2 flex flex-wrap gap-1.5">
                       <For each={attachments()}>

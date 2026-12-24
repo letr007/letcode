@@ -3155,6 +3155,10 @@ fn ctrl_backspace_removes_latest_queued_prompt_without_changing_draft_or_active_
             submission_ids[2].clone()
         ))
     );
+    assert_eq!(runtime.queued_prompts.len(), 3);
+    runtime.apply_session_transport_event(SessionTransportEvent::PromptCancelled {
+        submission_id: submission_ids[2].clone(),
+    });
     assert_eq!(
         runtime
             .queued_prompts
@@ -3330,6 +3334,62 @@ fn running_turn_preserves_selected_skills_in_queued_prompt() {
         vec!["rust-audit"]
     );
     assert!(runtime.state().composer_tokens.is_empty());
+}
+
+#[test]
+fn recalled_skill_submission_keeps_committed_material_through_edits_and_withdrawal() {
+    let mut runtime = runtime();
+    runtime.state_mut().add_composer_skill("review".into());
+    let Some(RuntimeCommand::SubmitPrompt(mut submitted)) =
+        runtime.handle_input_action(InputAction::Submit).unwrap()
+    else {
+        panic!("a skill alone is a prompt");
+    };
+    assert_eq!(submitted.content.selected_skills, ["review"]);
+    assert!(submitted.content.skill_material.is_empty());
+    runtime
+        .handle_input_action(InputAction::HistoryPrev)
+        .unwrap();
+    runtime
+        .handle_input_action(InputAction::Insert('x'))
+        .unwrap();
+
+    submitted
+        .content
+        .skill_material
+        .push(crate::user_content::UserSkillMaterial {
+            name: "review".into(),
+            content: Some("saved instructions".into()),
+        });
+    runtime.apply_session_transport_event(SessionTransportEvent::UserMessage(
+        UserMessageEvent::from_submission(submitted.clone()),
+    ));
+    runtime.handle_input_action(InputAction::Undo).unwrap();
+    assert_eq!(runtime.state().composer_content(), submitted.content);
+    runtime.handle_input_action(InputAction::Redo).unwrap();
+    let Some(RuntimeCommand::SubmitPrompt(queued)) =
+        runtime.handle_input_action(InputAction::Submit).unwrap()
+    else {
+        panic!("the edited prompt should be queued");
+    };
+    assert_eq!(queued.content.text, "x");
+    assert_eq!(
+        queued.content.skill_material,
+        submitted.content.skill_material
+    );
+    assert_eq!(
+        runtime
+            .handle_input_action(InputAction::RemoveLastQueuedPrompt)
+            .unwrap(),
+        Some(RuntimeCommand::CancelQueuedPrompt(queued.id.clone()))
+    );
+    runtime.apply_session_transport_event(SessionTransportEvent::PromptCancelled {
+        submission_id: queued.id,
+    });
+    runtime
+        .handle_input_action(InputAction::HistoryPrev)
+        .unwrap();
+    assert_eq!(runtime.state().composer_content(), queued.content);
 }
 
 #[test]
@@ -9214,7 +9274,13 @@ mod integration_tests {
             b"image",
         ));
         original.add_composer_skill("review".into());
-        let content = original.composer_content();
+        let mut content = original.composer_content();
+        content
+            .skill_material
+            .push(crate::user_content::UserSkillMaterial {
+                name: "review".into(),
+                content: Some("recorded instructions".into()),
+            });
         recorder
             .record_user_message_content(content.clone())
             .unwrap();
@@ -10457,6 +10523,9 @@ fn queued_prompts_are_submitted_once_and_confirmed_in_order() {
             .expect("cancel succeeds"),
         Some(RuntimeCommand::CancelQueuedPrompt(submitted[2].id.clone())),
     );
+    runtime.apply_session_transport_event(SessionTransportEvent::PromptCancelled {
+        submission_id: submitted[2].id.clone(),
+    });
     for prompt in &submitted[..2] {
         runtime.apply_session_transport_event(SessionTransportEvent::QueuedPromptAccepted {
             prompt: prompt.clone(),

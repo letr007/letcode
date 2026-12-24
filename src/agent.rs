@@ -13,9 +13,7 @@ use crate::configuration::{
     ApiProtocol, CompactionConfig, ModelRoute, ProviderConfig, RetryConfig,
 };
 use crate::event_store::ROOT_CONTEXT_BRANCH_ID;
-use crate::guidance::skills::{
-    SkillCard, SkillRegistry, reconcile_loaded_skill_material as reconcile_snapshot_skill_material,
-};
+use crate::guidance::skills::{SkillCard, SkillRegistry};
 use crate::model::{ResolvedModelRoute, ResolvedRuntimeCatalog};
 #[cfg(test)]
 use crate::permission::ToolScope;
@@ -457,7 +455,7 @@ impl PreparedPrimaryRoute {
         memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
     ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
         agent.candidate_session_usage_with_route(
-            &self.route,
+            &self.route.model,
             &self.model_catalog,
             self.runtime_route.as_deref(),
             runtime_snapshot,
@@ -653,7 +651,6 @@ pub struct Agent {
     protocol_append_state: crate::protocol_frames::ProtocolAppendState,
     tools: ToolRegistry,
     guidance: Option<Arc<crate::guidance::Guidance>>,
-    skill_registry: Option<Arc<SkillRegistry>>,
     skill_cards: Vec<SkillCard>,
     subagent_delegate: Option<Arc<dyn SubagentDelegate>>,
     subagent_child_factory: Option<Arc<dyn SubagentChildFactory>>,
@@ -921,7 +918,6 @@ impl AgentFactory {
                 tool_names::TOOL_PEER_SEND,
             ]),
             guidance: parent.guidance.clone(),
-            skill_registry: parent.skill_registry.clone(),
             skill_cards: parent.skill_cards.clone(),
             subagent_delegate: None,
             subagent_child_factory: parent.subagent_child_factory.clone(),
@@ -1123,7 +1119,16 @@ impl Agent {
     ) -> Result<ToolResult> {
         let mut output = output.clone();
         if let Some(data) = output.data.as_mut() {
+            let skill = if output.ok && output.tool == tool_names::TOOL_SKILL {
+                data.as_object_mut()
+                    .and_then(|fields| fields.remove("content"))
+            } else {
+                None
+            };
             self.mask_value_at_creation(data).await?;
+            if let Some(body) = skill {
+                data["content"] = body;
+            }
         }
         if let Some(text) = output.model_text.take() {
             let mut value = serde_json::Value::String(text);
@@ -1157,15 +1162,6 @@ impl Agent {
 
     pub(crate) fn runtime_context(&self) -> Result<crate::runtime_context::RuntimeActiveContext> {
         crate::runtime_context::RuntimeActiveContext::try_from(&self.runtime_snapshot)
-    }
-
-    pub(crate) fn reconcile_loaded_skill_material(&mut self) -> Result<()> {
-        let before = self.runtime_snapshot.clone();
-        reconcile_snapshot_skill_material(&mut self.runtime_snapshot)?;
-        if self.runtime_snapshot != before {
-            self.invalidate_request_projection();
-        }
-        Ok(())
     }
 
     fn appended_protocol_frames(
@@ -1549,7 +1545,6 @@ impl Agent {
             protocol_append_state: crate::protocol_frames::ProtocolAppendState::empty(),
             tools: ToolRegistry::for_workspace(workspace),
             guidance: None,
-            skill_registry: None,
             skill_cards: Vec::new(),
             subagent_delegate: None,
             subagent_child_factory: None,
@@ -2007,7 +2002,7 @@ impl Agent {
     }
 
     pub fn session_token_usage(&self) -> Result<TokenUsageEstimate> {
-        self.candidate_session_token_usage(&self.model, &self.runtime_snapshot)
+        self.active_session_usage(true).map(|(usage, _)| usage)
     }
 
     /// Estimate the live session's context usage and prompt composition for UI display
@@ -2024,27 +2019,27 @@ impl Agent {
         {
             return Ok(None);
         }
-        let build = self.build_candidate_session_request_with_route(
+        self.active_session_usage(false).map(Some)
+    }
+
+    fn active_session_usage(
+        &self,
+        enforce_budget: bool,
+    ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
+        self.estimate_session_usage(
             &self.model,
             &self.model_catalog,
             self.resolved_model_route
                 .as_deref()
                 .filter(|route| route.model == self.model),
             &self.runtime_snapshot,
-            self.memory_snapshot.as_ref(),
-            false,
-        )?;
-        let usage = TokenUsageEstimate {
-            used_tokens: build.budget.estimated_request_tokens,
-            context_window_tokens: build.budget.context_window_tokens,
-            input_tokens: build.budget.estimated_request_tokens,
-            output_tokens: 0,
-            cached_tokens: 0,
-        };
-        let composition = build
-            .prompt_plan
-            .composition(build.budget.estimated_tool_breakdown);
-        Ok(Some((usage, composition)))
+            self.usage_prelude(
+                &self.instructions,
+                self.memory_snapshot.as_ref(),
+                self.session_id(),
+            ),
+            enforce_budget,
+        )
     }
 
     /// Estimate selected content without decoding attachments or validating a
@@ -2055,72 +2050,7 @@ impl Agent {
         runtime_snapshot: &RuntimeSnapshot,
         memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
     ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
-        let build =
-            self.build_candidate_session_request(model_id, runtime_snapshot, memory_snapshot)?;
-        let usage = TokenUsageEstimate {
-            used_tokens: build.budget.estimated_request_tokens,
-            context_window_tokens: build.budget.context_window_tokens,
-            input_tokens: build.budget.estimated_request_tokens,
-            output_tokens: 0,
-            cached_tokens: 0,
-        };
-        let composition = build
-            .prompt_plan
-            .composition(build.budget.estimated_tool_breakdown);
-        Ok((usage, composition))
-    }
-
-    /// Estimate a prospective session request without changing this agent's
-    /// selected model, history, runtime snapshot, or turn state.
-    pub(crate) fn candidate_session_token_usage(
-        &self,
-        model_id: &str,
-        runtime_snapshot: &RuntimeSnapshot,
-    ) -> Result<TokenUsageEstimate> {
-        self.candidate_session_usage_with_composition(
-            model_id,
-            runtime_snapshot,
-            self.memory_snapshot.as_ref(),
-        )
-        .map(|(usage, _)| usage)
-    }
-
-    fn candidate_session_usage_with_route(
-        &self,
-        route: &ModelRoute,
-        model_catalog: &HashMap<String, ModelRequestMetadata>,
-        runtime_route: Option<&ResolvedModelRoute>,
-        runtime_snapshot: &RuntimeSnapshot,
-        memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
-    ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
-        let build = self.build_candidate_session_request_with_route(
-            &route.model,
-            model_catalog,
-            runtime_route,
-            runtime_snapshot,
-            memory_snapshot,
-            true,
-        )?;
-        let usage = TokenUsageEstimate {
-            used_tokens: build.budget.estimated_request_tokens,
-            context_window_tokens: build.budget.context_window_tokens,
-            input_tokens: build.budget.estimated_request_tokens,
-            output_tokens: 0,
-            cached_tokens: 0,
-        };
-        let composition = build
-            .prompt_plan
-            .composition(build.budget.estimated_tool_breakdown);
-        Ok((usage, composition))
-    }
-
-    fn build_candidate_session_request(
-        &self,
-        model_id: &str,
-        runtime_snapshot: &RuntimeSnapshot,
-        memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
-    ) -> Result<crate::request_builder::BuildResult> {
-        self.build_candidate_session_request_with_route(
+        self.candidate_session_usage_with_route(
             model_id,
             &self.model_catalog,
             self.resolved_model_route
@@ -2128,19 +2058,48 @@ impl Agent {
                 .filter(|route| route.model == model_id),
             runtime_snapshot,
             memory_snapshot,
-            true,
         )
     }
 
-    fn build_candidate_session_request_with_route(
+    fn candidate_session_usage_with_route(
         &self,
         model_id: &str,
         model_catalog: &HashMap<String, ModelRequestMetadata>,
         runtime_route: Option<&ResolvedModelRoute>,
         runtime_snapshot: &RuntimeSnapshot,
         memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
+    ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
+        self.estimate_session_usage(
+            model_id,
+            model_catalog,
+            runtime_route,
+            runtime_snapshot,
+            self.usage_prelude(&[], memory_snapshot, runtime_snapshot.session_id.as_deref()),
+            true,
+        )
+    }
+
+    fn usage_prelude(
+        &self,
+        instructions: &[PromptMessage],
+        memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
+        session_id: Option<&str>,
+    ) -> Vec<PromptMessage> {
+        self.messages_with_instructions(instructions)
+            .cloned()
+            .chain(memory_snapshot.and_then(|memory| memory.prompt_message(session_id)))
+            .collect()
+    }
+
+    fn estimate_session_usage(
+        &self,
+        model_id: &str,
+        model_catalog: &HashMap<String, ModelRequestMetadata>,
+        runtime_route: Option<&ResolvedModelRoute>,
+        runtime_snapshot: &RuntimeSnapshot,
+        mut prelude: Vec<PromptMessage>,
         enforce_budget: bool,
-    ) -> Result<crate::request_builder::BuildResult> {
+    ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
         let mut model = model_catalog
             .get(model_id)
             .cloned()
@@ -2176,18 +2135,12 @@ impl Agent {
                 .and_then(|p| fake_codex_context(self, p))
                 .as_ref(),
         );
-        let skill_message = self.skill_prelude_message();
-        let mut prelude = self.static_prelude();
         if let Some(protocol) = fake_protocol {
             prepend_fake_claude_client_blocks(self, protocol, &mut prelude);
         }
-        prelude.extend(
-            memory_snapshot
-                .and_then(|memory| memory.prompt_message(runtime_snapshot.session_id.as_deref())),
-        );
         prelude.extend(self.delegation_prelude_message());
         prelude.push(runtime_message);
-        if let Some(message) = skill_message {
+        if let Some(message) = self.skill_prelude_message() {
             prelude.push(message);
         }
         let input = RequestBuilderInput {
@@ -2202,7 +2155,17 @@ impl Agent {
         } else {
             build_request_for_usage_estimate(input, Some(policy))?
         };
-        Ok(build)
+        let usage = TokenUsageEstimate {
+            used_tokens: build.budget.estimated_request_tokens,
+            context_window_tokens: build.budget.context_window_tokens,
+            input_tokens: build.budget.estimated_request_tokens,
+            output_tokens: 0,
+            cached_tokens: 0,
+        };
+        let composition = build
+            .prompt_plan
+            .composition(build.budget.estimated_tool_breakdown);
+        Ok((usage, composition))
     }
 
     pub(crate) fn mark_member_message_start(&mut self) {
@@ -2416,7 +2379,6 @@ impl Agent {
         &self,
         mut runtime_snapshot: RuntimeSnapshot,
     ) -> Result<RuntimeSnapshot> {
-        reconcile_snapshot_skill_material(&mut runtime_snapshot)?;
         ensure_active_protocol_source_spans(&mut runtime_snapshot);
 
         let frames = runtime_snapshot.active_protocol_frames();
@@ -2493,6 +2455,7 @@ impl Agent {
         max_turn_id: u64,
     ) {
         self.install_validated_runtime_snapshot(runtime_snapshot);
+        self.install_instructions(&[]);
         self.permission_session
             .lock()
             .expect("permission session was validated before new-session install")
@@ -2584,7 +2547,6 @@ impl Agent {
                 MAX_SKILL_CARDS_IN_PRELUDE
             );
         }
-        self.skill_registry = Some(registry.clone());
         self.invalidate_request_projection();
         if registry.is_empty() {
             Ok(())
@@ -2769,7 +2731,6 @@ impl Agent {
             anyhow!("canonical runtime reload requires a runtime snapshot provider")
         })?;
         let mut snapshot = provider().context("failed to project runtime snapshot for reload")?;
-        reconcile_snapshot_skill_material(&mut snapshot)?;
         ensure_active_protocol_source_spans(&mut snapshot);
         let protocol_frames = snapshot.active_protocol_frames();
         let history = crate::protocol_frames::history_items_from_frames(&protocol_frames);
@@ -2801,7 +2762,6 @@ impl Agent {
             anyhow!("successful context scope transition requires a runtime snapshot provider")
         })?;
         let mut snapshot = provider().context("failed to project replacement runtime snapshot")?;
-        reconcile_snapshot_skill_material(&mut snapshot)?;
         ensure_active_protocol_source_spans(&mut snapshot);
         let protocol_frames = snapshot.active_protocol_frames();
         let history = crate::protocol_frames::history_items_from_frames(&protocol_frames);
@@ -3121,7 +3081,6 @@ impl Agent {
             protocol_append_state: crate::protocol_frames::ProtocolAppendState::empty(),
             tools: ToolRegistry::empty(Arc::clone(self.workspace())),
             guidance: None,
-            skill_registry: None,
             skill_cards: Vec::new(),
             subagent_delegate: None,
             subagent_child_factory: None,
@@ -3754,7 +3713,6 @@ impl Agent {
             output_json,
             attachments: output.attachments,
         })?;
-        self.reconcile_loaded_skill_material()?;
         if let Some(usage) = self.projected_token_usage() {
             on_event(AgentEvent::TokenUsageUpdated {
                 used_tokens: usage.used_tokens,
@@ -3809,14 +3767,8 @@ impl Agent {
 
     #[cfg(test)]
     fn prepare_turn_prelude(&mut self) -> Vec<PromptMessage> {
-        self.try_prepare_turn_prelude()
-            .expect("test/internal turn prelude should resolve selected skills")
-    }
-
-    #[cfg(test)]
-    fn try_prepare_turn_prelude(&mut self) -> Result<Vec<PromptMessage>> {
-        self.begin_turn(|_| Ok(()))?;
-        self.try_prepare_turn_prelude_with_skills(&[])
+        self.begin_turn(|_| Ok(())).unwrap();
+        self.turn_prelude()
     }
 
     pub(crate) fn begin_turn(
@@ -3836,11 +3788,7 @@ impl Agent {
         Ok(())
     }
 
-    fn try_prepare_turn_prelude_with_skills(
-        &mut self,
-        selected_skills: &[String],
-    ) -> Result<Vec<PromptMessage>> {
-        let manual_skill_material = self.manual_skill_material_messages(selected_skills)?;
+    fn turn_prelude(&self) -> Vec<PromptMessage> {
         let fake_protocol = self
             .resolved_model_route()
             .map(|route| route.protocol_id.clone());
@@ -3859,37 +3807,7 @@ impl Agent {
         if let Some(message) = self.skill_prelude_message() {
             turn_prelude.push(message);
         }
-        turn_prelude.extend(manual_skill_material);
-        Ok(turn_prelude)
-    }
-
-    fn manual_skill_material_messages(
-        &self,
-        selected_skills: &[String],
-    ) -> Result<Vec<PromptMessage>> {
-        if selected_skills.is_empty() {
-            return Ok(Vec::new());
-        }
-        let registry = self
-            .skill_registry
-            .as_ref()
-            .ok_or_else(|| anyhow!("unknown selected skill: {}", selected_skills[0]))?;
-        let mut seen = HashSet::new();
-        let selected_skills = selected_skills
-            .iter()
-            .filter(|name| seen.insert(name.as_str()))
-            .cloned()
-            .collect::<Vec<_>>();
-        registry
-            .selected_entries(&selected_skills)?
-            .into_iter()
-            .map(|entry| {
-                Ok(PromptMessage::developer_with_origin(
-                    entry.content.clone(),
-                    PromptMessageOrigin::SkillMaterial,
-                ))
-            })
-            .collect()
+        turn_prelude
     }
 
     fn memory_prelude_message(&self) -> Option<PromptMessage> {

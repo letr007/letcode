@@ -3739,6 +3739,14 @@ max_output_tokens = 4096
                 .unwrap();
             ingress
                 .submit(SessionCommand::SubmitPrompt(
+                    crate::user_content::UserMessageSubmission::new("withdraw", "cancel me".into()),
+                ))
+                .unwrap();
+            ingress
+                .submit(SessionCommand::CancelQueuedPrompt("withdraw".into()))
+                .unwrap();
+            ingress
+                .submit(SessionCommand::SubmitPrompt(
                     crate::user_content::UserMessageSubmission::new(
                         "prompt-2",
                         crate::user_content::UserMessageContent::from("second prompt"),
@@ -3755,9 +3763,13 @@ max_output_tokens = 4096
             let mut second_user_message = None;
             let mut windows = Vec::new();
             let mut updates = Vec::new();
+            let mut withdrawn = Vec::new();
             let mut done = false;
             while !done || updates.len() < 2 {
                 match events.recv().await.expect("engine events") {
+                    SessionTransportEvent::PromptCancelled { submission_id } => {
+                        withdrawn.push(submission_id);
+                    }
                     SessionTransportEvent::ModelCatalogUpdated(catalog) => {
                         updates.push(catalog.models[0].context_window_tokens.unwrap());
                     }
@@ -3784,6 +3796,7 @@ max_output_tokens = 4096
             }
             assert!(assistant_done.is_some());
             assert!(second_user_message.is_some());
+            assert_eq!(withdrawn, ["withdraw"]);
             assert_eq!(updates, [132_000, 136_000]);
             assert_eq!(windows, [128_000, 132_000]);
             let sequences: Vec<_> = transcript
@@ -4074,6 +4087,17 @@ max_output_tokens = 4096
                     }
                 }
                 if cancel_active {
+                    ingress.submit(SessionCommand::CancelQueuedPrompt("target".into())).unwrap();
+                    loop {
+                        match events.recv().await.unwrap() {
+                            SessionTransportEvent::Notice(notice) if notice.kind == NoticeKind::RecoverableError => break,
+                            SessionTransportEvent::PromptCancelled { .. }
+                            | SessionTransportEvent::TurnFinished { .. } => panic!("withdrawal cancelled the active turn"),
+                            SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                            _ => {}
+                        }
+                    }
+                    assert!(open_tool_call_batch_recorded(&transcript).unwrap());
                     ingress.submit_transitional(peer()).unwrap();
                 } else {
                     ingress.submit_transitional(prompt("target")).unwrap();
@@ -4106,14 +4130,12 @@ max_output_tokens = 4096
                 ingress.cancel_prompt("target").unwrap();
                 loop {
                     match events.recv().await.unwrap() {
-                        SessionTransportEvent::TurnFinished { .. } => break,
+                        SessionTransportEvent::TurnFinished { outcome: TurnOutcome::Completed } => break,
                         SessionTransportEvent::QueuedPromptAccepted { prompt } => {
                             assert!(cancel_active);
                             assert!(prompt.text().contains("peer input"));
                         }
-                        SessionTransportEvent::TurnFinished {
-                outcome: TurnOutcome::Interrupted,
-            } | SessionTransportEvent::PromptCancelled { .. } => {
+                        SessionTransportEvent::TurnFinished { .. } | SessionTransportEvent::PromptCancelled { .. } => {
                             panic!("completed or unrelated submissions stay unchanged");
                         }
                         SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
@@ -4196,8 +4218,10 @@ max_output_tokens = 4096
             barrier.await.unwrap();
             let mut done = 0;
             let mut queued_windows = Vec::new();
+            let mut withdrawn = Vec::new();
             while done != 3 {
                 match events.recv().await.unwrap() {
+                    SessionTransportEvent::PromptCancelled { submission_id } => withdrawn.push(submission_id),
                     SessionTransportEvent::QueuedPromptAccepted { prompt } => accepted.push(prompt.content.text),
                     SessionTransportEvent::PreparedTokenUsage(usage) if accepted.len() > 1 => {
                         queued_windows.push(usage.context_window_tokens);
@@ -4208,6 +4232,7 @@ max_output_tokens = 4096
                 }
             }
             assert_eq!(accepted.len(), 3);
+            assert_eq!(withdrawn, ["prompt-2"]);
             assert_eq!(accepted[0], "first prompt");
             assert!(accepted[if peer_first { 1 } else { 2 }].contains("peer input"));
             assert_eq!(accepted[if peer_first { 2 } else { 1 }], "local input");

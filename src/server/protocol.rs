@@ -127,6 +127,13 @@ pub(crate) struct SubmitPromptRequest {
     pub attachment_ids: Vec<String>,
     #[serde(default)]
     pub selected_skills: Vec<String>,
+    pub history_skills: Option<HistorySkills>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub(crate) struct HistorySkills {
+    pub entry_id: String,
+    pub names: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -328,6 +335,10 @@ pub(crate) struct ActiveTurnView {
 pub(crate) struct QueuedPromptView {
     pub submission_id: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub selected_skills: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_skills: Option<HistorySkills>,
     pub attachment_count: usize,
 }
 
@@ -560,6 +571,8 @@ pub(crate) struct HistoryMessageView {
     pub id: String,
     pub role: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub selected_skills: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
     pub attachments: Vec<HistoryAttachmentView>,

@@ -8,6 +8,40 @@ use serde_json::json;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
+fn session_loads_new_skills_and_preserves_recorded_material_on_resubmission() {
+    let registry = crate::guidance::skills::SkillRegistry::from_entries(vec![
+        crate::guidance::skills::SkillEntry {
+            name: "rust-audit".into(),
+            description: "Inspect Rust code".into(),
+            body: "# Private body".into(),
+            content: "---\nname: rust-audit\ndescription: Inspect Rust code\n---\n# Private body\n"
+                .into(),
+            location: ".letcode/skills".into(),
+            path: PathBuf::from("/workspace/.letcode/skills/rust-audit/SKILL.md"),
+            resource_dir: Some(PathBuf::from("/workspace/.letcode/skills/rust-audit")),
+        },
+    ])
+    .expect("skill registry");
+    let mut message: UserMessageContent =
+        serde_json::from_value(json!({"selected_skills":["old-name"]})).unwrap();
+    message.selected_skills.push("rust-audit".into());
+    resolve_input_skills(&mut message, Some(&registry)).unwrap();
+    let body = &registry.get("rust-audit").unwrap().content;
+    assert_eq!(message.skill_material[0].content, None);
+    assert_eq!(message.skill_material[1].content.as_ref(), Some(body));
+    let mut restored: UserMessageContent = serde_json::from_value(json!(message)).unwrap();
+    resolve_input_skills(&mut restored, None).unwrap();
+    assert_eq!(restored, message);
+    restored.selected_skills.push("missing".into());
+    let error = resolve_input_skills(&mut restored, Some(&registry)).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unknown selected skill: missing")
+    );
+}
+
+#[test]
 fn model_failure_detail_reaches_error_event_and_recorded_message() {
     let error = anyhow::Error::new(
         crate::model::ModelFailure::new(

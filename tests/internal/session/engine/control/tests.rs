@@ -1,9 +1,7 @@
 use super::*;
 
-/// Compaction holds the agent, so every command that would touch it waits
-/// without a notice; only transcript navigation is serviced meanwhile.
-#[test]
-fn compaction_services_navigation_and_queues_the_rest() {
+#[tokio::test]
+async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
     let (control_tx, mut control_rx) = mpsc::unbounded_channel();
     control_tx
         .send(SessionEngineControl::Command(
@@ -25,6 +23,24 @@ fn compaction_services_navigation_and_queues_the_rest() {
     assert!(matches!(
         drained.navigation,
         Some(ManualCompactionNavigation::ViewChild { .. })
+    ));
+    for command in [
+        SessionEngineCommand::Prompt(crate::user_content::UserMessageSubmission::new(
+            "queued",
+            "question".into(),
+        )),
+        SessionEngineCommand::CancelQueuedPrompt("queued".into()),
+    ] {
+        control_tx
+            .send(SessionEngineControl::Command(command))
+            .unwrap();
+    }
+    let operation = std::future::ready(());
+    tokio::pin!(operation);
+    assert!(matches!(
+        select_manual_compaction_operation(&mut control_rx, &mut deferred_commands, operation.as_mut()).await,
+        ManualCompactionOperation::Withdrawal(SessionTransportEvent::PromptCancelled { submission_id })
+            if submission_id == "queued"
     ));
     assert!(matches!(
         deferred_commands.pop_front(),
@@ -141,8 +157,8 @@ fn discarding_peer_messages_keeps_local_prompts() {
     ));
 }
 
-#[test]
-fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
+#[tokio::test]
+async fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
     let prompt = |id: &str| {
         SessionEngineCommand::Prompt(crate::user_content::UserMessageSubmission::new(
             id,
@@ -163,6 +179,12 @@ fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
         SessionEngineCommand::CancelQueuedPrompt("cancel".into()),
     );
     flush_parked_commands(&mut deferred, &mut parked);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    assert!(matches!(
+        next_idle_session_operation(&mut rx, &mut deferred).await,
+        Some(IdleSessionOperation::Withdrawal(SessionTransportEvent::PromptCancelled { submission_id }))
+            if submission_id == "cancel"
+    ));
     let labels: Vec<_> = deferred
         .into_iter()
         .filter_map(|command| match command {
@@ -175,6 +197,36 @@ fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
         })
         .collect();
     assert_eq!(labels, ["first", "second", "third", "fourth", "fifth"]);
+
+    let mut deferred = VecDeque::new();
+    for command in [
+        prompt("first"),
+        SessionEngineCommand::CancelQueuedPrompt("first".into()),
+        SessionEngineCommand::CancelQueuedPrompt("first".into()),
+        prompt("second"),
+    ] {
+        tx.send(SessionEngineControl::Command(command)).unwrap();
+    }
+    tx.send(SessionEngineControl::Interrupt).unwrap();
+    assert!(matches!(
+        next_idle_session_operation(&mut rx, &mut deferred).await,
+        Some(IdleSessionOperation::Interrupt)
+    ));
+    assert!(matches!(
+        next_idle_session_operation(&mut rx, &mut deferred).await,
+        Some(IdleSessionOperation::Withdrawal(SessionTransportEvent::PromptCancelled { submission_id }))
+            if submission_id == "first"
+    ));
+    assert!(matches!(
+        next_idle_session_operation(&mut rx, &mut deferred).await,
+        Some(IdleSessionOperation::Withdrawal(SessionTransportEvent::Notice(notice)))
+            if notice.kind == NoticeKind::RecoverableError
+    ));
+    assert!(matches!(
+        next_idle_session_operation(&mut rx, &mut deferred).await,
+        Some(IdleSessionOperation::Command(SessionEngineCommand::Prompt(prompt)))
+            if prompt.id == "second"
+    ));
 }
 
 #[test]

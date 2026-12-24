@@ -21,15 +21,16 @@ use crate::session::{
 };
 use crate::tool::mcp::{McpServerCatalogEntry, McpServerStatus};
 use crate::tool::{QuestionRequest, QuestionResponse};
-use crate::user_content::{UserAttachment, UserMessageContent, UserMessageSubmission};
+use crate::user_content::{UserMessageContent, UserMessageSubmission};
 use crate::workflow_state::TodoStatus;
 
 use super::protocol::{
-    ActiveToolView, ActiveTurnStepView, ActiveTurnView, ApiError, ChildSessionView, McpServerView,
-    McpToolView, ModelOptionView, PROTOCOL_VERSION, PendingPermissionView, PendingQuestionView,
-    PermissionDecisionKind, PromptCompositionView, QueuedPromptView, ServerEventEnvelope,
-    ServerSnapshot, SessionMetaView, SessionRunStatus, SessionStatusChange, SettingsSnapshotView,
-    ShellStatus, ShellView, SkillCardView, TodoItemView, TokenUsageView, UpdateSettingsRequest,
+    ActiveToolView, ActiveTurnStepView, ActiveTurnView, ApiError, ChildSessionView, HistorySkills,
+    McpServerView, McpToolView, ModelOptionView, PROTOCOL_VERSION, PendingPermissionView,
+    PendingQuestionView, PermissionDecisionKind, PromptCompositionView, QueuedPromptView,
+    ServerEventEnvelope, ServerSnapshot, SessionMetaView, SessionRunStatus, SessionStatusChange,
+    SettingsSnapshotView, ShellStatus, ShellView, SkillCardView, TodoItemView, TokenUsageView,
+    UpdateSettingsRequest,
 };
 use super::push::{PushManager, PushNotificationPayload};
 use super::running_tasks::{RunningTasks, StopOutcome};
@@ -480,21 +481,12 @@ impl ServerBridge {
     pub(crate) fn submit_prompt(
         &self,
         submission_id: String,
-        text: String,
-        attachments: Vec<UserAttachment>,
-        selected_skills: Vec<String>,
+        content: UserMessageContent,
+        history_skills: Option<HistorySkills>,
     ) -> Result<bool, ApiError> {
         let submission_id = submission_id.trim().to_string();
         if submission_id.is_empty() {
             return Err(ApiError::bad_request("submission_id must not be empty"));
-        }
-        let mut content = UserMessageContent::new(text, attachments);
-        let mut seen_skills = HashSet::new();
-        for skill in selected_skills {
-            let trimmed = skill.trim();
-            if !trimmed.is_empty() && seen_skills.insert(trimmed.to_string()) {
-                content.selected_skills.push(trimmed.to_string());
-            }
         }
         if content.is_empty() {
             return Err(ApiError::bad_request(
@@ -504,12 +496,14 @@ impl ServerBridge {
         if !self.mark_submission_seen(&submission_id) {
             return Ok(false);
         }
-        let submission = UserMessageSubmission::new(submission_id.clone(), content.clone());
+        let text = content.text.clone();
+        let selected_skills = content.selected_skills.clone();
         let attachments = content
             .attachments
             .iter()
             .map(|att| json!({ "id": att.id, "label": att.label, "mime": att.mime }))
             .collect::<Vec<_>>();
+        let submission = UserMessageSubmission::new(submission_id.clone(), content);
         {
             let mut state = self.state.write().expect("bridge state lock poisoned");
             self.submit_command(SessionCommand::SubmitPrompt(submission))?;
@@ -527,7 +521,8 @@ impl ServerBridge {
                     json!({
                         "message_id": Value::Null,
                         "submission_id": submission_id,
-                        "text": content.text,
+                        "text": text,
+                        "selected_skills": selected_skills,
                         "attachments": attachments,
                         "queued": false,
                     }),
@@ -535,8 +530,10 @@ impl ServerBridge {
             } else {
                 let view = QueuedPromptView {
                     submission_id,
-                    text: content.text,
-                    attachment_count: content.attachments.len(),
+                    text,
+                    selected_skills,
+                    history_skills,
+                    attachment_count: attachments.len(),
                 };
                 state.queued_prompts.push(view.clone());
                 state.push_event(
@@ -600,9 +597,7 @@ impl ServerBridge {
         if submission_id.trim().is_empty() {
             return Err(ApiError::bad_request("submission_id must not be empty"));
         }
-        self.ingress
-            .cancel_prompt(submission_id)
-            .map_err(|error| ApiError::internal(error.to_string()))
+        self.submit_command(SessionCommand::CancelQueuedPrompt(submission_id))
     }
 
     pub(crate) fn shells(&self) -> Vec<ShellView> {
@@ -1238,6 +1233,7 @@ impl ServerBridge {
                                 "message_id": ev.message_id,
                                 "submission_id": ev.submission_id,
                                 "text": ev.content.text,
+                                "selected_skills": ev.content.selected_skills,
                                 "attachments": attachments,
                                 "queued": ev.queued,
                             }),
@@ -1613,6 +1609,7 @@ impl ServerBridge {
                                 "message_id": Value::Null,
                                 "submission_id": prompt.id,
                                 "text": prompt.content.text,
+                                "selected_skills": prompt.content.selected_skills,
                                 "attachments": attachments,
                                 "queued": false,
                             }),

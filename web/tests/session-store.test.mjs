@@ -586,6 +586,67 @@ test("queued prompts stay out of the timeline until dispatched", async () => {
   assert.deepEqual(app.store.messages.map(({ id, text }) => [id, text]), [["seq-106", "Send me later"]]);
 });
 
+test("editing a cancelled prompt keeps only its retained skills and waits for the matching event", async () => {
+  const source = latestSource();
+  const emit = (seq, type, payload) => source.emit(type, { seq, session_id: "A", type, payload });
+  const queued = {
+    submission_id: "draft", text: "", selected_skills: ["review", "inspect"],
+    history_skills: { entry_id: "entry-3", names: ["review"] }, attachment_count: 0,
+  };
+  const requests = [];
+  override = (url, init) => {
+    if (url.pathname === "/v1/prompts/draft" && init?.method === "DELETE") {
+      assert.equal(url.searchParams.get("session_id"), "A");
+      return new Response(null, { status: 202 });
+    }
+    if (url.pathname === "/v1/prompts") {
+      requests.push(JSON.parse(init.body));
+      return new Response(null, { status: 202 });
+    }
+  };
+  const edits = [];
+  emit(101, "queued_prompt_accepted", queued);
+  await app.cancelPrompt(queued.submission_id, (item) => edits.push(historyDraftSnapshot(item)));
+  assert.equal(edits.length, 0);
+  emit(102, "prompt_cancelled", { submission_id: "other" });
+  assert.equal(edits.length, 0);
+  emit(103, "prompt_cancelled", { submission_id: queued.submission_id });
+  assert.equal(edits.length, 1);
+  const { text, resources } = edits[0];
+  app.setAttachedSkills(resources.skills, resources.historySkills);
+  const submit = () => {
+    const draft = composerDrafts.get(composerDraftKey("ws1", "A"));
+    return app.sendPrompt(text, [], draft.skills, draft.historySkills);
+  };
+  assert.ok(await submit());
+  assert.deepEqual(requests[0].history_skills, queued.history_skills);
+  assert.deepEqual(requests[0].selected_skills, queued.selected_skills);
+  app.detachSkill("review");
+  app.attachSkill("review");
+  assert.ok(await submit());
+  assert.equal(requests[1].history_skills, undefined);
+});
+
+test("a queued skill dispatched during withdrawal stays in the timeline", async () => {
+  const source = latestSource();
+  const emit = (seq, type, payload) => source.emit(type, { seq, session_id: "A", type, payload });
+  const queued = { submission_id: "running", text: "", selected_skills: ["review"], attachment_count: 0 };
+  const deletion = deferred();
+  override = (url) => url.pathname === "/v1/prompts/running" ? deletion.promise : undefined;
+  emit(101, "queued_prompt_accepted", queued);
+  let restored = false;
+  const pending = app.cancelPrompt(queued.submission_id, () => { restored = true; });
+  emit(102, "user_message", queued);
+  emit(103, "user_message", { ...queued, message_id: "seq-8" });
+  deletion.resolve(new Response(null, { status: 202 }));
+  await pending;
+  assert.equal(restored, false);
+  assert.equal(app.store.messages.length, 1);
+  const message = app.store.messages[0];
+  assert.deepEqual(message.selected_skills, ["review"]);
+  assert.ok(hasComposerInput("", message.attachments, message.selected_skills));
+});
+
 test("persisted user messages acquire their history id without moving or duplicating", () => {
   const source = latestSource();
   const user = (seq, submissionId, messageId, text) => source.emit("user_message", {
@@ -664,16 +725,21 @@ test("history selection returns the original draft after the navigation event an
   request.resolve(Response.json({ session_id: "A", draft }));
   const restored = historyDraftSnapshot(await pending);
   assert.deepEqual(posts, [["/v1/sessions/A/history/select", { entry_id: "entry-7" }]]);
-  const { attachments, skills } = restored.resources;
-  app.setAttachedSkills(skills);
+  const { attachments, skills, historySkills } = restored.resources;
+  app.setAttachedSkills(skills, historySkills);
+  app.attachSkill("new");
+  const submitted = composerDrafts.get(composerDraftKey("ws1", "A"));
   assert.ok(hasComposerInput(restored.text, attachments, app.store.attachedSkills));
-  assert.ok(await app.sendPrompt(restored.text, attachments.map((file) => file.attachment_id), app.store.attachedSkills));
+  app.clearAttachedSkills();
+  assert.ok(await app.sendPrompt("Edited", attachments.map((file) => file.attachment_id), submitted.skills, submitted.historySkills));
   assert.equal(posts.length, 2);
   const [url, body] = posts[1];
   assert.equal(url, "/v1/prompts");
   assert.equal(body.session_id, "A");
-  assert.equal(body.text, draft.text);
-  assert.deepEqual(body.selected_skills, draft.selected_skills);
+  assert.equal(body.text, "Edited");
+  assert.deepEqual(body.selected_skills, ["review", "new"]);
+  assert.deepEqual(body.history_skills, { entry_id: "entry-7", names: ["review"] });
+  assert.equal(body.skill_material, undefined);
   assert.deepEqual(body.attachment_ids, ["staged"]);
 });
 
@@ -690,9 +756,18 @@ test("a recalled skill can be sent without text or attachments", async () => {
   };
   const { text, resources } = historyDraftSnapshot(await app.selectHistoryEntry("A", "entry-3"));
   assert.ok(hasComposerInput(text, resources.attachments, resources.skills));
-  assert.ok(await app.sendPrompt(text, [], resources.skills));
+  assert.ok(await app.sendPrompt(text, [], resources.skills, resources.historySkills));
   assert.equal(submitted.text, "");
   assert.deepEqual(submitted.selected_skills, ["inspect"]);
+  assert.deepEqual(submitted.history_skills, { entry_id: "entry-3", names: ["inspect"] });
+
+  app.setAttachedSkills(resources.skills, resources.historySkills);
+  app.detachSkill("inspect");
+  app.attachSkill("inspect");
+  const draft = composerDrafts.get(composerDraftKey("ws1", "A"));
+  assert.ok(await app.sendPrompt(text, [], draft.skills, draft.historySkills));
+  assert.deepEqual(submitted.selected_skills, ["inspect"]);
+  assert.equal(submitted.history_skills, undefined);
 });
 
 test("failed history selection and navigation to the root leave the draft untouched", async () => {

@@ -717,7 +717,7 @@ mod integration_tests {
             content: "---\nname: rust-audit\ndescription: Inspect Rust code\n---\n# Body\n".into(),
             location: "config".into(),
             path: PathBuf::from("/tmp/rust-audit/SKILL.md"),
-            base_dir: PathBuf::from("/tmp/rust-audit"),
+            resource_dir: Some(PathBuf::from("/tmp/rust-audit")),
         }])
         .expect("skill registry");
         let mut tools = ToolRegistry::default_tools();

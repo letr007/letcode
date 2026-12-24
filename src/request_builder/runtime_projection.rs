@@ -1,7 +1,7 @@
 use crate::protocol_frames::{ProtocolFrame, ProtocolFrameItem};
 use crate::request_builder::ModelRequestMetadata;
 use crate::runtime_context::{FrameVisibility, RuntimeFrame, RuntimeSnapshot};
-use crate::user_content::{UserMessageContent, UserMessagePart};
+use crate::user_content::UserMessagePart;
 
 pub(super) fn provider_visible_protocol_frames(snapshot: &RuntimeSnapshot) -> Vec<ProtocolFrame> {
     snapshot
@@ -46,7 +46,6 @@ pub(crate) fn project_model_images(frames: &mut [ProtocolFrame], model: &ModelRe
                     matches!(part, UserMessagePart::Attachment { attachment } if !attachment_supported(attachment))
                 }) =>
             {
-                let selected_skills = content.selected_skills.clone();
                 let parts = content
                     .parts()
                     .into_iter()
@@ -62,8 +61,7 @@ pub(crate) fn project_model_images(frames: &mut [ProtocolFrame], model: &ModelRe
                         other => other,
                     })
                     .collect();
-                *content =
-                    UserMessageContent::from_parts(parts).with_selected_skills(selected_skills);
+                content.replace_parts(parts);
             }
             ProtocolFrameItem::ToolOutput {
                 output_json,

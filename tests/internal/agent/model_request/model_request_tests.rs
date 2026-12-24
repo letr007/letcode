@@ -466,7 +466,7 @@ base_url = "https://example.invalid/v1"
 }
 
 #[test]
-fn skill_only_user_content_projects_to_a_text_marker() {
+fn selected_skills_are_blocks_in_their_user_message() {
     let project = |content: crate::user_content::UserMessageContent| {
         let frames = vec![ProtocolFrame::from_history_item(
             0,
@@ -489,19 +489,43 @@ fn skill_only_user_content_projects_to_a_text_marker() {
         .unwrap()
     };
 
-    let request = project(
-        crate::user_content::UserMessageContent::new("", vec![])
-            .with_selected_skills(vec!["demo".into(), "second".into()]),
-    );
-    let user_messages = request
-        .messages
-        .iter()
-        .filter(|message| message.role == MessageRole::User)
-        .collect::<Vec<_>>();
-    assert_eq!(user_messages.len(), 1);
-    assert_eq!(
-        user_messages[0].content,
-        vec![ContentPart::Text("[Skill: demo] [Skill: second]".into())]
+    let mut selected = crate::user_content::UserMessageContent::default()
+        .with_selected_skills(vec!["demo".into(), "second".into()]);
+    selected.skill_material = vec![
+        crate::user_content::UserSkillMaterial {
+            name: "demo".into(),
+            content: Some("first body".into()),
+        },
+        crate::user_content::UserSkillMaterial {
+            name: "second".into(),
+            content: Some("second body".into()),
+        },
+    ];
+    for text in ["", "check this"] {
+        selected.replace_parts(crate::user_content::UserMessageContent::from(text).parts());
+        let request = project(selected.clone());
+        let mut user_messages = request
+            .messages
+            .iter()
+            .filter(|message| message.role == MessageRole::User);
+        let mut expected = vec![
+            ContentPart::Text("first body".into()),
+            ContentPart::Text("second body".into()),
+        ];
+        if !text.is_empty() {
+            expected.push(ContentPart::Text(text.into()));
+        }
+        assert_eq!(user_messages.next().unwrap().content, expected);
+        assert!(user_messages.next().is_none());
+    }
+    let previous =
+        project(serde_json::from_value(serde_json::json!({"selected_skills":["demo"]})).unwrap());
+    assert!(
+        previous
+            .messages
+            .iter()
+            .any(|message| message.role == MessageRole::User
+                && message.content == [ContentPart::Text("[Skill: demo]".into())])
     );
 
     let request = project(crate::user_content::UserMessageContent::new("", vec![]));

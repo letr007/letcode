@@ -20,7 +20,6 @@ fn prompt_contributor(retains_raw_sources: bool) -> PromptContributorPlaceholder
             .with_span(SourceSpan::new(3, 3).expect("valid source span")),
         retains_raw_sources,
         frame_ids: Vec::new(),
-        source_frame_ids: Vec::new(),
     }
 }
 
@@ -99,8 +98,7 @@ fn heal_references_scrubs_dangling_compaction_and_contributor_ids() {
             label: None,
             provenance: RuntimeFrameProvenance::new(RuntimeSource::Derived),
             retains_raw_sources: true,
-            frame_ids: vec![ghost],
-            source_frame_ids: vec![live_id, ghost],
+            frame_ids: vec![live_id, ghost],
         });
 
     assert!(!snapshot.dangling_reference_report().is_empty());
@@ -117,14 +115,7 @@ fn heal_references_scrubs_dangling_compaction_and_contributor_ids() {
         Vec::<RuntimeFrameId>::new()
     );
     assert_eq!(snapshot.compaction.compacted_frame_ids, vec![live_id]);
-    assert_eq!(
-        snapshot.prompt_contributors[0].frame_ids,
-        Vec::<RuntimeFrameId>::new()
-    );
-    assert_eq!(
-        snapshot.prompt_contributors[0].source_frame_ids,
-        vec![live_id]
-    );
+    assert_eq!(snapshot.prompt_contributors[0].frame_ids, vec![live_id]);
 }
 
 #[test]

@@ -26,16 +26,21 @@ test("composer drafts stay isolated per workspace and session and persist across
 
   store.patch(ws1A, { text: "draft in ws1 A" });
   store.patch(ws1B, { text: "ls -la", shellMode: true });
-  store.patch(ws2A, { text: "draft in ws2 A", skills: ["review"] });
+  const historySkills = { entry_id: "entry-1", names: ["review"] };
+  store.patch(ws2A, { text: "draft in ws2 A", skills: ["review", "inspect"], historySkills: {
+    entry_id: "entry-1", names: ["review", "inspect"],
+  } });
+  store.patch(ws2A, { skills: ["review"] });
+  store.patch(ws2A, { skills: ["review", "inspect"] });
 
   assert.deepEqual(store.get(ws1A), { text: "draft in ws1 A", shellMode: false, skills: [] });
   assert.deepEqual(store.get(ws1B), { text: "ls -la", shellMode: true, skills: [] });
-  assert.deepEqual(store.get(ws2A), { text: "draft in ws2 A", shellMode: false, skills: ["review"] });
+  assert.deepEqual(store.get(ws2A), { text: "draft in ws2 A", shellMode: false, skills: ["review", "inspect"], historySkills });
 
   const reloaded = new ComposerDraftStore({ storage });
   assert.deepEqual(reloaded.get(ws1A), { text: "draft in ws1 A", shellMode: false, skills: [] });
   assert.deepEqual(reloaded.get(ws1B), { text: "ls -la", shellMode: true, skills: [] });
-  assert.deepEqual(reloaded.get(ws2A), { text: "draft in ws2 A", shellMode: false, skills: ["review"] });
+  assert.deepEqual(reloaded.get(ws2A), { text: "draft in ws2 A", shellMode: false, skills: ["review", "inspect"], historySkills });
 
   reloaded.patch(ws1A, { text: "" });
   assert.deepEqual(reloaded.get(ws1A), { text: "", shellMode: false, skills: [] });

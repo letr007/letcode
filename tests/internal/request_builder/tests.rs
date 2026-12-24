@@ -11,7 +11,7 @@ use crate::projection::{
 use crate::protocol_frames::AssistantPart;
 use crate::runtime_context::RuntimeChildSession;
 use crate::tool::ToolResult;
-use crate::user_content::{UserAttachment, UserMessagePart};
+use crate::user_content::{UserAttachment, UserMessagePart, UserSkillMaterial};
 use serde_json::json;
 
 fn metadata(context_window: u64) -> ModelRequestMetadata {
@@ -33,11 +33,20 @@ fn image_attachment(label: &str, payload_len: usize) -> UserAttachment {
     }
 }
 
+fn with_manual_skill(mut content: UserMessageContent, body: &str) -> UserMessageContent {
+    content.selected_skills = vec!["skill-a".into()];
+    content.skill_material = vec![UserSkillMaterial {
+        name: "skill-a".into(),
+        content: Some(body.into()),
+    }];
+    content
+}
+
 fn image_history(payload_len: usize) -> Vec<HistoryItem> {
     let input_image = image_attachment("input.png", payload_len);
     let tool_image = image_attachment("tool.png", payload_len);
     vec![
-        HistoryItem::user_content(
+        HistoryItem::user_content(with_manual_skill(
             UserMessageContent::from_parts(vec![
                 UserMessagePart::Text {
                     text: "before".into(),
@@ -48,9 +57,9 @@ fn image_history(payload_len: usize) -> Vec<HistoryItem> {
                 UserMessagePart::Text {
                     text: "after".into(),
                 },
-            ])
-            .with_selected_skills(vec!["skill-a".into()]),
-        ),
+            ]),
+            "manual skill",
+        )),
         HistoryItem::AssistantTurn {
             parts: vec![AssistantPart::ToolCall(HistoryToolCall {
                 call_id: "call-image".into(),
@@ -102,6 +111,10 @@ fn model_image_projection_covers_all_capability_combinations() {
             panic!("expected user frame");
         };
         assert_eq!(content.selected_skills, vec!["skill-a"]);
+        assert_eq!(
+            content.skill_material[0].content.as_deref(),
+            Some("manual skill")
+        );
         if supports_input_images {
             assert_eq!(content.parts(), input_parts);
         } else {
@@ -314,37 +327,71 @@ fn anthropic_logical_units_preserve_one_unit_per_prompt_segment() {
 }
 
 #[test]
-fn deepseek_completions_preserves_skill_material_across_developer_messages() {
-    let history = vec![HistoryItem::user("current")];
-    let result = build_test_request(TestRequestBuilderInput {
-        model_id: "deepseek-v4-flash",
-        model: deepseek_metadata(),
-        prelude: &[
-            PromptMessage::developer("## persona stable instructions"),
-            PromptMessage::developer_with_origin(
-                "可用本地 skills：- ctf-web — 用于 web 攻防",
+fn skill_bodies_keep_the_role_and_budget_of_their_history_unit() {
+    let build = |body: &str, limit: u64| {
+        build_test_request(TestRequestBuilderInput {
+            model_id: "deepseek-v4-flash",
+            model: ModelRequestMetadata {
+                effective_input_limit_tokens: Some(limit),
+                ..deepseek_metadata()
+            },
+            prelude: &[PromptMessage::developer_with_origin(
+                "skill-a, skill-b",
                 PromptMessageOrigin::SkillCatalog,
-            ),
-            PromptMessage::developer_with_origin(
-                "---\nname: ctf-web\ndescription: web\n---\n# SKILL BODY MAGIC",
-                PromptMessageOrigin::SkillMaterial,
-            ),
-        ],
-        history: &history,
-        protected_start_index: 0,
-        tools: &[],
-    })
-    .expect("deepseek chat request builds");
-    let contains = |needle: &str| {
-        result
-            .prompt_plan
-            .segments
-            .iter()
-            .any(|segment| segment.text.contains(needle))
+            )],
+            history: &[
+                HistoryItem::user_content(with_manual_skill("question".into(), body)),
+                HistoryItem::AssistantTurn {
+                    parts: vec![AssistantPart::ToolCall(HistoryToolCall {
+                        call_id: "load".into(),
+                        name: "skill".into(),
+                        arguments_json: r#"{"name":"skill-b"}"#.into(),
+                    })],
+                },
+                HistoryItem::ToolOutput {
+                    call_id: "load".into(),
+                    output_json: r#"{"ok":true,"tool":"skill","data":{"name":"skill-b","content":"tool body"}}"#.into(),
+                    attachments: Vec::new(),
+                },
+                HistoryItem::user("next"),
+            ],
+            protected_start_index: 3,
+            tools: &[],
+        })
+        .unwrap()
     };
-    assert!(contains("SKILL BODY MAGIC"));
-    assert!(contains("persona stable instructions"));
-    assert!(contains("ctf-web"));
+    let body = "manual body".repeat(100);
+    let full = build(&body, 8192);
+    let short = build("short", 8192);
+    let units = observe_logical_request(&full).units;
+    let short_units = observe_logical_request(&short).units;
+    assert_eq!(units[0], short_units[0]);
+    assert_ne!(units[1].digest, short_units[1].digest);
+    assert!(units[1].estimated_tokens > short_units[1].estimated_tokens);
+    let [catalog, user, call, result, next] = full.prompt_plan.segments.as_slice() else {
+        panic!("expected catalog, user, skill call, result and next input");
+    };
+    assert_eq!(catalog.role, PromptSegmentRole::Developer);
+    assert_eq!(user.role, PromptSegmentRole::User);
+    assert!(user.text.contains(&body));
+    assert_eq!(call.role, PromptSegmentRole::Assistant);
+    assert_eq!(result.role, PromptSegmentRole::Tool);
+    assert!(
+        matches!(&result.content, PromptSegmentContent::ToolOutput { call_id, output_json, .. }
+        if call_id == "load" && output_json.contains("tool body"))
+    );
+
+    let with_tool = build(&body, full.budget.estimated_request_tokens - 1);
+    assert_eq!(with_tool.budget.retained_history_items, 3);
+    let tight = build(&body, with_tool.budget.estimated_request_tokens - 1);
+    assert_eq!(tight.budget.retained_history_items, 1);
+    let texts = tight
+        .prompt_plan
+        .segments
+        .iter()
+        .map(|s| &s.text)
+        .collect::<Vec<_>>();
+    assert_eq!(texts, [&catalog.text, &next.text]);
 }
 
 #[test]

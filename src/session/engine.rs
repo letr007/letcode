@@ -930,6 +930,9 @@ where
             )
             .await
             {
+                ManualCompactionOperation::Withdrawal(event) => {
+                    let _ = session_transport_tx.send(event);
+                }
                 // Navigation only reads the transcript, so it is serviced without
                 // disturbing the pinned compaction future or the agent borrow.
                 ManualCompactionOperation::Navigation(navigation) => match navigation {
@@ -964,17 +967,9 @@ where
     };
 
     let shutdown = matches!(compaction_result, ManualCompactionOperation::Shutdown);
-    let outcome = match &compaction_result {
-        ManualCompactionOperation::Interrupted => TurnOutcome::Interrupted,
-        ManualCompactionOperation::Shutdown => TurnOutcome::Aborted,
-        ManualCompactionOperation::Completed(Err(_)) => TurnOutcome::Failed,
-        ManualCompactionOperation::Completed(Ok(_)) | ManualCompactionOperation::Navigation(_) => {
-            TurnOutcome::Completed
-        }
-    };
-    match compaction_result {
-        ManualCompactionOperation::Navigation(_) => {
-            unreachable!("navigation is serviced while compaction stays pinned")
+    let outcome = match compaction_result {
+        ManualCompactionOperation::Navigation(_) | ManualCompactionOperation::Withdrawal(_) => {
+            unreachable!("immediate commands are serviced while compaction stays pinned")
         }
         ManualCompactionOperation::Interrupted | ManualCompactionOperation::Shutdown => {
             if let Some(historian) = &agent.historian_runtime {
@@ -1034,6 +1029,11 @@ where
             } else {
                 let _ = session_transport_tx.send(SessionTransportEvent::CompactionCancelled);
             }
+            if shutdown {
+                TurnOutcome::Aborted
+            } else {
+                TurnOutcome::Interrupted
+            }
         }
         ManualCompactionOperation::Completed(Ok(ManualCompactionOutcome::Compacted { .. })) => {
             match manual_compaction_session_token_usage(agent) {
@@ -1066,13 +1066,17 @@ where
                     let _ = session_transport_tx.send(SessionTransportEvent::Error(event));
                 }
             }
+            TurnOutcome::Completed
         }
-        ManualCompactionOperation::Completed(Ok(ManualCompactionOutcome::NoProgress(_))) => {}
+        ManualCompactionOperation::Completed(Ok(ManualCompactionOutcome::NoProgress(_))) => {
+            TurnOutcome::Completed
+        }
         ManualCompactionOperation::Completed(Err(error)) => {
             let event = record_manual_compaction_failure(&transcript, error.to_string());
             let _ = session_transport_tx.send(SessionTransportEvent::Error(event));
+            TurnOutcome::Failed
         }
-    }
+    };
 
     let _ = session_transport_tx.send(SessionTransportEvent::TurnFinished { outcome });
     shutdown
@@ -1514,6 +1518,10 @@ async fn run_engine_loop(
                     break;
                 };
                 let command = match idle_operation {
+                    IdleSessionOperation::Withdrawal(event) => {
+                        let _ = session_transport_tx.send(event);
+                        continue;
+                    }
                     IdleSessionOperation::Interrupt => {
                         cancel_active_subagents(
                             &transcript,
@@ -2094,7 +2102,7 @@ async fn run_engine_loop(
                         )
                     }
                     SessionEngineCommand::CancelQueuedPrompt(id) => {
-                        cancel_queued_prompt(&mut deferred_commands, &id);
+                        let _ = session_transport_tx.send(withdrawal_event(id, false));
                         continue;
                     }
                     SessionEngineCommand::CancelPrompt(id) => {
@@ -2683,9 +2691,9 @@ async fn run_engine_loop(
                                 if targeted_cancel {
                                     ActiveSessionOperation::Interrupted
                                 } else {
-                                    let parked = cancel_queued_prompt(&mut parked_commands, &id);
-                                    let deferred = cancel_queued_prompt(&mut deferred_commands, &id);
-                                    if parked || deferred {
+                                    if cancel_queued_prompt(&mut parked_commands, &id)
+                                        || cancel_queued_prompt(&mut deferred_commands, &id)
+                                    {
                                         let _ = session_transport_tx.send(SessionTransportEvent::PromptCancelled {
                                             submission_id: id,
                                         });
@@ -2801,8 +2809,8 @@ async fn run_engine_loop(
                                     parked_commands.push_back(command);
                                 }
                                 Some(SessionEngineCommand::CancelQueuedPrompt(id)) => {
-                                    cancel_queued_prompt(&mut parked_commands, &id);
-                                    cancel_queued_prompt(&mut deferred_commands, &id);
+                                    let removed = cancel_queued_prompt(&mut parked_commands, &id);
+                                    let _ = session_transport_tx.send(withdrawal_event(id, removed));
                                 }
                                 Some(SessionEngineCommand::ViewChild {
                                     navigation,

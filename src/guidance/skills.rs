@@ -1,16 +1,8 @@
 use anyhow::{Context, Result, anyhow, bail};
-use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tracing::warn;
-
-use crate::protocol_frames::ProtocolFrameItem;
-use crate::runtime_context::{
-    FrameVisibility, PromptContributorKind, PromptContributorPlaceholder, RuntimeFrame,
-    RuntimeFrameIdSeed, RuntimeFrameKind, RuntimeFrameProvenance, RuntimePromptPayload,
-    RuntimePromptRole, RuntimeSnapshot, RuntimeSource,
-};
 
 const SKILL_FILE_NAME: &str = "SKILL.md";
 const MAX_SKILL_FILE_SAMPLES: usize = 32;
@@ -33,214 +25,6 @@ const BUILTIN_SKILL_CONTENTS: [(&str, &str); 5] = [
     ("simplify", include_str!("../../skills/simplify/SKILL.md")),
 ];
 
-/// Extract persisted successful skill material without consulting the registry.
-/// `None` means this was not a successful `skill` result.
-pub(crate) fn parse_persisted_skill_output(output_json: &str) -> Result<Option<(String, String)>> {
-    let Ok(result) = serde_json::from_str::<crate::tool::ToolResult>(output_json) else {
-        return Ok(None);
-    };
-    if !result.ok || result.tool != "skill" {
-        return Ok(None);
-    }
-    let Some(data) = result.data.as_ref() else {
-        return Ok(None);
-    };
-    let (Some(name), Some(content)) = (
-        data.get("name").and_then(Value::as_str),
-        data.get("content").and_then(Value::as_str),
-    ) else {
-        return Ok(None);
-    };
-    Ok(Some((name.to_owned(), content.to_owned())))
-}
-
-/// Whether this is the explicit replacement shape written by compaction.
-///
-/// This intentionally does not treat invalid JSON or a textual mention of the
-/// marker as pruned output: only an already-materialized skill may survive the
-/// structural compaction replacement.
-fn is_compaction_pruned_tool_output(output_json: &str) -> bool {
-    serde_json::from_str::<Value>(output_json)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("_compaction")
-                .and_then(Value::as_object)
-                .and_then(|marker| marker.get("pruned"))
-                .and_then(Value::as_bool)
-        })
-        == Some(true)
-}
-
-/// Rebuild detached exact skill material from persisted protocol output.
-pub(crate) fn reconcile_loaded_skill_material(snapshot: &mut RuntimeSnapshot) -> Result<()> {
-    let mut skill_calls = BTreeSet::new();
-    for frame in &snapshot.frames {
-        if let Some(ProtocolFrameItem::AssistantTurn { .. }) = &frame.protocol {
-            skill_calls.extend(
-                frame
-                    .protocol
-                    .as_ref()
-                    .into_iter()
-                    .flat_map(|item| item.assistant_calls())
-                    .filter(|call| call.name == "skill")
-                    .map(|call| call.call_id.clone()),
-            );
-        }
-    }
-    let mut occurrences = snapshot
-        .frames
-        .iter()
-        .enumerate()
-        .filter_map(|(snapshot_position, frame)| {
-            let ProtocolFrameItem::ToolOutput {
-                call_id,
-                output_json,
-                ..
-            } = frame.protocol.as_ref()?
-            else {
-                return None;
-            };
-            skill_calls.contains(call_id).then_some((
-                snapshot_position,
-                frame.id,
-                call_id.clone(),
-                output_json.clone(),
-                frame.provenance.clone(),
-            ))
-        })
-        .collect::<Vec<_>>();
-    // Compaction stores active and retired frames in separate partitions. The
-    // transcript source span is the canonical occurrence order across both.
-    // Live frames without a span have no transcript chronology, so retain the
-    // snapshot/protocol order instead of incorrectly treating their hash IDs
-    // as chronology.
-    occurrences.sort_by_key(|(snapshot_position, source_id, _, _, provenance)| {
-        match provenance.source_span {
-            Some(span) => (false, span.start_sequence, span.end_sequence, 0, *source_id),
-            None => (true, 0, 0, *snapshot_position, *source_id),
-        }
-    });
-    let mut wanted = BTreeSet::new();
-    let mut wanted_frame_ids = BTreeSet::new();
-    let mut ordinal: u32 = 0;
-    for (_snapshot_position, source_id, call_id, output_json, _source_provenance) in occurrences {
-        let contributor_id = format!("skill-material:{call_id}");
-        let existing = snapshot
-            .prompt_contributors
-            .iter()
-            .position(|c| c.contributor_id == contributor_id);
-        let parsed = parse_persisted_skill_output(&output_json)?;
-        if parsed.is_none()
-            && is_compaction_pruned_tool_output(&output_json)
-            && let Some(index) = existing
-        {
-            // Compaction deliberately replaces the source body. Its
-            // detached material is already authoritative, including the
-            // label, payload, and source anchor, so retain it untouched.
-            let contributor = &snapshot.prompt_contributors[index];
-            wanted.insert(contributor_id);
-            wanted_frame_ids.extend(contributor.frame_ids.iter().copied());
-            ordinal = ordinal.saturating_add(1);
-            continue;
-        }
-        let Some((name, content)) = parsed else {
-            continue;
-        };
-        wanted.insert(contributor_id.clone());
-        let detached_id = RuntimeFrame::new(
-            RuntimeFrameKind::PromptContributor,
-            FrameVisibility::Active,
-            RuntimeFrameProvenance::new(RuntimeSource::PromptContributor)
-                .with_source_id(format!("skill-material:{call_id}")),
-            RuntimeFrameIdSeed {
-                frame_kind: RuntimeFrameKind::PromptContributor,
-                source: RuntimeSource::PromptContributor,
-                ordinal,
-                stable_key: &contributor_id,
-                source_span: None,
-            },
-        )
-        .id;
-        wanted_frame_ids.insert(detached_id);
-        if let Some(frame) = snapshot
-            .frames
-            .iter_mut()
-            .find(|frame| frame.id == detached_id)
-        {
-            frame.visibility = FrameVisibility::Active;
-            frame.summary = Some(format!("Skill: {name}"));
-            frame.prompt_payload = Some(RuntimePromptPayload {
-                role: RuntimePromptRole::Developer,
-                text: content.clone(),
-            });
-        } else {
-            snapshot.push_frame(
-                RuntimeFrame::new(
-                    RuntimeFrameKind::PromptContributor,
-                    FrameVisibility::Active,
-                    RuntimeFrameProvenance::new(RuntimeSource::PromptContributor)
-                        .with_source_id(format!("skill-material:{call_id}")),
-                    RuntimeFrameIdSeed {
-                        frame_kind: RuntimeFrameKind::PromptContributor,
-                        source: RuntimeSource::PromptContributor,
-                        ordinal,
-                        stable_key: &contributor_id,
-                        source_span: None,
-                    },
-                )
-                .with_summary(format!("Skill: {name}"))
-                .with_prompt_payload(RuntimePromptPayload {
-                    role: RuntimePromptRole::Developer,
-                    text: content,
-                }),
-            );
-        }
-        // Skill material is a detached projection of an already-recorded tool
-        // output. It must not block transcript retirement: the durable source
-        // remains the skill tool-call/output frames, not this developer block.
-        let contributor = PromptContributorPlaceholder {
-            contributor_id: contributor_id.clone(),
-            kind: PromptContributorKind::SkillMaterial,
-            label: Some(name),
-            provenance: RuntimeFrameProvenance::new(RuntimeSource::PromptContributor)
-                .with_source_id(format!("skill-call:{call_id}")),
-            retains_raw_sources: false,
-            frame_ids: vec![detached_id],
-            source_frame_ids: vec![source_id],
-        };
-        if let Some(index) = existing {
-            snapshot.prompt_contributors[index] = contributor;
-        } else {
-            snapshot.push_prompt_contributor(contributor);
-        }
-        ordinal = ordinal.saturating_add(1);
-    }
-    let stale = snapshot
-        .prompt_contributors
-        .iter()
-        .filter(|c| {
-            c.contributor_id.starts_with("skill-material:") && !wanted.contains(&c.contributor_id)
-        })
-        .flat_map(|c| c.frame_ids.iter().copied())
-        .collect::<BTreeSet<_>>();
-    snapshot.prompt_contributors.retain(|c| {
-        !c.contributor_id.starts_with("skill-material:") || wanted.contains(&c.contributor_id)
-    });
-    snapshot.frames.retain(|frame| {
-        !stale.contains(&frame.id)
-            && (!frame
-                .provenance
-                .source_id
-                .as_deref()
-                .is_some_and(|id| id.starts_with("skill-material:"))
-                || wanted_frame_ids.contains(&frame.id))
-    });
-    snapshot.recompute_protected_frame_ids();
-    snapshot.heal_references()?;
-    Ok(())
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillCard {
     pub name: String,
@@ -257,12 +41,15 @@ pub struct SkillEntry {
     pub content: String,
     pub location: String,
     pub path: PathBuf,
-    pub base_dir: PathBuf,
+    pub resource_dir: Option<PathBuf>,
 }
 
 impl SkillEntry {
     pub(crate) fn sample_files(&self) -> Result<Vec<String>> {
-        sample_relative_files(&self.base_dir, MAX_SKILL_FILE_SAMPLES)
+        match &self.resource_dir {
+            Some(base) => sample_relative_files(base, MAX_SKILL_FILE_SAMPLES),
+            None => Ok(Vec::new()),
+        }
     }
 }
 
@@ -326,16 +113,6 @@ impl SkillRegistry {
         })
     }
 
-    pub fn selected_entries<'a>(&'a self, names: &[String]) -> Result<Vec<&'a SkillEntry>> {
-        names
-            .iter()
-            .map(|name| {
-                self.get(name)
-                    .ok_or_else(|| anyhow!("unknown selected skill: {name}"))
-            })
-            .collect()
-    }
-
     pub fn cards(&self) -> Vec<SkillCard> {
         self.skills
             .values()
@@ -352,14 +129,21 @@ impl SkillRegistry {
         let entry = self
             .get(name)
             .ok_or_else(|| anyhow!("unknown skill: {name}"))?;
-        list_relative_resource_files(&entry.base_dir)
+        match &entry.resource_dir {
+            Some(base) => list_relative_resource_files(base),
+            None => Ok(Vec::new()),
+        }
     }
 
     pub fn read_resource(&self, name: &str, path: &str) -> Result<String> {
         let entry = self
             .get(name)
             .ok_or_else(|| anyhow!("unknown skill: {name}"))?;
-        let resource_path = resolve_skill_resource_path(&entry.base_dir, path)?;
+        let base = entry
+            .resource_dir
+            .as_deref()
+            .ok_or_else(|| anyhow!("skill resource not found: {name}/{path}"))?;
+        let resource_path = resolve_skill_resource_path(base, path)?;
         read_utf8_resource_file(&resource_path)
     }
 }
@@ -438,7 +222,7 @@ fn parse_skill_entry(skill_file: &Path, location: &str) -> Result<Option<SkillEn
         content,
         location: location.to_string(),
         path: skill_file.to_path_buf(),
-        base_dir: base_dir.to_path_buf(),
+        resource_dir: Some(base_dir.to_owned()),
     }))
 }
 
@@ -723,7 +507,7 @@ fn builtin_skills() -> Vec<SkillEntry> {
                 content: content.to_string(),
                 location: BUILTIN_SKILL_LOCATION.to_string(),
                 path: base_dir.join(SKILL_FILE_NAME),
-                base_dir,
+                resource_dir: None,
             }
         })
         .collect()

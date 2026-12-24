@@ -12,6 +12,7 @@ import type {
   SessionListResponse,
   SessionHistoryResponse,
   HistorySelectionResponse,
+  HistorySkills,
   SessionMessagesResponse,
   UsageReport,
   ConnectRemoteWorkspaceRequest,
@@ -190,6 +191,7 @@ export async function submitPrompt(
   attachmentIds: string[],
   selectedSkills: string[] = [],
   sessionId?: string,
+  historySkills?: HistorySkills,
 ): Promise<void> {
   await request<void>("/v1/prompts", {
     method: "POST",
@@ -199,6 +201,7 @@ export async function submitPrompt(
       text,
       attachment_ids: attachmentIds,
       selected_skills: selectedSkills,
+      history_skills: historySkills,
     }),
   });
 }

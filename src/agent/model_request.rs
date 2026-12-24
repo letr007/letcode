@@ -65,7 +65,10 @@ pub(crate) fn model_request_from_prompt_plan(
                 request.message_origins.push(segment.id.clone());
             }
             (PromptSegmentRole::User, PromptSegmentContent::UserContent { content }) => {
-                let mut parts = Vec::new();
+                let mut parts = content
+                    .skill_blocks()
+                    .map(ContentPart::Text)
+                    .collect::<Vec<_>>();
                 for part in content.parts() {
                     match part {
                         crate::user_content::UserMessagePart::Text { text } => {
@@ -122,17 +125,7 @@ pub(crate) fn model_request_from_prompt_plan(
                     }
                 }
                 if parts.is_empty() {
-                    if content.selected_skills.is_empty() {
-                        continue;
-                    }
-                    parts.push(ContentPart::Text(
-                        content
-                            .selected_skills
-                            .iter()
-                            .map(|name| format!("[Skill: {name}]"))
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    ));
+                    continue;
                 }
                 request.messages.push(ModelMessage {
                     role: MessageRole::User,

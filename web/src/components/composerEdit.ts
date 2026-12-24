@@ -1,5 +1,5 @@
 import { type ComposerAttachment, revokePreviewUrls } from "../composerDrafts";
-import type { HistoryDraft } from "../types";
+import type { HistoryAttachmentView, HistoryDraft, HistorySkills, QueuedPromptView } from "../types";
 
 export const MAX_COMPOSER_UNDO_ENTRIES = 100;
 
@@ -11,22 +11,30 @@ export interface ComposerSnapshot {
   resources?: {
     attachments: ComposerAttachment[];
     skills: string[];
+    historySkills?: HistorySkills;
   };
 }
 
-export function historyDraftSnapshot(draft: HistoryDraft): ComposerSnapshot {
+export function historyDraftSnapshot(draft: HistoryDraft | QueuedPromptView): ComposerSnapshot {
+  const skills = draft.selected_skills ?? [];
   return {
     text: draft.text,
     shellMode: false,
     selectionStart: draft.text.length,
     selectionEnd: draft.text.length,
-    resources: { attachments: draft.attachments, skills: draft.selected_skills },
+    resources: {
+      attachments: "attachments" in draft ? draft.attachments : [],
+      skills,
+      historySkills: "submission_id" in draft
+        ? draft.history_skills
+        : skills.length ? { entry_id: draft.entry_id, names: [...skills] } : undefined,
+    },
   };
 }
 
 export function hasComposerInput(
   text: string,
-  attachments: readonly ComposerAttachment[],
+  attachments: readonly (ComposerAttachment | HistoryAttachmentView)[],
   skills: readonly string[],
 ): boolean {
   return text.trim().length > 0 || attachments.length > 0 || skills.length > 0;

@@ -18,6 +18,7 @@ import type {
   ConnectionStatus,
   HistoryAttachmentView,
   HistoryMessageView,
+  HistorySkills,
   PendingPermissionView,
   PendingQuestionView,
   PermissionDecisionKind,
@@ -235,6 +236,7 @@ interface PendingSettingsRequest {
 let settingsQueue: Promise<unknown> = Promise.resolve();
 let settingsRequestToken = 0;
 const pendingSettingsRequests: PendingSettingsRequest[] = [];
+const pendingQueueEdits = new Map<string, (prompt: QueuedPromptView) => void>();
 const latestSettingTokens = new Map<string, number>();
 
 function settingKeys(patch: UpdateSettingsRequest): string[] {
@@ -263,7 +265,8 @@ function syncSettingsPending(): void {
   setStore("settingsPending", [...keys]);
 }
 
-function clearPendingSettings(): void {
+function clearPendingSessionRequests(): void {
+  pendingQueueEdits.clear();
   pendingSettingsRequests.length = 0;
   latestSettingTokens.clear();
   setStore("settingsPending", []);
@@ -310,6 +313,7 @@ function normalizeHistoryMessage(raw: HistoryMessageView): HistoryMessageView {
     sequence: raw.sequence,
     role: raw.role,
     text: raw.text ?? "",
+    selected_skills: raw.selected_skills,
     reasoning: raw.reasoning ?? null,
     subagent_result: raw.subagent_result ?? null,
     attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
@@ -470,8 +474,10 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         message_id?: string | null;
         submission_id: string;
         text: string;
+        selected_skills?: string[];
         attachments?: HistoryAttachmentView[];
       };
+      pendingQueueEdits.delete(p.submission_id);
       const id = p.message_id || p.submission_id || `seq-${envelope.seq}`;
       setStore(
         produce((s) => {
@@ -486,6 +492,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
           if (existing) {
             existing.id = id;
             existing.text = p.text ?? "";
+            existing.selected_skills = p.selected_skills;
             existing.attachments = p.attachments ?? [];
           } else {
             commitActiveTurnToMessages(s, `turn-${envelope.seq}`);
@@ -497,6 +504,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
               event_seq: envelope.seq,
               role: "user",
               text: p.text ?? "",
+              selected_skills: p.selected_skills,
               reasoning: null,
               attachments: p.attachments ?? [],
               tools: [],
@@ -893,6 +901,9 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
 
     case "prompt_cancelled": {
       const p = envelope.payload as { submission_id: string };
+      const edit = pendingQueueEdits.get(p.submission_id);
+      pendingQueueEdits.delete(p.submission_id);
+      const prompt = store.snapshot?.queued_prompts.find((item) => item.submission_id === p.submission_id);
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
@@ -901,6 +912,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
           );
         }),
       );
+      if (prompt && edit) edit(unwrap(prompt));
       break;
     }
 
@@ -1238,7 +1250,7 @@ function handleSessionSwitched(payload: SessionSwitchedPayload): void {
   if (payload.session_id === currentSessionId() && snapshot && messages) {
     selection.begin();
     deferredRecoveryGeneration = null;
-    clearPendingSettings();
+    clearPendingSessionRequests();
     resetStreamText();
     setStore(produce((s) => {
       s.snapshot = snapshot;
@@ -1261,7 +1273,7 @@ function handleSessionSwitched(payload: SessionSwitchedPayload): void {
   deferredRecoveryGeneration = null;
   setStore("sessionTransition", null);
   stream.stop();
-  clearPendingSettings();
+  clearPendingSessionRequests();
   setStore(
     produce((s) => {
       if (s.snapshot) {
@@ -1459,7 +1471,7 @@ async function activateSessionSnapshot(
   if (!selection.commit(sid, generation)) return;
   resetStreamText();
   stream.stop();
-  clearPendingSettings();
+  clearPendingSessionRequests();
   setStore(
     produce((s) => {
       s.snapshot = snapshot;
@@ -1517,7 +1529,7 @@ function recoverSelectedSession(): Promise<void> {
       lastDraftSessionId = sid;
     }
     resetStreamText();
-    if (changedSession) clearPendingSettings();
+    if (changedSession) clearPendingSessionRequests();
     setStore(
       produce((s) => {
         s.snapshot = snapshot;
@@ -1603,7 +1615,7 @@ function handleUnauthorized(): void {
   inFlightWorkspaceIds.clear();
   selection.begin();
   deferredRecoveryGeneration = null;
-  clearPendingSettings();
+  clearPendingSessionRequests();
   sessionCache.clear();
   lastDraftSessionId = undefined;
   pendingDeletes.clear();
@@ -2069,7 +2081,7 @@ export async function switchWorkspace(workspaceId: string): Promise<void> {
   const revision = ++workspaceRevision;
   resetStreamText();
   stream.stop();
-  clearPendingSettings();
+  clearPendingSessionRequests();
   sessionCache.clear();
   applyWorkspaceScope(workspaceId);
   setStore(
@@ -2116,7 +2128,7 @@ export async function startActiveWorkspace(): Promise<void> {
   const revision = ++workspaceRevision;
   resetStreamText();
   stream.stop();
-  clearPendingSettings();
+  clearPendingSessionRequests();
   setStore(
     produce((s) => {
       s.workspaceTransition = true;
@@ -2168,7 +2180,7 @@ export async function stopWorkspace(workspaceId: string): Promise<boolean> {
     deferredRecoveryGeneration = null;
     resetStreamText();
     stream.stop();
-    clearPendingSettings();
+    clearPendingSessionRequests();
     sessionCache.clear();
     setStore(
       produce((s) => {
@@ -2252,7 +2264,7 @@ async function replaceWorkspaces(remaining: WorkspaceView[]): Promise<boolean> {
   deferredRecoveryGeneration = null;
   resetStreamText();
   stream.stop();
-  clearPendingSettings();
+  clearPendingSessionRequests();
   sessionCache.clear();
   setWorkspaceScope(null);
   selection.useWorkspace(null);
@@ -2391,9 +2403,11 @@ function generateSubmissionId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-export function setAttachedSkills(skills: string[]): void {
+export function setAttachedSkills(skills: string[], historySkills?: HistorySkills | null): void {
   setStore("attachedSkills", skills);
-  composerDrafts.patch(currentDraftKey(), { skills });
+  composerDrafts.patch(currentDraftKey(), historySkills === undefined
+    ? { skills }
+    : { skills, historySkills: historySkills ?? undefined });
 }
 
 export function attachSkill(name: string): boolean {
@@ -2417,6 +2431,7 @@ export async function sendPrompt(
   text: string,
   attachmentIds: string[],
   selectedSkills: string[] = [],
+  historySkills?: HistorySkills,
 ): Promise<boolean> {
   const submissionId = generateSubmissionId();
   try {
@@ -2426,6 +2441,7 @@ export async function sendPrompt(
       attachmentIds,
       selectedSkills,
       currentSessionId(),
+      historySkills,
     );
     return true;
   } catch (err) {
@@ -2494,7 +2510,7 @@ export async function selectHistoryEntry(sessionId: string, entryId: string) {
     revision !== workspaceRevision || store.sessionTransition ||
     currentSessionId() !== sessionId || result.session_id !== sessionId
   ) return null;
-  return result.draft;
+  return result.draft ? { ...result.draft, entry_id: entryId } : null;
 }
 
 export function continueFromMessage(messageId: string): Promise<boolean> {
@@ -2502,12 +2518,23 @@ export function continueFromMessage(messageId: string): Promise<boolean> {
     api.navigateHistory(sessionId, messageId.replace(/^seq-/, "entry-")));
 }
 
-export async function cancelPrompt(submissionId: string): Promise<boolean> {
+export async function cancelPrompt(
+  submissionId: string,
+  onEdit?: (prompt: QueuedPromptView) => void,
+): Promise<boolean> {
+  const sessionId = currentSessionId();
+  const generation = selection.generation;
+  if (onEdit) {
+    pendingQueueEdits.set(submissionId, (prompt) => {
+      if (selection.isCurrent(generation) && currentSessionId() === sessionId) onEdit(prompt);
+    });
+  }
   try {
-    await api.cancelQueuedPrompt(submissionId, currentSessionId());
+    await api.cancelQueuedPrompt(submissionId, sessionId);
     return true;
   } catch (err) {
-    handleActionError(err);
+    pendingQueueEdits.delete(submissionId);
+    if (selection.isCurrent(generation)) handleActionError(err);
     return false;
   }
 }

@@ -120,6 +120,8 @@ export interface ShellListResponse {
 export interface QueuedPromptView {
   submission_id: string;
   text: string;
+  selected_skills?: string[];
+  history_skills?: HistorySkills;
   attachment_count: number;
 }
 
@@ -316,7 +318,13 @@ export type HistoryEntryDetail =
   | { kind: "compaction"; content: string }
   | { kind: "shell"; output: string };
 
+export interface HistorySkills {
+  entry_id: string;
+  names: string[];
+}
+
 export interface HistoryDraft {
+  entry_id: string;
   text: string;
   selected_skills: string[];
   attachments: AttachmentUploadResponse[];
@@ -324,7 +332,7 @@ export interface HistoryDraft {
 
 export interface HistorySelectionResponse {
   session_id: string;
-  draft: HistoryDraft | null;
+  draft: Omit<HistoryDraft, "entry_id"> | null;
 }
 
 export interface HistoryEntryView {
@@ -374,6 +382,7 @@ export interface HistoryMessageView {
   id: string;
   role: string;
   text: string;
+  selected_skills?: string[];
   stream_key?: string | null;
   reasoning?: string | null;
   attachments: HistoryAttachmentView[];

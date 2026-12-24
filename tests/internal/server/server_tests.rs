@@ -18,7 +18,7 @@ use web_push_native::p256::SecretKey;
 use super::auth::AuthManager;
 use super::bridge::{ServerBridge, ServerInitialState};
 use super::manager::{ServerSessionFactory, SessionManager, SpawnedServerSession};
-use super::protocol::ModelOptionView;
+use super::protocol::{HistorySkills, ModelOptionView};
 use super::push::{PushManager, PushNotificationPayload};
 use super::routes::{
     AppState, AttachmentStore, GlobalState, build_global_router, build_router, build_worker_router,
@@ -36,7 +36,7 @@ use crate::session::{
     ToolStartedEvent, TurnOutcome,
 };
 use crate::tool::{QuestionOption, QuestionRequest, QuestionSpec};
-use crate::user_content::UserMessageContent;
+use crate::user_content::{UserMessageContent, UserSkillMaterial};
 
 #[test]
 fn pairing_qr_requires_an_address_for_other_devices() {
@@ -1195,12 +1195,7 @@ async fn prompt_submission_projects_idle_immediately_and_queues_while_running() 
     let (_, _, mut rx) = bridge.replay_and_subscribe(None);
 
     bridge
-        .submit_prompt(
-            "sub-1".to_string(),
-            "hello".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
+        .submit_prompt("sub-1".to_string(), UserMessageContent::from("hello"), None)
         .unwrap();
     let ev1 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
         .await
@@ -1231,12 +1226,19 @@ async fn prompt_submission_projects_idle_immediately_and_queues_while_running() 
     assert_eq!(ev2.event_type, "turn_started");
     assert!(bridge.snapshot().queued_prompts.is_empty());
 
+    let mut content = UserMessageContent::default().with_selected_skills(vec!["review".into()]);
+    content.skill_material.push(UserSkillMaterial {
+        name: "review".into(),
+        content: Some("private body".into()),
+    });
     bridge
         .submit_prompt(
             "sub-2".to_string(),
-            "follow up".to_string(),
-            Vec::new(),
-            Vec::new(),
+            content.clone(),
+            Some(HistorySkills {
+                entry_id: "entry-2".into(),
+                names: vec!["review".into()],
+            }),
         )
         .unwrap();
     let ev3 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
@@ -1246,11 +1248,14 @@ async fn prompt_submission_projects_idle_immediately_and_queues_while_running() 
     assert_eq!(ev3.event_type, "queued_prompt_accepted");
     assert_eq!(ev3.payload["submission_id"], "sub-2");
     assert_eq!(bridge.snapshot().queued_prompts.len(), 1);
-
-    let sub2 = crate::user_content::UserMessageSubmission::new(
-        "sub-2",
-        UserMessageContent::from("follow up"),
+    assert_eq!(ev3.payload["selected_skills"], json!(["review"]));
+    assert_eq!(
+        ev3.payload["history_skills"],
+        json!({"entry_id":"entry-2","names":["review"]})
     );
+    assert!(!ev3.payload.to_string().contains("private body"));
+
+    let sub2 = crate::user_content::UserMessageSubmission::new("sub-2", content);
     event_tx
         .send(SessionTransportEvent::QueuedPromptAccepted {
             prompt: sub2.clone(),
@@ -1268,6 +1273,8 @@ async fn prompt_submission_projects_idle_immediately_and_queues_while_running() 
         .unwrap();
     assert_eq!(ev4.event_type, "user_message");
     assert_eq!(ev4.payload["submission_id"], "sub-2");
+    assert_eq!(ev4.payload["selected_skills"], json!(["review"]));
+    assert!(!ev4.payload.to_string().contains("private body"));
     assert!(bridge.snapshot().queued_prompts.is_empty());
 
     assert!(
@@ -1309,9 +1316,8 @@ async fn projected_user_message_with_stable_id_is_echoed() {
     bridge
         .submit_prompt(
             "sub-echo".to_string(),
-            "hello".to_string(),
-            Vec::new(),
-            Vec::new(),
+            UserMessageContent::from("hello"),
+            None,
         )
         .unwrap();
     let projected = tokio::time::timeout(Duration::from_secs(1), rx.recv())
@@ -1360,8 +1366,12 @@ async fn selecting_history_returns_the_committed_draft_with_fresh_attachment_tic
 
     let image =
         crate::user_content::UserAttachment::from_bytes("shot.png", "image/png", b"image bytes");
-    let content = UserMessageContent::new("original", vec![image.clone()])
+    let mut content = UserMessageContent::new("original", vec![image.clone()])
         .with_selected_skills(vec!["review".into()]);
+    content.skill_material = vec![UserSkillMaterial {
+        name: "review".into(),
+        content: Some("saved review".into()),
+    }];
     let mut broken = image.clone();
     broken.data_url = "invalid".into();
     let records = [
@@ -1428,6 +1438,7 @@ async fn selecting_history_returns_the_committed_draft_with_fresh_attachment_tic
     }
     assert_eq!(draft["text"], content.text);
     assert_eq!(draft["selected_skills"], json!(["review"]));
+    assert!(draft.get("skill_material").is_none());
     let attachment = &draft["attachments"][0];
     let ticket = attachment["attachment_id"].as_str().unwrap();
     assert_ne!(ticket, image.id);
@@ -1435,27 +1446,46 @@ async fn selecting_history_returns_the_committed_draft_with_fresh_attachment_tic
     assert_eq!(attachment["mime"], image.mime);
     assert_eq!(attachment["size_bytes"], b"image bytes".len());
     assert!(attachment.get("data_url").is_none());
-    let submit = |submission_id: &str| {
+    let submit = |submission_id: &str, entry: &str, names: &[&str]| {
         client
             .post(format!("{}/v1/prompts", h.base_url))
             .bearer_auth(&h.token)
             .json(&json!({
                 "session_id": "sess-test-1",
                 "submission_id": submission_id,
-                "text": draft["text"],
-                "selected_skills": draft["selected_skills"],
+                "text": "edited",
+                "selected_skills": ["review", "current"],
+                "history_skills": {"entry_id": entry, "names": names},
+                "skill_material": [{"name":"current", "content":"client supplied"}],
                 "attachment_ids": [ticket],
             }))
             .send()
     };
+    for (entry, names) in [("entry-2", ["review"]), ("entry-1", ["current"])] {
+        assert_eq!(
+            submit("invalid", entry, &names).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert!(h.engine.try_recv_control().is_err());
     assert_eq!(
-        submit("draft").await.unwrap().status(),
+        submit("draft", "entry-1", &["review"])
+            .await
+            .unwrap()
+            .status(),
         StatusCode::ACCEPTED
     );
     assert!(matches!(h.engine.recv_control().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::Prompt(prompt)) if prompt.content == content));
+        SessionEngineControl::Command(SessionEngineCommand::Prompt(prompt))
+            if prompt.content.text == "edited"
+                && prompt.content.attachments == content.attachments
+                && prompt.content.selected_skills == ["review", "current"]
+                && prompt.content.skill_material == content.skill_material));
     assert_eq!(
-        submit("again").await.unwrap().status(),
+        submit("again", "entry-1", &["review"])
+            .await
+            .unwrap()
+            .status(),
         StatusCode::BAD_REQUEST
     );
 }
@@ -1466,6 +1496,12 @@ async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
     let client = h.client();
     let image =
         crate::user_content::UserAttachment::from_bytes("shot", "image/png", b"image bytes");
+    let mut original = UserMessageContent::new("Original continuation", vec![image.clone()])
+        .with_selected_skills(vec!["zh-tech-writing".to_string()]);
+    original.skill_material = vec![UserSkillMaterial {
+        name: "zh-tech-writing".into(),
+        content: Some("saved guide".into()),
+    }];
     let records = [
         TranscriptRecord {
             session_id: "sess-test-1".into(),
@@ -1491,8 +1527,7 @@ async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
             timestamp_ms: 300,
             context_branch_id: None,
             event: TranscriptEvent::UserMessage {
-                content: UserMessageContent::new("Original continuation", vec![image.clone()])
-                    .with_selected_skills(vec!["zh-tech-writing".to_string()]),
+                content: original.clone(),
             },
         },
         TranscriptRecord {
@@ -1505,6 +1540,14 @@ async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
             },
         },
     ];
+    let messages = project_history_messages(&records);
+    assert_eq!(messages[2].selected_skills, ["zh-tech-writing"]);
+    assert_eq!(messages[3].selected_skills, ["review"]);
+    assert!(
+        !serde_json::to_string(&messages)
+            .unwrap()
+            .contains("saved guide")
+    );
     let journal = records
         .iter()
         .map(|record| serde_json::to_string(record).unwrap())
@@ -1573,6 +1616,7 @@ async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
             assert_eq!(prompt.content.text, "Second try");
             assert_eq!(prompt.content.attachments, vec![image]);
             assert_eq!(prompt.content.selected_skills, vec!["zh-tech-writing"]);
+            assert_eq!(prompt.content.skill_material, original.skill_material);
         }
         other => panic!("unexpected control: {other:?}"),
     }
@@ -1603,7 +1647,8 @@ async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
     assert_eq!(skill.status(), StatusCode::ACCEPTED);
     assert!(matches!(h.engine.recv_control().await.unwrap(),
         SessionEngineControl::Command(SessionEngineCommand::SubmitPromptFromHistory { prompt, .. })
-            if prompt.content.selected_skills == ["review"] && prompt.content.text.is_empty()));
+            if prompt.content.selected_skills == ["review"] && prompt.content.text.is_empty()
+                && prompt.content.skill_material == [UserSkillMaterial { name: "review".into(), content: None }]));
 }
 
 #[tokio::test]

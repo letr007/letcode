@@ -18,7 +18,7 @@ use crate::session::journal::{
 };
 use crate::subagent::SubagentPool;
 use crate::subagent::events::SubagentEventSender;
-use crate::user_content::{UserMessageContent, UserMessageSubmission};
+use crate::user_content::{UserMessageContent, UserMessageSubmission, UserSkillMaterial};
 
 #[path = "events.rs"]
 mod events;
@@ -109,6 +109,38 @@ pub(crate) struct AgentRunner {
     parent_tool_call_id: Option<String>,
     subagent_delegate: Option<Arc<dyn SubagentDelegate>>,
     child_live_text: Option<ChildLiveText>,
+}
+
+fn resolve_input_skills(
+    content: &mut UserMessageContent,
+    registry: Option<&crate::guidance::skills::SkillRegistry>,
+) -> Result<()> {
+    if content.selected_skills.is_empty() {
+        return Ok(());
+    }
+    let mut saved = std::mem::take(&mut content.skill_material)
+        .into_iter()
+        .map(|entry| (entry.name.clone(), entry))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut seen = std::collections::HashSet::new();
+    content
+        .selected_skills
+        .retain(|name| seen.insert(name.clone()));
+    for name in &content.selected_skills {
+        let material = if let Some(material) = saved.remove(name) {
+            material
+        } else {
+            let skill = registry
+                .and_then(|registry| registry.get(name))
+                .ok_or_else(|| anyhow!("unknown selected skill: {name}"))?;
+            UserSkillMaterial {
+                name: name.clone(),
+                content: Some(skill.content.clone()),
+            }
+        };
+        content.skill_material.push(material);
+    }
+    Ok(())
 }
 
 pub(crate) async fn load_turn_instructions(agent: &mut Agent) -> Result<()> {
@@ -618,9 +650,14 @@ where {
     async fn run_user_prompt(
         &self,
         agent: &mut Agent,
-        prompt: UserMessageSubmission,
+        mut prompt: UserMessageSubmission,
     ) -> Result<String>
 where {
+        resolve_input_skills(
+            &mut prompt.content,
+            agent.guidance().map(|guidance| guidance.skills.as_ref()),
+        )
+        .or_else(|error| self.finish_with_error(error))?;
         let prompt_content = prompt.content.clone();
         if let Some(transcript) = self.transcript.clone() {
             agent.clear_logical_checkpoint_candidate_provider();

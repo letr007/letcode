@@ -5,8 +5,7 @@ use crate::protocol_frames::{ProtocolTranscript, canonical_compaction_boundary_w
 use super::{
     BudgetReport, ModelRequestMetadata, PromptMessage, ProtocolFrame, ToolSpec, ToolTokenBreakdown,
     effective_input_budget_tokens_for_tool_tokens, estimate_history_item_tokens,
-    estimate_prelude_tokens, estimate_tool_token_breakdown, history_items_from_frames,
-    validate_history_items_complete,
+    estimate_prelude_tokens, estimate_tool_token_breakdown,
 };
 
 pub(super) fn ensure_protected_context_within_budget(
@@ -60,19 +59,15 @@ fn validate_f32_range(label: &str, value: f32, min: f32, max: f32) -> Result<()>
     Ok(())
 }
 
-pub(super) fn retain_history(
+pub(super) fn retain_history<'a>(
     prelude: &[PromptMessage],
-    history: &[ProtocolFrame],
-    protected_start_index: usize,
+    history: &'a [ProtocolFrame],
+    transcript: &ProtocolTranscript,
+    protected_start: usize,
     protected_tokens: u64,
     model: &ModelRequestMetadata,
     tools: &[ToolSpec],
-    required_fallback_tokens: u64,
-) -> (Vec<ProtocolFrame>, BudgetReport) {
-    let history_len = history.len();
-    let protected_start = protected_start_index.min(history_len);
-    let (older, protected) = history.split_at(protected_start);
-
+) -> (&'a [ProtocolFrame], BudgetReport) {
     let prelude_tokens = estimate_prelude_tokens(prelude);
     let context_window = model.context_window_tokens();
     let tool_breakdown = if model.supports_tools {
@@ -83,36 +78,21 @@ pub(super) fn retain_history(
     let tools_tokens = tool_breakdown.total();
     let input_budget = effective_input_budget_tokens_for_tool_tokens(model, tools_tokens);
 
-    let mut retained_older = Vec::new();
-    let mut retained_older_tokens = 0_u64;
-
-    let fixed_tokens = prelude_tokens
-        .saturating_add(protected_tokens)
-        .saturating_add(required_fallback_tokens);
-
-    if fixed_tokens < input_budget {
-        for unit in retention_units(older).into_iter().rev() {
-            let cost = estimate_protocol_frame_tokens(unit);
-            let next = fixed_tokens
-                .saturating_add(retained_older_tokens)
-                .saturating_add(cost);
-            if next > input_budget {
-                break;
-            }
-            retained_older.extend(unit.iter().cloned().rev());
-            retained_older_tokens = retained_older_tokens.saturating_add(cost);
+    let mut retained_start = protected_start;
+    let mut retained_tokens = protected_tokens;
+    for unit in retention_units(&history[..protected_start], transcript)
+        .into_iter()
+        .rev()
+    {
+        let next = retained_tokens.saturating_add(estimate_protocol_frame_tokens(unit));
+        if prelude_tokens.saturating_add(next) > input_budget {
+            break;
         }
-        retained_older.reverse();
+        retained_start -= unit.len();
+        retained_tokens = next;
     }
-
-    let mut retained = Vec::with_capacity(retained_older.len() + protected.len());
-    retained.extend(retained_older.iter().cloned());
-    retained.extend(protected.iter().cloned());
-    let retained_history_items = retained.len();
-    let dropped_history_items = history_len.saturating_sub(retained_history_items);
-    let retained_tokens = estimate_protocol_frame_tokens(&retained);
+    let retained = &history[retained_start..];
     let estimated_request_tokens = prelude_tokens
-        .saturating_add(required_fallback_tokens)
         .saturating_add(retained_tokens)
         .saturating_add(tools_tokens);
 
@@ -130,11 +110,11 @@ pub(super) fn retain_history(
             estimated_retained_history_tokens: retained_tokens,
             estimated_tools_tokens: tools_tokens,
             estimated_tool_breakdown: tool_breakdown,
-            estimated_required_fallback_tokens: required_fallback_tokens,
-            original_history_items: history_len,
-            retained_history_items,
-            dropped_history_items,
-            truncated: dropped_history_items > 0,
+            estimated_required_fallback_tokens: 0,
+            original_history_items: history.len(),
+            retained_history_items: retained.len(),
+            dropped_history_items: retained_start,
+            truncated: retained_start > 0,
             plan_total_prompt_tokens: 0,
             plan_stable_prompt_tokens: 0,
             plan_volatile_prompt_tokens: 0,
@@ -145,11 +125,12 @@ pub(super) fn retain_history(
 }
 
 /// A tool-call batch and all of its outputs are retained atomically.
-fn retention_units(frames: &[ProtocolFrame]) -> Vec<&[ProtocolFrame]> {
-    let transcript = validate_history_items_complete(&history_items_from_frames(frames), None)
-        .expect("history was validated before retention");
+fn retention_units<'a>(
+    frames: &'a [ProtocolFrame],
+    transcript: &ProtocolTranscript,
+) -> Vec<&'a [ProtocolFrame]> {
     let mut group_end_by_start = std::collections::BTreeMap::new();
-    for group in transcript.tool_call_groups {
+    for group in &transcript.tool_call_groups {
         let end = group
             .tool_output_indexes
             .iter()
@@ -178,7 +159,7 @@ pub(super) fn expand_protected_start_to_group_with_transcript(
 fn estimate_protocol_frame_tokens(frames: &[ProtocolFrame]) -> u64 {
     frames
         .iter()
-        .map(|frame| estimate_history_item_tokens(&frame.to_history_item()))
+        .map(|frame| estimate_history_item_tokens(&frame.item))
         .sum()
 }
 

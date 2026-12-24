@@ -84,7 +84,7 @@ impl ToolHandler for SkillTool {
             "name": entry.name.clone(),
             "description": entry.description.clone(),
             "content": entry.content.clone(),
-            "base_dir": entry.base_dir.display().to_string(),
+            "base_dir": entry.path.parent().map(|base| base.display().to_string()),
             "location": entry.location.clone(),
             "path": entry.path.display().to_string(),
             "files": entry.sample_files()?,

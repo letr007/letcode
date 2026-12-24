@@ -392,6 +392,34 @@ fn composer_draft_keeps_boundary_skill_tokens_after_outer_text_trim() {
 }
 
 #[test]
+fn reselecting_a_skill_drops_only_its_saved_material() {
+    let mut state = TuiState::default();
+    let mut history = UserMessageContent::from("review")
+        .with_selected_skills(vec!["audit".into(), "legacy".into()]);
+    history.skill_material = vec![
+        UserSkillMaterial {
+            name: "audit".into(),
+            content: Some("original".into()),
+        },
+        UserSkillMaterial {
+            name: "legacy".into(),
+            content: None,
+        },
+    ];
+    state.set_composer_content(history.clone());
+    assert_eq!(state.composer_content(), history);
+    assert!(!state.add_composer_skill("audit".into()));
+    assert!(state.remove_composer_token_at_marker(0));
+    assert!(state.add_composer_skill("audit".into()));
+    let reselected = state.composer_content();
+    assert_eq!(reselected.selected_skills, history.selected_skills);
+    assert_eq!(reselected.skill_material, history.skill_material[1..]);
+    assert!(state.undo_composer_edit());
+    assert!(state.undo_composer_edit());
+    assert_eq!(state.composer_content(), history);
+}
+
+#[test]
 fn composer_numbers_images_and_files_separately_and_restores_them() {
     let mut state = TuiState::default();
     state.add_composer_attachment(UserAttachment::from_bytes("a.png", "image/png", b"png"));

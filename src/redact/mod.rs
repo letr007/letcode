@@ -473,7 +473,6 @@ pub(crate) fn mask_item(
             *text = masker.mask_tracked(text, &cancel)?;
         }
         HistoryItem::UserMessage { content } => {
-            let skills = content.selected_skills.clone();
             let mut parts = Vec::with_capacity(content.parts().len());
             for part in content.parts() {
                 match part {
@@ -484,8 +483,7 @@ pub(crate) fn mask_item(
                     part => parts.push(part),
                 }
             }
-            *content = crate::user_content::UserMessageContent::from_parts(parts)
-                .with_selected_skills(skills);
+            content.replace_parts(parts);
         }
         HistoryItem::AssistantTurn { parts } => {
             for part in parts {

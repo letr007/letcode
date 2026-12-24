@@ -23,8 +23,12 @@ fn image_attachment_from_bytes_builds_stable_data_url_descriptor() {
 
 #[test]
 fn serialization_persists_only_canonical_ordered_parts() {
-    let content = UserMessageContent::new("before", vec![image("one")])
+    let mut content = UserMessageContent::new("before", vec![image("one")])
         .with_selected_skills(vec!["rust-audit".into()]);
+    content.skill_material.push(UserSkillMaterial {
+        name: "rust-audit".into(),
+        content: Some("the recorded version".into()),
+    });
     let json = serde_json::to_value(&content).expect("content serializes");
 
     assert!(json.get("text").is_none());

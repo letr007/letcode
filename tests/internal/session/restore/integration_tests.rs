@@ -281,6 +281,63 @@ input_images = {supports_images}
 }
 
 #[test]
+fn session_replacement_starts_with_the_cold_instruction_budget() {
+    use crate::session::lifecycle::{
+        prepare_new_session_install_with_route, prepare_new_session_package,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = test_agent();
+    agent.set_model_catalog(std::collections::HashMap::from([(
+        agent.model().to_owned(),
+        crate::request_builder::ModelRequestMetadata {
+            effective_input_limit_tokens: Some(8192),
+            ..Default::default()
+        },
+    )]));
+    let live = Arc::new(Mutex::new(TranscriptRecorder::create(dir.path()).unwrap()));
+    let instructions = [crate::guidance::instructions::Instruction {
+        path: dir.path().join("AGENTS.md"),
+        content: "a".repeat(40_000),
+    }];
+    let cold = agent.session_token_usage().unwrap();
+    agent.install_instructions(&instructions);
+    let new =
+        prepare_new_session_package(dir.path(), agent.model(), None, agent.subagents_policy())
+            .unwrap();
+    let install = prepare_new_session_install_with_route(&agent, &live, new, None, None).unwrap();
+    install.commit(&mut agent, &live);
+    assert_eq!(agent.session_token_usage().unwrap(), cold);
+
+    let mut target = TranscriptRecorder::create(dir.path()).unwrap();
+    target.record_session_started(agent.model()).unwrap();
+    target.record_user_message("question").unwrap();
+    let id = target.session_id().to_owned();
+    drop(target);
+    let resume = prepare_resume_package(dir.path(), id).unwrap();
+    let expected =
+        restored_session_token_usage(&agent, agent.model(), &resume.snapshot.snapshot).unwrap();
+    agent.install_instructions(&instructions);
+    agent
+        .restore_runtime_snapshot(agent.runtime_snapshot_for_test().clone())
+        .unwrap();
+    let install = prepare_routed_resume_install(&agent, &live, resume, None, None).unwrap();
+    assert!(
+        agent
+            .session_token_usage()
+            .unwrap_err()
+            .to_string()
+            .contains("protected current context exceeds input budget")
+    );
+    let (_, usage) = install.commit(&mut agent, &live, PermissionMode::Default);
+    assert_eq!(usage, expected);
+    assert_eq!(
+        agent.session_token_usage().unwrap().used_tokens,
+        usage.used_tokens
+    );
+}
+
+#[test]
 fn session_install_estimates_target_memory_before_swapping_snapshots() {
     use crate::session::lifecycle::{
         prepare_new_session_install_with_route, prepare_new_session_package,

@@ -1,4 +1,4 @@
-import type { AttachmentUploadResponse } from "./types";
+import type { AttachmentUploadResponse, HistorySkills } from "./types";
 
 export interface ComposerAttachment extends AttachmentUploadResponse {
   previewUrl?: string;
@@ -8,6 +8,7 @@ export interface ComposerDraft {
   text: string;
   shellMode: boolean;
   skills: string[];
+  historySkills?: HistorySkills;
 }
 
 export interface StorageLike {
@@ -65,7 +66,13 @@ function normalizeDraft(raw: unknown): ComposerDraft | null {
   if (text.length === 0 && !shellMode && skills.length === 0) {
     return null;
   }
-  return { text, shellMode, skills };
+  const draft: ComposerDraft = { text, shellMode, skills };
+  const source = obj.historySkills as Partial<HistorySkills> | undefined;
+  if (typeof source?.entry_id === "string" && Array.isArray(source.names)) {
+    const names = source.names.filter((name) => skills.includes(name));
+    if (names.length) draft.historySkills = { entry_id: source.entry_id, names };
+  }
+  return draft;
 }
 
 export class ComposerDraftStore {
@@ -140,11 +147,10 @@ export class ComposerDraftStore {
     this.ensureLoaded();
     const existing = this.drafts.get(key);
     if (!existing) return { ...EMPTY_DRAFT, skills: [] };
-    return {
-      text: existing.text,
-      shellMode: existing.shellMode,
-      skills: [...existing.skills],
-    };
+    const draft = { ...existing, skills: [...existing.skills] };
+    const source = existing.historySkills;
+    if (source) draft.historySkills = { entry_id: source.entry_id, names: [...source.names] };
+    return draft;
   }
 
   patch(key: string | null, update: Partial<ComposerDraft>): void {
@@ -156,6 +162,11 @@ export class ComposerDraftStore {
       shellMode: update.shellMode ?? current.shellMode,
       skills: update.skills ? [...update.skills] : [...current.skills],
     };
+    const source = "historySkills" in update ? update.historySkills : current.historySkills;
+    if (source) {
+      const names = source.names.filter((name) => next.skills.includes(name));
+      if (names.length) next.historySkills = { entry_id: source.entry_id, names };
+    }
     this.drafts.delete(key);
     if (next.text.length > 0 || next.shellMode || next.skills.length > 0) {
       this.drafts.set(key, next);

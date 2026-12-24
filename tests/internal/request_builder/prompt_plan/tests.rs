@@ -73,7 +73,10 @@ fn prompt_composition_groups_request_material_by_context_category() {
         model_id: "gpt-test",
         prelude: &[
             PromptMessage::system("system"),
-            PromptMessage::developer_with_origin("skill body", PromptMessageOrigin::SkillMaterial),
+            PromptMessage::developer_with_origin(
+                "skill catalog",
+                PromptMessageOrigin::SkillCatalog,
+            ),
         ],
         snapshot: &RuntimeSnapshot::new("test"),
         selected_frames: &history_items_to_frames(&[

@@ -190,7 +190,6 @@ pub enum PromptRole {
 pub enum PromptMessageOrigin {
     StaticPrelude,
     SkillCatalog,
-    SkillMaterial,
     RuntimeClock,
     RuntimeContextView,
 }
@@ -263,10 +262,6 @@ impl ProtectedContextPolicy {
                         .min(input_budget)
                 }),
         }
-    }
-
-    fn enabled(self) -> bool {
-        self.reserve_tokens > 0
     }
 }
 
@@ -727,26 +722,6 @@ fn ensure_protected_context_within_budget(
 
 fn validate_model_metadata(model: &ModelRequestMetadata) -> Result<()> {
     history_budget::validate_model_metadata(model)
-}
-
-fn retain_history(
-    prelude: &[PromptMessage],
-    history: &[ProtocolFrame],
-    protected_start_index: usize,
-    protected_tokens: u64,
-    model: &ModelRequestMetadata,
-    tools: &[ToolSpec],
-    required_fallback_tokens: u64,
-) -> (Vec<ProtocolFrame>, BudgetReport) {
-    history_budget::retain_history(
-        prelude,
-        history,
-        protected_start_index,
-        protected_tokens,
-        model,
-        tools,
-        required_fallback_tokens,
-    )
 }
 
 pub(crate) fn fact_budget_tokens(context_window_tokens: u64) -> u64 {

@@ -79,19 +79,6 @@ pub(crate) enum FrameVisibility {
     Retired,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum RuntimePromptRole {
-    System,
-    Developer,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct RuntimePromptPayload {
-    pub role: RuntimePromptRole,
-    pub text: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RuntimeFrame {
     pub id: RuntimeFrameId,
@@ -104,9 +91,6 @@ pub(crate) struct RuntimeFrame {
     pub protocol: Option<ProtocolFrameItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    /// Exact detached prompt material. Display summaries must never substitute it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_payload: Option<RuntimePromptPayload>,
 }
 
 impl RuntimeFrame {
@@ -123,7 +107,6 @@ impl RuntimeFrame {
             provenance,
             protocol: None,
             summary: None,
-            prompt_payload: None,
         }
     }
 
@@ -134,11 +117,6 @@ impl RuntimeFrame {
 
     pub(crate) fn with_protocol(mut self, protocol: ProtocolFrameItem) -> Self {
         self.protocol = Some(protocol);
-        self
-    }
-
-    pub(crate) fn with_prompt_payload(mut self, prompt_payload: RuntimePromptPayload) -> Self {
-        self.prompt_payload = Some(prompt_payload);
         self
     }
 }
@@ -214,13 +192,6 @@ pub(crate) struct PromptContributorPlaceholder {
     pub retains_raw_sources: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frame_ids: Vec<RuntimeFrameId>,
-    /// Source protocol representation anchors. These only suppress detached
-    /// fallback while selected and are deliberately not retention authority.
-    ///
-    /// When `retains_raw_sources` is true, `frame_ids` participate in
-    /// compaction protection.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub source_frame_ids: Vec<RuntimeFrameId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -394,27 +365,6 @@ impl RuntimeSnapshot {
         Ok(spans)
     }
 
-    pub(crate) fn active_prompt_payload_contributors(
-        &self,
-    ) -> Vec<(&PromptContributorPlaceholder, &RuntimeFrame)> {
-        self.prompt_contributors
-            .iter()
-            .filter_map(|contributor| {
-                contributor
-                    .frame_ids
-                    .iter()
-                    .find_map(|id| {
-                        self.frames.iter().find(|frame| {
-                            frame.id == *id
-                                && frame.visibility == FrameVisibility::Active
-                                && frame.prompt_payload.is_some()
-                        })
-                    })
-                    .map(|frame| (contributor, frame))
-            })
-            .collect()
-    }
-
     /// Ordered active protocol authority. Metadata may appear anywhere in
     /// `frames`; callers must use this projection rather than storage indexes.
     pub(crate) fn active_protocol_frames(&self) -> Vec<ProtocolFrame> {
@@ -511,25 +461,11 @@ impl RuntimeSnapshot {
                     );
                 }
             }
-            for id in &contributor.source_frame_ids {
-                if !live.contains(id) {
-                    note(
-                        &format!(
-                            "prompt_contributors[{}].source_frame_ids",
-                            contributor.contributor_id
-                        ),
-                        *id,
-                    );
-                }
-            }
         }
         report
     }
 
-    /// Drop compaction/contributor ids that no longer resolve into `frames`.
-    ///
-    /// This reverses the old design mistake of fail-closing live turns on
-    /// multi-writer reference drift: scrub is the integrity repair tool.
+    #[cfg(test)]
     pub(crate) fn scrub_dangling_references(&mut self) -> ReferenceScrubReport {
         let report = self.dangling_reference_report();
         if report.is_empty() {
@@ -550,19 +486,18 @@ impl RuntimeSnapshot {
             .retain(|id| live.contains(id));
         for contributor in &mut self.prompt_contributors {
             contributor.frame_ids.retain(|id| live.contains(id));
-            contributor.source_frame_ids.retain(|id| live.contains(id));
         }
         report
     }
 
-    /// Scrub dangling ids then enforce structural uniqueness.
+    #[cfg(test)]
     pub(crate) fn heal_references(&mut self) -> Result<ReferenceScrubReport> {
         let report = self.scrub_dangling_references();
         if !report.is_empty() {
             warn!(
                 dangling_count = report.entries.len(),
                 entries = ?report.entries,
-                "healed dangling runtime snapshot frame references; continuing without fail-closed turn abort"
+                "removed dangling runtime snapshot frame references"
             );
         }
         self.validate_structure()?;
@@ -576,14 +511,6 @@ impl RuntimeSnapshot {
         let _ = self.scrub_dangling_references();
     }
 
-    /// Integrity check for hot paths.
-    ///
-    /// **Design change:** dangling frame references used to fail-closed and
-    /// abort the live agent turn. That treated multi-writer bookkeeping drift
-    /// as a fatal product error. Dangling ids are now non-fatal here: callers
-    /// with `&mut self` should prefer [`Self::heal_references`]. On shared
-    /// `&self` paths we only fail on unrecoverable duplicate identities and
-    /// log dangling drift.
     pub(crate) fn validate_references(&self) -> Result<()> {
         self.validate_structure()?;
         let dangling = self.dangling_reference_report();
@@ -591,7 +518,7 @@ impl RuntimeSnapshot {
             warn!(
                 dangling_count = dangling.entries.len(),
                 entries = ?dangling.entries,
-                "runtime snapshot has dangling frame references; not fail-closing (call heal_references on mut path)"
+                "runtime snapshot has dangling frame references"
             );
         }
         Ok(())

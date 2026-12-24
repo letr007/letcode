@@ -227,7 +227,7 @@ where
         .cloned()
         .ok_or_else(|| anyhow!("normal Agent turn requires an installed resolved model route"))?;
     let protocol = resolved_protocol(&route)?;
-    let turn_prelude = agent.try_prepare_turn_prelude_with_skills(&user_content.selected_skills)?;
+    let turn_prelude = agent.turn_prelude();
     let protected_start_index = agent.active_history_items().len();
     let previous_turn_start_index = agent.turn.current_turn_start_index;
     agent.turn.current_turn_start_index = Some(protected_start_index);

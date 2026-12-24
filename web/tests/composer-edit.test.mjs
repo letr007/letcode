@@ -155,14 +155,25 @@ test("history selection replaces the draft as one undoable edit, including skill
     },
   };
   const selected = historyDraftSnapshot({
-    text: "recalled", selected_skills: ["inspect"],
+    entry_id: "entry-3", text: "recalled", selected_skills: ["inspect"],
     attachments: [{ attachment_id: "new", label: "spec.pdf" }],
   });
   history.record(before, "discrete", selected.selectionEnd);
   assert.equal(selected.shellMode, false);
+  assert.deepEqual(selected.resources.historySkills, { entry_id: "entry-3", names: ["inspect"] });
   assert.equal(selected.selectionEnd, selected.text.length);
   assert.deepEqual(history.undo(selected), before);
   assert.equal(history.undo(before), null);
   assert.deepEqual(history.redo(before), selected);
   assert.deepEqual(history.undo(selected), before);
+
+  const queued = historyDraftSnapshot({
+    submission_id: "queued", text: "", selected_skills: ["review", "inspect"], attachment_count: 1,
+    history_skills: { entry_id: "entry-7", names: ["inspect"] },
+  });
+  history.record(before, "discrete", queued.selectionEnd);
+  assert.deepEqual(queued.resources.attachments, []);
+  assert.deepEqual(queued.resources.historySkills, { entry_id: "entry-7", names: ["inspect"] });
+  assert.deepEqual(history.undo(queued), before);
+  assert.deepEqual(history.redo(before), queued);
 });

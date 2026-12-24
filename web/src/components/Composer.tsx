@@ -22,7 +22,6 @@ import {
   setProcessMode,
 } from "../preferences";
 import {
-  attachSkill,
   clearAttachedSkills,
   compact,
   detachSkill,
@@ -44,10 +43,10 @@ import {
   composerDraftKey,
   composerDrafts,
 } from "../composerDrafts";
-import type { HistoryDraft, ModelOptionView } from "../types";
+import type { HistoryDraft, ModelOptionView, QueuedPromptView } from "../types";
 import type { SettingsTab } from "./SettingsModal";
 
-export type ComposerRecall = (content: string | HistoryDraft) => void;
+export type ComposerRecall = (content: QueuedPromptView | HistoryDraft) => void;
 
 interface ComposerProps {
   introLayout?: boolean;
@@ -750,10 +749,14 @@ export function Composer(props: ComposerProps) {
     };
   }
 
-  function currentDraftSnapshot(): ComposerSnapshot {
+  function currentDraftSnapshot() {
     return {
       ...currentComposerSnapshot(),
-      resources: { attachments: attachments(), skills: [...store.attachedSkills] },
+      resources: {
+        attachments: attachments(),
+        skills: [...store.attachedSkills],
+        historySkills: composerDrafts.get(draftKey()).historySkills,
+      },
     };
   }
 
@@ -772,7 +775,7 @@ export function Composer(props: ComposerProps) {
       setUploadingCount(0);
       setUploadError(null);
       setAttachments(snapshot.resources.attachments);
-      setAttachedSkills(snapshot.resources.skills);
+      setAttachedSkills(snapshot.resources.skills, snapshot.resources.historySkills ?? null);
     }
     setShellMode(snapshot.shellMode);
     setText(snapshot.text);
@@ -907,10 +910,10 @@ export function Composer(props: ComposerProps) {
 
   createEffect(() => {
     props.onRegisterRecall?.((recalled) => {
-      if (typeof recalled === "string") {
-        undoHistory.record(currentComposerSnapshot(), "discrete", recalled.length);
+      if ("submission_id" in recalled && !recalled.selected_skills?.length) {
+        undoHistory.record(currentComposerSnapshot(), "discrete", recalled.text.length);
         setShellMode(false);
-        setText((prev) => (prev.trim() ? `${recalled}\n${prev}` : recalled));
+        setText((prev) => (prev.trim() ? `${recalled.text}\n${prev}` : recalled.text));
       } else {
         undoHistory.record(currentDraftSnapshot(), "discrete", recalled.text.length);
         applyComposerSnapshot(historyDraftSnapshot(recalled));
@@ -1048,7 +1051,8 @@ export function Composer(props: ComposerProps) {
       return;
     }
     const submitKey = draftKey();
-    const skills = [...store.attachedSkills];
+    const submitted = currentDraftSnapshot();
+    const { skills, historySkills } = submitted.resources;
     if (props.introLayout && store.snapshot && textareaRef) {
       props.onFirstSubmit?.(textareaRef, keyboard);
     }
@@ -1064,7 +1068,7 @@ export function Composer(props: ComposerProps) {
     }
     try {
       const ids = currentAttachments.map((item) => item.attachment_id);
-      const ok = await sendPrompt(trimmed, ids, skills);
+      const ok = await sendPrompt(trimmed, ids, skills, historySkills);
       if (ok) {
         setUploadError(null);
         if (trimmed) {
@@ -1087,13 +1091,11 @@ export function Composer(props: ComposerProps) {
         }
         return;
       }
-      setText((prev) => (trimmed && prev.trim().length === 0 ? trimmed : prev));
-      setAttachments((prev) => {
-        const restoredIds = new Set(currentAttachments.map((item) => item.attachment_id));
-        return [...currentAttachments, ...prev.filter((item) => !restoredIds.has(item.attachment_id))];
-      });
-      for (const skill of skills) {
-        attachSkill(skill);
+      if (hasInput() || shellMode() || uploading()) {
+        undoHistory.record(submitted, "discrete", text().length);
+        showNotice(t("composer.undoUnsent"));
+      } else {
+        applyComposerSnapshot(submitted);
       }
     } finally {
       setSending(false);

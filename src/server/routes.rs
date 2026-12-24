@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -35,6 +35,7 @@ use crate::session::lifecycle::ResolveSessionError;
 use crate::session::resolve_session_prefix;
 use crate::user_content::{
     AttachmentMedia, MAX_BINARY_ATTACHMENT_BYTES, UserAttachment, UserMessageContent,
+    UserMessagePart,
 };
 
 #[cfg(test)]
@@ -863,15 +864,53 @@ async fn submit_prompt(
     Json(payload): Json<SubmitPromptRequest>,
 ) -> Result<StatusCode, ApiError> {
     let bridge = state.sessions.bridge_for(payload.session_id.as_deref())?;
+    let session_id = bridge.current_session_id();
+    let mut selected_skills = Vec::new();
+    let mut seen = HashSet::new();
+    for skill in &payload.selected_skills {
+        let name = skill.trim();
+        if !name.is_empty() && seen.insert(name) {
+            selected_skills.push(name.to_owned());
+        }
+    }
+    let mut skill_material = Vec::new();
+    if let Some(source) = &payload.history_skills {
+        let owner = session_id.clone();
+        let entry_id = source.entry_id.clone();
+        let sessions_dir = state.sessions_dir.clone();
+        let original = tokio::task::spawn_blocking(move || {
+            history_user_message(&sessions_dir, &owner, &entry_id)
+                .map(|content| content.map(|content| content.skill_material))
+        })
+        .await
+        .map_err(|error| ApiError::internal(format!("history skills read join failed: {error}")))??
+        .ok_or_else(|| ApiError::bad_request("history_skills must reference a user message"))?;
+        let mut retained = source
+            .names
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        for skill in original {
+            if seen.contains(skill.name.as_str()) && retained.remove(skill.name.as_str()) {
+                skill_material.push(skill);
+            }
+        }
+        if !retained.is_empty() {
+            return Err(ApiError::bad_request(
+                "retained skills must be selected in both messages",
+            ));
+        }
+        if bridge.current_session_id() != session_id {
+            return Err(ApiError::conflict("the active session has changed"));
+        }
+    }
     let attachments = state
         .attachments
-        .take_many(&bridge.current_session_id(), &payload.attachment_ids)?;
-    bridge.submit_prompt(
-        payload.submission_id,
-        payload.text,
-        attachments,
-        payload.selected_skills,
-    )?;
+        .take_many(&session_id, &payload.attachment_ids)?;
+    let mut content =
+        UserMessageContent::new(payload.text, attachments).with_selected_skills(selected_skills);
+    content.skill_material = skill_material;
+    bridge.submit_prompt(payload.submission_id, content, payload.history_skills)?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -1370,29 +1409,40 @@ async fn get_session_history(
     Ok(Json(history))
 }
 
-fn prepare_history_attachments(
+fn history_user_message(
     sessions_dir: &Path,
     session_id: &str,
     entry_id: &str,
-) -> Result<Vec<PreparedAttachment>, ApiError> {
+) -> Result<Option<UserMessageContent>, ApiError> {
     let Some(sequence) = entry_id
         .strip_prefix("entry-")
         .and_then(|id| id.parse::<u64>().ok())
         .filter(|&id| id != 0)
     else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let records = load_session_records(sessions_dir, session_id).map_err(map_session_load_error)?;
     let Some(record) = records
         .into_iter()
         .find(|record| record.sequence == sequence)
     else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     if record.session_id != session_id {
         return Err(ApiError::conflict("the active session has changed"));
     }
     let TranscriptEvent::UserMessage { content } = record.event else {
+        return Ok(None);
+    };
+    Ok(Some(content))
+}
+
+fn prepare_history_attachments(
+    sessions_dir: &Path,
+    session_id: &str,
+    entry_id: &str,
+) -> Result<Vec<PreparedAttachment>, ApiError> {
+    let Some(content) = history_user_message(sessions_dir, session_id, entry_id)? else {
         return Ok(Vec::new());
     };
     if content.attachments.len() > MAX_STORED_ATTACHMENTS {
@@ -1472,11 +1522,20 @@ async fn retry_message(
                 "message '{message_id}' is not a user message"
             )));
         };
-        let content = match text {
-            Some(text) => UserMessageContent::new(text, content.attachments.clone())
-                .with_selected_skills(content.selected_skills.clone()),
-            None => content.clone(),
-        };
+        if record.session_id != resolved_id {
+            return Err(ApiError::conflict("the active session has changed"));
+        }
+        let mut content = content.clone();
+        if let Some(text) = text
+            && text != content.text
+        {
+            let mut parts = std::mem::take(&mut content.parts);
+            parts.retain(|part| matches!(part, UserMessagePart::Attachment { .. }));
+            if !text.is_empty() {
+                parts.insert(0, UserMessagePart::Text { text });
+            }
+            content.replace_parts(parts);
+        }
         if content.is_empty() {
             return Err(ApiError::bad_request(
                 "retried message must include text, attachments or skills",
@@ -3961,21 +4020,13 @@ fn restore_transcript_records_for_session(records: &mut [TranscriptRecord], sess
 }
 
 fn restore_user_message(values: &crate::redact::RestoreMap, content: &mut UserMessageContent) {
-    use crate::user_content::UserMessagePart;
-
-    for part in &mut content.parts {
+    let mut parts = std::mem::take(&mut content.parts);
+    for part in &mut parts {
         if let UserMessagePart::Text { text } = part {
             *text = crate::redact::restore_text(values, text);
         }
     }
-    content.text = content
-        .parts
-        .iter()
-        .filter_map(|part| match part {
-            UserMessagePart::Text { text } => Some(text.as_str()),
-            UserMessagePart::Attachment { .. } => None,
-        })
-        .collect();
+    content.replace_parts(parts);
 }
 
 fn restore_transcript_event(values: &crate::redact::RestoreMap, event: &mut TranscriptEvent) {
@@ -4109,6 +4160,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     sequence: record.sequence,
                     id: format!("seq-{}", record.sequence),
                     role: "user".to_string(),
+                    selected_skills: content.selected_skills.clone(),
                     text: content.text.clone(),
                     reasoning: None,
                     attachments,
@@ -4152,6 +4204,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                         sequence: record.sequence,
                         id: format!("seq-{}", record.sequence),
                         role: "assistant".to_string(),
+                        selected_skills: Vec::new(),
                         text,
                         reasoning,
                         attachments: Vec::new(),
@@ -4166,6 +4219,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     sequence: record.sequence,
                     id: format!("seq-{}", record.sequence),
                     role: "assistant".to_string(),
+                    selected_skills: Vec::new(),
                     text: content.clone(),
                     reasoning,
                     attachments: Vec::new(),
@@ -4199,6 +4253,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     sequence: record.sequence,
                     id: format!("seq-{}", record.sequence),
                     role: "assistant".to_string(),
+                    selected_skills: Vec::new(),
                     text: text.clone().unwrap_or_default(),
                     reasoning,
                     attachments: Vec::new(),
@@ -4228,6 +4283,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                         sequence: record.sequence,
                         id: format!("seq-{}", record.sequence),
                         role: "assistant".to_string(),
+                        selected_skills: Vec::new(),
                         text: String::new(),
                         reasoning: pending_reasoning.take(),
                         attachments: Vec::new(),
@@ -4273,6 +4329,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     sequence: record.sequence,
                     id: format!("seq-{}", record.sequence),
                     role: "summary".to_string(),
+                    selected_skills: Vec::new(),
                     text: compaction.summary.clone(),
                     reasoning: None,
                     attachments: Vec::new(),
@@ -4295,6 +4352,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     sequence: record.sequence,
                     id: id.clone(),
                     role: "activity".to_string(),
+                    selected_skills: Vec::new(),
                     text: summary.clone(),
                     reasoning: None,
                     attachments: Vec::new(),

@@ -1,11 +1,10 @@
-use crate::protocol_frames::{ProtocolFrame, ProtocolFrameItem, ProtocolTranscript};
+use crate::protocol_frames::{ProtocolFrame, ProtocolFrameItem};
 use crate::request_builder::{
     BudgetReport, HistoryItem, ModelRequestMetadata, PromptMessage, PromptMessageOrigin,
     PromptRole, ProtectedContextPolicy, ToolSpec, estimate_history_item_tokens,
 };
 use crate::runtime_context::{
-    PromptContributorKind, RuntimeFrameId, RuntimeFrameProvenance, RuntimePromptRole,
-    RuntimeSnapshot, RuntimeSource,
+    PromptContributorKind, RuntimeFrameProvenance, RuntimeSnapshot, RuntimeSource,
 };
 use crate::user_content::{UserAttachment, UserMessageContent};
 use serde::{Deserialize, Serialize};
@@ -175,202 +174,59 @@ impl PromptPlanner {
         enforce_budget: bool,
     ) -> anyhow::Result<PlannedPrompt> {
         input.snapshot.validate_references()?;
-        let mut active_history_frames = super::provider_visible_protocol_frames(input.snapshot);
-        super::project_model_images(&mut active_history_frames, input.model);
-        let active_protected_start_index =
-            super::protected_start_index_for_snapshot(input.snapshot, &active_history_frames);
-        let effective = effective_runtime_prompt(
-            input.prelude,
-            &active_history_frames,
-            active_protected_start_index,
-        )?;
-        let effective_prelude = effective.prelude;
-        let effective_history_frames = effective.history_frames;
-        let effective_history = super::history_items_from_frames(&effective_history_frames);
-        let effective_protected_start_index = effective.protected_start_index;
-        let effective_transcript = effective.transcript;
-        let effective_protected_start_index =
+        let mut frames = super::provider_visible_protocol_frames(input.snapshot);
+        super::project_model_images(&mut frames, input.model);
+        let history = super::history_items_from_frames(&frames);
+        let protected_start = super::protected_start_index_for_snapshot(input.snapshot, &frames);
+        let transcript = super::validate_history_items_complete(&history, Some(protected_start))?;
+        let protected_start =
             super::history_budget::expand_protected_start_to_group_with_transcript(
-                &effective_transcript,
-                effective_protected_start_index,
+                &transcript,
+                protected_start,
             )?;
-
         super::validate_model_metadata(input.model)?;
-        let protected_start = effective_protected_start_index.min(effective_history.len());
-        let protected_tokens =
-            super::estimate_history_tokens(&effective_history[protected_start..]);
-        let (frames, budget, protected_ceiling) = select_history_with_required_fallbacks(
-            input.snapshot,
-            &effective_prelude,
-            &effective_history_frames,
-            effective_protected_start_index,
+        let protected_tokens = super::estimate_history_tokens(&history[protected_start..]);
+        let (selected_frames, mut budget) = super::history_budget::retain_history(
+            input.prelude,
+            &frames,
+            &transcript,
+            protected_start,
             protected_tokens,
             input.model,
             input.tools,
-            input.protected_context_policy,
-            enforce_budget,
-        )?;
-        super::validate_history_items_complete(
-            &super::history_items_from_frames(&frames),
-            Some(effective_protected_start_index),
-        )?;
+        );
+        if enforce_budget {
+            super::ensure_protected_context_within_budget(
+                budget.input_budget_tokens,
+                budget.estimated_prelude_tokens,
+                protected_tokens,
+            )?;
+        }
+        budget.protected_reserve_tokens = input.protected_context_policy.reserve_tokens;
+        budget.protected_safe_ceiling_tokens = budget
+            .input_budget_tokens
+            .saturating_sub(budget.estimated_prelude_tokens)
+            .saturating_sub(budget.protected_reserve_tokens);
+        budget.estimated_unaddressable_protected_tokens = protected_tokens;
+
+        let mut prelude = input.prelude.to_vec();
+        prelude.sort_by_key(|message| {
+            !matches!(
+                message.origin,
+                PromptMessageOrigin::StaticPrelude | PromptMessageOrigin::SkillCatalog
+            )
+        });
         let prompt_plan = build_prompt_plan(PromptPlanBuildInput {
             model_id: input.model_id,
-            prelude: &effective_prelude,
+            prelude: &prelude,
             snapshot: input.snapshot,
-            selected_frames: &frames,
+            selected_frames,
             segment_order_offset: 0,
-            protected_suffix_len: effective_history
-                .len()
-                .saturating_sub(effective_protected_start_index.min(effective_history.len())),
+            protected_suffix_len: history.len() - protected_start,
         });
-        let mut budget = budget;
-        budget.estimated_protected_tokens = protected_tokens;
-        budget.protected_safe_ceiling_tokens = protected_ceiling;
-        budget.protected_reserve_tokens = input.protected_context_policy.reserve_tokens;
-        budget.estimated_unaddressable_protected_tokens = protected_tokens;
         Ok(PlannedPrompt {
             prompt_plan,
             budget,
-        })
-    }
-}
-
-struct EffectiveRuntimePrompt {
-    prelude: Vec<PromptMessage>,
-    history_frames: Vec<ProtocolFrame>,
-    protected_start_index: usize,
-    transcript: ProtocolTranscript,
-}
-
-fn select_history_with_required_fallbacks(
-    snapshot: &RuntimeSnapshot,
-    prelude: &[PromptMessage],
-    history_frames: &[ProtocolFrame],
-    protected_start_index: usize,
-    protected_tokens: u64,
-    model: &ModelRequestMetadata,
-    tools: &[ToolSpec],
-    protected_context_policy: ProtectedContextPolicy,
-    enforce_budget: bool,
-) -> anyhow::Result<(Vec<ProtocolFrame>, BudgetReport, u64)> {
-    let contributors = snapshot.active_prompt_payload_contributors();
-    let mut fallback_tokens = 0u64;
-    let mut frames = Vec::new();
-    let mut budget = None;
-    for _ in 0..=contributors.len() {
-        let (selected, selected_budget) = super::retain_history(
-            prelude,
-            history_frames,
-            protected_start_index,
-            protected_tokens,
-            model,
-            tools,
-            fallback_tokens,
-        );
-        let selected_ids = selected
-            .iter()
-            .filter_map(|frame| frame.runtime_frame_id)
-            .collect::<std::collections::BTreeSet<_>>();
-        let next = contributors
-            .iter()
-            .filter(|(contributor, _)| {
-                !contributor
-                    .source_frame_ids
-                    .iter()
-                    .any(|id| selected_ids.contains(id))
-            })
-            .map(|(_, frame)| {
-                frame
-                    .prompt_payload
-                    .as_ref()
-                    .map(|payload| {
-                        estimate_history_item_tokens(&HistoryItem::ContextSummary {
-                            text: payload.text.clone(),
-                        })
-                    })
-                    .unwrap_or(0)
-            })
-            .sum::<u64>();
-        frames = selected;
-        budget = Some(selected_budget);
-        if next == fallback_tokens {
-            break;
-        }
-        fallback_tokens = next;
-    }
-    let budget = budget.expect("fixed-point selection executes at least once");
-    if budget.estimated_required_fallback_tokens != fallback_tokens {
-        anyhow::bail!("skill prompt fallback selection did not converge");
-    }
-
-    // Keep the same admission surface as before extraction: reserve required
-    // detached payload tokens first, then optionally keep a protected reserve.
-    let hard_protected_ceiling = budget
-        .input_budget_tokens
-        .saturating_sub(budget.estimated_prelude_tokens)
-        .saturating_sub(budget.estimated_required_fallback_tokens);
-    let protected_ceiling = if protected_context_policy.enabled() {
-        hard_protected_ceiling.saturating_sub(protected_context_policy.reserve_tokens)
-    } else {
-        hard_protected_ceiling
-    };
-    if enforce_budget {
-        super::ensure_protected_context_within_budget(
-            budget.input_budget_tokens,
-            budget
-                .estimated_prelude_tokens
-                .saturating_add(budget.estimated_required_fallback_tokens),
-            budget.estimated_protected_tokens,
-        )?;
-    }
-    Ok((frames, budget, protected_ceiling))
-}
-
-/// Materializes provider-visible runtime material in canonical order.
-fn effective_runtime_prompt(
-    input_prelude: &[PromptMessage],
-    active_history_frames: &[ProtocolFrame],
-    active_protected_start_index: usize,
-) -> anyhow::Result<EffectiveRuntimePrompt> {
-    {
-        let mut stable_prelude = input_prelude
-            .iter()
-            .filter(|message| {
-                matches!(
-                    message.origin,
-                    PromptMessageOrigin::StaticPrelude
-                        | PromptMessageOrigin::SkillCatalog
-                        | PromptMessageOrigin::SkillMaterial
-                )
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        // Do not encode volatile developer packets as synthetic history
-        // frames: that would make the protocol sequence non-canonical.
-        stable_prelude.extend(
-            input_prelude
-                .iter()
-                .filter(|message| {
-                    !matches!(
-                        message.origin,
-                        PromptMessageOrigin::StaticPrelude
-                            | PromptMessageOrigin::SkillCatalog
-                            | PromptMessageOrigin::SkillMaterial
-                    )
-                })
-                .cloned(),
-        );
-        let history = super::history_items_from_frames(active_history_frames);
-        let transcript =
-            super::validate_history_items_complete(&history, Some(active_protected_start_index))?;
-        let protected_start_index = active_protected_start_index.min(active_history_frames.len());
-        let history_frames = active_history_frames.to_vec();
-        Ok(EffectiveRuntimePrompt {
-            prelude: stable_prelude,
-            history_frames,
-            protected_start_index,
-            transcript,
         })
     }
 }
@@ -523,46 +379,25 @@ pub(crate) struct PromptPlanBuildInput<'a> {
     pub protected_suffix_len: usize,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct SelectedRuntimePromptMaterial {
-    pub contributor_id: String,
-    pub contributor_kind: PromptContributorKind,
-    pub label: Option<String>,
-    pub provenance: RuntimeFrameProvenance,
-    pub frame_id: RuntimeFrameId,
-    pub role: RuntimePromptRole,
-    pub text: String,
-}
-
-pub(crate) fn build_prompt_plan(input: PromptPlanBuildInput<'_>) -> PromptPlan {
-    build_prompt_plan_with_runtime_material(input, true)
-}
-
 pub(crate) fn build_prompt_plan_suffix(
     model_id: &str,
     snapshot: &RuntimeSnapshot,
     selected_frames: &[ProtocolFrame],
     segment_order_offset: usize,
 ) -> PromptPlan {
-    let mut suffix = build_prompt_plan_with_runtime_material(
-        PromptPlanBuildInput {
-            model_id,
-            prelude: &[],
-            snapshot,
-            selected_frames,
-            segment_order_offset,
-            protected_suffix_len: selected_frames.len(),
-        },
-        false,
-    );
+    let mut suffix = build_prompt_plan(PromptPlanBuildInput {
+        model_id,
+        prelude: &[],
+        snapshot,
+        selected_frames,
+        segment_order_offset,
+        protected_suffix_len: selected_frames.len(),
+    });
     canonicalize_prompt_plan_preserving_offset(&mut suffix, segment_order_offset);
     suffix
 }
 
-fn build_prompt_plan_with_runtime_material(
-    input: PromptPlanBuildInput<'_>,
-    include_runtime_material: bool,
-) -> PromptPlan {
+pub(crate) fn build_prompt_plan(input: PromptPlanBuildInput<'_>) -> PromptPlan {
     let mut builder = PromptPlanBuilder::new(input.model_id, input.segment_order_offset);
 
     for message in input.prelude {
@@ -588,68 +423,6 @@ fn build_prompt_plan_with_runtime_material(
         });
     }
 
-    let selected_ids = input
-        .selected_frames
-        .iter()
-        .filter_map(|frame| frame.runtime_frame_id)
-        .collect::<std::collections::BTreeSet<_>>();
-    let prompt_material = if include_runtime_material {
-        input
-            .snapshot
-            .active_prompt_payload_contributors()
-            .into_iter()
-            .filter_map(|(contributor, frame)| {
-                let payload = frame.prompt_payload.as_ref()?;
-                (!contributor
-                    .source_frame_ids
-                    .iter()
-                    .any(|id| selected_ids.contains(id)))
-                .then(|| SelectedRuntimePromptMaterial {
-                    contributor_id: contributor.contributor_id.clone(),
-                    contributor_kind: contributor.kind,
-                    label: contributor.label.clone(),
-                    provenance: frame.provenance.clone(),
-                    frame_id: frame.id,
-                    role: payload.role,
-                    text: payload.text.clone(),
-                })
-            })
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    for material in &prompt_material {
-        let role = match material.role {
-            RuntimePromptRole::System => PromptSegmentRole::System,
-            RuntimePromptRole::Developer => PromptSegmentRole::Developer,
-        };
-        builder.push_segment(NewPromptSegment {
-            contributor_kind: material.contributor_kind,
-            contributor_label: material.label.clone(),
-            role,
-            stability: PromptSegmentStability::Stable,
-            retention: PromptSegmentRetention::Required,
-            protection: PromptSegmentProtection {
-                retained: true,
-                ..PromptSegmentProtection::default()
-            },
-            provenance: material.provenance.clone(),
-            source_key: Some(format!(
-                "{}:{}",
-                material.contributor_id,
-                material.frame_id.as_u64()
-            )),
-            source_label: Some(material.contributor_id.clone()),
-            token_estimate: Some(estimate_history_item_tokens(&HistoryItem::ContextSummary {
-                text: material.text.clone(),
-            })),
-            text: material.text.clone(),
-            content: PromptSegmentContent::Text {
-                text: material.text.clone(),
-            },
-        });
-    }
-
     let protected_suffix_len = input.protected_suffix_len.min(input.selected_frames.len());
     let current_turn_start = input
         .selected_frames
@@ -667,21 +440,8 @@ fn build_prompt_plan_with_runtime_material(
                     .map(|runtime_frame| runtime_frame.provenance.clone())
             })
         });
-        let mut classification =
+        let classification =
             classify_history_frame(frame, index >= current_turn_start, provenance.as_ref());
-        if !matches!(
-            frame.item,
-            ProtocolFrameItem::AssistantTurn { .. } | ProtocolFrameItem::ToolOutput { .. }
-        ) && let Some(contributor) = frame.runtime_frame_id.and_then(|id| {
-            input
-                .snapshot
-                .prompt_contributors
-                .iter()
-                .find(|contributor| contributor.source_frame_ids.contains(&id))
-        }) {
-            classification.kind = PromptContributorKind::SkillMaterial;
-            classification.label = contributor.label.clone();
-        }
         let provenance =
             provenance.unwrap_or_else(|| RuntimeFrameProvenance::new(classification.source));
         builder.push_segment(NewPromptSegment {
@@ -705,9 +465,9 @@ fn build_prompt_plan_with_runtime_material(
                     .unwrap_or_else(|| frame.stable_prompt_key()),
             ),
             source_label: Some(frame.prompt_source_label().to_string()),
-            token_estimate: Some(estimate_history_item_tokens(&frame.to_history_item())),
-            text: history_item_text(&frame.to_history_item()),
-            content: history_item_content(&frame.to_history_item()),
+            token_estimate: Some(estimate_history_item_tokens(&frame.item)),
+            text: history_item_text(&frame.item),
+            content: history_item_content(&frame.item),
         });
     }
 
@@ -764,10 +524,6 @@ pub(crate) fn canonicalize_prompt_plan(mut plan: PromptPlan) -> PromptPlan {
     let mut history = Vec::new();
     let mut current = Vec::new();
     for segment in plan.segments.drain(..) {
-        // Protocol frames take precedence over contributor classification. In
-        // particular, a resolved skill output must remain beside the
-        // assistant call that introduced it rather than moving into kernel
-        // material ahead of that call.
         if matches!(
             segment.content,
             PromptSegmentContent::AssistantToolCalls { .. }
@@ -1035,12 +791,6 @@ fn classify_prelude_message(message: &PromptMessage) -> PreludeClassification {
         PromptMessageOrigin::SkillCatalog => (
             PromptContributorKind::SkillMaterial,
             "skill_catalog",
-            PromptSegmentStability::Stable,
-            RuntimeSource::PromptContributor,
-        ),
-        PromptMessageOrigin::SkillMaterial => (
-            PromptContributorKind::SkillMaterial,
-            "skill_material",
             PromptSegmentStability::Stable,
             RuntimeSource::PromptContributor,
         ),

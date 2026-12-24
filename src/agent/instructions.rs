@@ -21,9 +21,16 @@ impl Agent {
     }
 
     pub(super) fn static_messages(&self) -> impl Iterator<Item = &PromptMessage> {
+        self.messages_with_instructions(&self.instructions)
+    }
+
+    pub(super) fn messages_with_instructions<'a>(
+        &'a self,
+        instructions: &'a [PromptMessage],
+    ) -> impl Iterator<Item = &'a PromptMessage> {
         self.prelude
             .iter()
-            .chain(self.instructions.iter())
+            .chain(instructions)
             .chain(&self.expert_prompts)
     }
 

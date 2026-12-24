@@ -467,7 +467,6 @@ fn append_prompt_contributors(
                 provenance: RuntimeFrameProvenance::new(RuntimeSource::ContextView),
                 retains_raw_sources: true,
                 frame_ids: retaining_frame_ids,
-                source_frame_ids: Vec::new(),
             });
         }
         if !non_retaining_frame_ids.is_empty() {
@@ -478,7 +477,6 @@ fn append_prompt_contributors(
                 provenance: RuntimeFrameProvenance::new(RuntimeSource::ContextView),
                 retains_raw_sources: false,
                 frame_ids: non_retaining_frame_ids,
-                source_frame_ids: Vec::new(),
             });
         }
     }
@@ -498,7 +496,6 @@ fn append_prompt_contributors(
                 .filter(|frame| frame.kind == RuntimeFrameKind::Summary)
                 .map(|frame| frame.id)
                 .collect(),
-            source_frame_ids: Vec::new(),
         });
     }
     if !child_sessions.is_empty() {
@@ -517,7 +514,6 @@ fn append_prompt_contributors(
                 })
                 .map(|frame| frame.id)
                 .collect(),
-            source_frame_ids: Vec::new(),
         });
     }
     Ok(())

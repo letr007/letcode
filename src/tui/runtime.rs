@@ -197,6 +197,7 @@ const SESSION_DELETE_CANCEL_ID: &str = "cancel";
 
 #[derive(Debug, Clone)]
 struct ComposerDraft {
+    submission_id: Option<String>,
     input_buffer: String,
     input_cursor: usize,
     shell_mode: bool,
@@ -1282,6 +1283,14 @@ impl TuiRuntime {
                 self.apply_model_catalog_update(catalog);
                 suppress_session_event = true;
             }
+            SessionTransportEvent::PromptCancelled { submission_id } => {
+                self.queued_prompts
+                    .retain(|queued| &queued.id != submission_id);
+                self.state
+                    .timeline
+                    .remove_first_queued_user_message_preview(submission_id);
+                suppress_session_event = true;
+            }
             SessionTransportEvent::QueuedPromptAccepted { prompt }
                 if self
                     .queued_prompts
@@ -1296,6 +1305,15 @@ impl TuiRuntime {
                 self.session_title = Some(crate::redact::restore_session_text(session_id, title));
             }
             SessionTransportEvent::UserMessage(user_message) => {
+                if !user_message.content.skill_material.is_empty()
+                    && let Some(draft) = self.submitted_prompt_drafts.iter().rev().find(|draft| {
+                        draft.submission_id.as_deref() == Some(user_message.submission_id.as_str())
+                    })
+                {
+                    for token in &draft.tokens {
+                        token.record_skill_material(&user_message.content.skill_material);
+                    }
+                }
                 self.session_turn_active = true;
                 self.current_turn_output_tokens = 0;
 
@@ -2664,13 +2682,6 @@ impl TuiRuntime {
         if content.is_empty() {
             return Ok(None);
         }
-        if content.parts().is_empty() {
-            self.state.show_toast(
-                self.state.t("runtime.skill_requires_message"),
-                ToastKind::Info,
-            );
-            return Ok(None);
-        }
 
         let command_input = self
             .state
@@ -2791,6 +2802,7 @@ impl TuiRuntime {
             Some(index) => index.saturating_sub(1),
             None => {
                 self.history_draft = Some(ComposerDraft {
+                    submission_id: None,
                     input_buffer: self.state.input_buffer.clone(),
                     input_cursor: self.state.input_cursor,
                     shell_mode: self.state.shell_mode,
@@ -2817,6 +2829,7 @@ impl TuiRuntime {
         }
 
         let draft = self.history_draft.take().unwrap_or(ComposerDraft {
+            submission_id: None,
             input_buffer: String::new(),
             input_cursor: 0,
             shell_mode: false,
@@ -2896,7 +2909,7 @@ impl TuiRuntime {
     }
 
     fn record_shell_submission(&mut self, command: &str) {
-        let submitted_draft = composer_draft_for_submission(&self.state);
+        let submitted_draft = composer_draft_for_submission(&self.state, None);
         self.state.clear_input();
         self.state.clear_composer_tokens();
         self.state.exit_shell_mode();
@@ -2909,7 +2922,7 @@ impl TuiRuntime {
     }
 
     fn record_prompt_submission(&mut self, prompt: UserMessageSubmission, queued: bool) {
-        let submitted_draft = composer_draft_for_submission(&self.state);
+        let submitted_draft = composer_draft_for_submission(&self.state, Some(prompt.id.clone()));
         self.state.clear_input();
         self.state.clear_composer_tokens();
         self.state.mark_session_active();
@@ -2936,11 +2949,7 @@ impl TuiRuntime {
             return None;
         }
 
-        let submission_id = self.queued_prompts.pop_back()?.id;
-        self.state
-            .timeline
-            .remove_first_queued_user_message_preview(&submission_id);
-        Some(RuntimeCommand::CancelQueuedPrompt(submission_id))
+        Some(RuntimeCommand::CancelQueuedPrompt(prompt.id.clone()))
     }
 
     fn handle_cancel_user_shell(&mut self) -> Result<Option<RuntimeCommand>> {
@@ -4313,9 +4322,13 @@ impl TuiRuntime {
     }
 }
 
-fn composer_draft_for_submission(state: &TuiState) -> ComposerDraft {
+fn composer_draft_for_submission(state: &TuiState, submission_id: Option<String>) -> ComposerDraft {
     let mut input_buffer = state.input_buffer.trim().to_string();
-    let mut tokens = state.composer_tokens.clone();
+    let mut tokens = state
+        .composer_tokens
+        .iter()
+        .map(crate::tui::state::ComposerToken::for_submission)
+        .collect::<Vec<_>>();
     if input_buffer.starts_with(crate::tui::state::COMPOSER_ATTACHMENT_MARKER)
         && let Some(crate::tui::state::ComposerToken::PastedText(text)) = tokens.first_mut()
     {
@@ -4331,6 +4344,7 @@ fn composer_draft_for_submission(state: &TuiState) -> ComposerDraft {
     }
     let input_cursor = input_buffer.len();
     ComposerDraft {
+        submission_id,
         input_buffer: std::mem::take(&mut input_buffer),
         input_cursor,
         shell_mode: state.shell_mode,

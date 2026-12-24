@@ -26,7 +26,7 @@ use crate::tool::{QuestionOption, QuestionRequest, QuestionResponse, QuestionSpe
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::projection::{restore_latest_auto_continue_state, restore_latest_todo_snapshot};
 use crate::user_content::{
-    UserAttachment, UserMessageContent, UserMessagePart, UserMessageSubmission,
+    UserAttachment, UserMessageContent, UserMessagePart, UserMessageSubmission, UserSkillMaterial,
 };
 
 pub const COMPOSER_ATTACHMENT_MARKER: char = '\u{fffc}';
@@ -54,24 +54,48 @@ pub enum ComposerHistoryKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComposerToken {
     Attachment(UserAttachment),
-    Skill(String),
+    Skill {
+        name: String,
+        material: Arc<OnceLock<UserSkillMaterial>>,
+    },
     PastedText(String),
 }
 
 impl ComposerToken {
-    #[cfg(test)]
-    pub fn attachment(&self) -> Option<&UserAttachment> {
+    fn skill(name: String) -> Self {
+        Self::Skill {
+            name,
+            material: Arc::default(),
+        }
+    }
+
+    pub(super) fn for_submission(&self) -> Self {
         match self {
-            Self::Attachment(attachment) => Some(attachment),
-            Self::Skill(_) | Self::PastedText(_) => None,
+            Self::Skill { name, material } if material.get().is_none() => Self::skill(name.clone()),
+            _ => self.clone(),
+        }
+    }
+
+    pub(super) fn record_skill_material(&self, entries: &[UserSkillMaterial]) {
+        if let Self::Skill { name, material } = self
+            && let Some(entry) = entries.iter().find(|entry| &entry.name == name)
+        {
+            material.get_or_init(|| entry.clone());
         }
     }
 
     #[cfg(test)]
+    pub fn attachment(&self) -> Option<&UserAttachment> {
+        match self {
+            Self::Attachment(attachment) => Some(attachment),
+            Self::Skill { .. } | Self::PastedText(_) => None,
+        }
+    }
+
     pub fn skill_name(&self) -> Option<&str> {
         match self {
             Self::Attachment(_) | Self::PastedText(_) => None,
-            Self::Skill(name) => Some(name),
+            Self::Skill { name, .. } => Some(name),
         }
     }
 }
@@ -117,7 +141,7 @@ impl ComposerTokenLabeler {
     pub fn label(&mut self, token: &ComposerToken) -> String {
         match token {
             ComposerToken::Attachment(attachment) => self.attachment_label(attachment),
-            ComposerToken::Skill(name) => format!("[Skill: {name}]"),
+            ComposerToken::Skill { name, .. } => format!("[Skill: {name}]"),
             ComposerToken::PastedText(text) => {
                 format!("[Pasted ~{} lines]", pasted_text_line_count(text))
             }
@@ -146,6 +170,7 @@ fn pasted_text_line_count(text: &str) -> usize {
 
 use anyhow::Result;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, OnceLock};
 
 /// 文本选择范围
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2537,7 +2562,9 @@ impl TuiState {
         self.composer_tokens.clear();
         for name in content.selected_skills {
             self.input_buffer.push(COMPOSER_ATTACHMENT_MARKER);
-            self.composer_tokens.push(ComposerToken::Skill(name));
+            let token = ComposerToken::skill(name);
+            token.record_skill_material(&content.skill_material);
+            self.composer_tokens.push(token);
         }
 
         let mut labeler = ComposerTokenLabeler::default();
@@ -2671,7 +2698,7 @@ impl TuiState {
         self.assert_composer_token_invariant();
         let mut tokens = self.composer_tokens.iter();
         let mut parts = Vec::new();
-        let mut selected_skills = Vec::new();
+        let mut content = UserMessageContent::default();
         let mut text = String::new();
         let mut labeler = ComposerTokenLabeler::default();
 
@@ -2695,7 +2722,10 @@ impl TuiState {
                             attachment: attachment.clone(),
                         });
                     }
-                    Some(ComposerToken::Skill(name)) => selected_skills.push(name.clone()),
+                    Some(ComposerToken::Skill { name, material }) => {
+                        content.selected_skills.push(name.clone());
+                        content.skill_material.extend(material.get().cloned());
+                    }
                     Some(ComposerToken::PastedText(pasted)) => {
                         parts.push(UserMessagePart::Text {
                             text: pasted.clone(),
@@ -2708,7 +2738,8 @@ impl TuiState {
             }
         }
         flush_text(&mut parts, &mut text);
-        UserMessageContent::from_parts(parts).with_selected_skills(selected_skills)
+        content.replace_parts(parts);
+        content
     }
 
     pub fn clear_composer_tokens(&mut self) {
@@ -2732,11 +2763,11 @@ impl TuiState {
         if self
             .composer_tokens
             .iter()
-            .any(|token| matches!(token, ComposerToken::Skill(existing) if existing == &name))
+            .any(|token| token.skill_name() == Some(name.as_str()))
         {
             return false;
         }
-        self.insert_composer_token(ComposerToken::Skill(name));
+        self.insert_composer_token(ComposerToken::skill(name));
         true
     }
 

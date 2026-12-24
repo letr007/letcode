@@ -1075,6 +1075,12 @@ impl ProtocolItem {
                 for skill in &content.selected_skills {
                     field!(0x0c, skill);
                 }
+                for skill in &content.skill_material {
+                    if let Some(body) = &skill.content {
+                        field!(0x10, &skill.name);
+                        field!(0x11, body);
+                    }
+                }
                 for part in &content.parts {
                     match part {
                         UserMessagePart::Text { text } => field!(0x0d, text),

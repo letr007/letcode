@@ -26,17 +26,23 @@ pub(crate) fn history_input(
     for (index, item) in history.iter().enumerate() {
         let content = match item {
             ProtocolItem::UserMessage { content } => {
-                let parts: Vec<_> = content
-                    .parts()
-                    .into_iter()
-                    .map(|part| match part {
-                        UserMessagePart::Text { text } => json!({"kind":"text","text":text}),
-                        UserMessagePart::Attachment { attachment } => json!({
-                            "kind":"attachment",
-                            "attachment":history_attachment(attachment, &mut attachments)
-                        }),
+                let mut parts: Vec<_> = content
+                    .skill_material
+                    .iter()
+                    .filter_map(|skill| {
+                        skill
+                            .content
+                            .as_ref()
+                            .map(|body| json!({"kind":"skill","name":skill.name,"content":body}))
                     })
                     .collect();
+                parts.extend(content.parts().into_iter().map(|part| match part {
+                    UserMessagePart::Text { text } => json!({"kind":"text","text":text}),
+                    UserMessagePart::Attachment { attachment } => json!({
+                        "kind":"attachment",
+                        "attachment":history_attachment(attachment, &mut attachments)
+                    }),
+                }));
                 json!({"kind":"user_message","parts":parts,"selected_skills":content.selected_skills})
             }
             ProtocolItem::AssistantTurn { .. } => {

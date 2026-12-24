@@ -394,6 +394,7 @@ pub(crate) enum ManualCompactionOperation<T> {
     Interrupted,
     Shutdown,
     Completed(T),
+    Withdrawal(SessionTransportEvent),
     /// Serviced while the compaction future stays pinned: reading a transcript
     /// does not touch the agent, so manual compaction no longer has to finish
     /// before the child view can be opened.
@@ -415,9 +416,6 @@ pub(crate) fn enqueue_deferred_command(
         commands.push_front(command);
         return;
     }
-    if let SessionEngineCommand::CancelQueuedPrompt(id) = &command {
-        cancel_queued_prompt(commands, id);
-    }
     commands.push_back(command);
 }
 
@@ -425,11 +423,47 @@ pub(super) fn cancel_queued_prompt(
     commands: &mut VecDeque<SessionEngineCommand>,
     id: &str,
 ) -> bool {
-    let before = commands.len();
-    commands.retain(
-        |command| !matches!(command, SessionEngineCommand::Prompt(prompt) if prompt.id == id),
-    );
-    commands.len() != before
+    cancel_prompt_before(commands, id, commands.len())
+}
+
+fn cancel_prompt_before(
+    commands: &mut VecDeque<SessionEngineCommand>,
+    id: &str,
+    end: usize,
+) -> bool {
+    let Some(index) = commands.iter().take(end).position(
+        |command| matches!(command, SessionEngineCommand::Prompt(prompt) if prompt.id == id),
+    ) else {
+        return false;
+    };
+    commands.remove(index);
+    true
+}
+
+pub(super) fn withdrawal_event(submission_id: String, removed: bool) -> SessionTransportEvent {
+    if removed {
+        SessionTransportEvent::PromptCancelled { submission_id }
+    } else {
+        SessionTransportEvent::Notice(NoticeEvent::new(
+            format!("Prompt '{submission_id}' is no longer queued"),
+            NoticeKind::RecoverableError,
+        ))
+    }
+}
+
+fn take_queued_withdrawal(
+    commands: &mut VecDeque<SessionEngineCommand>,
+) -> Option<SessionTransportEvent> {
+    let (index, id) = commands
+        .iter()
+        .enumerate()
+        .find_map(|(index, command)| match command {
+            SessionEngineCommand::CancelQueuedPrompt(id) => Some((index, id.clone())),
+            _ => None,
+        })?;
+    commands.remove(index);
+    let removed = cancel_prompt_before(commands, &id, index);
+    Some(withdrawal_event(id, removed))
 }
 
 pub(super) fn discard_queued_peer_messages(commands: &mut VecDeque<SessionEngineCommand>) {
@@ -494,6 +528,7 @@ fn drain_queued_session_controls(
 #[derive(Debug)]
 pub(crate) enum IdleSessionOperation {
     Command(SessionEngineCommand),
+    Withdrawal(SessionTransportEvent),
     Interrupt,
 }
 
@@ -503,7 +538,9 @@ pub(crate) async fn next_idle_session_operation(
 ) -> Option<IdleSessionOperation> {
     if deferred_commands.is_empty() {
         match control_rx.recv().await? {
-            SessionEngineControl::Command(command @ SessionEngineCommand::PeerMessage(_)) => {
+            SessionEngineControl::Command(
+                command @ (SessionEngineCommand::PeerMessage(_) | SessionEngineCommand::Prompt(_)),
+            ) => {
                 enqueue_deferred_command(deferred_commands, command);
             }
             SessionEngineControl::Command(command) => {
@@ -519,6 +556,13 @@ pub(crate) async fn next_idle_session_operation(
             return Some(IdleSessionOperation::Interrupt);
         }
         QueuedSessionEngineControlSignal::NoSignal => {}
+    }
+    if !matches!(
+        deferred_commands.front(),
+        Some(SessionEngineCommand::CancelPrompt(_))
+    ) && let Some(event) = take_queued_withdrawal(deferred_commands)
+    {
+        return Some(IdleSessionOperation::Withdrawal(event));
     }
     deferred_commands
         .pop_front()
@@ -616,9 +660,6 @@ pub(crate) fn forward_queued_runner_events(
     }
 }
 
-/// Transcript navigation stays available while manual compaction runs. These are
-/// exactly the commands [`crate::session::SessionCommand::active_turn_disposition`]
-/// marks `Immediate`; everything else keeps waiting for the compaction outcome.
 fn manual_compaction_navigation(
     command: &SessionEngineCommand,
 ) -> Option<ManualCompactionNavigation> {
@@ -694,6 +735,9 @@ where
         }
         if let Some(navigation) = drained.navigation {
             return ManualCompactionOperation::Navigation(navigation);
+        }
+        if let Some(event) = take_queued_withdrawal(deferred_commands) {
+            return ManualCompactionOperation::Withdrawal(event);
         }
 
         tokio::select! {

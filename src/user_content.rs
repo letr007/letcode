@@ -162,6 +162,13 @@ pub enum UserMessagePart {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserSkillMaterial {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct UserMessageContent {
     #[serde(skip_serializing)]
@@ -172,6 +179,8 @@ pub struct UserMessageContent {
     pub parts: Vec<UserMessagePart>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub selected_skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skill_material: Vec<UserSkillMaterial>,
 }
 
 impl<'de> Deserialize<'de> for UserMessageContent {
@@ -189,6 +198,8 @@ impl<'de> Deserialize<'de> for UserMessageContent {
             parts: Vec<UserMessagePart>,
             #[serde(default)]
             selected_skills: Vec<String>,
+            #[serde(default)]
+            skill_material: Option<Vec<UserSkillMaterial>>,
         }
 
         #[derive(Deserialize)]
@@ -200,13 +211,24 @@ impl<'de> Deserialize<'de> for UserMessageContent {
 
         match Repr::deserialize(deserializer)? {
             Repr::Text(text) => Ok(UserMessageContent::new(text, Vec::new())),
-            Repr::Structured(content) if !content.parts.is_empty() => {
-                Ok(UserMessageContent::from_parts(content.parts)
-                    .with_selected_skills(content.selected_skills))
-            }
             Repr::Structured(content) => {
-                Ok(UserMessageContent::new(content.text, content.attachments)
-                    .with_selected_skills(content.selected_skills))
+                let mut message = if content.parts.is_empty() {
+                    UserMessageContent::new(content.text, content.attachments)
+                } else {
+                    UserMessageContent::from_parts(content.parts)
+                };
+                message.selected_skills = content.selected_skills;
+                message.skill_material = content.skill_material.unwrap_or_else(|| {
+                    message
+                        .selected_skills
+                        .iter()
+                        .map(|name| UserSkillMaterial {
+                            name: name.clone(),
+                            content: None,
+                        })
+                        .collect()
+                });
+                Ok(message)
             }
         }
     }
@@ -230,6 +252,7 @@ impl UserMessageContent {
             attachments,
             parts,
             selected_skills: Vec::new(),
+            skill_material: Vec::new(),
         }
     }
 
@@ -253,6 +276,7 @@ impl UserMessageContent {
             attachments,
             parts,
             selected_skills: Vec::new(),
+            skill_material: Vec::new(),
         }
     }
 
@@ -281,8 +305,23 @@ impl UserMessageContent {
             *text = text.trim_end().to_string();
         }
         parts.retain(|part| !matches!(part, UserMessagePart::Text { text } if text.is_empty()));
-        let selected_skills = std::mem::take(&mut self.selected_skills);
-        *self = Self::from_parts(parts).with_selected_skills(selected_skills);
+        self.replace_parts(parts);
+    }
+
+    pub fn replace_parts(&mut self, parts: Vec<UserMessagePart>) {
+        let updated = Self::from_parts(parts);
+        self.text = updated.text;
+        self.attachments = updated.attachments;
+        self.parts = updated.parts;
+    }
+
+    pub(crate) fn skill_blocks(&self) -> impl Iterator<Item = String> + '_ {
+        self.skill_material.iter().map(|skill| {
+            skill
+                .content
+                .clone()
+                .unwrap_or_else(|| format!("[Skill: {}]", skill.name))
+        })
     }
 
     pub fn parts(&self) -> Vec<UserMessagePart> {
@@ -318,12 +357,11 @@ impl UserMessageContent {
     }
 
     pub fn prompt_plan_text(&self) -> String {
-        self.parts()
-            .into_iter()
-            .map(|part| match part {
+        self.skill_blocks()
+            .chain(self.parts().into_iter().map(|part| match part {
                 UserMessagePart::Text { text } => text,
                 UserMessagePart::Attachment { attachment } => attachment.prompt_plan_placeholder(),
-            })
+            }))
             .collect::<Vec<_>>()
             .join("\n")
     }

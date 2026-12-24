@@ -429,13 +429,14 @@ impl SessionCoordinator {
         let mut draft = destination.draft;
         let history_draft = if expected_session.is_none() {
             draft.take().map(|mut content| {
-                for part in &mut content.parts {
+                let mut parts = std::mem::take(&mut content.parts);
+                for part in &mut parts {
                     if let crate::user_content::UserMessagePart::Text { text } = part {
                         *text = crate::redact::restore_session_text(&snapshot.session_id, text);
                     }
                 }
-                UserMessageContent::from_parts(content.parts)
-                    .with_selected_skills(content.selected_skills)
+                content.replace_parts(parts);
+                content
             })
         } else {
             None
