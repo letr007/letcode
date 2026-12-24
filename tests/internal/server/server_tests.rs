@@ -4728,7 +4728,7 @@ async fn provider_credentials_and_generation_choices_round_trip_independently() 
         },
     )
     .unwrap();
-    let request = crate::model_runtime::projection::model_request_from_prompt_plan(
+    let request = crate::agent::model_request::model_request_from_prompt_plan(
         route,
         &metadata,
         &build.prompt_plan,

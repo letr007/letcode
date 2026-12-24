@@ -58,6 +58,7 @@ mod fake_context;
 #[path = "agent/history_compact.rs"]
 mod history_compact;
 pub(crate) mod history_runtime;
+pub(crate) mod model_request;
 pub(crate) use history_runtime::{HistorianFailure, HistoryCoordinator, HistoryWork};
 #[path = "agent/protocol_stream.rs"]
 mod protocol_stream;
@@ -3203,7 +3204,8 @@ impl Agent {
         &self,
         user_input: &UserMessageContent,
         on_delta: F,
-    ) -> Result<(String, Vec<crate::historian::UsageUpdate>)>
+        usage: &mut Vec<crate::historian::UsageUpdate>,
+    ) -> Result<String>
     where
         F: FnMut(&str) -> Fut + Send,
         Fut: std::future::Future<Output = Result<(), crate::model_runtime::ModelFailure>> + Send,
@@ -3222,19 +3224,17 @@ impl Agent {
         )?;
         let decorator = protocol_stream::fake_request_decorator(self, route, false);
         let request = protocol_stream::decorate_oneshot_request(route, &input, decorator.as_ref())?;
-        let (text, usage) = crate::model_runtime::runtime::ModelRuntime::default()
+        let (text, attempts) = crate::model_runtime::runtime::ModelRuntime::default()
             .execute_prepared_text_oneshot_with_usage(route, request, None, on_delta, || async {
                 Ok(())
             })
-            .await
-            .map_err(anyhow::Error::new)?;
-        Ok((
-            text,
-            usage
+            .await;
+        usage.extend(
+            attempts
                 .into_iter()
-                .filter_map(crate::historian::UsageUpdate::from_event)
-                .collect(),
-        ))
+                .flat_map(crate::historian::UsageUpdate::from_attempt),
+        );
+        text.map_err(anyhow::Error::new)
     }
 
     pub(crate) async fn run_resolved_text_oneshot(&self, user_input: &str) -> Result<String> {

@@ -77,7 +77,7 @@ Agent 为指令正文标注来源，确定消息角色和分段顺序，再将[�
 
 - `src/agent.rs` 实现 `load_instruction_files_from` 与 `load_workspace_instructions` 的路径解析与加载逻辑。
 - `src/request_builder/prompt_plan.rs` 将高权威指令与动态素材按等级规划为 Prompt 计划分段。
-- `src/model_runtime/projection.rs` 将计划分段映射为语义请求模型中的控制分段。
+- `src/agent/model_request.rs` 将计划分段映射为语义请求模型中的控制分段。
 - `src/model_runtime/adapters.rs` 将控制分段编码为各服务商协议的原生高权威字段（`instructions` 或 `system`）。
 - `src/tool/paths.rs` 解析文件工具的工作区路径。
 - `src/memory.rs` 识别项目并读写记忆文件。

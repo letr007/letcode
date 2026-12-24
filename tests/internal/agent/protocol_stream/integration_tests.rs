@@ -31,11 +31,11 @@ fn plain_tool_arguments() -> serde_json::Value {
     })
 }
 
-fn completed_tool(id: &str, name: &str, arguments: serde_json::Value) -> CompletedToolCall {
-    CompletedToolCall {
+fn completed_tool(id: &str, name: &str, arguments: serde_json::Value) -> ModelToolCall {
+    ModelToolCall {
         id: id.into(),
         name: name.into(),
-        arguments,
+        arguments: ModelToolArguments::Complete(arguments),
     }
 }
 
@@ -177,8 +177,18 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
         .append_history_item(HistoryItem::user("hello"))
         .unwrap();
     let mut durations = Vec::new();
+    let mut usage = Vec::new();
     let mut on_delta = |_text: &str| std::future::ready(Ok::<(), anyhow::Error>(()));
     let mut on_event = |event: AgentEvent| {
+        if let AgentEvent::LlmRequestTelemetry(telemetry) = &event
+            && let Some(tokens) = telemetry.usage
+        {
+            usage.push((
+                telemetry.attempt,
+                tokens.used_tokens,
+                telemetry.cache_write_tokens,
+            ));
+        }
         if let AgentEvent::TokenUsageUpdated {
             output_duration_ms, ..
         } = event
@@ -201,9 +211,35 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
     driver.attempt_started(0, 1).await.unwrap();
     tokio::time::advance(Duration::from_secs(30)).await;
     driver
-        .observe_event(&ModelEvent::ReasoningStarted {
-            item_id: "r1".into(),
+        .observe_event(&ModelEvent::Usage {
+            input_tokens: 12,
+            output_tokens: 2,
+            total_tokens: 14,
+            reasoning_tokens: None,
+            cached_input_tokens: None,
         })
+        .await
+        .unwrap();
+    driver
+        .observe_event(&ModelEvent::Cache {
+            hit: false,
+            read_tokens: 0,
+            write_tokens: 5,
+        })
+        .await
+        .unwrap();
+    driver
+        .attempt_finished(
+            0,
+            1,
+            &AttemptOutcome::Failed {
+                failure: ModelFailure::new(
+                    crate::model_runtime::FailurePhase::Transport,
+                    crate::model_runtime::FailureKind::Http,
+                ),
+                side_effects: Default::default(),
+            },
+        )
         .await
         .unwrap();
 
@@ -238,6 +274,7 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
     drop(driver);
 
     assert_eq!(durations, vec![Some(2_000)]);
+    assert_eq!(usage, [(1, 14, Some(5)), (2, 300, None)]);
 }
 
 #[tokio::test]
@@ -382,6 +419,53 @@ anthropic_thinking = {{ mode = "adaptive" }}
 }
 
 #[tokio::test]
+async fn early_tool_start_propagates_the_journal_error() {
+    let mut agent = Agent::new("model", 4, 4);
+    let mut route = recovery_route();
+    std::sync::Arc::make_mut(&mut route)
+        .async_tools
+        .insert("fs__read".into());
+    let mut on_delta = |_text: &str| std::future::ready(Ok(()));
+    let mut on_event = |event: AgentEvent| {
+        std::future::ready(if matches!(event, AgentEvent::ToolCallStarted { .. }) {
+            Err(anyhow::Error::new(std::io::Error::other(
+                "journal write failed",
+            )))
+        } else {
+            Ok(())
+        })
+    };
+    let mut approve =
+        |_request: PermissionRequest| std::future::ready(Ok(PermissionApproval::AllowOnce));
+    let mut driver = resolved_driver(
+        &mut agent,
+        route,
+        &mut on_delta,
+        &mut on_event,
+        &mut approve,
+    );
+    driver
+        .observe_event(&ModelEvent::ToolStarted {
+            id: "read".into(),
+            name: "fs__read".into(),
+        })
+        .await
+        .unwrap();
+    let error = driver
+        .observe_event(&ModelEvent::ToolDone {
+            id: "read".into(),
+            name: "fs__read".into(),
+            arguments: serde_json::json!({"path": "Cargo.toml", "offset": 1, "limit": 10}),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.downcast::<std::io::Error>().unwrap().to_string(),
+        "journal write failed"
+    );
+}
+
+#[tokio::test]
 async fn ordinary_recovery_completed_call_is_cancelled_before_continuation() {
     let mut agent = Agent::new("model", 4, 4);
     agent.runtime_snapshot.current_turn_id = Some(1);
@@ -411,15 +495,11 @@ async fn ordinary_recovery_completed_call_is_cancelled_before_continuation() {
                 },
             ],
         },
-        completed_tools: vec![completed_tool(
+        tools: vec![completed_tool(
             "call-plain",
             "workflow__todos",
             plain_tool_arguments(),
         )],
-        events: vec![ModelEvent::ToolStarted {
-            id: "call-plain".into(),
-            name: "workflow__todos".into(),
-        }],
         ..ModelAttemptSnapshot::default()
     };
     let failure = ModelFailure::new(
@@ -486,11 +566,14 @@ async fn rejecting_an_incomplete_tool_batch_keeps_a_reasoning_only_turn_out_of_h
                 },
             ],
         },
-        completed_tools: Vec::new(),
-        events: vec![ModelEvent::ToolStarted {
-            id: "call-explore".into(),
-            name: "workflow__todos".into(),
-        }],
+        tools: vec![
+            ModelToolCall {
+                id: "pending".into(),
+                name: "fs__read".into(),
+                arguments: ModelToolArguments::Pending("{".into()),
+            },
+            completed_tool("call-explore", "workflow__todos", plain_tool_arguments()),
+        ],
         ..ModelAttemptSnapshot::default()
     };
     let failure = ModelFailure::new(
@@ -511,7 +594,7 @@ async fn rejecting_an_incomplete_tool_batch_keeps_a_reasoning_only_turn_out_of_h
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(cancelled, vec!["call-explore".to_string()]);
+    assert_eq!(cancelled, ["pending", "call-explore"]);
 }
 
 #[tokio::test]

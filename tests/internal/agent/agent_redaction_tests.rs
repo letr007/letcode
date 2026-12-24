@@ -250,7 +250,7 @@ fn tool_history_preserves_json_types_and_the_prepared_output() {
             None,
         )
         .unwrap();
-        let input = crate::model_runtime::projection::model_request_from_prompt_plan(
+        let input = crate::agent::model_request::model_request_from_prompt_plan(
             route,
             &agent.active_model_metadata(),
             &build.prompt_plan,

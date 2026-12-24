@@ -516,33 +516,22 @@ pub(crate) enum UsageUpdate {
 }
 
 impl UsageUpdate {
-    pub(crate) fn from_event(event: crate::model_runtime::ModelEvent) -> Option<Self> {
-        use crate::model_runtime::ModelEvent;
-        match event {
-            ModelEvent::Usage {
-                input_tokens,
-                output_tokens,
-                total_tokens,
-                reasoning_tokens,
-                cached_input_tokens,
-            } => Some(Self::Usage {
-                input_tokens,
-                output_tokens,
-                total_tokens,
-                reasoning_tokens,
-                cached_input_tokens,
-            }),
-            ModelEvent::Cache {
-                hit,
-                read_tokens,
-                write_tokens,
-            } => Some(Self::Cache {
-                hit,
-                read_tokens,
-                write_tokens,
-            }),
-            _ => None,
-        }
+    pub(crate) fn from_attempt(
+        usage: crate::model_runtime::runtime::ModelAttemptUsage,
+    ) -> impl Iterator<Item = Self> {
+        let tokens = usage.tokens.map(|tokens| Self::Usage {
+            input_tokens: tokens.input_tokens,
+            output_tokens: tokens.output_tokens,
+            total_tokens: tokens.total_tokens,
+            reasoning_tokens: tokens.reasoning_tokens,
+            cached_input_tokens: tokens.cached_input_tokens,
+        });
+        let cache = usage.cache.map(|cache| Self::Cache {
+            hit: cache.hit,
+            read_tokens: cache.read_tokens,
+            write_tokens: cache.write_tokens,
+        });
+        tokens.into_iter().chain(cache)
     }
 }
 

@@ -1,7 +1,8 @@
-use super::{
-    CacheIntent, ContentPart, ControlSegment, ControlSegmentKind, GenerationSettings, MessageRole,
-    ModelMessage, ModelRequestInput, ReasoningEffort, ReasoningIntent, ReasoningSummary,
-    StablePrefixMetadata, ToolDefinition, Verbosity,
+use crate::model_runtime::{
+    CacheIntent, CacheRetention, ContentPart, ControlSegment, ControlSegmentKind,
+    GenerationSettings, MessageRole, ModelMessage, ModelRequestInput, PreparedRequestInspection,
+    ReasoningEffort, ReasoningIntent, ReasoningSummary, ResolvedModelRoute, StablePrefixMetadata,
+    ToolDefinition, Verbosity,
 };
 use crate::request_builder::prompt_plan::{PromptPlan, PromptSegmentContent, PromptSegmentRole};
 use crate::request_builder::{
@@ -10,7 +11,7 @@ use crate::request_builder::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 pub(crate) fn model_request_from_prompt_plan(
-    route: &super::ResolvedModelRoute,
+    route: &ResolvedModelRoute,
     metadata: &ModelRequestMetadata,
     prompt_plan: &PromptPlan,
     tools: &[ToolSpec],
@@ -260,11 +261,9 @@ pub(crate) fn model_request_from_prompt_plan(
             .prompt_cache
             .retention
             .map(|retention| match retention {
-                crate::request_builder::PromptCacheRetention::InMemory => {
-                    super::CacheRetention::InMemory
-                }
+                crate::request_builder::PromptCacheRetention::InMemory => CacheRetention::InMemory,
                 crate::request_builder::PromptCacheRetention::TwentyFourHours => {
-                    super::CacheRetention::TwentyFourHours
+                    CacheRetention::TwentyFourHours
                 }
             }),
         stable_prefix: prompt_plan
@@ -277,7 +276,7 @@ pub(crate) fn model_request_from_prompt_plan(
 }
 
 fn generation_settings(
-    route: &super::ResolvedModelRoute,
+    route: &ResolvedModelRoute,
     metadata: &ModelRequestMetadata,
     estimated_input: u64,
 ) -> Result<GenerationSettings, String> {
@@ -334,6 +333,66 @@ fn reasoning_effort(value: &ModelReasoningEffort) -> ReasoningEffort {
     }
 }
 
+pub(crate) fn observe_prepared_model_request(
+    inspection: &PreparedRequestInspection,
+    prompt_plan: &PromptPlan,
+) -> anyhow::Result<crate::request_builder::LogicalRequestObservation> {
+    use crate::request_builder::{
+        LogicalRequestCohort, LogicalRequestObservation, LogicalRequestUnit,
+        LogicalRequestUnitCategory, sha256_hex,
+    };
+
+    let semantic_categories = prompt_plan
+        .segments
+        .iter()
+        .map(|segment| {
+            (
+                segment.id.as_str(),
+                crate::request_builder::prompt_segment_category(segment),
+            )
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    let units = inspection
+        .prompt_units
+        .iter()
+        .map(|unit| {
+            let categories = unit
+                .semantic_segment_ids
+                .iter()
+                .map(|id| {
+                    semantic_categories
+                        .get(id.as_str())
+                        .copied()
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "prepared request references unknown prompt segment '{id}'"
+                            )
+                        })
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            let category = match categories.first().copied() {
+                None => anyhow::bail!("prepared request unit has no semantic prompt origin"),
+                Some(category) if categories.iter().all(|candidate| *candidate == category) => {
+                    category
+                }
+                Some(_) => LogicalRequestUnitCategory::Composite,
+            };
+            Ok(LogicalRequestUnit {
+                category,
+                estimated_tokens: (unit.identity.len() as u64).div_ceil(4),
+                byte_count: unit.identity.len() as u64,
+                digest: sha256_hex(&unit.identity),
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(LogicalRequestObservation {
+        cohort: LogicalRequestCohort {
+            request_shape_digest: sha256_hex(&inspection.request_shape),
+        },
+        units,
+    })
+}
+
 #[cfg(test)]
-#[path = "../../tests/internal/model_runtime/projection/tests.rs"]
+#[path = "../../tests/internal/agent/model_request/model_request_tests.rs"]
 mod tests;

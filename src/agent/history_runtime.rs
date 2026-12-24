@@ -827,17 +827,17 @@ where
     A: FnMut(HistorianAttempt<'_>) + Send,
 {
     let chunk_bytes = payload_bytes(input);
-    let (raw, usage) = match agent.run_historian(input, &mut on_delta).await {
+    let mut usage = Vec::new();
+    let raw = match agent.run_historian(input, &mut on_delta, &mut usage).await {
         Ok(exchange) => exchange,
         Err(error) => {
-            let error = format!("{error:#}");
             on_attempt(HistorianAttempt {
                 response: None,
-                error: error.clone(),
-                usage: &[],
+                error: format!("{error:#}"),
+                usage: &usage,
                 payload_bytes: chunk_bytes,
             });
-            return Err(anyhow::Error::msg(error));
+            return Err(error);
         }
     };
     let error = match parse_publication(id, source_ids, &raw) {
@@ -861,17 +861,20 @@ where
     }
     let repair = repair_input(input, &raw, &error);
     let repair_bytes = payload_bytes(&repair);
-    let (raw, usage) = match agent.run_historian(&repair, &mut on_delta).await {
+    usage.clear();
+    let raw = match agent
+        .run_historian(&repair, &mut on_delta, &mut usage)
+        .await
+    {
         Ok(exchange) => exchange,
         Err(error) => {
-            let error = format!("{error:#}");
             on_attempt(HistorianAttempt {
                 response: None,
-                error: error.clone(),
-                usage: &[],
+                error: format!("{error:#}"),
+                usage: &usage,
                 payload_bytes: repair_bytes,
             });
-            return Err(anyhow::Error::msg(error));
+            return Err(error);
         }
     };
     match parse_publication(id, source_ids, &raw) {

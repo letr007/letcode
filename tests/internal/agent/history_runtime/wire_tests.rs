@@ -274,7 +274,7 @@ max_output_tokens=128
                 },
             )
             .unwrap();
-            let input = crate::model_runtime::projection::model_request_from_prompt_plan(
+            let input = crate::agent::model_request::model_request_from_prompt_plan(
                 route,
                 &model,
                 &build.prompt_plan,

@@ -325,35 +325,26 @@ impl ModelTransport for ResolvedProviderTransport {
 }
 
 #[async_trait]
-pub trait ModelEventObserver: Send {
-    async fn observe(&mut self, event: &ModelEvent) -> Result<(), ModelFailure>;
+pub trait ModelEventObserver<E>: Send {
+    async fn observe(&mut self, event: &ModelEvent) -> Result<(), E>;
 }
 
 struct TextOneshotObserver<'a, F> {
-    text: String,
     on_delta: &'a mut F,
-    rejected_event: bool,
 }
 
 #[async_trait]
-impl<F, Fut> ModelEventObserver for TextOneshotObserver<'_, F>
+impl<F, Fut> ModelEventObserver<ModelFailure> for TextOneshotObserver<'_, F>
 where
     F: FnMut(&str) -> Fut + Send,
     Fut: std::future::Future<Output = Result<(), ModelFailure>> + Send,
 {
     async fn observe(&mut self, event: &ModelEvent) -> Result<(), ModelFailure> {
         match event {
-            ModelEvent::TextDelta { text } => {
-                if let Err(error) = (self.on_delta)(text).await {
-                    self.rejected_event = true;
-                    return Err(error);
-                }
-                self.text.push_str(text);
-            }
+            ModelEvent::TextDelta { text } => (self.on_delta)(text).await?,
             ModelEvent::ToolStarted { .. }
             | ModelEvent::ToolArgumentsDelta { .. }
             | ModelEvent::ToolDone { .. } => {
-                self.rejected_event = true;
                 return Err(runtime_invalid("oneshot emitted a tool call"));
             }
             _ => {}
@@ -367,8 +358,8 @@ struct NoopObserver;
 
 #[cfg(test)]
 #[async_trait]
-impl ModelEventObserver for NoopObserver {
-    async fn observe(&mut self, _event: &ModelEvent) -> Result<(), ModelFailure> {
+impl ModelEventObserver<std::convert::Infallible> for NoopObserver {
+    async fn observe(&mut self, _event: &ModelEvent) -> Result<(), std::convert::Infallible> {
         Ok(())
     }
 }
@@ -388,25 +379,45 @@ impl AttemptSideEffects {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompletedToolCall {
+pub struct ModelToolCall {
     pub id: String,
     pub name: String,
-    pub arguments: serde_json::Value,
+    pub arguments: ModelToolArguments,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingToolCall {
-    pub id: String,
-    pub name: String,
-    pub arguments: String,
+pub enum ModelToolArguments {
+    Pending(String),
+    Complete(serde_json::Value),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelTokenUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    pub reasoning_tokens: Option<u64>,
+    pub cached_input_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelCacheUsage {
+    pub hit: bool,
+    pub read_tokens: u64,
+    pub write_tokens: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ModelAttemptUsage {
+    pub tokens: Option<ModelTokenUsage>,
+    pub cache: Option<ModelCacheUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelAttemptSnapshot {
-    pub events: Vec<ModelEvent>,
     pub assistant: ModelMessage,
-    pub completed_tools: Vec<CompletedToolCall>,
-    pub pending_tools: Vec<PendingToolCall>,
+    pub tools: Vec<ModelToolCall>,
+    pub usage: ModelAttemptUsage,
     pub side_effects: AttemptSideEffects,
     pub response_id: Option<String>,
 }
@@ -423,6 +434,21 @@ pub struct ModelAttemptFailure {
     /// Boxed so `Result<_, ModelAttemptFailure>` stays small on every call path;
     /// only the failure path pays for the allocation.
     pub partial: Box<ModelAttemptSnapshot>,
+}
+
+#[derive(Debug)]
+enum AttemptError<E> {
+    Model(ModelAttemptFailure),
+    Observer {
+        error: E,
+        partial: Box<ModelAttemptSnapshot>,
+    },
+}
+
+impl<E> From<ModelAttemptFailure> for AttemptError<E> {
+    fn from(failure: ModelAttemptFailure) -> Self {
+        Self::Model(failure)
+    }
 }
 
 #[derive(Clone)]
@@ -459,11 +485,10 @@ impl ModelRuntime {
     {
         self.execute_text_oneshot_with_usage(route, input, on_delta, on_retry)
             .await
-            .map(|(text, _)| text)
+            .0
     }
 
     /// Retain provider-reported accounting from each attempt, including retries.
-    /// Only usage/cache events are returned, never hidden reasoning or prompt text.
     #[cfg(test)]
     pub async fn execute_text_oneshot_with_usage<F, Fut, R, Rfut>(
         &self,
@@ -471,14 +496,17 @@ impl ModelRuntime {
         input: &ModelRequestInput,
         on_delta: F,
         on_retry: R,
-    ) -> Result<(String, Vec<ModelEvent>), ModelFailure>
+    ) -> (Result<String, ModelFailure>, Vec<ModelAttemptUsage>)
     where
         F: FnMut(&str) -> Fut + Send,
         Fut: std::future::Future<Output = Result<(), ModelFailure>> + Send,
         R: FnMut() -> Rfut + Send,
         Rfut: std::future::Future<Output = Result<(), ModelFailure>> + Send,
     {
-        let request = route.binding.prepare_request(input)?;
+        let request = match route.binding.prepare_request(input) {
+            Ok(request) => request,
+            Err(failure) => return (Err(failure), Vec::new()),
+        };
         self.execute_prepared_text_oneshot_with_usage(route, request, None, on_delta, on_retry)
             .await
     }
@@ -500,12 +528,9 @@ impl ModelRuntime {
     {
         self.execute_prepared_text_oneshot_with_usage(route, request, restore, on_delta, on_retry)
             .await
-            .map(|(text, _)| text)
+            .0
     }
 
-    /// Runs a request the caller prepared, and possibly decorated, itself.
-    /// Accounting, retry classification and terminal validation are identical
-    /// to [`Self::execute_text_oneshot_with_usage`].
     pub async fn execute_prepared_text_oneshot_with_usage<F, Fut, R, Rfut>(
         &self,
         route: &ResolvedModelRoute,
@@ -513,53 +538,51 @@ impl ModelRuntime {
         restore: Option<Arc<crate::redact::RestoreMap>>,
         mut on_delta: F,
         mut on_retry: R,
-    ) -> Result<(String, Vec<ModelEvent>), ModelFailure>
+    ) -> (Result<String, ModelFailure>, Vec<ModelAttemptUsage>)
     where
         F: FnMut(&str) -> Fut + Send,
         Fut: std::future::Future<Output = Result<(), ModelFailure>> + Send,
         R: FnMut() -> Rfut + Send,
         Rfut: std::future::Future<Output = Result<(), ModelFailure>> + Send,
     {
-        let mut usage_events = Vec::new();
+        let mut usage = Vec::new();
         let retry = route.retry.clone().unwrap_or_else(default_retry_config);
         let mut attempt = 1;
-        loop {
+        let result = loop {
             let mut observer = TextOneshotObserver {
-                text: String::new(),
                 on_delta: &mut on_delta,
-                rejected_event: false,
             };
-            match self
+            let response = self
                 .execute_prepared_attempt(route, request.clone(), &mut observer, restore.clone())
-                .await
-            {
+                .await;
+            usage.push(match &response {
+                Ok(result) => result.snapshot.usage,
+                Err(AttemptError::Model(failure)) => failure.partial.usage,
+                Err(AttemptError::Observer { partial, .. }) => partial.usage,
+            });
+            match response {
                 Ok(result) => {
-                    if result.terminal != TerminalStatus::Completed
-                        || !result.snapshot.completed_tools.is_empty()
-                    {
-                        return Err(runtime_invalid("oneshot requires text completion"));
+                    if result.terminal != TerminalStatus::Completed {
+                        break Err(runtime_invalid("oneshot requires text completion"));
                     }
-                    usage_events.extend(result.snapshot.events.into_iter().filter(|event| {
-                        matches!(event, ModelEvent::Usage { .. } | ModelEvent::Cache { .. })
-                    }));
-                    return Ok((observer.text, usage_events));
+                    let text = result
+                        .snapshot
+                        .assistant
+                        .content
+                        .into_iter()
+                        .filter_map(|part| match part {
+                            ContentPart::Text(text) => Some(text),
+                            _ => None,
+                        })
+                        .collect();
+                    break Ok(text);
                 }
-                Err(error)
-                    if !observer.rejected_event
-                        && retryable_failure(&error.failure)
+                Err(AttemptError::Observer { error, .. }) => break Err(error),
+                Err(AttemptError::Model(error))
+                    if retryable_failure(&error.failure)
                         && retry.enabled
                         && attempt < retry.max_attempts =>
                 {
-                    usage_events.extend(
-                        error
-                            .partial
-                            .events
-                            .iter()
-                            .filter(|event| {
-                                matches!(event, ModelEvent::Usage { .. } | ModelEvent::Cache { .. })
-                            })
-                            .cloned(),
-                    );
                     let delay = overload_fixed_retry_delay(route, &retry, &error.failure)
                         .unwrap_or_else(|| retry_delay(&retry, attempt, error.failure.retry_hint));
                     tracing::warn!(
@@ -572,23 +595,23 @@ impl ModelRuntime {
                         detail = %error.failure.detail(),
                         "retrying text oneshot request"
                     );
-                    on_retry().await?;
+                    if let Err(error) = on_retry().await {
+                        break Err(error);
+                    }
                     tokio::time::sleep(delay).await;
                     attempt += 1;
                 }
-                Err(error) => {
+                Err(AttemptError::Model(error)) => {
                     let mut failure = error.failure;
-                    if !observer.rejected_event
-                        && retryable_failure(&failure)
-                        && retry.enabled
-                        && attempt == retry.max_attempts
+                    if retryable_failure(&failure) && retry.enabled && attempt == retry.max_attempts
                     {
                         failure.retry_exhausted_attempts = Some(attempt);
                     }
-                    return Err(failure);
+                    break Err(failure);
                 }
             }
-        }
+        };
+        (result, usage)
     }
 
     #[cfg(test)]
@@ -597,29 +620,24 @@ impl ModelRuntime {
         route: &ResolvedModelRoute,
         input: &ModelRequestInput,
     ) -> Result<ModelAttemptResult, ModelAttemptFailure> {
-        self.execute_attempt_with(route, input, &mut NoopObserver)
+        match self
+            .execute_attempt_with_restore(route, input, &mut NoopObserver, None)
             .await
+        {
+            Ok(result) => Ok(result),
+            Err(AttemptError::Model(failure)) => Err(failure),
+            Err(AttemptError::Observer { error, .. }) => match error {},
+        }
     }
 
     #[cfg(test)]
-    pub async fn execute_attempt_with(
+    async fn execute_attempt_with_restore<E: Send>(
         &self,
         route: &ResolvedModelRoute,
         input: &ModelRequestInput,
-        observer: &mut dyn ModelEventObserver,
-    ) -> Result<ModelAttemptResult, ModelAttemptFailure> {
-        self.execute_attempt_with_restore(route, input, observer, None)
-            .await
-    }
-
-    #[cfg(test)]
-    pub async fn execute_attempt_with_restore(
-        &self,
-        route: &ResolvedModelRoute,
-        input: &ModelRequestInput,
-        observer: &mut dyn ModelEventObserver,
+        observer: &mut dyn ModelEventObserver<E>,
         restore: Option<Arc<crate::redact::RestoreMap>>,
-    ) -> Result<ModelAttemptResult, ModelAttemptFailure> {
+    ) -> Result<ModelAttemptResult, AttemptError<E>> {
         let request =
             route
                 .binding
@@ -632,13 +650,13 @@ impl ModelRuntime {
             .await
     }
 
-    async fn execute_prepared_attempt(
+    async fn execute_prepared_attempt<E: Send>(
         &self,
         route: &ResolvedModelRoute,
         request: PreparedHttpRequest,
-        observer: &mut dyn ModelEventObserver,
+        observer: &mut dyn ModelEventObserver<E>,
         restore: Option<Arc<crate::redact::RestoreMap>>,
-    ) -> Result<ModelAttemptResult, ModelAttemptFailure> {
+    ) -> Result<ModelAttemptResult, AttemptError<E>> {
         let owned_secrets = route_error_secrets(route);
         let secret_refs = owned_secrets.iter().map(String::as_str).collect::<Vec<_>>();
         let response_mode = request.response_mode;
@@ -664,7 +682,8 @@ impl ModelRuntime {
             return Err(ModelAttemptFailure {
                 failure,
                 partial: Box::new(ModelAttemptSnapshot::default()),
-            });
+            }
+            .into());
         }
         let response_mode = if response.uses_responses_websocket_events() {
             super::ResponseMode::WebSocket
@@ -685,7 +704,7 @@ impl ModelRuntime {
                     return match decoder.finish() {
                         Ok(events) => {
                             observe_events(observer, &mut accumulator, events).await?;
-                            accumulator.finish()
+                            accumulator.finish().map_err(Into::into)
                         }
                         Err(_) => fail_attempt(observer, accumulator, failure).await,
                     };
@@ -702,7 +721,7 @@ impl ModelRuntime {
             Err(failure) => return fail_attempt(observer, accumulator, failure).await,
         };
         observe_events(observer, &mut accumulator, events).await?;
-        accumulator.finish()
+        accumulator.finish().map_err(Into::into)
     }
 }
 
@@ -765,11 +784,11 @@ fn route_error_secrets(route: &ResolvedModelRoute) -> Vec<String> {
         .unwrap_or_default()
 }
 
-async fn observe_events(
-    observer: &mut dyn ModelEventObserver,
+async fn observe_events<E: Send>(
+    observer: &mut dyn ModelEventObserver<E>,
     accumulator: &mut AttemptAccumulator,
     events: Vec<ModelEvent>,
-) -> Result<(), ModelAttemptFailure> {
+) -> Result<(), AttemptError<E>> {
     for mut event in events {
         for tail in accumulator.flush_restore(Some(&event)) {
             observe_event(observer, accumulator, tail).await?;
@@ -780,33 +799,32 @@ async fn observe_events(
     Ok(())
 }
 
-async fn observe_event(
-    observer: &mut dyn ModelEventObserver,
+async fn observe_event<E: Send>(
+    observer: &mut dyn ModelEventObserver<E>,
     accumulator: &mut AttemptAccumulator,
     event: ModelEvent,
-) -> Result<(), ModelAttemptFailure> {
-    observer
-        .observe(&event)
-        .await
-        .map_err(|failure| accumulator.failed(failure))?;
-    accumulator
-        .consume_observed(event)
-        .map_err(|failure| accumulator.failed(failure))?;
-    if let Some(failure) = accumulator.failure.clone() {
-        return Err(accumulator.failed(failure));
+) -> Result<(), AttemptError<E>> {
+    if let Err(error) = observer.observe(&event).await {
+        return Err(AttemptError::Observer {
+            error,
+            partial: Box::new(std::mem::take(accumulator).snapshot()),
+        });
+    }
+    if let Err(failure) = accumulator.consume_observed(event) {
+        return Err(std::mem::take(accumulator).failed(failure).into());
     }
     Ok(())
 }
 
-async fn fail_attempt(
-    observer: &mut dyn ModelEventObserver,
+async fn fail_attempt<E: Send>(
+    observer: &mut dyn ModelEventObserver<E>,
     mut accumulator: AttemptAccumulator,
     failure: ModelFailure,
-) -> Result<ModelAttemptResult, ModelAttemptFailure> {
+) -> Result<ModelAttemptResult, AttemptError<E>> {
     for tail in accumulator.flush_restore(None) {
         observe_event(observer, &mut accumulator, tail).await?;
     }
-    Err(accumulator.failed(failure))
+    Err(accumulator.failed(failure).into())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -828,7 +846,7 @@ enum RestoreStream {
 struct AttemptAccumulator {
     restore: Option<Arc<crate::redact::RestoreMap>>,
     restore_carry: BTreeMap<RestoreStream, String>,
-    events: Vec<ModelEvent>,
+    usage: ModelAttemptUsage,
     order: Vec<AssistantPartKey>,
     messages: HashMap<String, Option<String>>,
     text: Vec<String>,
@@ -837,11 +855,9 @@ struct AttemptAccumulator {
     progress_updates: HashSet<String>,
     reasoning_text_components: HashMap<String, String>,
     reasoning_summary_components: BTreeMap<(String, u64), String>,
-    tools: HashMap<String, PendingToolCall>,
-    completed_tool_arguments: HashMap<String, serde_json::Value>,
+    tools: HashMap<String, ModelToolCall>,
     side_effects: AttemptSideEffects,
     terminal: Option<TerminalStatus>,
-    failure: Option<ModelFailure>,
     response_id: Option<String>,
 }
 
@@ -941,7 +957,7 @@ impl AttemptAccumulator {
     }
 
     fn consume_observed(&mut self, event: ModelEvent) -> Result<(), ModelFailure> {
-        if self.terminal.is_some() || self.failure.is_some() {
+        if self.terminal.is_some() {
             return Err(runtime_invalid("event received after terminal"));
         }
         if matches!(
@@ -957,14 +973,14 @@ impl AttemptAccumulator {
         ) {
             self.active_text = None;
         }
-        match &event {
+        match event {
             ModelEvent::MessageBoundary { item_id, phase } => {
-                if !self.messages.contains_key(item_id) {
+                if !self.messages.contains_key(&item_id) {
                     self.push_order(AssistantPartKey::Message(item_id.clone()));
                     self.active_text = None;
-                    self.messages.insert(item_id.clone(), phase.clone());
+                    self.messages.insert(item_id, phase);
                 } else if phase.is_some() {
-                    self.messages.insert(item_id.clone(), phase.clone());
+                    self.messages.insert(item_id, phase);
                 }
             }
             ModelEvent::TextDelta { text } => {
@@ -978,12 +994,12 @@ impl AttemptAccumulator {
                         index
                     }
                 };
-                self.text[index].push_str(text);
+                self.text[index].push_str(&text);
                 self.side_effects.text = true;
             }
             ModelEvent::ReasoningStarted { item_id } => {
                 self.push_order(AssistantPartKey::Reasoning(item_id.clone()));
-                self.reasoning.entry(item_id.clone()).or_default();
+                self.reasoning.entry(item_id).or_default();
                 self.side_effects.reasoning = true;
             }
             ModelEvent::ReasoningDelta { item_id, text } => {
@@ -991,8 +1007,8 @@ impl AttemptAccumulator {
                 self.reasoning_text_components
                     .entry(item_id.clone())
                     .or_default()
-                    .push_str(text);
-                self.update_reasoning_content(item_id);
+                    .push_str(&text);
+                self.update_reasoning_content(&item_id);
                 self.side_effects.reasoning = true;
             }
             ModelEvent::ReasoningSummaryDelta {
@@ -1002,10 +1018,10 @@ impl AttemptAccumulator {
             } => {
                 self.push_order(AssistantPartKey::Reasoning(item_id.clone()));
                 self.reasoning_summary_components
-                    .entry((item_id.clone(), *summary_index))
+                    .entry((item_id.clone(), summary_index))
                     .or_default()
-                    .push_str(text);
-                self.update_reasoning_content(item_id);
+                    .push_str(&text);
+                self.update_reasoning_content(&item_id);
                 self.side_effects.reasoning = true;
             }
             ModelEvent::ReasoningSummaryDone {
@@ -1015,8 +1031,8 @@ impl AttemptAccumulator {
             } => {
                 self.push_order(AssistantPartKey::Reasoning(item_id.clone()));
                 self.reasoning_summary_components
-                    .insert((item_id.clone(), *summary_index), text.clone());
-                self.update_reasoning_content(item_id);
+                    .insert((item_id.clone(), summary_index), text);
+                self.update_reasoning_content(&item_id);
                 self.side_effects.reasoning = true;
             }
             ModelEvent::ReasoningDone {
@@ -1026,28 +1042,29 @@ impl AttemptAccumulator {
                 progress_update,
             } => {
                 self.push_order(AssistantPartKey::Reasoning(item_id.clone()));
-                self.reasoning
-                    .insert(item_id.clone(), (text.clone(), replay.clone()));
-                if *progress_update {
-                    self.progress_updates.insert(item_id.clone());
+                self.reasoning.insert(item_id.clone(), (text, replay));
+                if progress_update {
+                    self.progress_updates.insert(item_id);
                 }
                 self.side_effects.reasoning = true;
             }
             ModelEvent::ToolStarted { id, name } => {
                 self.push_order(AssistantPartKey::Tool(id.clone()));
-                self.tools.entry(id.clone()).or_insert(PendingToolCall {
-                    id: id.clone(),
-                    name: name.clone(),
-                    arguments: String::new(),
+                self.tools.entry(id.clone()).or_insert(ModelToolCall {
+                    id,
+                    name,
+                    arguments: ModelToolArguments::Pending(String::new()),
                 });
                 self.side_effects.pending_tool = true;
             }
             ModelEvent::ToolArgumentsDelta { id, delta } => {
                 let tool = self
                     .tools
-                    .get_mut(id)
+                    .get_mut(&id)
                     .ok_or_else(|| runtime_invalid("tool arguments before tool start"))?;
-                tool.arguments.push_str(delta);
+                if let ModelToolArguments::Pending(arguments) = &mut tool.arguments {
+                    arguments.push_str(&delta);
+                }
                 self.side_effects.pending_tool = true;
             }
             ModelEvent::ToolDone {
@@ -1057,29 +1074,52 @@ impl AttemptAccumulator {
             } => {
                 let tool = self
                     .tools
-                    .get(id)
+                    .get_mut(&id)
                     .ok_or_else(|| runtime_invalid("tool completion before tool start"))?;
-                if tool.name != *name {
+                if tool.name != name {
                     return Err(runtime_invalid("tool name changed"));
                 }
-                self.completed_tool_arguments
-                    .insert(id.clone(), arguments.clone());
+                tool.arguments = ModelToolArguments::Complete(arguments);
                 self.side_effects.pending_tool = true;
                 self.side_effects.completed_tool = true;
             }
             ModelEvent::ResponseMetadata { response_id } => {
                 if let Some(previous) = &self.response_id
-                    && previous != response_id
+                    && previous != &response_id
                 {
                     return Err(runtime_invalid("response id changed"));
                 }
-                self.response_id = Some(response_id.clone());
+                self.response_id = Some(response_id);
             }
-            ModelEvent::Terminal { status } => self.terminal = Some(*status),
-            ModelEvent::Failure(failure) => self.failure = Some(failure.clone()),
-            ModelEvent::Usage { .. } | ModelEvent::Cache { .. } => {}
+            ModelEvent::Terminal { status } => self.terminal = Some(status),
+            ModelEvent::Failure(failure) => return Err(failure),
+            ModelEvent::Usage {
+                input_tokens,
+                output_tokens,
+                total_tokens,
+                reasoning_tokens,
+                cached_input_tokens,
+            } => {
+                self.usage.tokens = Some(ModelTokenUsage {
+                    input_tokens,
+                    output_tokens,
+                    total_tokens,
+                    reasoning_tokens,
+                    cached_input_tokens,
+                });
+            }
+            ModelEvent::Cache {
+                hit,
+                read_tokens,
+                write_tokens,
+            } => {
+                self.usage.cache = Some(ModelCacheUsage {
+                    hit,
+                    read_tokens,
+                    write_tokens,
+                });
+            }
         }
-        self.events.push(event);
         Ok(())
     }
 
@@ -1112,68 +1152,60 @@ impl AttemptAccumulator {
         }
     }
 
-    fn snapshot(&self) -> ModelAttemptSnapshot {
+    fn snapshot(mut self) -> ModelAttemptSnapshot {
         let mut content = Vec::new();
-        let mut completed_tools = Vec::new();
-        let mut pending_tools = Vec::new();
-        for key in &self.order {
+        let mut tools = Vec::new();
+        for key in self.order {
             match key {
                 AssistantPartKey::Message(item_id) => {
                     content.push(ContentPart::MessageBoundary {
-                        item_id: item_id.clone(),
-                        phase: self.messages.get(item_id).cloned().flatten(),
+                        phase: self.messages.remove(&item_id).flatten(),
+                        item_id,
                     });
                 }
                 AssistantPartKey::Reasoning(item_id) => {
-                    if let Some((text, replay)) = self.reasoning.get(item_id) {
+                    if let Some((text, replay)) = self.reasoning.remove(&item_id) {
                         content.push(ContentPart::Reasoning {
-                            item_id: item_id.clone(),
-                            text: text.clone(),
-                            replay: replay.clone(),
-                            progress_update: self.progress_updates.contains(item_id),
+                            progress_update: self.progress_updates.contains(&item_id),
+                            item_id,
+                            text,
+                            replay,
                         });
                     }
                 }
                 AssistantPartKey::Text(index) => {
-                    let text = &self.text[*index];
+                    let text = std::mem::take(&mut self.text[index]);
                     if !text.is_empty() {
-                        content.push(ContentPart::Text(text.clone()));
+                        content.push(ContentPart::Text(text));
                     }
                 }
                 AssistantPartKey::Tool(id) => {
-                    if let Some(tool) = self.tools.get(id) {
-                        if let Some(arguments) = self.completed_tool_arguments.get(id) {
+                    if let Some(tool) = self.tools.remove(&id) {
+                        if let ModelToolArguments::Complete(arguments) = &tool.arguments {
                             content.push(ContentPart::ToolCall {
-                                id: id.clone(),
+                                id,
                                 name: tool.name.clone(),
                                 arguments: arguments.clone(),
                             });
-                            completed_tools.push(CompletedToolCall {
-                                id: id.clone(),
-                                name: tool.name.clone(),
-                                arguments: arguments.clone(),
-                            });
-                        } else {
-                            pending_tools.push(tool.clone());
                         }
+                        tools.push(tool);
                     }
                 }
             }
         }
         ModelAttemptSnapshot {
-            events: self.events.clone(),
             assistant: ModelMessage {
                 role: super::MessageRole::Assistant,
                 content,
             },
-            completed_tools,
-            pending_tools,
-            side_effects: self.side_effects.clone(),
-            response_id: self.response_id.clone(),
+            tools,
+            usage: self.usage,
+            side_effects: self.side_effects,
+            response_id: self.response_id,
         }
     }
 
-    fn failed(&self, failure: ModelFailure) -> ModelAttemptFailure {
+    fn failed(self, failure: ModelFailure) -> ModelAttemptFailure {
         ModelAttemptFailure {
             failure,
             partial: Box::new(self.snapshot()),
@@ -1181,24 +1213,24 @@ impl AttemptAccumulator {
     }
 
     fn finish(self) -> Result<ModelAttemptResult, ModelAttemptFailure> {
-        if let Some(failure) = self.failure.clone() {
-            return Err(self.failed(failure));
-        }
-        let terminal = self
-            .terminal
-            .ok_or_else(|| self.failed(runtime_invalid("missing terminal event")))?;
+        let Some(terminal) = self.terminal else {
+            return Err(self.failed(runtime_invalid("missing terminal event")));
+        };
         let snapshot = self.snapshot();
-        if terminal != TerminalStatus::Length && !snapshot.pending_tools.is_empty() {
+        if terminal != TerminalStatus::Length
+            && snapshot
+                .tools
+                .iter()
+                .any(|tool| matches!(tool.arguments, ModelToolArguments::Pending(_)))
+        {
             return Err(ModelAttemptFailure {
                 failure: runtime_invalid("terminal contains incomplete tools"),
                 partial: Box::new(snapshot),
             });
         }
         let terminal = match terminal {
-            TerminalStatus::Completed if !snapshot.completed_tools.is_empty() => {
-                TerminalStatus::ToolUse
-            }
-            TerminalStatus::ToolUse if snapshot.completed_tools.is_empty() => {
+            TerminalStatus::Completed if !snapshot.tools.is_empty() => TerminalStatus::ToolUse,
+            TerminalStatus::ToolUse if snapshot.tools.is_empty() => {
                 return Err(ModelAttemptFailure {
                     failure: runtime_invalid("tool terminal contains no tools"),
                     partial: Box::new(snapshot),
@@ -1281,7 +1313,7 @@ pub(crate) trait TurnDriver: Send {
         _iteration: usize,
         _attempt: usize,
         _outcome: &AttemptOutcome,
-    ) -> Result<(), ModelFailure> {
+    ) -> anyhow::Result<()> {
         Ok(())
     }
 
@@ -1304,7 +1336,7 @@ pub(crate) trait TurnDriver: Send {
         Ok(())
     }
 
-    async fn observe_event(&mut self, event: &ModelEvent) -> Result<(), ModelFailure>;
+    async fn observe_event(&mut self, event: &ModelEvent) -> anyhow::Result<()>;
 
     async fn reconcile_pending_tools(&mut self) -> Result<(), ModelFailure> {
         Ok(())
@@ -1317,7 +1349,6 @@ pub(crate) trait TurnDriver: Send {
     async fn abort_iteration(
         &mut self,
         _partial: &ModelAttemptSnapshot,
-        _failure: &ModelFailure,
     ) -> Result<(), ModelFailure> {
         self.reconcile_pending_tools().await
     }
@@ -1339,7 +1370,7 @@ pub(crate) trait TurnDriver: Send {
         self.persist_assistant(assistant).await
     }
 
-    async fn execute_tools(&mut self, tools: &[CompletedToolCall]) -> Result<(), ModelFailure>;
+    async fn execute_tools(&mut self, tools: &[ModelToolCall]) -> Result<(), ModelFailure>;
 
     fn user_turn_handoff(&self) -> bool {
         false
@@ -1369,6 +1400,7 @@ pub enum TurnContinuationDecision {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttemptOutcome {
+    ObserverFailed,
     Completed {
         terminal: TerminalStatus,
         side_effects: AttemptSideEffects,
@@ -1393,7 +1425,7 @@ impl TurnOrchestrator {
         &self,
         route: &ResolvedModelRoute,
         driver: &mut dyn TurnDriver,
-    ) -> Result<TurnResult, ModelFailure> {
+    ) -> anyhow::Result<TurnResult> {
         let retry = route.retry.clone().unwrap_or_else(default_retry_config);
         let mut iteration = 0;
         let mut total_tools: usize = 0;
@@ -1402,7 +1434,8 @@ impl TurnOrchestrator {
             if !driver.bypass_iteration_limit() && iteration >= self.limits.max_iterations {
                 return Err(
                     ModelFailure::new(FailurePhase::Finish, FailureKind::InvalidRequest)
-                        .with_code("max_iterations"),
+                        .with_code("max_iterations")
+                        .into(),
                 );
             }
             let prepared = driver.prepare_iteration(iteration).await?;
@@ -1420,7 +1453,7 @@ impl TurnOrchestrator {
                 .await;
             let result = match result {
                 Ok(result) => result,
-                Err(error)
+                Err(AttemptError::Model(error))
                     if error.partial.side_effects.observable()
                         && retryable_failure(&error.failure)
                         && retry.enabled
@@ -1441,24 +1474,33 @@ impl TurnOrchestrator {
                             FailurePhase::Finish,
                             FailureKind::InvalidRequest,
                         )
-                        .with_code("max_tool_calls"));
+                        .with_code("max_tool_calls")
+                        .into());
                     }
                     total_tools = next_tool_total;
                     recovery_attempts += 1;
                     iteration += 1;
                     continue;
                 }
-                Err(error) => {
+                Err(AttemptError::Observer { mut error, partial }) => {
+                    if let Err(cleanup) = driver.abort_iteration(&partial).await {
+                        error = error.context(format!(
+                            "pending tool cleanup failed: {cleanup} {}",
+                            cleanup.detail()
+                        ));
+                    }
+                    return Err(error);
+                }
+                Err(AttemptError::Model(error)) => {
                     let mut failure = error.failure;
-                    if let Err(cleanup) = driver.abort_iteration(&error.partial, &failure).await {
+                    if let Err(cleanup) = driver.abort_iteration(&error.partial).await {
                         failure = failure_with_cleanup(failure, cleanup);
                     }
-                    return Err(failure);
+                    return Err(failure.into());
                 }
             };
             if result.terminal == TerminalStatus::ToolUse {
-                let next_tool_total =
-                    total_tools.saturating_add(result.snapshot.completed_tools.len());
+                let next_tool_total = total_tools.saturating_add(result.snapshot.tools.len());
                 if !driver.bypass_tool_limit()
                     && self
                         .limits
@@ -1470,25 +1512,24 @@ impl TurnOrchestrator {
                             .with_code("max_tool_calls");
                     if let Err(cleanup) = driver.reject_tool_batch(&result.snapshot, &failure).await
                     {
-                        return Err(failure_with_cleanup(failure, cleanup));
+                        return Err(failure_with_cleanup(failure, cleanup).into());
                     }
-                    return Err(failure);
+                    return Err(failure.into());
                 }
                 total_tools = next_tool_total;
             }
             if let Err(mut error) = driver.persist_assistant(&result.snapshot.assistant).await {
-                if let Err(cleanup) = driver.abort_iteration(&result.snapshot, &error).await {
+                if let Err(cleanup) = driver.abort_iteration(&result.snapshot).await {
                     error = failure_with_cleanup(error, cleanup);
                 }
-                return Err(error);
+                return Err(error.into());
             }
             if result.terminal == TerminalStatus::ToolUse {
-                if let Err(mut error) = driver.execute_tools(&result.snapshot.completed_tools).await
-                {
-                    if let Err(cleanup) = driver.abort_iteration(&result.snapshot, &error).await {
+                if let Err(mut error) = driver.execute_tools(&result.snapshot.tools).await {
+                    if let Err(cleanup) = driver.abort_iteration(&result.snapshot).await {
                         error = failure_with_cleanup(error, cleanup);
                     }
-                    return Err(error);
+                    return Err(error.into());
                 }
                 if driver.user_turn_handoff() {
                     driver.finalize(&result).await?;
@@ -1526,14 +1567,15 @@ impl TurnOrchestrator {
         retry: &RuntimeRetryConfig,
         iteration: usize,
         restore: Option<Arc<crate::redact::RestoreMap>>,
-    ) -> Result<ModelAttemptResult, ModelAttemptFailure> {
+    ) -> Result<ModelAttemptResult, AttemptError<anyhow::Error>> {
         let mut attempt = 1;
         loop {
             if let Err(failure) = driver.attempt_started(iteration, attempt).await {
                 return Err(ModelAttemptFailure {
                     failure,
                     partial: Box::new(ModelAttemptSnapshot::default()),
-                });
+                }
+                .into());
             }
             if attempt == 1
                 && let Err(failure) = driver.commit_before_first_send(iteration).await
@@ -1541,7 +1583,8 @@ impl TurnOrchestrator {
                 return Err(ModelAttemptFailure {
                     failure,
                     partial: Box::new(ModelAttemptSnapshot::default()),
-                });
+                }
+                .into());
             }
             let mut observer = DriverObserver { driver };
             let result = self
@@ -1553,25 +1596,27 @@ impl TurnOrchestrator {
                     terminal: result.terminal,
                     side_effects: result.snapshot.side_effects.clone(),
                 },
-                Err(error) => AttemptOutcome::Failed {
+                Err(AttemptError::Observer { .. }) => AttemptOutcome::ObserverFailed,
+                Err(AttemptError::Model(error)) => AttemptOutcome::Failed {
                     failure: error.failure.clone(),
                     side_effects: error.partial.side_effects.clone(),
                 },
             };
             if let Err(failure) = driver.attempt_finished(iteration, attempt, &outcome).await {
-                return Err(ModelAttemptFailure {
-                    failure,
-                    partial: Box::new(
-                        result
-                            .as_ref()
-                            .map(|result| result.snapshot.clone())
-                            .unwrap_or_else(|error| error.partial.as_ref().clone()),
+                let (error, partial) = match result {
+                    Ok(result) => (failure, Box::new(result.snapshot)),
+                    Err(AttemptError::Model(model)) => (failure, model.partial),
+                    Err(AttemptError::Observer { error, partial }) => (
+                        error.context(format!("attempt reporting failed: {failure:#}")),
+                        partial,
                     ),
-                });
+                };
+                return Err(AttemptError::Observer { error, partial });
             }
             match result {
+                Err(error @ AttemptError::Observer { .. }) => return Err(error),
                 Ok(result) => return Ok(result),
-                Err(error)
+                Err(AttemptError::Model(error))
                     if !error.partial.side_effects.observable()
                         && retryable_failure(&error.failure)
                         && retry.enabled
@@ -1586,7 +1631,8 @@ impl TurnOrchestrator {
                         return Err(ModelAttemptFailure {
                             failure,
                             partial: error.partial,
-                        });
+                        }
+                        .into());
                     }
                     tokio::time::sleep(delay).await;
                     attempt += 1;
@@ -1594,10 +1640,11 @@ impl TurnOrchestrator {
                         return Err(ModelAttemptFailure {
                             failure,
                             partial: error.partial,
-                        });
+                        }
+                        .into());
                     }
                 }
-                Err(mut error) => {
+                Err(AttemptError::Model(mut error)) => {
                     if !error.partial.side_effects.observable()
                         && retryable_failure(&error.failure)
                         && retry.enabled
@@ -1605,7 +1652,7 @@ impl TurnOrchestrator {
                     {
                         error.failure.retry_exhausted_attempts = Some(attempt);
                     }
-                    return Err(error);
+                    return Err(error.into());
                 }
             }
         }
@@ -1617,8 +1664,8 @@ struct DriverObserver<'a> {
 }
 
 #[async_trait]
-impl ModelEventObserver for DriverObserver<'_> {
-    async fn observe(&mut self, event: &ModelEvent) -> Result<(), ModelFailure> {
+impl ModelEventObserver<anyhow::Error> for DriverObserver<'_> {
+    async fn observe(&mut self, event: &ModelEvent) -> anyhow::Result<()> {
         self.driver.observe_event(event).await
     }
 }
@@ -1739,13 +1786,12 @@ fn runtime_invalid(detail: &str) -> ModelFailure {
 impl Default for ModelAttemptSnapshot {
     fn default() -> Self {
         Self {
-            events: Vec::new(),
+            usage: ModelAttemptUsage::default(),
             assistant: ModelMessage {
                 role: super::MessageRole::Assistant,
                 content: Vec::new(),
             },
-            completed_tools: Vec::new(),
-            pending_tools: Vec::new(),
+            tools: Vec::new(),
             side_effects: AttemptSideEffects::default(),
             response_id: None,
         }

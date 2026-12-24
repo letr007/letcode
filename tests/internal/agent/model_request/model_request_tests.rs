@@ -4,7 +4,7 @@ use crate::request_builder::prompt_plan::{PromptPlanBuildInput, build_prompt_pla
 use crate::request_builder::{HistoryItem, PromptMessage};
 use crate::runtime_context::RuntimeSnapshot;
 
-fn replay_test_route(protocol: &str) -> super::super::ResolvedModelRoute {
+fn replay_test_route(protocol: &str) -> ResolvedModelRoute {
     crate::model_runtime::RuntimeConfig::from_toml(&format!(
         r#"active_provider = "vendor"
 [providers.vendor]
@@ -360,7 +360,7 @@ input_images = {input_images}
 
 #[test]
 fn projection_preserves_replay_tools_images_and_cache_boundary() {
-    let replay = super::super::OpaqueReplayState::from_anthropic_thinking_blocks_json(
+    let replay = crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
         r#"[{"type":"thinking","thinking":"plan","signature":"signed"}]"#,
     )
     .unwrap();

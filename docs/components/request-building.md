@@ -110,7 +110,7 @@ Model 按传输尝试向 Agent 返回耗时和服务商报告的用量。Agent �
 - `src/request_builder/prompt_plan.rs`：定义 Prompt 计划结构、分段类型、标准排序与缓存元数据。
 - `src/request_builder/history_budget.rs`：计算受保护上下文边界与历史保留区间。
 - `src/request_builder/runtime_projection.rs`：提取面向服务商的协议运行时帧。
-- `src/model_runtime/projection.rs`：将 Prompt 计划映射为语义请求模型。
+- `src/agent/model_request.rs`：将 Prompt 计划映射为语义请求模型。
 - `src/model_runtime/mod.rs`：定义协议适配器、绑定契约、请求结构与检查模型。
 - `src/model_runtime/adapters.rs`：实现各协议适配器、网络请求编码与流式解码。
 - `src/model_runtime/runtime.rs`：提供统一运行时、物理重试、事件汇总与单次执行逻辑。

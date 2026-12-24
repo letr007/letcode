@@ -315,7 +315,13 @@ fn accumulator_accepts_length_terminal() {
         .unwrap();
     let result = accumulator.finish().unwrap();
     assert_eq!(result.terminal, TerminalStatus::Length);
-    assert_eq!(result.snapshot.pending_tools.len(), 1);
+    assert!(matches!(
+        result.snapshot.tools.as_slice(),
+        [ModelToolCall {
+            arguments: ModelToolArguments::Pending(_),
+            ..
+        }]
+    ));
 }
 
 #[test]
@@ -343,8 +349,8 @@ fn accumulator_preserves_tool_order_and_normalizes_completed_with_tools() {
         .unwrap();
     let result = accumulator.finish().unwrap();
     assert_eq!(result.terminal, TerminalStatus::ToolUse);
-    assert_eq!(result.snapshot.completed_tools[0].id, "b");
-    assert_eq!(result.snapshot.completed_tools[1].id, "a");
+    assert_eq!(result.snapshot.tools[0].id, "b");
+    assert_eq!(result.snapshot.tools[1].id, "a");
 
     let mut accumulator = AttemptAccumulator::default();
     for (id, name) in [("a", "first"), ("b", "second")] {
@@ -373,7 +379,7 @@ fn accumulator_preserves_tool_order_and_normalizes_completed_with_tools() {
     assert_eq!(
         result
             .snapshot
-            .completed_tools
+            .tools
             .iter()
             .map(|tool| tool.id.as_str())
             .collect::<Vec<_>>(),
@@ -412,15 +418,48 @@ fn partial_failure_preserves_reasoning_text_replay_and_pending_tools() {
             name: "search".into(),
         })
         .unwrap();
+    accumulator
+        .consume_observed(ModelEvent::ToolArgumentsDelta {
+            id: "call".into(),
+            delta: "{".into(),
+        })
+        .unwrap();
+    accumulator
+        .consume_observed(ModelEvent::ToolStarted {
+            id: "other".into(),
+            name: "read".into(),
+        })
+        .unwrap();
+    accumulator
+        .consume_observed(ModelEvent::ToolDone {
+            id: "other".into(),
+            name: "read".into(),
+            arguments: serde_json::json!({}),
+        })
+        .unwrap();
+    accumulator
+        .consume_observed(ModelEvent::Usage {
+            input_tokens: 11,
+            output_tokens: 3,
+            total_tokens: 14,
+            reasoning_tokens: Some(1),
+            cached_input_tokens: None,
+        })
+        .unwrap();
     let failure = accumulator.failed(
         ModelFailure::new(FailurePhase::Transport, FailureKind::Http)
             .with_retry_hint(RetryHint::Retryable),
     );
-    assert_eq!(failure.partial.pending_tools[0].id, "call");
+    assert!(matches!(failure.partial.tools.as_slice(), [
+        ModelToolCall {id, arguments: ModelToolArguments::Pending(raw), ..},
+        ModelToolCall {id: other, arguments: ModelToolArguments::Complete(_), ..},
+    ] if id == "call" && raw == "{" && other == "other"));
+    assert_eq!(failure.partial.usage.tokens.unwrap().total_tokens, 14);
+    assert_eq!(failure.partial.usage.cache, None);
     assert!(matches!(
         failure.partial.assistant.content.as_slice(),
-        [ContentPart::Reasoning { replay: Some(value), .. }, ContentPart::Text(text)]
-            if value == &replay && text == "hi"
+        [ContentPart::Reasoning { replay: Some(value), .. }, ContentPart::Text(text), ContentPart::ToolCall {id, ..}]
+            if value == &replay && text == "hi" && id == "other"
     ));
 }
 
@@ -428,8 +467,10 @@ fn partial_failure_preserves_reasoning_text_replay_and_pending_tools() {
 struct TestDriver {
     requests: VecDeque<ModelRequestInput>,
     observed: Vec<ModelEvent>,
+    fail_after: Option<usize>,
+    aborted: Option<ModelAttemptSnapshot>,
     persisted: Vec<ModelMessage>,
-    tool_batches: Vec<Vec<CompletedToolCall>>,
+    tool_batches: Vec<Vec<ModelToolCall>>,
     recoveries: Vec<ModelAttemptSnapshot>,
     attempts_started: Vec<(usize, usize)>,
     attempts_finished: Vec<(usize, usize, AttemptOutcome)>,
@@ -474,7 +515,7 @@ impl TurnDriver for TestDriver {
         iteration: usize,
         attempt: usize,
         outcome: &AttemptOutcome,
-    ) -> Result<(), ModelFailure> {
+    ) -> anyhow::Result<()> {
         self.attempts_finished
             .push((iteration, attempt, outcome.clone()));
         Ok(())
@@ -492,8 +533,19 @@ impl TurnDriver for TestDriver {
         Ok(())
     }
 
-    async fn observe_event(&mut self, event: &ModelEvent) -> Result<(), ModelFailure> {
+    async fn observe_event(&mut self, event: &ModelEvent) -> anyhow::Result<()> {
+        if self.fail_after == Some(self.observed.len()) {
+            return Err(oneshot_stream_failure().with_code("callback_failed").into());
+        }
         self.observed.push(event.clone());
+        Ok(())
+    }
+
+    async fn abort_iteration(
+        &mut self,
+        partial: &ModelAttemptSnapshot,
+    ) -> Result<(), ModelFailure> {
+        self.aborted = Some(partial.clone());
         Ok(())
     }
 
@@ -502,7 +554,7 @@ impl TurnDriver for TestDriver {
         Ok(())
     }
 
-    async fn execute_tools(&mut self, tools: &[CompletedToolCall]) -> Result<(), ModelFailure> {
+    async fn execute_tools(&mut self, tools: &[ModelToolCall]) -> Result<(), ModelFailure> {
         self.tool_batches.push(tools.to_vec());
         Ok(())
     }
@@ -621,13 +673,19 @@ mod integration_tests {
                     "discarded",
                     Some(oneshot_stream_failure()),
                 )),
-                Ok(oneshot_response("summary", None)),
+                Ok(response(
+                    200,
+                    vec![concat!(
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"summary\"}\n\n",
+                        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":12,\"output_tokens\":2,\"cache_read_input_tokens\":4}}}\n\n"
+                    )],
+                )),
             ])),
         });
         let runtime = ModelRuntime::new(transport.clone());
         let events = Mutex::new(Vec::new());
-        let output = runtime
-            .execute_text_oneshot(
+        let (output, usage) = runtime
+            .execute_text_oneshot_with_usage(
                 &route,
                 &ModelRequestInput::new("model", Vec::new()),
                 |delta| {
@@ -639,11 +697,60 @@ mod integration_tests {
                     std::future::ready(Ok(()))
                 },
             )
-            .await
-            .unwrap();
-        assert_eq!(output, "summary");
+            .await;
+        assert_eq!(output.unwrap(), "summary");
         assert_eq!(*events.lock().unwrap(), ["discarded", "reset", "summary"]);
+        assert_eq!(usage.len(), 2);
+        assert_eq!(usage[0], ModelAttemptUsage::default());
+        assert_eq!(usage[1].tokens.unwrap().total_tokens, 14);
+        assert_eq!(usage[1].cache.unwrap().read_tokens, 4);
         assert!(transport.responses.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn text_oneshot_retains_reported_usage_for_failed_attempts() {
+        let route = route("completions");
+        let attempt = |reason: &str, cached: u64| {
+            let data = serde_json::json!({
+                "choices": [{"index": 0, "finish_reason": reason}],
+                "usage": {"prompt_tokens": 15, "completion_tokens": 2, "total_tokens": 17,
+                          "prompt_cache_hit_tokens": cached}
+            });
+            Ok(response(
+                200,
+                vec![format!("data: {data}\n\ndata: [DONE]\n\n")],
+            ))
+        };
+        let runtime = ModelRuntime::new(Arc::new(QueueTransport {
+            responses: Mutex::new(VecDeque::from([
+                attempt("insufficient_system_resource", 2),
+                attempt("content_filter", 5),
+            ])),
+        }));
+        let (result, usage) = runtime
+            .execute_text_oneshot_with_usage(
+                &route,
+                &ModelRequestInput::new("model", Vec::new()),
+                |_| std::future::ready(Ok(())),
+                || std::future::ready(Ok(())),
+            )
+            .await;
+        assert_eq!(
+            result.unwrap_err().code.as_deref(),
+            Some("non_success_terminal")
+        );
+        assert_eq!(
+            usage
+                .iter()
+                .map(|attempt| attempt.cache.unwrap().read_tokens)
+                .collect::<Vec<_>>(),
+            [2, 5]
+        );
+        assert!(
+            usage
+                .iter()
+                .all(|attempt| attempt.tokens.unwrap().total_tokens == 17)
+        );
     }
 
     #[tokio::test]
@@ -1375,10 +1482,56 @@ tools = true
         .run(&route, &mut driver)
         .await
         .unwrap_err();
-        assert_eq!(error.retry_exhausted_attempts, Some(2));
+        assert_eq!(
+            error
+                .downcast_ref::<ModelFailure>()
+                .unwrap()
+                .retry_exhausted_attempts,
+            Some(2)
+        );
         assert_eq!(driver.attempts_started, vec![(0, 1), (0, 2)]);
         assert_eq!(driver.retries, vec![(0, 1, 2, Duration::from_secs(1))]);
         assert!(driver.recoveries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn observer_failure_aborts_with_the_delivered_prefix_and_original_cause() {
+        let route = route("responses");
+        for delivered in [0, 1] {
+            let transport = Arc::new(QueueTransport {
+                responses: Mutex::new(VecDeque::from([Ok(oneshot_response("prefix", None))])),
+            });
+            let mut driver = TestDriver {
+                requests: VecDeque::from([ModelRequestInput::new("model", Vec::new())]),
+                fail_after: Some(delivered),
+                ..TestDriver::default()
+            };
+            let error = TurnOrchestrator::new(
+                ModelRuntime::new(transport),
+                TurnLimits {
+                    max_iterations: 2,
+                    max_tool_calls: None,
+                },
+            )
+            .run(&route, &mut driver)
+            .await
+            .unwrap_err();
+            assert_eq!(
+                error.downcast::<ModelFailure>().unwrap(),
+                oneshot_stream_failure().with_code("callback_failed")
+            );
+            assert!(driver.retries.is_empty());
+            assert!(driver.recoveries.is_empty());
+            let partial = driver.aborted.unwrap();
+            if delivered == 0 {
+                assert!(partial.assistant.content.is_empty());
+            } else {
+                assert_eq!(
+                    partial.assistant.content,
+                    vec![ContentPart::Text("prefix".into())]
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -1508,7 +1661,14 @@ tools = true
         .run(&route, &mut driver)
         .await
         .unwrap_err();
-        assert_eq!(error.code.as_deref(), Some("max_tool_calls"));
+        assert_eq!(
+            error
+                .downcast_ref::<ModelFailure>()
+                .unwrap()
+                .code
+                .as_deref(),
+            Some("max_tool_calls")
+        );
         assert!(driver.persisted.is_empty());
         assert!(driver.tool_batches.is_empty());
     }
@@ -1695,7 +1855,20 @@ async fn restoration_keeps_interleaved_text_and_reasoning_streams_separate() {
     assert_eq!(reasoning["r2"], "literal {");
     assert_eq!(summaries[&("r1".into(), 0)], url);
     assert_eq!(summaries[&("r1".into(), 1)], "summary {|");
-    assert_eq!(accumulator.snapshot().events, driver.observed);
+    let content = accumulator.snapshot().assistant.content;
+    let displayed = content
+        .iter()
+        .filter_map(|part| match part {
+            ContentPart::Text(value) => Some(value.as_str()),
+            _ => None,
+        })
+        .collect::<String>();
+    assert_eq!(displayed, text);
+    for part in content {
+        if let ContentPart::Reasoning { item_id, text, .. } = part {
+            assert_eq!(text, reasoning[&item_id]);
+        }
+    }
 }
 
 #[tokio::test]
@@ -1725,7 +1898,7 @@ async fn interrupted_streams_preserve_the_text_already_received() {
                 ))])),
             }));
             let mut driver = TestDriver::default();
-            let failure = runtime
+            let AttemptError::Model(failure) = runtime
                 .execute_attempt_with_restore(
                     &route,
                     &ModelRequestInput::new("model", Vec::new()),
@@ -1735,7 +1908,10 @@ async fn interrupted_streams_preserve_the_text_already_received() {
                     Some(restore.clone()),
                 )
                 .await
-                .unwrap_err();
+                .unwrap_err()
+            else {
+                panic!("stream should be interrupted by the model transport")
+            };
             let displayed: String = driver
                 .observed
                 .iter()

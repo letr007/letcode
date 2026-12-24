@@ -742,7 +742,7 @@ fn active_epoch_appends_complete_groups_for_both_protocols() {
 
 #[test]
 fn active_epoch_preserves_fast_mode_after_child_request_preparation() {
-    use crate::model_runtime::projection::model_request_from_prompt_plan;
+    use crate::agent::model_request::model_request_from_prompt_plan;
 
     let protocol = ApiProtocol::Responses;
     let catalog = crate::model_runtime::RuntimeConfig::from_toml(
@@ -786,7 +786,7 @@ tools = true
             .unwrap();
         let shape: Value = serde_json::from_slice(&inspection.request_shape).unwrap();
         assert_eq!(shape["service_tier"], "priority");
-        crate::model_runtime::observe_prepared_model_request(
+        crate::agent::model_request::observe_prepared_model_request(
             &inspection,
             &preview.build.prompt_plan,
         )
@@ -818,7 +818,7 @@ tools = true
 
 #[test]
 fn active_epoch_warm_append_survives_dynamic_output_auto_clamping() {
-    use crate::model_runtime::projection::model_request_from_prompt_plan;
+    use crate::agent::model_request::model_request_from_prompt_plan;
 
     let cases = [
         ("completions", ApiProtocol::Completions, "qwen4-35b-a3b"),
@@ -890,7 +890,7 @@ tools = true
                 .binding
                 .inspect_prepared_request(&request, None)
                 .unwrap();
-            let observation = crate::model_runtime::observe_prepared_model_request(
+            let observation = crate::agent::model_request::observe_prepared_model_request(
                 &inspection,
                 &preview.build.prompt_plan,
             )
@@ -1089,7 +1089,7 @@ async fn active_epoch_cold_rebuilds_on_provider_identity_changes() {
                 );
             }
             let observe = |agent: &Agent, preview: &ActiveEpochPreview| {
-                let request = crate::model_runtime::projection::model_request_from_prompt_plan(
+                let request = crate::agent::model_request::model_request_from_prompt_plan(
                     &route,
                     &agent.active_model_metadata(),
                     &preview.build.prompt_plan,
@@ -1101,7 +1101,7 @@ async fn active_epoch_cold_rebuilds_on_provider_identity_changes() {
                     .binding
                     .inspect_prepared_request(&request, None)
                     .unwrap();
-                crate::model_runtime::observe_prepared_model_request(
+                crate::agent::model_request::observe_prepared_model_request(
                     &inspection,
                     &preview.build.prompt_plan,
                 )
@@ -2733,10 +2733,11 @@ mod integration_tests {
         );
         agent.set_fake_client(Some(crate::fake::FakeClient::Anthropic));
 
-        let (text, _) = agent
+        let text = agent
             .run_historian(
                 &crate::user_content::UserMessageContent::new("say ok", vec![]),
                 |_: &str| std::future::ready(Ok::<(), crate::model_runtime::ModelFailure>(())),
+                &mut Vec::new(),
             )
             .await
             .expect("the oneshot completes");

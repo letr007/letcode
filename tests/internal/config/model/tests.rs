@@ -1,5 +1,5 @@
+use crate::agent::model_request::model_request_from_prompt_plan;
 use crate::config::{AppConfig, ModelRoute};
-use crate::model_runtime::projection::model_request_from_prompt_plan;
 use crate::request_builder::{
     HistoryItem, PromptMessage, TestRequestBuilderInput, build_test_request,
 };

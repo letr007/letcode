@@ -1,8 +1,9 @@
+use super::model_request::{model_request_from_prompt_plan, observe_prepared_model_request};
 use super::*;
-use crate::model_runtime::projection::model_request_from_prompt_plan;
 use crate::model_runtime::runtime::{
-    AttemptOutcome, CompletedToolCall, ModelAttemptResult, ModelAttemptSnapshot, ModelRuntime,
-    TurnContinuationDecision, TurnDriver, TurnLimits, TurnOrchestrator, failure_with_cleanup,
+    AttemptOutcome, ModelAttemptResult, ModelAttemptSnapshot, ModelRuntime, ModelToolArguments,
+    ModelToolCall, TurnContinuationDecision, TurnDriver, TurnLimits, TurnOrchestrator,
+    failure_with_cleanup,
 };
 use crate::model_runtime::{
     ModelEvent, ModelFailure, ModelMessage, ModelRequestInput, TerminalStatus,
@@ -304,8 +305,7 @@ where
     };
     TurnOrchestrator::new(runtime, limits)
         .run(&route, &mut driver)
-        .await
-        .map_err(anyhow::Error::new)?;
+        .await?;
     Ok(if driver.final_text.is_empty() {
         "No response content".to_string()
     } else {
@@ -380,7 +380,7 @@ where
         id: &str,
         name: &str,
         arguments: &serde_json::Value,
-    ) -> std::result::Result<(), ModelFailure>
+    ) -> Result<()>
     where
         F: FnMut(&str) -> Dfut,
         E: FnMut(AgentEvent) -> Efut,
@@ -397,7 +397,7 @@ where
         self.drain_async_tool_prefix().await
     }
 
-    async fn drain_async_tool_prefix(&mut self) -> std::result::Result<(), ModelFailure>
+    async fn drain_async_tool_prefix(&mut self) -> Result<()>
     where
         F: FnMut(&str) -> Dfut,
         E: FnMut(AgentEvent) -> Efut,
@@ -435,15 +435,10 @@ where
                 self.async_tool_gate_open = false;
                 break;
             }
-            match tool_execution::start_parallel_tool_call(self.agent, &call, self.on_event).await {
-                Ok(Some(task)) => self.pending_async_tools.push(task),
-                Ok(None) => self.async_tool_gate_open = false,
-                Err(error) => {
-                    return Err(runtime_failure(
-                        crate::model_runtime::FailurePhase::Transport,
-                        error,
-                    ));
-                }
+            match tool_execution::start_parallel_tool_call(self.agent, &call, self.on_event).await?
+            {
+                Some(task) => self.pending_async_tools.push(task),
+                None => self.async_tool_gate_open = false,
             }
         }
         Ok(())
@@ -561,27 +556,34 @@ where
         ids
     }
 
+    fn attempt_telemetry(&self, prepared: &PreparedResolvedIteration) -> LlmRequestTelemetry {
+        let mut completed = prepared.telemetry.completed(
+            self.usage,
+            self.response_id.clone(),
+            if self.usage.is_none() {
+                ProviderUsageCompleteness::UsageMissing
+            } else if self.cache_details_present {
+                ProviderUsageCompleteness::Complete
+            } else {
+                ProviderUsageCompleteness::CacheDetailsMissing
+            },
+        );
+        completed.attempt = self.current_attempt;
+        completed.cache_write_tokens = self.cache_write_tokens;
+        completed
+    }
+
     fn unexecuted_tool_calls(
         &self,
         partial: &ModelAttemptSnapshot,
         executed: &BTreeSet<String>,
     ) -> Vec<(String, String)> {
-        let mut ordered = Vec::new();
-        let mut seen = BTreeSet::new();
-        for event in &partial.events {
-            if let ModelEvent::ToolStarted { id, name } = event
-                && !executed.contains(id)
-                && seen.insert(id.clone())
-            {
-                ordered.push((id.clone(), name.clone()));
-            }
-        }
-        for tool in &partial.completed_tools {
-            if !executed.contains(&tool.id) && seen.insert(tool.id.clone()) {
-                ordered.push((tool.id.clone(), tool.name.clone()));
-            }
-        }
-        ordered
+        partial
+            .tools
+            .iter()
+            .filter(|tool| !executed.contains(&tool.id))
+            .map(|tool| (tool.id.clone(), tool.name.clone()))
+            .collect()
     }
 }
 
@@ -816,11 +818,10 @@ where
                 .route
                 .binding
                 .inspect_prepared_request(&request, stable_request.as_ref())?;
-            prepared.observation = crate::model_runtime::observe_prepared_model_request(
-                &inspection,
-                &prepared.build.prompt_plan,
-            )
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Prepare, error))?;
+            prepared.observation =
+                observe_prepared_model_request(&inspection, &prepared.build.prompt_plan).map_err(
+                    |error| runtime_failure(crate::model_runtime::FailurePhase::Prepare, error),
+                )?;
             prepared.inspection = Some(inspection.clone());
             let adjacent = self
                 .agent
@@ -944,19 +945,23 @@ where
         _iteration: usize,
         _attempt: usize,
         outcome: &AttemptOutcome,
-    ) -> std::result::Result<(), ModelFailure> {
+    ) -> Result<()> {
         let Some(prepared) = &self.prepared else {
             return Ok(());
         };
-        let mut base = prepared.telemetry.clone();
-        base.attempt = self.current_attempt;
         let telemetry = match outcome {
             AttemptOutcome::Completed { .. } => return Ok(()),
+            AttemptOutcome::ObserverFailed => {
+                let mut telemetry = self.attempt_telemetry(prepared);
+                telemetry.phase = LlmRequestTelemetryPhase::Failed;
+                telemetry
+            }
             AttemptOutcome::Failed {
                 failure,
                 side_effects,
             } => {
                 let error_class = failure_error_class(failure);
+                let base = self.attempt_telemetry(prepared);
                 if side_effects.observable() {
                     base.interrupted(error_class)
                 } else {
@@ -964,9 +969,7 @@ where
                 }
             }
         };
-        (self.on_event)(AgentEvent::LlmRequestTelemetry(telemetry))
-            .await
-            .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Transport, error))
+        (self.on_event)(AgentEvent::LlmRequestTelemetry(telemetry)).await
     }
 
     async fn retry_scheduled(
@@ -1017,7 +1020,7 @@ where
         Ok(())
     }
 
-    async fn observe_event(&mut self, event: &ModelEvent) -> std::result::Result<(), ModelFailure> {
+    async fn observe_event(&mut self, event: &ModelEvent) -> Result<()> {
         if matches!(
             event,
             ModelEvent::Usage { .. } | ModelEvent::Terminal { .. }
@@ -1026,9 +1029,7 @@ where
         }
         match event {
             ModelEvent::TextDelta { text } => {
-                (self.on_delta)(text).await.map_err(|error| {
-                    runtime_failure(crate::model_runtime::FailurePhase::Transport, error)
-                })?;
+                (self.on_delta)(text).await?;
                 self.final_text.push_str(text);
             }
             ModelEvent::ReasoningDelta { item_id, text } if !text.is_empty() => {
@@ -1040,10 +1041,7 @@ where
                     item_id: item_id.clone(),
                     delta: text.clone(),
                 })
-                .await
-                .map_err(|error| {
-                    runtime_failure(crate::model_runtime::FailurePhase::Transport, error)
-                })?;
+                .await?;
             }
             ModelEvent::ReasoningSummaryDelta {
                 item_id,
@@ -1055,10 +1053,7 @@ where
                     item_id: reasoning_summary_presentation_id(item_id, *summary_index),
                     delta: text.clone(),
                 })
-                .await
-                .map_err(|error| {
-                    runtime_failure(crate::model_runtime::FailurePhase::Transport, error)
-                })?;
+                .await?;
             }
             ModelEvent::ReasoningSummaryDone {
                 item_id,
@@ -1068,23 +1063,16 @@ where
                 self.reasoning_summary_items.insert(item_id.clone());
                 (self.on_event)(AgentEvent::ReasoningDone {
                     item_id: reasoning_summary_presentation_id(item_id, *summary_index),
-                    text: self.agent.prepare_text(text).map_err(|error| {
-                        runtime_failure(crate::model_runtime::FailurePhase::Transport, error)
-                    })?,
+                    text: self.agent.prepare_text(text)?,
                 })
-                .await
-                .map_err(|error| {
-                    runtime_failure(crate::model_runtime::FailurePhase::Transport, error)
-                })?;
+                .await?;
             }
             ModelEvent::ReasoningDone {
                 text,
                 progress_update: true,
                 ..
             } => {
-                (self.on_delta)(text).await.map_err(|error| {
-                    runtime_failure(crate::model_runtime::FailurePhase::Transport, error)
-                })?;
+                (self.on_delta)(text).await?;
                 self.final_text.push_str(text);
             }
             ModelEvent::ReasoningDone { item_id, text, .. } => {
@@ -1098,14 +1086,9 @@ where
                 {
                     (self.on_event)(AgentEvent::ReasoningDone {
                         item_id: item_id.clone(),
-                        text: self.agent.prepare_text(displayed_text).map_err(|error| {
-                            runtime_failure(crate::model_runtime::FailurePhase::Transport, error)
-                        })?,
+                        text: self.agent.prepare_text(displayed_text)?,
                     })
-                    .await
-                    .map_err(|error| {
-                        runtime_failure(crate::model_runtime::FailurePhase::Transport, error)
-                    })?;
+                    .await?;
                 }
             }
             ModelEvent::ToolStarted { id, name } => {
@@ -1114,10 +1097,7 @@ where
                     call_id: id.clone(),
                     name: name.clone(),
                 })
-                .await
-                .map_err(|error| {
-                    runtime_failure(crate::model_runtime::FailurePhase::Transport, error)
-                })?;
+                .await?;
             }
             ModelEvent::ToolDone {
                 id,
@@ -1196,7 +1176,6 @@ where
     async fn abort_iteration(
         &mut self,
         partial: &ModelAttemptSnapshot,
-        failure: &ModelFailure,
     ) -> std::result::Result<(), ModelFailure> {
         if let Some(ws_transport) = &self.ws_transport {
             self.ws_previous = None;
@@ -1208,18 +1187,7 @@ where
         } else {
             self.drain_pending_async_tools().await
         };
-        let pending_ordered = partial
-            .events
-            .iter()
-            .filter_map(|event| match event {
-                ModelEvent::ToolStarted { id, name }
-                    if !self.reconciled_async_tool_ids.contains(id) =>
-                {
-                    Some((id.clone(), name.clone()))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
+        let pending_ordered = self.unexecuted_tool_calls(partial, &self.reconciled_async_tool_ids);
         emit_pending_tool_call_cancellations(&pending_ordered, self.on_event)
             .await
             .map_err(|error| runtime_failure(crate::model_runtime::FailurePhase::Finish, error))?;
@@ -1232,7 +1200,7 @@ where
             return Err(runtime_failure(
                 crate::model_runtime::FailurePhase::Finish,
                 format!(
-                    "{failure}; failed to preserve pending tool results: {}",
+                    "failed to preserve pending tool results: {}",
                     errors.join("; ")
                 ),
             ));
@@ -1318,19 +1286,7 @@ where
                     runtime_failure(crate::model_runtime::FailurePhase::Finish, error)
                 })?;
             }
-            let mut completed = prepared.telemetry.completed(
-                self.usage,
-                self.response_id.clone(),
-                if self.usage.is_none() {
-                    ProviderUsageCompleteness::UsageMissing
-                } else if self.cache_details_present {
-                    ProviderUsageCompleteness::Complete
-                } else {
-                    ProviderUsageCompleteness::CacheDetailsMissing
-                },
-            );
-            completed.attempt = self.current_attempt;
-            completed.cache_write_tokens = self.cache_write_tokens;
+            let completed = self.attempt_telemetry(prepared);
             (self.on_event)(AgentEvent::LlmRequestTelemetry(completed))
                 .await
                 .map_err(|error| {
@@ -1345,14 +1301,17 @@ where
 
     async fn execute_tools(
         &mut self,
-        tools: &[CompletedToolCall],
+        tools: &[ModelToolCall],
     ) -> std::result::Result<(), ModelFailure> {
         let calls = tools
             .iter()
-            .map(|tool| HistoryToolCall {
-                call_id: tool.id.clone(),
-                name: tool.name.clone(),
-                arguments_json: tool.arguments.to_string(),
+            .filter_map(|tool| match &tool.arguments {
+                ModelToolArguments::Complete(arguments) => Some(HistoryToolCall {
+                    call_id: tool.id.clone(),
+                    name: tool.name.clone(),
+                    arguments_json: arguments.to_string(),
+                }),
+                ModelToolArguments::Pending(_) => None,
             })
             .filter(|call| !self.reconciled_async_tool_ids.contains(&call.call_id))
             .collect::<Vec<_>>();
