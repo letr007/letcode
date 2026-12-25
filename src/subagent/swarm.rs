@@ -52,6 +52,7 @@ pub(crate) struct SwarmSnapshot {
     pub policy: crate::configuration::SubagentsConfig,
     pub root: SwarmJob,
     pub members: BTreeMap<String, SwarmMember>,
+    pub members_with_pending_results: Vec<String>,
     pub runs: Vec<SwarmJob>,
 }
 
@@ -161,6 +162,7 @@ pub(crate) fn project(
             active: root_active,
         },
         members: BTreeMap::new(),
+        members_with_pending_results: Vec::new(),
         runs: Vec::new(),
     };
     let mut pending = vec![(root_id.to_string(), 0u32, root_records)];
@@ -172,19 +174,31 @@ pub(crate) fn project(
             "swarm transcript session mismatch"
         );
         let mut children = BTreeMap::<String, Vec<_>>::new();
+        let mut pending_results = HashSet::new();
         for record in &records {
-            if let TranscriptEvent::SubagentStarted {
-                child_session_id,
-                parent_session_id,
-                ..
-            } = &record.event
-                && parent_session_id == &parent_id
-            {
-                children
-                    .entry(child_session_id.clone())
-                    .or_default()
-                    .push(record);
+            match &record.event {
+                TranscriptEvent::SubagentStarted {
+                    child_session_id,
+                    parent_session_id,
+                    run_id,
+                    ..
+                } if parent_session_id == &parent_id => {
+                    children
+                        .entry(child_session_id.clone())
+                        .or_default()
+                        .push(record);
+                    pending_results.insert(run_id);
+                }
+                TranscriptEvent::SubagentResult { run_id, .. } => {
+                    pending_results.remove(run_id);
+                }
+                _ => {}
             }
+        }
+        if depth > 0 && !pending_results.is_empty() {
+            snapshot
+                .members_with_pending_results
+                .push(parent_id.clone());
         }
         for (child_id, starts) in children {
             ensure!(

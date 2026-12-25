@@ -2232,6 +2232,38 @@ parallel_tool_calls = true
         assert_eq!(next.status, SubagentStatus::Completed);
     }
 
+    #[test]
+    fn swarm_member_receives_completed_work_without_cancelled_notifications() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let transcript = TranscriptRecorder::create(dir.path())?;
+        let completions = ChildCompletions::default();
+        for (id, status) in [
+            ("first", SubagentStatus::Cancelled),
+            ("second", SubagentStatus::Completed),
+        ] {
+            completions.push(Ok(build_runtime_summary(
+                id,
+                id,
+                "explorer",
+                status,
+                id.into(),
+            )));
+        }
+        let control = SubagentControl::new(
+            SubagentPool::new(),
+            dir.path().to_owned(),
+            Arc::new(Mutex::new(transcript)),
+        )
+        .with_completions(Some(completions));
+        let mut delivered = Vec::new();
+        control.take_completed(&mut |_, summary| {
+            delivered.push(summary.run_id.clone());
+            Ok(())
+        })?;
+        assert_eq!(delivered, ["second"]);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn dropped_foreground_claim_releases_background_delivery() {
         let runtime = SubagentPool::new();

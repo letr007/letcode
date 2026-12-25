@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::event_store::TranscriptEvent;
 use crate::session::TranscriptRecorder;
-use crate::subagent::{SubagentJob, SubagentPool, SubagentRunSummary};
+use crate::subagent::{SubagentJob, SubagentPool, SubagentRunSummary, SubagentStatus};
 use crate::tool::{ToolResult, ToolSubagentControl};
 
 #[derive(Clone, Default)]
@@ -207,7 +207,9 @@ impl SubagentControl {
             .map_err(|_| anyhow!("child completion queue poisoned"))?;
         for result in queue.drain(..) {
             let result = result.map_err(|error| anyhow!("background subagent failed: {error}"))?;
-            if self.runtime.is_foregrounded(&result.run_id) {
+            if result.status == SubagentStatus::Cancelled
+                || self.runtime.is_foregrounded(&result.run_id)
+            {
                 continue;
             }
             deliver(&caller, &result)?;

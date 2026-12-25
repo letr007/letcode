@@ -152,15 +152,23 @@ pub fn prepare_resume_package(
     }
     let (records, mut recorder) = load_and_open_for_resume(sessions_dir, &session_id)?;
     let subagents_policy = crate::projection::restore_subagents_policy(&records)?;
-    if subagents_policy.mode == crate::configuration::SubagentMode::Swarm {
-        crate::subagent::swarm::project(sessions_dir, &records)?;
-    }
+    let members_with_pending_results =
+        if subagents_policy.mode == crate::configuration::SubagentMode::Swarm {
+            crate::subagent::swarm::project(sessions_dir, &records)?.members_with_pending_results
+        } else {
+            Vec::new()
+        };
     let mut snapshot = project_recorded_resume_snapshot(&session_id, records, sessions_dir)?;
     recorder.adopt_legacy_linear_branch(&snapshot.branch_id)?;
 
-    let events = super::interrupt::recovery_events(&recorder);
-    if !events.is_empty() {
-        recorder.append_transaction(events)?;
+    for member in members_with_pending_results {
+        let mut parent = TranscriptRecorder::open_existing(
+            crate::event_store::child_sessions_dir(sessions_dir),
+            &member,
+        )?;
+        commit_recovery(&mut parent)?;
+    }
+    if commit_recovery(&mut recorder)? {
         snapshot = project_recorded_resume_snapshot(
             &session_id,
             recorder.records().to_vec(),
@@ -174,6 +182,15 @@ pub fn prepare_resume_package(
         snapshot,
         recorder,
     })
+}
+
+fn commit_recovery(recorder: &mut TranscriptRecorder) -> Result<bool> {
+    let events = super::interrupt::recovery_events(recorder);
+    if events.is_empty() {
+        return Ok(false);
+    }
+    recorder.append_transaction(events)?;
+    Ok(true)
 }
 
 pub(crate) enum PreparedRestoredRoute {

@@ -684,6 +684,122 @@ fn prepare_resume_interrupts_orphaned_active_turn() {
 }
 
 #[test]
+fn resume_repairs_swarm_delegations_in_the_direct_parent_log() -> Result<()> {
+    use crate::event_store::{SwarmMember, TranscriptEvent, child_sessions_dir, read_records};
+
+    for child_completed in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let mut root = TranscriptRecorder::create(dir.path())?;
+        root.record_session_started("test/model")?;
+        root.record_subagents_policy(&crate::configuration::SubagentsConfig {
+            mode: crate::configuration::SubagentMode::Swarm,
+            ..Default::default()
+        })?;
+        let root_id = root.session_id().to_owned();
+        let delegate = |parent: &mut TranscriptRecorder, run: &str, depth: u32| -> Result<_> {
+            let mut child = TranscriptRecorder::create(child_sessions_dir(dir.path()))?;
+            child.record_session_started("test/model")?;
+            let member = SwarmMember {
+                root_session_id: root_id.clone(),
+                parent_session_id: parent.session_id().to_owned(),
+                child_session_id: child.session_id().to_owned(),
+                depth,
+                agent_name: "explorer".into(),
+                pool_ordinal: depth,
+            };
+            for journal in [&mut *parent, &mut child] {
+                journal.record_subagent_started(
+                    run,
+                    &member.parent_session_id,
+                    "turn",
+                    &member.child_session_id,
+                    "explorer",
+                    "inspect",
+                    depth,
+                )?;
+            }
+            child.record_subagent_lifecycle(
+                run,
+                &member.parent_session_id,
+                "turn",
+                "explorer",
+                "running",
+                None,
+            )?;
+            child.record_subagent_activation(run.into(), member)?;
+            Ok(child)
+        };
+        let mut parent = delegate(&mut root, "first", 1)?;
+        let mut child = delegate(&mut parent, "nested", 2)?;
+        parent.record_subagent_lifecycle(
+            "first",
+            &root_id,
+            "turn",
+            "explorer",
+            "completed",
+            None,
+        )?;
+        root.record_subagent_result(
+            "first",
+            &root_id,
+            "turn",
+            parent.session_id(),
+            "explorer",
+            "completed",
+            "done",
+        )?;
+        if child_completed {
+            child.record_subagent_lifecycle(
+                "nested",
+                parent.session_id(),
+                "turn",
+                "explorer",
+                "completed",
+                Some("done".to_owned()),
+            )?;
+        }
+        let initial = crate::subagent::swarm::project(dir.path(), root.records())?;
+        let active = initial
+            .runs
+            .iter()
+            .find(|job| job.run_id.as_deref() == Some("nested"))
+            .unwrap()
+            .active;
+        assert_eq!(active, !child_completed);
+        let parent_path = parent.path().to_owned();
+        let child_path = child.path().to_owned();
+        let detail = std::fs::read(&child_path)?;
+        drop((child, parent, root));
+
+        for _ in 0..2 {
+            let prepared = prepare_resume_package(dir.path(), &root_id)?;
+            let jobs = crate::subagent::SubagentPool::new()
+                .swarm_snapshot(dir.path(), prepared.recorder.records())?;
+            let nested = jobs
+                .runs
+                .iter()
+                .find(|job| job.run_id.as_deref() == Some("nested"))
+                .unwrap();
+            assert_eq!(nested.status, "interrupted");
+            assert!(!nested.active);
+        }
+        let records = read_records(&parent_path)?;
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| matches!(&record.event,
+                    TranscriptEvent::SubagentResult { run_id, status, .. }
+                        if run_id == "nested" && status == "interrupted"
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(std::fs::read(&child_path)?, detail);
+    }
+    Ok(())
+}
+
+#[test]
 fn resume_commits_tasks_from_all_branches_after_the_launching_turn_ended() {
     let dir = tempfile::tempdir().unwrap();
     let mut recorder = TranscriptRecorder::create(dir.path()).unwrap();
