@@ -21,7 +21,6 @@ use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveContextExperiment {
@@ -31,16 +30,11 @@ pub struct ActiveContextExperiment {
     pub writes_observed: bool,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct ContextScopeState {
-    pub active_experiment: Option<ActiveContextExperiment>,
-}
-
 pub struct TranscriptRecorder {
     writer: EventWriter,
     _redaction_map: Option<crate::redact::SessionMap>,
     current_context_branch_id: Option<String>,
-    context_scope_state: Arc<Mutex<ContextScopeState>>,
+    active_experiment: Option<ActiveContextExperiment>,
     reasoning_started_at: std::collections::HashMap<String, std::time::Instant>,
     pub(super) turns: TurnProjection,
 }
@@ -56,7 +50,7 @@ impl TranscriptRecorder {
                 .map(|redactor| redactor.bind_writer(&writer)),
             writer,
             current_context_branch_id: None,
-            context_scope_state: Arc::new(Mutex::new(ContextScopeState::default())),
+            active_experiment: None,
             reasoning_started_at: std::collections::HashMap::new(),
             turns: TurnProjection::new(),
         }
@@ -101,22 +95,22 @@ impl TranscriptRecorder {
         session_id: &str,
         repair_partial_tail: bool,
     ) -> Result<Self> {
-        let (writer, (context, current_context_branch_id, turns)) =
+        let (writer, (active_experiment, current_context_branch_id, turns)) =
             EventWriter::open(base_dir, session_id, repair_partial_tail, |records| {
-                let context = reconstruct_context_scope_state(records)?;
+                let active_experiment = reconstruct_active_experiment(records)?;
                 let turns = TurnProjection::restore(session_id, records)?;
                 let branch = crate::projection::latest_checkout(records)
                     .map(|(branch, _)| branch)
                     .filter(|branch| *branch != ROOT_CONTEXT_BRANCH_ID)
                     .map(str::to_owned);
-                Ok((context, branch, turns))
+                Ok((active_experiment, branch, turns))
             })?;
         Ok(Self {
             _redaction_map: crate::redact::installed()
                 .map(|redactor| redactor.bind_writer(&writer)),
             writer,
             current_context_branch_id,
-            context_scope_state: Arc::new(Mutex::new(context)),
+            active_experiment,
             reasoning_started_at: HashMap::new(),
             turns,
         })
@@ -226,8 +220,7 @@ impl TranscriptRecorder {
     /// session is resumed. This is deliberately in-memory only: legacy
     /// experiment state is compatibility metadata, not a live experiment.
     pub fn adopt_legacy_linear_branch(&mut self, selected_branch_id: &str) -> Result<()> {
-        let active_experiment = self.active_context_experiment();
-        if let Some(experiment) = active_experiment {
+        if let Some(experiment) = &self.active_experiment {
             ensure!(
                 experiment.branch_id == selected_branch_id,
                 "cannot resume selected branch '{}' while legacy experiment branch '{}' is unreturned",
@@ -238,21 +231,13 @@ impl TranscriptRecorder {
 
         self.current_context_branch_id =
             (selected_branch_id != ROOT_CONTEXT_BRANCH_ID).then(|| selected_branch_id.to_string());
-        // An unreturned legacy experiment must not restore a live Agent lock:
-        // normal subsequent turns own their usual finalization lifecycle.
-        self.set_active_context_experiment(None);
+        self.active_experiment = None;
         Ok(())
     }
 
-    pub fn context_scope_state(&self) -> Arc<Mutex<ContextScopeState>> {
-        Arc::clone(&self.context_scope_state)
-    }
-
-    pub fn active_context_experiment(&self) -> Option<ActiveContextExperiment> {
-        self.context_scope_state
-            .lock()
-            .ok()
-            .and_then(|state| state.active_experiment.clone())
+    #[cfg(test)]
+    pub(crate) fn active_context_experiment(&self) -> Option<ActiveContextExperiment> {
+        self.active_experiment.clone()
     }
 
     #[cfg(test)]
@@ -835,12 +820,6 @@ impl TranscriptRecorder {
         self.append_record(event, None).map(|_| ())
     }
 
-    fn set_active_context_experiment(&self, experiment: Option<ActiveContextExperiment>) {
-        if let Ok(mut state) = self.context_scope_state.lock() {
-            state.active_experiment = experiment;
-        }
-    }
-
     #[cfg(test)]
     fn current_context_tree_state(&self) -> Result<crate::context_tree::ContextTreeState> {
         let records = read_records(self.path())?;
@@ -922,8 +901,10 @@ pub fn sync_recorder_branch(recorder: &mut TranscriptRecorder, branch_id: &str) 
     }
 }
 
-fn reconstruct_context_scope_state(records: &[TranscriptRecord]) -> Result<ContextScopeState> {
-    let mut state = ContextScopeState::default();
+fn reconstruct_active_experiment(
+    records: &[TranscriptRecord],
+) -> Result<Option<ActiveContextExperiment>> {
+    let mut active_experiment = None;
     for record in records {
         match &record.event {
             TranscriptEvent::ContextExperimentStarted {
@@ -932,10 +913,10 @@ fn reconstruct_context_scope_state(records: &[TranscriptRecord]) -> Result<Conte
                 base_sequence,
             } => {
                 ensure!(
-                    state.active_experiment.is_none(),
+                    active_experiment.is_none(),
                     "nested context experiments are not supported in transcript replay"
                 );
-                state.active_experiment = Some(ActiveContextExperiment {
+                active_experiment = Some(ActiveContextExperiment {
                     branch_id: branch_id.clone(),
                     parent_branch_id: parent_branch_id.clone(),
                     base_sequence: *base_sequence,
@@ -944,17 +925,16 @@ fn reconstruct_context_scope_state(records: &[TranscriptRecord]) -> Result<Conte
             }
             TranscriptEvent::ContextExperimentReturned { branch_id, .. } => {
                 ensure!(
-                    state
-                        .active_experiment
+                    active_experiment
                         .as_ref()
                         .is_some_and(|experiment| experiment.branch_id == *branch_id),
                     "context experiment return for unknown branch '{branch_id}'"
                 );
-                state.active_experiment = None;
+                active_experiment = None;
             }
             TranscriptEvent::ToolExecutionSummary(event) => {
                 if event.effect_kind == "write"
-                    && let Some(experiment) = state.active_experiment.as_mut()
+                    && let Some(experiment) = active_experiment.as_mut()
                     && record
                         .context_branch_id
                         .as_deref()
@@ -967,7 +947,7 @@ fn reconstruct_context_scope_state(records: &[TranscriptRecord]) -> Result<Conte
             _ => {}
         }
     }
-    Ok(state)
+    Ok(active_experiment)
 }
 
 /// Return a bounded safe provider identifier, hashing hostile values so no

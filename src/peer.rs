@@ -1,3 +1,4 @@
+use crate::tool::peer::{PeerAddress, PeerInfo, ToolPeers};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -13,21 +14,6 @@ use tokio::time::timeout;
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONNECTIONS: usize = 16;
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PeerAddress {
-    pub instance_id: String,
-    pub session_id: String,
-    pub generation: u64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PeerInfo {
-    pub address: PeerAddress,
-    pub endpoint: String,
-    pub workspace: Option<PathBuf>,
-    pub title: Option<String>,
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PeerMessage {
@@ -72,8 +58,15 @@ impl PeerClient {
         }
         Ok(peers)
     }
+}
 
-    pub async fn send(&self, to: PeerAddress, message: String) -> Result<()> {
+#[async_trait::async_trait]
+impl ToolPeers for PeerClient {
+    fn peers(&self) -> Result<(PeerInfo, Vec<PeerInfo>)> {
+        Ok((self.info(), self.discover()?))
+    }
+
+    async fn send(&self, to: PeerAddress, message: String) -> Result<()> {
         let peer = self
             .discover()?
             .into_iter()

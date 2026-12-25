@@ -19,7 +19,6 @@ use super::settings::{InvalidInitialSetting, SessionInitialSettings};
 use super::{
     SessionEngine, SessionEngineConfig, SessionEngineProjection, SessionManager, TokenUsageEvent,
     TranscriptRecorder, prepare_resume_package, resolve_session_prefix, restore,
-    sync_agent_context_scope_from_recorder,
 };
 
 pub(crate) enum SessionLaunch {
@@ -60,7 +59,15 @@ impl SessionManager {
             sessions_dir: self.sessions_dir().into(),
             history: Arc::new(move |cursor| {
                 let records = manager.history(&cursor.session_id)?;
-                crate::context_history::selected_entries(&records, cursor)
+                let mut entries = crate::context_history::selected_entries(&records, cursor)?;
+                if let Some(values) = crate::redact::installed().and_then(|redactor| {
+                    crate::redact::session_restore_map(&redactor, Some(&cursor.session_id))
+                }) {
+                    for entry in &mut entries {
+                        entry.text = crate::redact::restore_text(&values, &entry.text);
+                    }
+                }
+                Ok(entries)
             }),
         }
     }
@@ -230,7 +237,6 @@ impl SessionStartup {
         recorder: TranscriptRecorder,
         restored: Option<RuntimeRestoreSnapshot>,
     ) -> Result<StartedSession> {
-        sync_agent_context_scope_from_recorder(&mut agent, &recorder)?;
         let recorder = Arc::new(Mutex::new(recorder));
         configure_agent_runtime_snapshot_provider(&mut agent, &recorder);
         let restored = if let Some(snapshot) = restored {

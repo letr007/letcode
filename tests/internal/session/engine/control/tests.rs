@@ -105,7 +105,7 @@ async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
 }
 
 fn peer_message(text: &str) -> SessionEngineCommand {
-    let address = crate::peer::PeerAddress {
+    let address = crate::tool::peer::PeerAddress {
         instance_id: "instance".into(),
         session_id: "session".into(),
         generation: 0,

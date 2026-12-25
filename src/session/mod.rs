@@ -3,7 +3,6 @@ pub mod auto_review;
 mod child;
 pub mod child_view;
 pub mod command;
-pub mod context_scope;
 pub mod coordinator;
 pub mod engine;
 pub mod event;
@@ -40,7 +39,6 @@ pub(crate) use child::{ChildLease, ChildOwner, ChildSubscription};
 pub(crate) use child_view::project_parent_session_view;
 pub(crate) use command::ActiveTurnCommandDisposition;
 pub use command::{ChildNavigation, SessionCommand};
-pub use context_scope::sync_agent_context_scope_from_recorder;
 pub use coordinator::SessionCoordinator;
 pub use engine::{
     SessionEngine, SessionEngineConfig, SessionEngineIngress, SessionEngineProjection,
@@ -56,7 +54,7 @@ pub use event::{
 pub(crate) use handle::SessionInstanceId;
 #[cfg(test)]
 pub(crate) use recorder::ActiveContextExperiment;
-pub(crate) use recorder::{ContextScopeState, TranscriptRecorder, sync_recorder_branch};
+pub(crate) use recorder::{TranscriptRecorder, sync_recorder_branch};
 pub(crate) use subscription::SessionView;
 
 pub(crate) use interaction::{InteractionError, InteractionId, InteractionOutcome};

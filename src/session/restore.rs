@@ -13,7 +13,6 @@ use crate::projection::{
     project_runtime_restore_snapshot, resolve_branch_records,
 };
 use crate::session::child_view::list_child_sessions_for_parent;
-use crate::session::context_scope::{apply_prepared_context_scope, prepare_context_scope};
 use crate::session::lifecycle::{cleanup_replaced_empty_session, replace_live_transcript};
 use crate::session::{TranscriptRecorder, sync_recorder_branch};
 
@@ -350,7 +349,6 @@ pub struct PreparedRoutedResumeInstall {
     runtime_snapshot: crate::runtime_context::RuntimeSnapshot,
     memory_snapshot: Option<MemorySnapshot>,
     token_usage: crate::session::event::TokenUsageEvent,
-    prepared_scope: crate::session::context_scope::PreparedContextScope,
     prepared_fast_mode_disable: Option<crate::fast_mode::PreparedFastModeDisable>,
     old_path: std::path::PathBuf,
     new_path: std::path::PathBuf,
@@ -387,8 +385,6 @@ pub fn prepare_routed_resume_install(
         ),
     }
     .map_err(ResumeInstallError::new)?;
-    let prepared_scope =
-        prepare_context_scope(&prepared.recorder).map_err(ResumeInstallError::new)?;
     agent
         .prepare_new_session_permission_reset()
         .map_err(ResumeInstallError::new)?;
@@ -405,7 +401,6 @@ pub fn prepare_routed_resume_install(
         runtime_snapshot,
         memory_snapshot,
         token_usage: restored_usage_event(usage, prompt_composition),
-        prepared_scope,
         prepared_fast_mode_disable,
         old_path,
         new_path,
@@ -433,7 +428,6 @@ impl PreparedRoutedResumeInstall {
             runtime_snapshot,
             memory_snapshot,
             token_usage,
-            prepared_scope,
             prepared_fast_mode_disable,
             old_path,
             new_path,
@@ -452,7 +446,6 @@ impl PreparedRoutedResumeInstall {
         agent.set_subagents_policy(prepared.subagents_policy);
         agent.install_new_session_runtime_snapshot(runtime_snapshot, prepared.snapshot.max_turn_id);
         agent.install_memory_snapshot(memory_snapshot);
-        apply_prepared_context_scope(agent, prepared_scope);
         let _ = cleanup_replaced_empty_session(old_path, &new_path);
         (fast_mode_auto_disabled, token_usage)
     }

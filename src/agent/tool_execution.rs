@@ -8,8 +8,8 @@ use tokio::time::Instant;
 
 use super::*;
 use crate::session::authorization::{SessionAuthorizationDenial, SessionAuthorizationRequest};
-use crate::tool::ToolPermissionClass;
 use crate::tool::{PreparedToolCall, ToolExecution, ToolPreparation, ToolPreparationError};
+use crate::tool::{ToolPermissionClass, ToolSubagentCall};
 
 pub(super) async fn execute_tool_call<E, A, Efut, Afut>(
     agent: &mut Agent,
@@ -148,7 +148,21 @@ fn dispatch(
             .subagent_delegate
             .as_deref()
             .expect("prepared subagent call");
-        crate::session::runner::launch_subagent_call(agent, delegate, request)
+        match request {
+            ToolSubagentCall::Launch {
+                agent_name,
+                invocation,
+            } => delegate.run_named(agent, agent_name, invocation),
+            ToolSubagentCall::Control(command) => delegate.control(command),
+            ToolSubagentCall::Send {
+                session_id,
+                message,
+            } => Box::pin(std::future::ready(delegate.send(
+                agent,
+                &session_id,
+                &message,
+            ))),
+        }
     })
 }
 

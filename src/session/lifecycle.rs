@@ -13,7 +13,6 @@ use crate::guidance::memory::MemorySnapshot;
 use crate::projection::{RuntimeRestoreSnapshot, SessionContextCursor};
 use crate::runtime_context::{RuntimeActiveContext, RuntimeSnapshot};
 use crate::session::TranscriptRecorder;
-use crate::session::context_scope::{apply_prepared_context_scope, prepare_context_scope};
 use crate::session::restore::project_runtime_restore_snapshot_with_children;
 
 /// Create a new on-disk session transcript and record the session-started event.
@@ -146,7 +145,6 @@ pub(super) fn prepare_new_session_with_settings(
 /// the caller cancels the outgoing session's subagents.
 pub struct PreparedNewSessionInstall {
     pub(crate) prepared: PreparedNewSession,
-    prepared_scope: crate::session::context_scope::PreparedContextScope,
     runtime_snapshot: RuntimeSnapshot,
     memory_snapshot: Option<MemorySnapshot>,
     prepared_route: Option<PreparedPrimaryRoute>,
@@ -162,7 +160,6 @@ pub(crate) fn prepare_new_session_install_with_route(
     prepared_route: Option<PreparedPrimaryRoute>,
     memory_snapshot: Option<MemorySnapshot>,
 ) -> Result<PreparedNewSessionInstall> {
-    let prepared_scope = prepare_context_scope(&prepared.recorder)?;
     let runtime_snapshot =
         agent.validate_runtime_snapshot_restore(prepared.snapshot.snapshot.clone())?;
     agent.prepare_new_session_permission_reset()?;
@@ -174,7 +171,6 @@ pub(crate) fn prepare_new_session_install_with_route(
     let new_path = prepared.recorder.path().to_path_buf();
     Ok(PreparedNewSessionInstall {
         prepared,
-        prepared_scope,
         runtime_snapshot,
         memory_snapshot,
         prepared_route,
@@ -204,7 +200,6 @@ impl PreparedNewSessionInstall {
     ) {
         let Self {
             prepared,
-            prepared_scope,
             runtime_snapshot,
             memory_snapshot,
             prepared_route,
@@ -217,7 +212,6 @@ impl PreparedNewSessionInstall {
         agent.set_subagents_policy(prepared.subagents_policy);
         agent.install_new_session_runtime_snapshot(runtime_snapshot, prepared.snapshot.max_turn_id);
         agent.install_memory_snapshot(memory_snapshot);
-        apply_prepared_context_scope(agent, prepared_scope);
         if let Some(prepared_route) = prepared_route {
             agent.apply_prepared_route(prepared_route);
         }

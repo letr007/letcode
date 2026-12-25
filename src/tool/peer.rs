@@ -1,21 +1,44 @@
 use anyhow::Result;
 use async_trait::async_trait;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 use super::{ToolHandler, ToolParallelism};
-use crate::peer::{PeerAddress, PeerClient};
 use crate::tool_names;
 
-pub(crate) fn tools(client: PeerClient) -> (PeerDiscoverTool, PeerSendTool) {
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct PeerAddress {
+    pub instance_id: String,
+    pub session_id: String,
+    pub generation: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct PeerInfo {
+    pub address: PeerAddress,
+    pub endpoint: String,
+    pub workspace: Option<PathBuf>,
+    pub title: Option<String>,
+}
+
+#[async_trait]
+pub(crate) trait ToolPeers: Send + Sync {
+    fn peers(&self) -> Result<(PeerInfo, Vec<PeerInfo>)>;
+    async fn send(&self, to: PeerAddress, message: String) -> Result<()>;
+}
+
+pub(crate) fn tools<T: ToolPeers + Clone + 'static>(
+    client: T,
+) -> (impl ToolHandler, impl ToolHandler) {
     (PeerDiscoverTool(client.clone()), PeerSendTool(client))
 }
 
-pub(crate) struct PeerDiscoverTool(PeerClient);
-pub(crate) struct PeerSendTool(PeerClient);
+struct PeerDiscoverTool<T>(T);
+struct PeerSendTool<T>(T);
 
 #[async_trait]
-impl ToolHandler for PeerDiscoverTool {
+impl<T: ToolPeers> ToolHandler for PeerDiscoverTool<T> {
     fn name(&self) -> &'static str {
         tool_names::TOOL_PEER_DISCOVER
     }
@@ -33,8 +56,7 @@ impl ToolHandler for PeerDiscoverTool {
     }
 
     async fn execute(&self, _args: Value) -> Result<Value> {
-        let own = self.0.info();
-        let mut peers = self.0.discover()?;
+        let (own, mut peers) = self.0.peers()?;
         peers.retain(|peer| peer.address.instance_id != own.address.instance_id);
         peers.sort_by_key(|peer| peer.workspace != own.workspace);
         Ok(json!({"self": own.address, "peers": peers}))
@@ -48,7 +70,7 @@ struct SendArguments {
 }
 
 #[async_trait]
-impl ToolHandler for PeerSendTool {
+impl<T: ToolPeers> ToolHandler for PeerSendTool<T> {
     fn name(&self) -> &'static str {
         tool_names::TOOL_PEER_SEND
     }

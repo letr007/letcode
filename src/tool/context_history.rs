@@ -78,14 +78,7 @@ impl ToolHandler for HistoryTool {
         let history = context
             .history_query
             .ok_or_else(|| anyhow::anyhow!("sessions directory is not configured"))?;
-        let mut entries = history(&cursor)?;
-        if let Some(values) = crate::redact::installed().and_then(|redactor| {
-            crate::redact::session_restore_map(&redactor, Some(&cursor.session_id))
-        }) {
-            for entry in &mut entries {
-                entry.text = crate::redact::restore_text(&values, &entry.text);
-            }
-        }
+        let entries = history(&cursor)?;
         let offset = number(&args, "offset", 0, usize::MAX)?;
         if self.expand {
             let id = args["id"]

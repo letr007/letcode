@@ -144,6 +144,22 @@ fn mixed_history_keeps_its_representation_in_requests_and_journal() {
                 crate::redact::restore_session_text(&session, &first),
                 "Contact alice@example.com"
             );
+            let mut reader = test_agent();
+            reader.runtime_snapshot.session_id = Some("reader".into());
+            let manager =
+                crate::session::SessionManager::new(Arc::clone(reader.workspace()), sessions);
+            reader.tools.bind_session_storage(manager.tool_storage());
+            let search = reader
+                .tools
+                .call_with_context(
+                    "context__search",
+                    serde_json::json!({"session_id": session, "query": "alice@example.com"}),
+                    reader
+                        .tool_execution_context_for("context__search", false)
+                        .unwrap(),
+                )
+                .await;
+            assert_eq!(search.data.unwrap()["total"], 1);
         })
         .await
         .expect("bounded runner test");

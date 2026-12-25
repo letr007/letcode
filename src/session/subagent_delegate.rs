@@ -12,33 +12,11 @@ use crate::session::TranscriptRecorder;
 use crate::session::child_view::ChildLiveText;
 use crate::session::engine::{SessionEngineCommand, SessionEngineControl};
 use crate::subagent::{SubagentControl, SubagentFailureKind, SubagentPool, SubagentStatus};
-use crate::tool::{ToolResult, ToolSubagentCall, ToolSubagentControl};
+use crate::tool::{ToolResult, ToolSubagentControl};
 
 use super::events::{SessionTransportEvent, SessionTransportEventSender};
 use super::formatting::compact_subagent_summary;
 use super::subagent_event_sender;
-
-pub(crate) fn launch_subagent_call(
-    parent: &Agent,
-    delegate: &dyn SubagentDelegate,
-    call: ToolSubagentCall,
-) -> BoxFuture<'static, Result<ToolResult>> {
-    match call {
-        ToolSubagentCall::Launch {
-            agent_name,
-            invocation,
-        } => delegate.run_named(parent, agent_name, invocation),
-        ToolSubagentCall::Control(command) => delegate.control(command),
-        ToolSubagentCall::Send {
-            session_id,
-            message,
-        } => Box::pin(std::future::ready(delegate.send(
-            parent,
-            &session_id,
-            &message,
-        ))),
-    }
-}
 
 #[derive(Clone)]
 pub(super) struct RunnerSubagentDelegate {

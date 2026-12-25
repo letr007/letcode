@@ -4248,7 +4248,7 @@ max_output_tokens = 4096
                 .unwrap();
 
             let peer_input = SessionEngineCommand::PeerMessage(Arc::new(crate::peer::PeerMessage {
-                from: crate::peer::PeerAddress {
+                from: crate::tool::peer::PeerAddress {
                     instance_id: "source".into(), session_id: "sender".into(), generation: 0,
                 },
                 to: peer_address.clone(),

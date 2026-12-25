@@ -1775,7 +1775,6 @@ impl SubagentPool {
                 }
                 child_agent.set_subagents_policy(subagents_policy);
                 child_agent.set_subagent_path_scope(scope.clone().map(Arc::new));
-                child_agent.set_context_scope_state(child_recorder.context_scope_state());
                 let snapshot = crate::projection::project_runtime_restore_snapshot(
                     target_id.clone(),
                     child_records,
@@ -1836,7 +1835,6 @@ impl SubagentPool {
                 )?;
                 child_agent.set_subagents_policy(policy.clone());
                 child_agent.set_subagent_path_scope(scope.clone().map(Arc::new));
-                child_agent.set_context_scope_state(child_recorder.context_scope_state());
                 child_recorder.record_session_started(child_agent.route_display_name())?;
                 child_recorder.record_subagents_policy(child_agent.subagents_policy())?;
                 if swarm_parent.is_some() {

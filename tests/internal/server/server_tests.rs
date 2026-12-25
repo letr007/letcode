@@ -1781,7 +1781,7 @@ async fn pending_settings_keep_their_order_around_a_queued_prompt_in_the_snapsho
     assert!(bridge.snapshot().queued_prompts.is_empty());
 
     use crate::session::{SessionQueueItem, SessionSetting};
-    let peer = crate::peer::PeerAddress {
+    let peer = crate::tool::peer::PeerAddress {
         session_id: "source".into(),
         instance_id: "private-instance".into(),
         generation: 7,
@@ -1791,7 +1791,7 @@ async fn pending_settings_keep_their_order_around_a_queued_prompt_in_the_snapsho
         .send(SessionTransportEvent::QueueChanged(Arc::new(vec![
             SessionQueueItem::Peer(Arc::new(crate::peer::PeerMessage {
                 from: peer.clone(),
-                to: crate::peer::PeerAddress {
+                to: crate::tool::peer::PeerAddress {
                     session_id: "sess-test-1".into(),
                     ..peer
                 },

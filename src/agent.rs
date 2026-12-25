@@ -26,7 +26,6 @@ use crate::runtime_context::{
     FrameVisibility, RuntimeFrame, RuntimeFrameIdSeed, RuntimeFrameKind, RuntimeFrameProvenance,
     RuntimeSnapshot, RuntimeSource, SourceSpan,
 };
-use crate::session::ContextScopeState;
 use crate::session::authorization::SessionAuthorization;
 #[cfg(test)]
 use crate::tool::ToolScope;
@@ -654,7 +653,6 @@ pub struct Agent {
     next_turn_id: u64,
     max_iterations: Option<usize>,
     max_tool_calls: Option<usize>,
-    context_scope_state: Arc<std::sync::Mutex<ContextScopeState>>,
     runtime_snapshot_provider: Option<RuntimeSnapshotProvider>,
     member_wakeup: bool,
     logical_request_observations: LogicalRequestObservationTracker,
@@ -912,7 +910,6 @@ impl AgentFactory {
                 parent.max_tool_calls,
                 max_tool_calls_override.or(template.max_tool_calls),
             ),
-            context_scope_state: Arc::new(std::sync::Mutex::new(ContextScopeState::default())),
             runtime_snapshot_provider: None,
             member_wakeup: false,
             logical_request_observations: LogicalRequestObservationTracker::default(),
@@ -1483,7 +1480,6 @@ impl Agent {
             next_turn_id: 0,
             max_iterations,
             max_tool_calls,
-            context_scope_state: Arc::new(std::sync::Mutex::new(ContextScopeState::default())),
             runtime_snapshot_provider: None,
             member_wakeup: false,
             logical_request_observations: LogicalRequestObservationTracker::default(),
@@ -2514,13 +2510,6 @@ impl Agent {
         Ok(())
     }
 
-    pub fn set_context_scope_state(
-        &mut self,
-        context_scope_state: Arc<std::sync::Mutex<ContextScopeState>>,
-    ) {
-        self.context_scope_state = context_scope_state;
-    }
-
     pub(crate) fn set_runtime_snapshot_provider(&mut self, provider: RuntimeSnapshotProvider) {
         self.runtime_snapshot_provider = Some(provider);
         self.invalidate_request_projection();
@@ -2926,7 +2915,6 @@ impl Agent {
             // One normal helper iteration plus semantic recovery retries.
             max_iterations: self.helper_max_iterations(),
             max_tool_calls: Some(0),
-            context_scope_state: Arc::new(std::sync::Mutex::new(ContextScopeState::default())),
             runtime_snapshot_provider: None,
             member_wakeup: false,
             logical_request_observations: LogicalRequestObservationTracker::default(),
