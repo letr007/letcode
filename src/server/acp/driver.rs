@@ -26,8 +26,9 @@ use crate::agent::{ConversationMessage, ConversationRole};
 use crate::projection::user_content::{UserAttachment, UserMessageContent, UserMessageSubmission};
 use crate::session::permission::PermissionMode;
 use crate::session::{
-    ErrorEvent, InteractionError, InteractionId, PermissionRequestEvent, PermissionResponse,
-    SessionCommand, SessionEngineIngress, SessionLaunch, SessionManager, SessionTransportEvent,
+    ErrorEvent, InteractionError, InteractionId, NoticeId, PermissionRequestEvent,
+    PermissionResponse, SessionCommand, SessionEngineIngress, SessionLaunch, SessionManager,
+    SessionTransportEvent,
 };
 use crate::tool::{QuestionRequest, QuestionResponse, QuestionSpec};
 
@@ -419,18 +420,13 @@ impl Driver {
         launch
     }
 
-    /// Answers a pending command once the engine reports an outcome for it.
-    ///
-    /// `reports` names the commands the report answers: one engine report can
-    /// be the outcome of more than one command.
-    fn settle_command(&mut self, reports: &[CommandOutcome], failure: Option<Error>) {
-        let Some(pending) = self.pending_command.take() else {
+    fn settle_command(&mut self, outcome: CommandOutcome, failure: Option<Error>) {
+        let Some(pending) = self
+            .pending_command
+            .take_if(|pending| pending.accepted && pending.outcome == outcome)
+        else {
             return;
         };
-        if !pending.accepted || !reports.contains(&pending.outcome) {
-            self.pending_command = Some(pending);
-            return;
-        }
         match failure {
             Some(error) => pending.responder.fail(error),
             None => pending.responder.succeed(&self.state),
@@ -469,13 +465,13 @@ impl Driver {
                     )?;
                 }
                 self.announce_available_commands(connection)?;
-                self.settle_command(&[CommandOutcome::History], None);
+                self.settle_command(CommandOutcome::History, None);
             }
             SessionTransportEvent::PermissionModeChanged { mode } => {
                 if self.state.adopt_mode(&mode) {
                     self.report_mode_change(connection, &self.session_id)?;
                 }
-                self.settle_command(&[CommandOutcome::Mode], None);
+                self.settle_command(CommandOutcome::Mode, None);
             }
             SessionTransportEvent::ModelChanged {
                 model_id,
@@ -489,7 +485,7 @@ impl Driver {
                     &self.session_id,
                     self.state.config_option_update(),
                 )?;
-                self.settle_command(&[CommandOutcome::Model], None);
+                self.settle_command(CommandOutcome::Model, None);
             }
             SessionTransportEvent::ReasoningEffortChanged { effort } => {
                 self.state.adopt_reasoning_effort(Some(effort));
@@ -498,11 +494,11 @@ impl Driver {
                     &self.session_id,
                     self.state.config_option_update(),
                 )?;
-                self.settle_command(&[CommandOutcome::ReasoningEffort], None);
+                self.settle_command(CommandOutcome::ReasoningEffort, None);
             }
             // A fast-mode toggle is answered from the value the engine applied.
             SessionTransportEvent::FastModeChanged { .. } => {
-                self.settle_command(&[CommandOutcome::FastMode], None);
+                self.settle_command(CommandOutcome::FastMode, None);
             }
             SessionTransportEvent::ManualCompactionStarted => {
                 if let Some(pending) = self.pending_command.as_mut()
@@ -512,7 +508,7 @@ impl Driver {
                 }
             }
             SessionTransportEvent::CompactionCommitted { .. } => {
-                self.settle_command(&[CommandOutcome::Compaction], None);
+                self.settle_command(CommandOutcome::Compaction, None);
             }
             SessionTransportEvent::CompactionCancelled => {
                 if let Some(PendingCommand {
@@ -528,29 +524,37 @@ impl Driver {
             // for one, so the reasons are its answer.
             SessionTransportEvent::CompactionNoProgress { blockers } => {
                 self.settle_command(
-                    &[CommandOutcome::Compaction],
+                    CommandOutcome::Compaction,
                     Some(compaction_error(&blockers)),
                 );
             }
             SessionTransportEvent::CompactionFailed => {
                 // The engine reports the failure without naming a reason.
-                self.settle_command(&[CommandOutcome::Compaction], Some(compaction_error(&[])));
+                self.settle_command(CommandOutcome::Compaction, Some(compaction_error(&[])));
             }
-            // The engine refuses some commands with an informational notice
-            // instead of an error event: `/undo` and `/redo` with nowhere to
-            // move, `/fast` without a fast mode to toggle, and `/compact` while
-            // another turn holds the session. That notice is the report the
-            // command receives, so the client is answered with it rather than
-            // waiting for a report that never comes. Notices the engine emits
-            // about the session itself can arrive while one of these commands is
-            // pending; they answer it with their own message.
             SessionTransportEvent::Notice(event) => {
+                let outcome = match event.message_id {
+                    Some(NoticeId::FastModeUnavailable | NoticeId::FastModeUnavailableForModel) => {
+                        CommandOutcome::FastMode
+                    }
+                    Some(
+                        NoticeId::TurnRunning
+                        | NoticeId::CompactionRunning
+                        | NoticeId::WaitForSubagentBeforeCompaction,
+                    ) => CommandOutcome::Compaction,
+                    Some(
+                        NoticeId::HistoryNavigationFailed
+                        | NoticeId::HistoryNavigationUnavailable
+                        | NoticeId::HistoryDuringCompaction
+                        | NoticeId::HistoryNothingToUndo
+                        | NoticeId::HistoryNothingToRedo
+                        | NoticeId::HistoryAtStart
+                        | NoticeId::HistoryTargetUnavailable,
+                    ) => CommandOutcome::History,
+                    _ => return Ok(()),
+                };
                 self.settle_command(
-                    &[
-                        CommandOutcome::FastMode,
-                        CommandOutcome::Compaction,
-                        CommandOutcome::History,
-                    ],
+                    outcome,
                     Some(Error::new(ErrorCode::InvalidRequest.into(), event.message)),
                 );
             }
@@ -565,7 +569,7 @@ impl Driver {
             SessionTransportEvent::SettingChangeFailed { command } => {
                 if let Some(outcome) = command_outcome(&command) {
                     self.settle_command(
-                        &[outcome],
+                        outcome,
                         Some(Error::new(
                             ErrorCode::InvalidRequest.into(),
                             format!("letcode rejected the session {} change", outcome.label()),
@@ -621,7 +625,7 @@ impl Driver {
                     self.finish_turn();
                 }
                 // A manual compaction ends through the same boundary event.
-                self.settle_command(&[CommandOutcome::Compaction], None);
+                self.settle_command(CommandOutcome::Compaction, None);
             }
             SessionTransportEvent::Done => {
                 // Engine-internal runner completion; the public boundary is TurnFinished.
@@ -685,12 +689,9 @@ impl Driver {
             Some(_) => {
                 tracing::warn!(message = %event.message, "session engine reported an error");
             }
-            // A command the engine failed is answered here: the engine's reason
-            // is its outcome, and no further report is coming.
-            None => match self
-                .pending_command
-                .take_if(|pending| pending.accepted && pending.outcome != CommandOutcome::Session)
-            {
+            None => match self.pending_command.take_if(|pending| {
+                pending.accepted && pending.outcome == CommandOutcome::Compaction
+            }) {
                 Some(pending) => pending
                     .responder
                     .fail(Error::new(ErrorCode::InternalError.into(), event.message)),

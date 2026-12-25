@@ -192,11 +192,14 @@ pub(super) fn reject_busy(
         }
         SessionEngineCommand::Request(SessionCommand::Undo | SessionCommand::Redo) => {
             let notice = NoticeEvent::info(history);
-            let _ = events.send(SessionTransportEvent::Notice(if compacting {
-                notice
+            let reason = if compacting {
+                NoticeId::HistoryDuringCompaction
             } else {
-                notice.with_message_id(NoticeId::HistoryNavigationUnavailable)
-            }));
+                NoticeId::HistoryNavigationUnavailable
+            };
+            let _ = events.send(SessionTransportEvent::Notice(
+                notice.with_message_id(reason),
+            ));
         }
         SessionEngineCommand::Request(
             SessionCommand::ShowHistoryTree
@@ -214,11 +217,14 @@ pub(super) fn reject_busy(
                 let _ = events.send(SessionTransportEvent::ManualCompactionStarted);
             }
             let notice = NoticeEvent::info(busy);
-            let _ = events.send(SessionTransportEvent::Notice(if compacting {
-                notice
+            let reason = if compacting {
+                NoticeId::CompactionRunning
             } else {
-                notice.with_message_id(NoticeId::TurnRunning)
-            }));
+                NoticeId::TurnRunning
+            };
+            let _ = events.send(SessionTransportEvent::Notice(
+                notice.with_message_id(reason),
+            ));
         }
     }
 }

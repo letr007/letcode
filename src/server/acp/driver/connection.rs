@@ -269,7 +269,7 @@ impl Connection {
                 driver.announce_available_commands(client)?;
                 self.sessions[&source]
                     .driver
-                    .settle_command(&[CommandOutcome::Session], None);
+                    .settle_command(CommandOutcome::Session, None);
             }
         }
         Ok(())
@@ -286,7 +286,7 @@ impl Connection {
             Reply::Slash { source, .. } => {
                 self.sessions[&source]
                     .driver
-                    .settle_command(&[CommandOutcome::Session], Some(error));
+                    .settle_command(CommandOutcome::Session, Some(error));
             }
         }
         Ok(())

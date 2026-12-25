@@ -499,20 +499,42 @@ mod integration_tests {
     use super::*;
 
     #[tokio::test(flavor = "current_thread")]
-    async fn manual_compaction_answers_only_after_engine_acceptance() {
+    async fn slash_prompts_wait_for_their_own_command_result() {
+        use crate::session::SessionTransportEvent as Event;
         use crate::session::engine::{SessionEngineCommand, SessionEngineControl};
 
-        for result in [
-            SessionTransportEvent::CompactionCancelled,
-            SessionTransportEvent::CompactionCommitted { summary: None },
-            SessionTransportEvent::Error(ErrorEvent::new("missing credentials")),
-            SessionTransportEvent::Notice(crate::session::NoticeEvent::info("Turn still running")),
+        let notice = |id: NoticeId| {
+            Event::Notice(crate::session::NoticeEvent::info(id.key()).with_message_id(id))
+        };
+        for (text, result, expected) in [
+            (
+                "/compact",
+                Event::CompactionCancelled,
+                Some(StopReason::Cancelled),
+            ),
+            (
+                "/compact",
+                Event::CompactionCommitted { summary: None },
+                Some(StopReason::EndTurn),
+            ),
+            (
+                "/compact",
+                Event::Error(ErrorEvent::new("missing credentials")),
+                None,
+            ),
+            ("/compact", notice(NoticeId::TurnRunning), None),
+            (
+                "/fast off",
+                Event::FastModeChanged { enabled: false },
+                Some(StopReason::EndTurn),
+            ),
+            (
+                "/fast fast",
+                notice(NoticeId::FastModeUnavailableForModel),
+                None,
+            ),
+            ("/undo", notice(NoticeId::HistoryAtStart), None),
         ] {
-            let expected = match result {
-                SessionTransportEvent::CompactionCommitted { .. } => Some(StopReason::EndTurn),
-                SessionTransportEvent::CompactionCancelled => Some(StopReason::Cancelled),
-                _ => None,
-            };
             tokio::time::timeout(Duration::from_secs(30), async {
                 let (agent_transport, client_transport) = Channel::duplex();
                 let (requests_tx, mut requests_rx) = mpsc::unbounded_channel();
@@ -535,39 +557,42 @@ mod integration_tests {
                         let mut driver = driver(false);
                         let request = requests_rx.recv().await.unwrap();
                         assert!(driver.handle_request(&ingress, request).is_none());
-                        assert!(matches!(
-                            engine.try_recv_control(),
-                            Ok(SessionEngineControl::Command(
-                                SessionEngineCommand::Request(SessionCommand::Compact)
-                            ))
-                        ));
+                        let SessionEngineControl::Command(SessionEngineCommand::Request(command)) =
+                            engine.try_recv_control().unwrap()
+                        else {
+                            panic!("expected a session command");
+                        };
                         for event in [
-                            SessionTransportEvent::CompactionCancelled,
-                            SessionTransportEvent::CompactionCommitted { summary: None },
-                            SessionTransportEvent::CompactionNoProgress {
+                            Event::CompactionCancelled,
+                            Event::CompactionCommitted { summary: None },
+                            Event::CompactionNoProgress {
                                 blockers: vec!["automatic".into()],
                             },
-                            SessionTransportEvent::CompactionFailed,
-                            SessionTransportEvent::Notice(crate::session::NoticeEvent::info(
-                                "peer notice",
-                            )),
-                            SessionTransportEvent::Error(ErrorEvent::new("peer error")),
-                            SessionTransportEvent::Done,
+                            Event::CompactionFailed,
+                            notice(NoticeId::ChangeQueued),
+                            notice(NoticeId::SavedFastModeUnavailable),
+                            Event::Notice(crate::session::NoticeEvent::info("peer notice")),
+                            Event::Error(ErrorEvent::new("peer error")),
+                            Event::TurnFinished {
+                                outcome: TurnOutcome::Completed,
+                            },
                         ] {
                             driver.handle_event(&connection, ingress.manager(), event)?;
-                            assert!(
-                                driver
-                                    .pending_command
-                                    .as_ref()
-                                    .is_some_and(|pending| !pending.accepted)
-                            );
+                            assert!(driver.pending_command.is_some(), "{text}");
                         }
-                        driver.handle_event(
-                            &connection,
-                            ingress.manager(),
-                            SessionTransportEvent::ManualCompactionStarted,
-                        )?;
-                        assert!(driver.pending_command.as_ref().unwrap().accepted);
+                        if matches!(command, SessionCommand::Compact) {
+                            driver.handle_event(
+                                &connection,
+                                ingress.manager(),
+                                Event::ManualCompactionStarted,
+                            )?;
+                            driver.handle_event(
+                                &connection,
+                                ingress.manager(),
+                                notice(NoticeId::HistoryNothingToRedo),
+                            )?;
+                            assert!(driver.pending_command.as_ref().unwrap().accepted);
+                        }
                         if matches!(result, SessionTransportEvent::CompactionCancelled) {
                             driver.handle_request(&ingress, SessionRequest::Cancel);
                             assert!(matches!(
@@ -602,7 +627,7 @@ mod integration_tests {
                             let response = connection
                                 .send_request(PromptRequest::new(
                                     SessionId::new("session-1"),
-                                    vec![text_block("/compact")],
+                                    vec![text_block(text)],
                                 ))
                                 .block_task()
                                 .await;
@@ -614,7 +639,7 @@ mod integration_tests {
                 client_result.unwrap();
             })
             .await
-            .expect("manual compaction ACP response timed out");
+            .expect("ACP slash prompt timed out");
         }
     }
 
