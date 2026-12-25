@@ -3744,6 +3744,141 @@ fn tree_dispatches_session_history_and_retired_branch_commands_are_invalid() {
 }
 
 #[test]
+fn session_drafts_preserve_parent_input_edits_and_history_until_deletion() {
+    let mut runtime = runtime();
+    runtime.state_mut().session_id = Some("a".into());
+    runtime.state_mut().set_input("inspect");
+    runtime
+        .state_mut()
+        .add_composer_attachment(UserAttachment::from_bytes(
+            "notes.md",
+            "text/markdown",
+            b"notes",
+        ));
+    runtime.state_mut().add_composer_skill("review".into());
+    let Some(RuntimeCommand::SubmitPrompt(mut submitted)) =
+        runtime.handle_input_action(InputAction::Submit).unwrap()
+    else {
+        panic!()
+    };
+    runtime
+        .handle_input_action(InputAction::HistoryPrev)
+        .unwrap();
+    runtime
+        .handle_input_action(InputAction::Insert('x'))
+        .unwrap();
+    let cursor = runtime.state().input_cursor;
+    runtime.apply_session_transport_event(SessionTransportEvent::ChildSessionViewed {
+        parent_session_id: "a".into(),
+        child_session_id: "child".into(),
+        agent_name: "explorer".into(),
+        index: 0,
+        total: 1,
+        pool_ordinal: 1,
+        in_progress_assistant_text: None,
+        records: vec![],
+        runtime_context: event_context("child", 0),
+    });
+    runtime.apply_session_transport_event(SessionTransportEvent::SessionStarted {
+        session_id: "b".into(),
+        records: vec![],
+        runtime_context: event_context("b", 0),
+        expert_models: indexmap::IndexMap::new(),
+    });
+    runtime
+        .handle_input_action(InputAction::HistoryPrev)
+        .unwrap();
+    assert!(runtime.state().composer_content().is_empty());
+    runtime
+        .handle_input_action(InputAction::Insert('!'))
+        .unwrap();
+    runtime
+        .handle_input_action(InputAction::Insert('x'))
+        .unwrap();
+    submitted
+        .content
+        .skill_material
+        .push(crate::user_content::UserSkillMaterial {
+            name: "review".into(),
+            content: Some("saved".into()),
+        });
+    runtime.apply_session_transport_event(SessionTransportEvent::UserMessage(
+        UserMessageEvent::from_submission(submitted.clone()),
+    ));
+    assert!(!runtime.session_turn_active);
+    assert_eq!(runtime.state().input_buffer, "!x");
+    let load = |id: &str| SessionTransportEvent::SessionResumed {
+        session_id: id.into(),
+        source: SessionResumeSource::Loaded,
+        branch_id: ROOT_CONTEXT_BRANCH_ID.into(),
+        messages: Vec::new(),
+        records: Vec::new(),
+        model_id: None,
+        token_usage: None,
+        runtime_context: event_context(id, 0),
+        expert_models: indexmap::IndexMap::new(),
+    };
+    runtime.apply_session_transport_event(load("a"));
+    assert_eq!(runtime.state().input_cursor, cursor);
+    assert!(!runtime.state().shell_mode);
+    runtime.handle_input_action(InputAction::Undo).unwrap();
+    assert_eq!(runtime.state().composer_content(), submitted.content);
+    runtime.handle_input_action(InputAction::Redo).unwrap();
+    assert!(runtime.state().input_buffer.ends_with('x'));
+    runtime.apply_session_transport_event(load("b"));
+    assert!(runtime.state().shell_mode);
+    assert_eq!(runtime.state().input_buffer, "!x");
+    runtime.apply_session_transport_event(SessionTransportEvent::SessionDeletionFinished {
+        session_id: "a".into(),
+        result: Err("file is busy".into()),
+    });
+    assert!(
+        runtime
+            .state()
+            .toast()
+            .unwrap()
+            .message
+            .contains("file is busy")
+    );
+    runtime.apply_session_transport_event(load("a"));
+    assert_eq!(runtime.state().input_cursor, cursor);
+    runtime.apply_session_transport_event(load("b"));
+    runtime.apply_session_transport_event(SessionTransportEvent::SessionDeletionFinished {
+        session_id: "a".into(),
+        result: Ok(()),
+    });
+    runtime.apply_session_transport_event(load("a"));
+    runtime
+        .handle_input_action(InputAction::HistoryPrev)
+        .unwrap();
+    assert!(runtime.state().composer_content().is_empty());
+    assert!(!runtime.state_mut().undo_composer_edit());
+}
+
+#[test]
+fn deleting_another_session_forgets_its_draft_when_refresh_fails() {
+    let mut runtime = runtime();
+    runtime.select_session_draft("old");
+    runtime.state_mut().set_input("obsolete");
+    runtime.select_session_draft("current");
+    runtime.state_mut().set_input("keep");
+    let (tx, rx) = mpsc::unbounded_channel();
+    runtime.session_delete_rx = Some(rx);
+    tx.send(SessionDeleteOutcome::Deleted {
+        session_id: "old".into(),
+        sessions: Err("cannot read directory".into()),
+    })
+    .unwrap();
+    runtime.poll_session_delete();
+    let message = &runtime.state().toast().unwrap().message;
+    assert!(message.contains(&runtime.state().t("runtime.session_deleted")));
+    assert!(message.contains("cannot read directory"));
+    assert_eq!(runtime.state().input_buffer, "keep");
+    runtime.select_session_draft("old");
+    assert!(runtime.state().input_buffer.is_empty());
+}
+
+#[test]
 fn session_resumed_event_replaces_timeline_not_appends() {
     let mut runtime = runtime();
     runtime.session_resume_pending = true;
@@ -3851,6 +3986,7 @@ fn session_error_clears_pending_idle_resume() {
 #[test]
 fn session_resume_projection_failure_clears_pending_and_reports_error() {
     let mut runtime = runtime();
+    runtime.state_mut().set_input("keep this draft");
     runtime.session_resume_pending = true;
 
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
@@ -3874,6 +4010,7 @@ fn session_resume_projection_failure_clears_pending_and_reports_error() {
     });
 
     assert!(!runtime.session_resume_pending);
+    assert_eq!(runtime.state().input_buffer, "keep this draft");
     assert!(runtime.state().toast.as_ref().is_some_and(|toast| {
         toast.kind == ToastKind::Error
             && (toast.message.starts_with("Context projection failed:")
@@ -8532,21 +8669,26 @@ mod integration_tests {
         let subagent_runtime = crate::subagent::SubagentPool::new();
         let mut background_deliveries = std::collections::HashMap::new();
 
-        crate::session::engine::handle_active_turn_command(
+        for command in [
             SessionEngineCommand::NewSession,
-            &mut parked_commands,
-            &session_tx,
-            &transcript,
-            &subagent_runtime,
-            &mut background_deliveries,
-            &mut change_notice_sent,
-        );
+            SessionEngineCommand::DeleteCurrentSession,
+        ] {
+            crate::session::engine::handle_active_turn_command(
+                command,
+                &mut parked_commands,
+                &session_tx,
+                &transcript,
+                &subagent_runtime,
+                &mut background_deliveries,
+                &mut change_notice_sent,
+            );
 
-        assert!(parked_commands.is_empty());
-        assert!(matches!(
-            session_rx.try_recv(),
-            Ok(SessionTransportEvent::Notice(notice)) if notice.message == "Turn still running"
-        ));
+            assert!(parked_commands.is_empty());
+            assert!(matches!(
+                session_rx.try_recv(),
+                Ok(SessionTransportEvent::Notice(notice)) if notice.message == "Turn still running"
+            ));
+        }
     }
 
     #[test]

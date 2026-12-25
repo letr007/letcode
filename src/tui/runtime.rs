@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -33,8 +33,8 @@ use super::render;
 use super::slash::{SlashCommandEntry, matching_completion_commands};
 use super::state::{
     ConfigFieldRef, ConfigTab, ContextDetailTarget, DialogItem, DialogKind, DialogState,
-    PendingQuestionState, PermissionChoice, QuestionAdvance, SessionPickerScope, ToastKind,
-    TranscriptClickTarget, TuiState,
+    PendingQuestionState, PermissionChoice, QuestionAdvance, SavedComposer, SessionPickerScope,
+    ToastKind, TranscriptClickTarget, TuiState,
 };
 use super::terminal::{OwnedTerminal, TerminalStatus};
 use super::theme::{Theme, ThemeName};
@@ -43,8 +43,8 @@ use super::theme_file::{
 };
 use crate::session::runner::ModelCatalogUpdatedEvent;
 use crate::session::{
-    PermissionResponse, SessionEngine, SessionEngineIngress, SessionManager, SessionQueue,
-    SessionQueueItem, SessionResumeSource, SessionSetting, SessionTransportEvent,
+    PermissionResponse, SessionEngine, SessionEngineIngress, SessionInstanceId, SessionManager,
+    SessionQueue, SessionQueueItem, SessionResumeSource, SessionSetting, SessionTransportEvent,
 };
 use assistant::{
     AssistantDeltaStream, AssistantTypewriter, assistant_delta_event, assistant_delta_parts,
@@ -160,7 +160,10 @@ enum SubmittedCommand {
 }
 
 enum SessionDeleteOutcome {
-    Deleted(Vec<SessionSummary>),
+    Deleted {
+        session_id: String,
+        sessions: Result<Vec<SessionSummary>, String>,
+    },
     Failed(String),
 }
 
@@ -174,6 +177,37 @@ struct ComposerDraft {
     input_cursor: usize,
     shell_mode: bool,
     tokens: Vec<crate::tui::state::ComposerToken>,
+}
+
+#[derive(Default)]
+struct InputHistory {
+    prompts: Vec<String>,
+    kinds: Vec<crate::tui::state::ComposerHistoryKind>,
+    drafts: Vec<ComposerDraft>,
+    selection: Option<usize>,
+    draft: Option<ComposerDraft>,
+}
+
+impl InputHistory {
+    fn record_message(&self, message: &crate::session::UserMessageEvent) -> bool {
+        let Some(draft) =
+            self.drafts.iter().rev().find(|draft| {
+                draft.submission_id.as_deref() == Some(message.submission_id.as_str())
+            })
+        else {
+            return false;
+        };
+        for token in &draft.tokens {
+            token.record_skill_material(&message.content.skill_material);
+        }
+        true
+    }
+}
+
+struct PendingSubmission {
+    id: String,
+    instance: Option<SessionInstanceId>,
+    composer: SavedComposer,
 }
 
 pub trait RuntimeDrawer {
@@ -196,9 +230,10 @@ pub struct TuiRuntime {
     child_subscription: Option<crate::session::ChildSubscription>,
     interactions: Interactions,
     interrupt_confirmation_pending: bool,
-    submitted_prompts: Vec<String>,
-    submitted_history_kinds: Vec<crate::tui::state::ComposerHistoryKind>,
-    submitted_prompt_drafts: Vec<ComposerDraft>,
+    input_history: InputHistory,
+    session_drafts: HashMap<String, (SavedComposer, InputHistory)>,
+    displayed_instance: Option<SessionInstanceId>,
+    pending_submission: Option<PendingSubmission>,
     active_user_shells: Vec<String>,
     queue: SessionQueue,
     queued_prompts: VecDeque<UserMessageSubmission>,
@@ -220,8 +255,6 @@ pub struct TuiRuntime {
         Option<mpsc::UnboundedReceiver<anyhow::Result<crate::observability::usage::UsageReport>>>,
     current_turn_output_tokens: u64,
     output_rate_samples: Vec<OutputRateSample>,
-    history_selection: Option<usize>,
-    history_draft: Option<ComposerDraft>,
     available_models: Vec<AvailableModel>,
     available_experts: Vec<AvailableExpert>,
     branch_poller: BranchPoller,
@@ -251,6 +284,11 @@ impl TuiRuntime {
         sessions_dir: PathBuf,
         preferences_dir: PathBuf,
     ) -> Self {
+        let displayed_instance = state
+            .session_id
+            .as_deref()
+            .and_then(|id| manager.get(id))
+            .map(|handle| handle.instance_id());
         Self {
             state,
             session_transport_rx,
@@ -258,9 +296,10 @@ impl TuiRuntime {
             child_subscription: None,
             interactions: Interactions::default(),
             interrupt_confirmation_pending: false,
-            submitted_prompts: Vec::new(),
-            submitted_history_kinds: Vec::new(),
-            submitted_prompt_drafts: Vec::new(),
+            input_history: InputHistory::default(),
+            session_drafts: HashMap::new(),
+            displayed_instance,
+            pending_submission: None,
             active_user_shells: Vec::new(),
             queue: SessionQueue::default(),
             queued_prompts: VecDeque::new(),
@@ -276,8 +315,6 @@ impl TuiRuntime {
             usage_stats_rx: None,
             current_turn_output_tokens: 0,
             output_rate_samples: Vec::new(),
-            history_selection: None,
-            history_draft: None,
             available_models,
             available_experts,
             branch_poller: BranchPoller::new(),
@@ -408,7 +445,7 @@ impl TuiRuntime {
 
     #[cfg(test)]
     pub fn submitted_prompts(&self) -> &[String] {
-        &self.submitted_prompts
+        &self.input_history.prompts
     }
 }
 
@@ -1213,14 +1250,15 @@ impl TuiRuntime {
                 self.session_title = Some(crate::redact::restore_session_text(session_id, title));
             }
             SessionTransportEvent::UserMessage(user_message) => {
-                if !user_message.content.skill_material.is_empty()
-                    && let Some(draft) = self.submitted_prompt_drafts.iter().rev().find(|draft| {
-                        draft.submission_id.as_deref() == Some(user_message.submission_id.as_str())
-                    })
+                self.pending_submission
+                    .take_if(|entry| entry.id == user_message.submission_id);
+                if !self.input_history.record_message(user_message)
+                    && self
+                        .session_drafts
+                        .values()
+                        .any(|(_, history)| history.record_message(user_message))
                 {
-                    for token in &draft.tokens {
-                        token.record_skill_material(&user_message.content.skill_material);
-                    }
+                    return;
                 }
                 self.session_turn_active = true;
                 self.current_turn_output_tokens = 0;
@@ -1335,7 +1373,11 @@ impl TuiRuntime {
                     }
                 };
                 self.session_resume_pending = false;
-                self.state.session_id = Some(session_id.clone());
+                if current {
+                    self.state.session_id = Some(session_id.clone());
+                } else {
+                    self.select_session_draft(session_id);
+                }
                 self.session_title = session_title_from_records(records);
                 self.state.set_current_context_branch(branch_id.clone());
                 match source {
@@ -1492,6 +1534,10 @@ impl TuiRuntime {
             SessionTransportEvent::SessionHistoryLoaded { entries } => {
                 self.open_history_tree_dialog(entries);
             }
+            SessionTransportEvent::SessionDeletionFinished { session_id, result } => match result {
+                Ok(()) => self.session_deleted(session_id),
+                Err(error) => self.show_delete_error(error),
+            },
             SessionTransportEvent::SessionStarted {
                 session_id,
                 records,
@@ -1516,7 +1562,7 @@ impl TuiRuntime {
                     return;
                 }
                 self.clear_replaced_session_state();
-                self.state.session_id = Some(session_id.clone());
+                self.select_session_draft(session_id);
                 self.session_title = session_title_from_records(records);
                 for expert in &mut self.available_experts {
                     expert.route_id = expert_models
@@ -2579,50 +2625,82 @@ impl TuiRuntime {
         Ok(Some(RuntimeCommand::SubmitPrompt(submission)))
     }
 
+    fn select_session_draft(&mut self, id: &str) {
+        self.displayed_instance = self.manager.get(id).map(|handle| handle.instance_id());
+        if self.state.session_id.as_deref() == Some(id) {
+            return;
+        }
+        let input = self.state.take_composer();
+        let history = std::mem::take(&mut self.input_history);
+        if let Some(previous) = self.state.session_id.replace(id.to_owned()) {
+            self.session_drafts.insert(previous, (input, history));
+        }
+        if let Some((composer, history)) = self.session_drafts.remove(id) {
+            self.state.restore_composer(composer);
+            self.input_history = history;
+        } else {
+            self.state.clear_input();
+        }
+    }
+
+    fn forget_session_draft(&mut self, id: &str) {
+        if let Some((_, history)) = self.session_drafts.remove(id) {
+            self.pending_submission.take_if(|entry| {
+                history
+                    .drafts
+                    .iter()
+                    .any(|draft| draft.submission_id.as_ref() == Some(&entry.id))
+            });
+        }
+    }
+
     fn navigate_history_previous(&mut self) {
-        if self.submitted_prompts.is_empty() {
+        if self.state.is_read_only_child_view() || self.input_history.prompts.is_empty() {
             return;
         }
 
-        let next_index = match self.history_selection {
+        let next_index = match self.input_history.selection {
             Some(0) => 0,
             Some(index) => index.saturating_sub(1),
             None => {
-                self.history_draft = Some(ComposerDraft {
+                self.input_history.draft = Some(ComposerDraft {
                     submission_id: None,
                     input_buffer: self.state.input_buffer.clone(),
                     input_cursor: self.state.input_cursor,
                     shell_mode: self.state.shell_mode,
                     tokens: self.state.composer_tokens.clone(),
                 });
-                self.submitted_prompts.len().saturating_sub(1)
+                self.input_history.prompts.len().saturating_sub(1)
             }
         };
 
-        self.history_selection = Some(next_index);
+        self.input_history.selection = Some(next_index);
         self.restore_submitted_prompt_draft(next_index);
     }
 
     fn navigate_history_next(&mut self) {
-        let Some(index) = self.history_selection else {
+        if self.state.is_read_only_child_view() {
+            return;
+        }
+        let Some(index) = self.input_history.selection else {
             return;
         };
 
-        if index + 1 < self.submitted_prompts.len() {
+        if index + 1 < self.input_history.prompts.len() {
             let next_index = index + 1;
-            self.history_selection = Some(next_index);
+            self.input_history.selection = Some(next_index);
             self.restore_submitted_prompt_draft(next_index);
             return;
         }
 
-        let draft = self.history_draft.take().unwrap_or(ComposerDraft {
+        let draft = self.input_history.draft.take().unwrap_or(ComposerDraft {
             submission_id: None,
             input_buffer: String::new(),
             input_cursor: 0,
             shell_mode: false,
             tokens: Vec::new(),
         });
-        self.history_selection = None;
+        self.input_history.selection = None;
         self.state.input_buffer = draft.input_buffer;
         self.state.input_cursor = draft.input_cursor.min(self.state.input_buffer.len());
         self.state.shell_mode = draft.shell_mode;
@@ -2634,16 +2712,18 @@ impl TuiRuntime {
     }
 
     fn restore_submitted_prompt_draft(&mut self, index: usize) {
-        if self.submitted_history_kinds.get(index)
+        if self.input_history.kinds.get(index)
             == Some(&crate::tui::state::ComposerHistoryKind::Shell)
         {
             self.state.enter_shell_mode();
-            self.state.set_input(self.submitted_prompts[index].clone());
+            self.state
+                .set_input(self.input_history.prompts[index].clone());
             return;
         }
         self.state.exit_shell_mode();
-        let Some(draft) = self.submitted_prompt_drafts.get(index).cloned() else {
-            self.state.set_input(self.submitted_prompts[index].clone());
+        let Some(draft) = self.input_history.drafts.get(index).cloned() else {
+            self.state
+                .set_input(self.input_history.prompts[index].clone());
             return;
         };
         self.state.input_buffer = draft.input_buffer;
@@ -2656,8 +2736,11 @@ impl TuiRuntime {
     }
 
     fn reset_history_navigation(&mut self) {
-        self.history_selection = None;
-        self.history_draft = None;
+        if self.state.is_read_only_child_view() {
+            return;
+        }
+        self.input_history.selection = None;
+        self.input_history.draft = None;
     }
 
     fn handle_shell_submit(&mut self) -> Result<Option<RuntimeCommand>> {
@@ -2701,22 +2784,29 @@ impl TuiRuntime {
         self.state.clear_composer_tokens();
         self.state.exit_shell_mode();
         self.state.mark_session_active();
-        self.submitted_prompts.push(format!("!{command}"));
-        self.submitted_history_kinds
+        self.input_history.prompts.push(format!("!{command}"));
+        self.input_history
+            .kinds
             .push(crate::tui::state::ComposerHistoryKind::Shell);
-        self.submitted_prompt_drafts.push(submitted_draft);
+        self.input_history.drafts.push(submitted_draft);
         self.state.toast = None;
     }
 
     fn record_prompt_submission(&mut self, prompt: UserMessageSubmission, queued: bool) {
         let submitted_draft = composer_draft_for_submission(&self.state, Some(prompt.id.clone()));
+        self.pending_submission = Some(PendingSubmission {
+            id: prompt.id.clone(),
+            instance: self.displayed_instance,
+            composer: self.state.take_composer(),
+        });
         self.state.clear_input();
         self.state.clear_composer_tokens();
         self.state.mark_session_active();
-        self.submitted_prompts.push(prompt.content.text.clone());
-        self.submitted_history_kinds
+        self.input_history.prompts.push(prompt.content.text.clone());
+        self.input_history
+            .kinds
             .push(crate::tui::state::ComposerHistoryKind::Prompt);
-        self.submitted_prompt_drafts.push(submitted_draft);
+        self.input_history.drafts.push(submitted_draft);
         if queued {
             self.preview_queued_prompt(prompt);
         }
@@ -3364,21 +3454,60 @@ impl TuiRuntime {
         if self.session_delete_rx.is_some() {
             return;
         }
+        self.state
+            .show_toast(self.state.t("runtime.deleting_session"), ToastKind::Info);
+        if self.state.session_id.as_deref() == Some(&session_id) {
+            if let Some(handle) = self.manager.get(&session_id)
+                && Some(handle.instance_id()) == self.displayed_instance
+            {
+                if let Err(error) = handle.delete_and_replace() {
+                    self.show_delete_error(&error.to_string());
+                }
+            } else {
+                self.show_delete_error(&self.state.t("runtime.session_engine_unavailable"));
+            }
+            return;
+        }
         let (tx, rx) = mpsc::unbounded_channel();
         self.session_delete_rx = Some(rx);
         let manager = self.manager.clone();
-        self.state
-            .show_toast(self.state.t("runtime.deleting_session"), ToastKind::Info);
         std::thread::spawn(move || {
             let outcome = match manager.delete_history(&session_id) {
-                Ok(_) => match session_picker::list_sessions(&manager) {
-                    Ok(sessions) => SessionDeleteOutcome::Deleted(sessions),
-                    Err(error) => SessionDeleteOutcome::Failed(error.to_string()),
+                Ok(_) => SessionDeleteOutcome::Deleted {
+                    session_id,
+                    sessions: session_picker::list_sessions(&manager)
+                        .map_err(|error| format!("{error:#}")),
                 },
-                Err(error) => SessionDeleteOutcome::Failed(error.to_string()),
+                Err(error) => SessionDeleteOutcome::Failed(format!("{error:#}")),
             };
             let _ = tx.send(outcome);
         });
+    }
+
+    fn session_deleted(&mut self, id: &str) {
+        self.forget_session_draft(id);
+        self.session_summaries
+            .retain(|session| session.session_id != id);
+        if let Some(scope) = self
+            .state
+            .dialog()
+            .filter(|dialog| dialog.kind == DialogKind::SessionPicker)
+            .map(|dialog| dialog.session_scope)
+        {
+            let items = self.session_rows(&self.session_summaries, scope);
+            if let Some(dialog) = self.state.dialog_mut() {
+                dialog.replace_items(items);
+            }
+        }
+        self.state
+            .show_toast(self.state.t("runtime.session_deleted"), ToastKind::Info);
+    }
+
+    fn show_delete_error(&mut self, error: &str) {
+        let message = self
+            .state
+            .t_fmt("runtime.session_delete_failed", &[("error", error)]);
+        self.state.show_toast(message, ToastKind::Error);
     }
 
     fn poll_session_delete(&mut self) {
@@ -3386,30 +3515,26 @@ impl TuiRuntime {
             return;
         };
         match rx.try_recv() {
-            Ok(SessionDeleteOutcome::Deleted(sessions)) => {
+            Ok(SessionDeleteOutcome::Deleted {
+                session_id,
+                sessions,
+            }) => {
                 self.session_delete_rx = None;
-                self.session_summaries = sessions;
-                let scope = self
-                    .state
-                    .dialog()
-                    .filter(|dialog| dialog.kind == DialogKind::SessionPicker)
-                    .map(|dialog| dialog.session_scope);
-                if let Some(scope) = scope {
-                    let items = self.session_rows(&self.session_summaries, scope);
-                    if let Some(dialog) = self.state.dialog_mut() {
-                        dialog.session_scope = scope;
-                        dialog.replace_items(items);
-                    }
+                let refresh = sessions.map(|sessions| self.session_summaries = sessions);
+                self.session_deleted(&session_id);
+                if let Err(error) = refresh {
+                    let message = self
+                        .state
+                        .t_fmt("runtime.failed_list_sessions", &[("error", &error)]);
+                    self.state.show_toast(
+                        format!("{} · {message}", self.state.t("runtime.session_deleted")),
+                        ToastKind::Error,
+                    );
                 }
-                self.state
-                    .show_toast(self.state.t("runtime.session_deleted"), ToastKind::Info);
             }
             Ok(SessionDeleteOutcome::Failed(error)) => {
                 self.session_delete_rx = None;
-                let message = self
-                    .state
-                    .t_fmt("runtime.session_delete_failed", &[("error", &error)]);
-                self.state.show_toast(message, ToastKind::Error);
+                self.show_delete_error(&error);
             }
             Err(mpsc::error::TryRecvError::Empty) => {}
             Err(mpsc::error::TryRecvError::Disconnected) => {

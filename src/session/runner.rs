@@ -5,7 +5,9 @@ use super::interaction::Interactions;
 use anyhow::{Result, anyhow};
 use tracing::warn;
 
-use crate::agent::{Agent, AgentEvent, SubagentDelegate};
+#[cfg(test)]
+use crate::agent::SubagentDelegate;
+use crate::agent::{Agent, AgentEvent};
 use crate::event_store::{
     InternalContinuationSource, TranscriptEvent, TurnStartedEvent, any_record_where,
     record_is_session_title, record_is_user_message,
@@ -104,7 +106,7 @@ pub(crate) struct AgentRunner {
     child_session_id: Option<String>,
     permission_origin: Option<String>,
     parent_tool_call_id: Option<String>,
-    subagent_delegate: Option<Arc<dyn SubagentDelegate>>,
+    subagent_delegate: Option<Arc<RunnerSubagentDelegate>>,
     child_live_text: Option<ChildLiveText>,
 }
 
@@ -240,6 +242,19 @@ impl AgentRunner {
             background_event_tx,
             Some(background_child_started_tx),
         )
+    }
+
+    pub(crate) fn install_swarm(
+        &self,
+        agent: &mut Agent,
+        prepared: crate::subagent::PreparedSwarm,
+    ) {
+        let delegate = self
+            .subagent_delegate
+            .as_ref()
+            .expect("configured subagent runtime");
+        agent.set_subagent_delegate(delegate.clone());
+        delegate.install_swarm(agent, prepared);
     }
 
     pub(crate) fn prepare_subagent_runtime(&self, agent: &mut Agent) -> Result<()> {

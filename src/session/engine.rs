@@ -1298,19 +1298,6 @@ fn reviewer_jev_config(
     crate::configuration::jev_review_for_route(providers, &route)
 }
 
-fn refresh_peer_session(
-    runtime: &crate::peer::PeerRuntime,
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    resumed: bool,
-) -> Result<()> {
-    let (session_id, title) = initial_session_metadata(transcript)?;
-    if resumed {
-        runtime.resume_session(session_id, title)
-    } else {
-        runtime.update_session(session_id, title)
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn run_engine_loop(
     agent: Agent,
@@ -2106,7 +2093,7 @@ async fn run_engine_loop(
                         let (memory_snapshot, memory_errors) = agent.guidance()
                             .map(|guidance| guidance.memory_snapshot())
                             .unwrap_or_default();
-                        let prepared = match crate::session::prepare_resume_package(
+                        let mut prepared = match crate::session::prepare_resume_package(
                             &config.sessions_dir,
                             session_id,
                         ) {
@@ -2114,6 +2101,17 @@ async fn run_engine_loop(
                             Err(error) => {
                                 let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!(
                                     "failed to prepare resume: {error}"
+                                ))));
+                                continue;
+                            }
+                        };
+                        let prepared_swarm = match prepared.swarm.take()
+                            .map(|swarm| subagent_runtime.prepare_swarm(swarm)).transpose()
+                        {
+                            Ok(swarm) => swarm,
+                            Err(error) => {
+                                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!(
+                                    "failed to prepare resumed swarm: {error}"
                                 ))));
                                 continue;
                             }
@@ -2154,53 +2152,66 @@ async fn run_engine_loop(
                         );
                         let resumed_event_records = prepared_install.session().snapshot.records.clone();
                         let fast_mode_auto_disabled = prepared_install.fast_mode_auto_disabled();
+                        let resumed_title = session_title_from_records(&resumed_event_records);
+                        let peer_session = match peer_runtime.prepare_session(resumed_event_session_id.clone(), resumed_title.clone(), true) {
+                            Ok(peer) => peer,
+                            Err(error) => {
+                                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!("failed to prepare peer registration: {error}"))));
+                                continue;
+                            }
+                        };
                         if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
                         subagent_runtime.close_swarm_sessions();
                         if let Err(error) = shutdown_shells(&mut user_shells, &model_shells).await {
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
                             continue;
                         }
-                        let token_usage = {
-                            if !subagent_runtime.wait_until_idle().await {
-                                let _ = session_transport_tx.send(SessionTransportEvent::Error(
-                                    ErrorEvent::new("failed to cancel active subagents before resuming session"),
-                                ));
-                                continue;
-                            }
-                            mcp.release(&mut agent).await;
-                            pending_completions.clear();
-                            prepared_install.commit(&mut agent, &transcript, config.new_session_permission_mode).1
-                        };
-                        let restored_fake_client =
-                            crate::projection::restore_latest_fake_client(&resumed_event_records);
-                        agent.set_fake_client(restored_fake_client);
-                        let mut view = SessionView::installed(
-                            &agent,
-                            resumed_event_session_id.clone(),
-                            session_title_from_records(&resumed_event_records),
-                            runtime_context.clone(),
-                            config.model_label(&agent),
-                            active_route_has_api_key(&agent, &route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner())),
-                        );
-                        view.restore_history(transcript.lock().expect("transcript recorder poisoned").records());
-                        interrupted_revision = None;
-                        interactions = match lease.replace(
-                            view,
-                            &mut transcript.lock().expect("transcript recorder poisoned"),
+                        if !subagent_runtime.wait_until_idle().await {
+                            let _ = session_transport_tx.send(SessionTransportEvent::Error(
+                                ErrorEvent::new("failed to cancel active subagents before resuming session"),
+                            ));
+                            continue;
+                        }
+                        let restored_fake_client = crate::projection::restore_latest_fake_client(&resumed_event_records);
+                        let (next, token_usage) = match lease.replace(
+                            &transcript,
+                            || {
+                                peer_session.publish()?;
+                                let token_usage = prepared_install.commit(&mut agent, &transcript, config.new_session_permission_mode).1;
+                                agent.set_fake_client(restored_fake_client);
+                                let mut view = SessionView::installed(
+                                    &agent,
+                                    resumed_event_session_id.clone(),
+                                    resumed_title,
+                                    runtime_context.clone(),
+                                    config.model_label(&agent),
+                                    active_route_has_api_key(&agent, &route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner())),
+                                );
+                                view.restore_history(transcript.lock().expect("transcript recorder poisoned").records());
+                                Ok((view, token_usage))
+                            },
                             || retire_queued_commands(&mut deferred_commands, &mut control_rx),
                         ) {
                             Ok(next) => next,
-                            Err(_) => break,
+                            Err(error) if error.is::<super::handle::SessionClosed>() => break,
+                            Err(error) => {
+                                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!("failed to publish peer registration: {error}"))));
+                                continue;
+                            }
                         };
+                        interactions = next;
+                        interrupted_revision = None;
+                        pending_completions.clear();
+                        background_deliveries.clear();
+                        visible_child_session_id = None;
+                        visible_child_view_state = None;
+                        visible_child_view_cache = None;
+                        mcp.release(&mut agent).await;
                         mcp.start(&agent, &config);
                         model_shells = lease.0.handle().shell_tasks();
                         model_shells.set_redactor(agent.redactor());
                         agent.shell_tasks = Some(Arc::new(model_shells.clone()));
-                        if agent.subagents_policy().mode == crate::configuration::SubagentMode::Swarm {
-                            if let Err(error) = subagent_runtime.resume_swarm(&config.sessions_dir, &resumed_event_records) {
-                                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!("failed to open resumed swarm: {error}"))));
-                                continue;
-                            }
+                        if let Some(swarm) = prepared_swarm {
                             let runner = AgentRunner::with_transcript(session_transport_tx.clone(), transcript.clone())
                                 .with_interactions(interactions.clone())
                                 .with_child_live_text(child_live_text.clone())
@@ -2208,11 +2219,7 @@ async fn run_engine_loop(
                                     route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner()).clone(),
                                     provider_api_key_hints.lock().unwrap_or_else(|error| error.into_inner()).clone(),
                                     config.api_key_hint.clone(), Some(control_tx.clone()), Some(session_transport_tx.clone()));
-                            if let Err(error) = runner.prepare_subagent_runtime(&mut agent) {
-                                subagent_runtime.close_swarm_sessions();
-                                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!("failed to prepare resumed swarm: {error}"))));
-                                continue;
-                            }
+                            runner.install_swarm(&mut agent, swarm);
                         }
                         if fast_mode_auto_disabled {
                             let _ = session_transport_tx.send(SessionTransportEvent::FastModeChanged { enabled: false });
@@ -2234,10 +2241,6 @@ async fn run_engine_loop(
                                 mode: agent.permission_mode().to_string(),
                             },
                         );
-                        if let Err(error) = refresh_peer_session(&peer_runtime, &transcript, true) {
-                            let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
-                            break;
-                        }
                         let _ = session_transport_tx.send(SessionTransportEvent::SessionResumed {
                             source: crate::session::SessionResumeSource::Loaded,
                             session_id: resumed_event_session_id,
@@ -2259,7 +2262,9 @@ async fn run_engine_loop(
                         }
                         continue;
                     }
-                    SessionEngineCommand::NewSession => {
+                    SessionEngineCommand::NewSession | SessionEngineCommand::DeleteCurrentSession => {
+                        let delete_id = matches!(command, SessionEngineCommand::DeleteCurrentSession)
+                            .then(|| lease.0.handle().id().to_owned());
                         let prepared_new_route = if let Some(current_route) = agent.primary_route().cloned() {
                             match agent.prepare_primary_route(current_route.clone()) {
                                 Ok(route) => Ok((current_route, route)),
@@ -2291,11 +2296,20 @@ async fn run_engine_loop(
                         let (memory_snapshot, memory_errors) = agent.guidance()
                             .map(|guidance| guidance.memory_snapshot())
                             .unwrap_or_default();
-                        let prepared = match crate::session::prepare_new_session_package(
+                        let new_session_fake_client = agent.fake_client();
+                        let inherited_reasoning_effort = prepared_route.reasoning_effort_for(&agent);
+                        let prepared = match crate::session::lifecycle::prepare_new_session_with_settings(
                             &config.sessions_dir,
                             new_session_route.display_name(),
                             Some(workspace.root()),
                             &config.new_session_subagents_policy,
+                            |recorder| {
+                                recorder.record_fake_client_changed(None, new_session_fake_client)?;
+                                if let Some(effort) = inherited_reasoning_effort.clone() {
+                                    recorder.record_reasoning_effort_changed(new_session_route.display_name(), effort)?;
+                                }
+                                Ok(())
+                            },
                         ) {
                             Ok(prepared) => prepared,
                             Err(error) => {
@@ -2324,6 +2338,16 @@ async fn run_engine_loop(
                                 }
                             };
                         let new_session_id = prepared_install.session().session_id.clone();
+                        let new_path = prepared_install.new_path().to_owned();
+                        let peer_session = match peer_runtime.prepare_session(new_session_id.clone(), None, false) {
+                            Ok(peer) => peer,
+                            Err(error) => {
+                                drop(prepared_install);
+                                let _ = remove_empty_session_file(&new_path);
+                                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!("failed to prepare peer registration: {error}"))));
+                                continue;
+                            }
+                        };
                         let runtime_context = prepared_install.session().runtime_context.clone();
                         let started_event = SessionTransportEvent::SessionStarted {
                             session_id: new_session_id.clone(),
@@ -2337,64 +2361,58 @@ async fn run_engine_loop(
                         if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
                         subagent_runtime.close_swarm_sessions();
                         if let Err(error) = shutdown_shells(&mut user_shells, &model_shells).await {
+                            drop(prepared_install);
+                            let _ = remove_empty_session_file(&new_path);
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
                             continue;
                         }
                         if !subagent_runtime.wait_until_idle().await {
+                            drop(prepared_install);
+                            let _ = remove_empty_session_file(&new_path);
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(
                                 ErrorEvent::new("failed to cancel active subagents before starting new session"),
                             ));
-                            let _ = remove_empty_session_file(prepared_install.new_path());
                             continue;
                         }
-                        mcp.release(&mut agent).await;
-                        let new_session_fake_client = agent.fake_client();
-                        prepared_install.commit(&mut agent, &transcript);
-                        pending_completions.clear();
-                        agent.set_fake_client(new_session_fake_client);
-                        let mut view = SessionView::installed(
-                            &agent,
-                            new_session_id,
-                            None,
-                            runtime_context,
-                            config.model_label(&agent),
-                            active_route_has_api_key(&agent, &route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner())),
-                        );
-                        view.restore_history(transcript.lock().expect("transcript recorder poisoned").records());
-                        interrupted_revision = None;
-                        interactions = match lease.replace(
-                            view,
-                            &mut transcript.lock().expect("transcript recorder poisoned"),
+                        let (next, ()) = match lease.replace(
+                            &transcript,
+                            || {
+                                peer_session.publish()?;
+                                prepared_install.commit(&mut agent, &transcript, delete_id.is_none());
+                                agent.set_fake_client(new_session_fake_client);
+                                let mut view = SessionView::installed(
+                                    &agent,
+                                    new_session_id,
+                                    None,
+                                    runtime_context,
+                                    config.model_label(&agent),
+                                    active_route_has_api_key(&agent, &route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner())),
+                                );
+                                view.restore_history(transcript.lock().expect("transcript recorder poisoned").records());
+                                Ok((view, ()))
+                            },
                             || retire_queued_commands(&mut deferred_commands, &mut control_rx),
                         ) {
                             Ok(next) => next,
-                            Err(_) => break,
+                            Err(error) if error.is::<super::handle::SessionClosed>() => break,
+                            Err(error) => {
+                                let _ = remove_empty_session_file(&new_path);
+                                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!("failed to publish peer registration: {error}"))));
+                                continue;
+                            }
                         };
+                        interactions = next;
+                        interrupted_revision = None;
+                        pending_completions.clear();
+                        background_deliveries.clear();
+                        visible_child_session_id = None;
+                        visible_child_view_state = None;
+                        visible_child_view_cache = None;
+                        mcp.release(&mut agent).await;
                         mcp.start(&agent, &config);
                         model_shells = lease.0.handle().shell_tasks();
                         model_shells.set_redactor(agent.redactor());
                         agent.shell_tasks = Some(Arc::new(model_shells.clone()));
-                        let inherited_reasoning_effort = agent.reasoning_effort();
-                        if let Err(error) = transcript
-                            .lock()
-                            .map_err(|_| anyhow!("transcript recorder poisoned"))
-                            .and_then(|mut recorder| {
-                                recorder.record_fake_client_changed(None, new_session_fake_client)?;
-                                if let Some(effort) = inherited_reasoning_effort.clone() {
-                                    recorder.record_reasoning_effort_changed(
-                                        agent.route_display_name(),
-                                        effort,
-                                    )?;
-                                }
-                                Ok(())
-                            })
-                        {
-                            let _ = session_transport_tx.send(SessionTransportEvent::Error(
-                                ErrorEvent::new(format!(
-                                    "failed to record inherited session settings: {error}"
-                                )),
-                            ));
-                        }
                         let _ = session_transport_tx.send(
                             SessionTransportEvent::FakeClientChanged {
                                 client: new_session_fake_client,
@@ -2402,10 +2420,6 @@ async fn run_engine_loop(
                         );
                         let new_session_model_id = agent.route_display_name();
                         auto_review_service.clear_sticky();
-                        if let Err(error) = refresh_peer_session(&peer_runtime, &transcript, false) {
-                            let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
-                            break;
-                        }
                         let _ = session_transport_tx.send(started_event);
                         report_load_errors(&session_transport_tx, memory_errors);
                         let _ = session_transport_tx.send(SessionTransportEvent::ModelChanged {
@@ -2414,6 +2428,20 @@ async fn run_engine_loop(
                         if let Some(effort) = inherited_reasoning_effort {
                             let _ = session_transport_tx
                                 .send(SessionTransportEvent::ReasoningEffortChanged { effort });
+                        }
+                        if let Some(session_id) = delete_id {
+                            let manager = lease.0.manager().clone();
+                            let old_id = session_id.clone();
+                            let result = tokio::task::spawn_blocking(move || manager.delete_history(&old_id))
+                                .await
+                                .map_err(anyhow::Error::from)
+                                .and_then(|result| result)
+                                .map(|_| ())
+                                .map_err(|error| format!("{error:#}"));
+                            let _ = session_transport_tx.send(SessionTransportEvent::SessionDeletionFinished {
+                                session_id,
+                                result,
+                            });
                         }
                         continue;
                     }

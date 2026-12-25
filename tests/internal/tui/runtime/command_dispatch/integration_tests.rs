@@ -398,9 +398,16 @@ fn failed_queued_prompt_dispatch_clears_preview() {
         .expect("queued command");
     let (engine, ingress, _egress) = SessionEngine::new();
     drop(engine);
+    runtime.state_mut().add_composer_skill("keep".into());
+    let draft = runtime.state().composer_content();
 
     dispatch_command(&mut runtime, command, &ingress, true);
 
+    assert_eq!(runtime.state().composer_content(), draft);
+    runtime
+        .handle_input_action(crate::tui::InputAction::HistoryPrev)
+        .unwrap();
+    assert_eq!(runtime.state().input_buffer, "queued prompt");
     assert!(runtime.queued_prompts.is_empty());
     assert!(!runtime.engine_turn_is_active());
 }
@@ -408,7 +415,9 @@ fn failed_queued_prompt_dispatch_clears_preview() {
 #[test]
 fn failed_prompt_dispatch_does_not_create_local_echo() {
     let mut runtime = runtime();
-    runtime.state_mut().set_input("same");
+    runtime.state_mut().set_input("same ");
+    runtime.state_mut().add_composer_skill("review".into());
+    let draft = runtime.state().composer_content();
     let command = runtime
         .handle_input_action(crate::tui::InputAction::Submit)
         .expect("submit succeeds")
@@ -418,6 +427,11 @@ fn failed_prompt_dispatch_does_not_create_local_echo() {
 
     dispatch_command(&mut runtime, command, &ingress, true);
 
+    assert_eq!(runtime.state().composer_content(), draft);
+    runtime
+        .handle_input_action(crate::tui::InputAction::Undo)
+        .unwrap();
+    assert_eq!(runtime.state().input_buffer, "same ");
     assert!(
         !runtime
             .state()
@@ -426,6 +440,46 @@ fn failed_prompt_dispatch_does_not_create_local_echo() {
             .iter()
             .any(|item| matches!(item, crate::tui::TimelineItem::User(_)))
     );
+}
+
+#[test]
+fn commands_stay_bound_to_the_displayed_instance_after_reopening_the_same_history() {
+    let mut runtime = runtime();
+    let manager = runtime.manager.clone();
+    let open = || {
+        SessionEngine::new_published_in(
+            manager.clone(),
+            crate::session::SessionEngineProjection {
+                session_id: "session".into(),
+                ..Default::default()
+            },
+        )
+    };
+    let (_first, original, _) = open();
+    runtime.select_session_draft("session");
+    original.shutdown().unwrap();
+    let (mut next, ingress, _) = open();
+    runtime.state_mut().set_input("keep here");
+    let prompt = runtime
+        .handle_input_action(crate::tui::InputAction::Submit)
+        .unwrap()
+        .unwrap();
+    for command in [
+        prompt,
+        RuntimeCommand::Interrupt,
+        RuntimeCommand::SetPermissionMode(crate::permission::PermissionMode::Safe),
+    ] {
+        dispatch_command(&mut runtime, command, &ingress, true);
+    }
+    assert!(matches!(
+        next.try_recv_control(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    assert!(runtime.state().input_buffer.is_empty());
+    runtime
+        .handle_input_action(crate::tui::InputAction::HistoryPrev)
+        .unwrap();
+    assert_eq!(runtime.state().input_buffer, "keep here");
 }
 
 #[tokio::test]

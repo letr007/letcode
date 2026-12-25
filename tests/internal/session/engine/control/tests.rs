@@ -88,6 +88,16 @@ async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
                 .contains("compaction")
         );
     }
+    deferred_commands.push_back(SessionEngineCommand::DeleteCurrentSession);
+    assert!(matches!(
+        select_manual_compaction_operation(
+            &mut control_rx,
+            &mut deferred_commands,
+            operation.as_mut(),
+        )
+        .await,
+        ManualCompactionOperation::Rejected(SessionEngineCommand::DeleteCurrentSession)
+    ));
     assert!(output.try_recv().is_err());
     assert!(matches!(
         deferred_commands.pop_front(),

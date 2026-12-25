@@ -105,6 +105,24 @@ pub struct PeerRuntime {
     _endpoint_dir: TempDir,
 }
 
+pub(crate) struct PreparedPeerSession {
+    client: PeerClient,
+    next: PeerInfo,
+    file: tempfile::NamedTempFile,
+}
+
+impl PreparedPeerSession {
+    pub(crate) fn publish(self) -> Result<()> {
+        let mut current = self.client.info.lock().unwrap();
+        self.file.persist(registration_path(
+            &self.client.peers_dir,
+            &self.next.address.instance_id,
+        ))?;
+        *current = self.next;
+        Ok(())
+    }
+}
+
 impl PeerRuntime {
     pub async fn start(
         config_dir: &Path,
@@ -151,24 +169,27 @@ impl PeerRuntime {
     }
 
     pub fn update_session(&self, session_id: String, title: Option<String>) -> Result<()> {
-        self.set_session(session_id, title, false)
+        self.prepare_session(session_id, title, false)?.publish()
     }
 
-    pub fn resume_session(&self, session_id: String, title: Option<String>) -> Result<()> {
-        self.set_session(session_id, title, true)
-    }
-
-    fn set_session(&self, session_id: String, title: Option<String>, resumed: bool) -> Result<()> {
-        let mut current = self.client.info.lock().unwrap();
-        let mut next = current.clone();
+    pub(crate) fn prepare_session(
+        &self,
+        session_id: String,
+        title: Option<String>,
+        resumed: bool,
+    ) -> Result<PreparedPeerSession> {
+        let mut next = self.client.info();
         if resumed || next.address.session_id != session_id {
             next.address.generation += 1;
         }
         next.address.session_id = session_id;
         next.title = title;
-        write_registration(&self.client.peers_dir, &next)?;
-        *current = next;
-        Ok(())
+        let file = prepare_registration(&self.client.peers_dir, &next)?;
+        Ok(PreparedPeerSession {
+            client: self.client.clone(),
+            next,
+            file,
+        })
     }
 }
 
@@ -192,11 +213,16 @@ fn registration_path(peers_dir: &Path, instance_id: &str) -> PathBuf {
 }
 
 fn write_registration(peers_dir: &Path, info: &PeerInfo) -> Result<()> {
+    prepare_registration(peers_dir, info)?
+        .persist(registration_path(peers_dir, &info.address.instance_id))?;
+    Ok(())
+}
+
+fn prepare_registration(peers_dir: &Path, info: &PeerInfo) -> Result<tempfile::NamedTempFile> {
     let mut file = tempfile::NamedTempFile::new_in(peers_dir)?;
     serde_json::to_writer(&mut file, info)?;
     file.flush()?;
-    file.persist(registration_path(peers_dir, &info.address.instance_id))?;
-    Ok(())
+    Ok(file)
 }
 
 async fn read_message(mut stream: impl AsyncRead + Unpin) -> Result<PeerMessage> {

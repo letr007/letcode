@@ -82,6 +82,7 @@ pub(crate) enum SessionEngineCommand {
     ResumeSession(String),
     RenameSession(String),
     NewSession,
+    DeleteCurrentSession,
     ToggleMcpServer(String),
     #[cfg(test)]
     InspectHistory(tokio::sync::oneshot::Sender<Vec<crate::request_builder::HistoryItem>>),
@@ -246,7 +247,9 @@ pub(crate) fn session_engine_command_as_session_command(
         SessionEngineCommand::RenameSession(title) => {
             Some(crate::session::SessionCommand::RenameSession(title.clone()))
         }
-        SessionEngineCommand::NewSession => Some(crate::session::SessionCommand::NewSession),
+        SessionEngineCommand::NewSession | SessionEngineCommand::DeleteCurrentSession => {
+            Some(crate::session::SessionCommand::NewSession)
+        }
         SessionEngineCommand::ToggleMcpServer(server_name) => Some(
             crate::session::SessionCommand::ToggleMcpServer(server_name.clone()),
         ),

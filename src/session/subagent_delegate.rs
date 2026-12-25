@@ -212,17 +212,22 @@ impl RunnerSubagentDelegate {
         )
         .with_completions(self.child_completions.clone())
     }
-}
+    pub(super) fn install_swarm(&self, agent: &Agent, prepared: crate::subagent::PreparedSwarm) {
+        let control_tx = self
+            .background_control_tx
+            .clone()
+            .expect("root control channel");
+        self.runtime.install_swarm(prepared, |generation| {
+            self.message_host(agent, control_tx, generation)
+        });
+    }
 
-impl SubagentDelegate for RunnerSubagentDelegate {
-    fn prepare(&self, agent: &Agent) -> Result<()> {
-        if agent.subagents_policy().mode != crate::configuration::SubagentMode::Swarm {
-            return Ok(());
-        }
-        let records = self.parent_records()?;
-        if crate::subagent::swarm::caller_identity(&records)?.is_some() {
-            return Ok(());
-        }
+    fn message_host(
+        &self,
+        agent: &Agent,
+        control_tx: tokio::sync::mpsc::UnboundedSender<SessionEngineControl>,
+        generation: u64,
+    ) -> crate::subagent::MessageHost {
         let event_tx = self
             .background_event_tx
             .clone()
@@ -230,9 +235,6 @@ impl SubagentDelegate for RunnerSubagentDelegate {
         let event_sender = event_tx.map(|tx| {
             subagent_event_sender((tx, self.child_live_text.clone(), self.interactions.clone()))
         });
-        let Some(control_tx) = self.background_control_tx.clone() else {
-            return Ok(());
-        };
         let sessions_dir = self.sessions_dir.clone();
         let route_keys = self.route_api_key_configured.clone();
         let hints = self.provider_api_key_hints.clone();
@@ -260,32 +262,46 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                     background_control_tx: None,
                 }))
             });
+        crate::subagent::MessageHost {
+            seed: Mutex::new(crate::agent::AgentFactory::launch_seed(agent)),
+            current_permission_mode: agent.permission_mode_reader(),
+            sessions_dir: self.sessions_dir.clone(),
+            root_transcript: self.transcript.clone(),
+            delegate: make_delegate,
+            event_sender,
+            wake_root: Arc::new(move |root_session_id| {
+                control_tx
+                    .send(SessionEngineControl::Command(
+                        SessionEngineCommand::SwarmMessageReady {
+                            root_session_id,
+                            generation,
+                        },
+                    ))
+                    .map_err(|_| anyhow!("root execution channel closed"))
+            }),
+        }
+    }
+}
+
+impl SubagentDelegate for RunnerSubagentDelegate {
+    fn prepare(&self, agent: &Agent) -> Result<()> {
+        if agent.subagents_policy().mode != crate::configuration::SubagentMode::Swarm {
+            return Ok(());
+        }
+        let records = self.parent_records()?;
+        if crate::subagent::swarm::caller_identity(&records)?.is_some() {
+            return Ok(());
+        }
+        let Some(control_tx) = self.background_control_tx.clone() else {
+            return Ok(());
+        };
         let generation = self.runtime.swarm_snapshot(&self.sessions_dir, &records)?;
         let generation = self
             .runtime
             .swarm_generation(&generation.root.session_id)
             .expect("restored authority");
-        self.runtime.install_message_host(
-            &records,
-            crate::subagent::MessageHost {
-                seed: Mutex::new(crate::agent::AgentFactory::launch_seed(agent)),
-                current_permission_mode: agent.permission_mode_reader(),
-                sessions_dir: self.sessions_dir.clone(),
-                root_transcript: self.transcript.clone(),
-                delegate: make_delegate,
-                event_sender,
-                wake_root: Arc::new(move |root_session_id| {
-                    control_tx
-                        .send(SessionEngineControl::Command(
-                            SessionEngineCommand::SwarmMessageReady {
-                                root_session_id,
-                                generation,
-                            },
-                        ))
-                        .map_err(|_| anyhow!("root execution channel closed"))
-                }),
-            },
-        )
+        self.runtime
+            .install_message_host(&records, self.message_host(agent, control_tx, generation))
     }
 
     fn has_user_message(&self) -> Result<bool> {

@@ -80,15 +80,26 @@ pub struct PreparedNewSession {
     pub runtime_context: RuntimeActiveContext,
 }
 
-/// Bootstrap a new transcript and project its empty/root restore snapshot.
-///
-/// Does not mutate the agent or live recorder. On failure after bootstrap, the
-/// new empty transcript file is removed.
+#[cfg(test)]
 pub fn prepare_new_session_package(
     sessions_dir: impl AsRef<Path>,
     model: impl Into<String>,
     workspace: Option<&Path>,
     subagents_policy: &crate::configuration::SubagentsConfig,
+) -> Result<PreparedNewSession> {
+    prepare_new_session_with_settings(sessions_dir, model, workspace, subagents_policy, |_| Ok(()))
+}
+
+/// Bootstrap a new transcript and project its empty/root restore snapshot.
+///
+/// Does not mutate the agent or live recorder. On failure after bootstrap, the
+/// new empty transcript file is removed.
+pub(super) fn prepare_new_session_with_settings(
+    sessions_dir: impl AsRef<Path>,
+    model: impl Into<String>,
+    workspace: Option<&Path>,
+    subagents_policy: &crate::configuration::SubagentsConfig,
+    record_settings: impl FnOnce(&mut TranscriptRecorder) -> Result<()>,
 ) -> Result<PreparedNewSession> {
     subagents_policy.validate()?;
     let sessions_dir = sessions_dir.as_ref();
@@ -99,6 +110,7 @@ pub fn prepare_new_session_package(
 
     let prepare_result = (|| -> Result<PreparedNewSession> {
         recorder.record_subagents_policy(subagents_policy)?;
+        record_settings(&mut recorder)?;
         let records = read_records(&new_path)?;
         let snapshot = project_runtime_restore_snapshot_with_children(
             session_id.clone(),
@@ -184,7 +196,12 @@ impl PreparedNewSessionInstall {
     ///
     /// This contains no business-fallible operations. A poisoned lock or an
     /// invalid validated snapshot is an internal invariant violation.
-    pub(crate) fn commit(self, agent: &mut Agent, live: &Arc<Mutex<TranscriptRecorder>>) {
+    pub(crate) fn commit(
+        self,
+        agent: &mut Agent,
+        live: &Arc<Mutex<TranscriptRecorder>>,
+        cleanup_empty: bool,
+    ) {
         let Self {
             prepared,
             prepared_scope,
@@ -204,7 +221,9 @@ impl PreparedNewSessionInstall {
         if let Some(prepared_route) = prepared_route {
             agent.apply_prepared_route(prepared_route);
         }
-        let _ = cleanup_replaced_empty_session(old_path, &new_path);
+        if cleanup_empty {
+            let _ = cleanup_replaced_empty_session(old_path, &new_path);
+        }
     }
 }
 

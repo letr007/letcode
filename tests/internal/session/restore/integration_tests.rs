@@ -306,7 +306,7 @@ fn session_replacement_starts_with_the_cold_instruction_budget() {
         prepare_new_session_package(dir.path(), agent.model(), None, agent.subagents_policy())
             .unwrap();
     let install = prepare_new_session_install_with_route(&agent, &live, new, None, None).unwrap();
-    install.commit(&mut agent, &live);
+    install.commit(&mut agent, &live, true);
     assert_eq!(agent.session_token_usage().unwrap(), cold);
 
     let mut target = TranscriptRecorder::create(dir.path()).unwrap();
@@ -358,7 +358,7 @@ fn session_install_estimates_target_memory_before_swapping_snapshots() {
         prepare_new_session_install_with_route(&agent, &live, new, None, Some(initial.clone()))
             .unwrap();
     assert!(agent.memory_snapshot().is_none());
-    install.commit(&mut agent, &live);
+    install.commit(&mut agent, &live, true);
     assert_eq!(agent.memory_snapshot(), Some(&initial));
 
     let mut target = TranscriptRecorder::create(dir.path()).unwrap();

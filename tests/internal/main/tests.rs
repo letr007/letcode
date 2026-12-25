@@ -282,7 +282,7 @@ mod integration_tests {
             let prepared = session::lifecycle::prepare_new_session_install_with_route(
                 &agent, &recorder, prepared, None, None,
             )?;
-            prepared.commit(&mut agent, &recorder);
+            prepared.commit(&mut agent, &recorder, true);
             Ok::<(), anyhow::Error>(())
         })();
         assert!(new_session.is_err());

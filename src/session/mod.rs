@@ -89,7 +89,9 @@ pub(crate) use recorder::{ContextScopeState, TranscriptRecorder, sync_recorder_b
 pub(crate) use subscription::SessionView;
 
 pub(crate) use interaction::{InteractionError, InteractionId, InteractionOutcome};
-pub use lifecycle::{prepare_new_session_package, resolve_session_prefix};
+#[cfg(test)]
+pub use lifecycle::prepare_new_session_package;
+pub use lifecycle::resolve_session_prefix;
 pub(crate) use list::{
     SessionListItem, SessionListSubscription, SessionListUpdate, SessionScope, SessionStatus,
 };

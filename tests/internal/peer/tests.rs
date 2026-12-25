@@ -24,7 +24,10 @@ async fn registration_tracks_session_and_runtime_lifetime() -> Result<()> {
     runtime.update_session("second".into(), None)?;
     assert_eq!(client.info().address.session_id, "second");
     assert_eq!(client.info().address.generation, 1);
-    runtime.resume_session("second".into(), None)?;
+    let pending = runtime.prepare_session("second".into(), None, true)?;
+    assert_eq!(client.info().address.generation, 1);
+    assert_eq!(client.discover()?[0].address, client.info().address);
+    pending.publish()?;
     assert_eq!(client.info().address.generation, 2);
     assert_eq!(client.discover()?[0].address, client.info().address);
 

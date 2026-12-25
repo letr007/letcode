@@ -1488,13 +1488,19 @@ struct ComposerUndoState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SavedComposer {
+    snapshot: ComposerSnapshot,
+    undo: ComposerUndoState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TuiState {
     pub input_buffer: String,
     pub input_cursor: usize,
     pub shell_mode: bool,
     pub composer_tokens: Vec<ComposerToken>,
     composer_undo: ComposerUndoState,
-    parent_composer: Option<(ComposerSnapshot, ComposerUndoState)>,
+    parent_composer: Option<SavedComposer>,
     pub timeline: Timeline,
     context: ContextPaneState,
     child_timeline: Option<ChildTranscriptState>,
@@ -2526,20 +2532,34 @@ impl TuiState {
 
     fn enter_child_composer(&mut self) {
         if !self.transcript_view.is_child() {
-            self.parent_composer = Some((
-                self.composer_snapshot(),
-                std::mem::take(&mut self.composer_undo),
-            ));
+            self.parent_composer = Some(self.take_composer());
         }
         self.shell_mode = false;
         self.clear_input();
     }
 
     fn leave_child_composer(&mut self) {
-        if let Some((snapshot, undo)) = self.parent_composer.take() {
-            self.restore_composer_snapshot(snapshot);
-            self.composer_undo = undo;
+        if let Some(composer) = self.parent_composer.take() {
+            self.restore_composer(composer);
         }
+    }
+
+    pub(super) fn take_composer(&mut self) -> SavedComposer {
+        self.break_composer_undo_group();
+        SavedComposer {
+            snapshot: ComposerSnapshot {
+                input_buffer: std::mem::take(&mut self.input_buffer),
+                input_cursor: std::mem::take(&mut self.input_cursor),
+                shell_mode: std::mem::take(&mut self.shell_mode),
+                composer_tokens: std::mem::take(&mut self.composer_tokens),
+            },
+            undo: std::mem::take(&mut self.composer_undo),
+        }
+    }
+
+    pub(super) fn restore_composer(&mut self, composer: SavedComposer) {
+        self.restore_composer_snapshot(composer.snapshot);
+        self.composer_undo = composer.undo;
     }
 
     fn composer_snapshot(&self) -> ComposerSnapshot {
@@ -3026,11 +3046,7 @@ impl TuiState {
         self.retry = None;
         self.transcript_view = TranscriptViewState::Parent;
         self.reset_after_session_timeline_replace(same_instance);
-        if same_instance {
-            self.leave_child_composer();
-        } else {
-            self.parent_composer = None;
-        }
+        self.leave_child_composer();
         Ok(previous)
     }
 

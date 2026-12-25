@@ -294,6 +294,10 @@ pub(crate) enum SessionTransportEvent {
         token_usage: Option<TokenUsageEvent>,
         runtime_context: RuntimeActiveContext,
     },
+    SessionDeletionFinished {
+        session_id: String,
+        result: Result<(), String>,
+    },
     SessionStarted {
         session_id: String,
         records: Vec<TranscriptRecord>,
@@ -336,6 +340,7 @@ impl SessionTransportEvent {
             Self::RetryScheduled(event) => Some(SessionEvent::RetryScheduled(event.clone())),
             Self::RetryStarted(event) => Some(SessionEvent::RetryStarted(event.clone())),
             Self::AssistantPersisted { .. }
+            | Self::SessionDeletionFinished { .. }
             | Self::HistorianStatus { .. }
             | Self::FastModeChanged { .. }
             | Self::FastModeTierChanged { .. }

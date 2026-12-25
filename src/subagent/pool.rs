@@ -175,6 +175,11 @@ impl SubagentPoolState {
     }
 }
 
+pub(crate) struct PreparedSwarm {
+    root: String,
+    authority: SwarmAuthority,
+}
+
 #[derive(Default)]
 struct SwarmAuthority {
     policy: Option<crate::configuration::SubagentsConfig>,
@@ -580,6 +585,61 @@ impl SubagentPool {
             next_ordinal: Arc::new(Mutex::new(1)),
             background: Arc::new(Mutex::new(JoinSet::new())),
         }
+    }
+
+    pub(crate) fn reset_session(&self) {
+        let mut state = self.state.lock().expect("subagent pool lock poisoned");
+        state.completed_by_run.clear();
+        state.foregrounded_by_run.clear();
+        *self
+            .next_ordinal
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = 1;
+    }
+
+    pub(crate) fn prepare_swarm(
+        &self,
+        snapshot: super::swarm::SwarmSnapshot,
+    ) -> Result<PreparedSwarm> {
+        let root = snapshot.root.session_id;
+        let generation = self
+            .state
+            .lock()
+            .map_err(|_| anyhow!("subagent pool lock poisoned"))?
+            .swarms
+            .get(&root)
+            .map_or(0, |authority| authority.generation)
+            .checked_add(1)
+            .ok_or_else(|| anyhow!("swarm generation exhausted"))?;
+        let next_ordinal = snapshot
+            .members
+            .values()
+            .map(|member| member.pool_ordinal.saturating_add(1))
+            .max()
+            .unwrap_or(1);
+        Ok(PreparedSwarm {
+            root,
+            authority: SwarmAuthority {
+                generation,
+                next_ordinal,
+                policy: Some(snapshot.policy),
+                members: snapshot.members,
+                ..Default::default()
+            },
+        })
+    }
+
+    pub(crate) fn install_swarm(
+        &self,
+        mut prepared: PreparedSwarm,
+        make_host: impl FnOnce(u64) -> MessageHost,
+    ) {
+        prepared.authority.message_host = Some(Arc::new(make_host(prepared.authority.generation)));
+        self.state
+            .lock()
+            .expect("subagent pool lock poisoned")
+            .swarms
+            .insert(prepared.root, prepared.authority);
     }
 
     pub(crate) fn swarm_snapshot(

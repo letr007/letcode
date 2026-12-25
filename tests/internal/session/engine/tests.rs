@@ -829,6 +829,12 @@ max_depth = 4
                 .unwrap()
                 .record_session_started(current_route.display_name())
                 .unwrap();
+            let original = transcript.lock().unwrap().path().to_owned();
+            transcript
+                .lock()
+                .unwrap()
+                .record_user_message("keep the first history")
+                .unwrap();
             crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
 
             let (mut engine, _) = SessionEngine::start(
@@ -836,7 +842,10 @@ max_depth = 4
                 transcript.clone(),
                 "Current".into(),
                 SessionEngineConfig {
-                    manager: Default::default(),
+                    manager: crate::session::SessionManager::new(
+                        Arc::new(crate::workspace::Workspace::open(directory.path()).unwrap()),
+                        config.global.sessions_dir.clone(),
+                    ),
                     follow_selection: true,
                     sessions_dir: config.global.sessions_dir.clone(),
                     startup_notices: Vec::new(),
@@ -872,6 +881,32 @@ max_depth = 4
             .unwrap();
             let ingress = engine.take_ingress();
             let mut events = engine.take_event_egress().into_receiver();
+            let (inspect, ready) = tokio::sync::oneshot::channel();
+            ingress
+                .submit_transitional(SessionEngineCommand::InspectHistory(inspect))
+                .unwrap();
+            ready.await.unwrap();
+            let initial = ingress.handle();
+            let peers = directory.path().join("peers");
+            let moved = directory.path().join("peers-away");
+            fs::rename(&peers, &moved).unwrap();
+            initial.delete_and_replace().unwrap();
+            loop {
+                match events.recv().await.unwrap() {
+                    SessionTransportEvent::Error(error) => {
+                        assert!(error.message.contains("peer"), "{error:?}");
+                        break;
+                    }
+                    SessionTransportEvent::SessionStarted { .. }
+                    | SessionTransportEvent::SessionDeletionFinished { .. } => {
+                        panic!("failed preparation must keep the selected session")
+                    }
+                    _ => {}
+                }
+            }
+            fs::rename(&moved, &peers).unwrap();
+            assert_eq!(initial.instance_id(), ingress.instance_id());
+            assert!(original.is_file());
             ingress.submit(SessionCommand::NewSession).unwrap();
 
             let mut started = None;
@@ -883,7 +918,22 @@ max_depth = 4
                     .unwrap()
                     .unwrap()
                 {
-                    SessionTransportEvent::SessionStarted { expert_models, .. } => {
+                    SessionTransportEvent::SessionStarted {
+                        expert_models,
+                        records,
+                        ..
+                    } => {
+                        assert_eq!(
+                            crate::projection::restore_latest_fake_client(&records),
+                            Some(crate::fake::FakeClient::Codex)
+                        );
+                        assert_eq!(
+                            crate::projection::restore_latest_reasoning_effort(
+                                &records,
+                                "test/current"
+                            ),
+                            Some(ModelReasoningEffort::High)
+                        );
                         started = Some(expert_models)
                     }
                     SessionTransportEvent::FakeClientChanged { client } => fake = Some(client),
@@ -918,6 +968,31 @@ max_depth = 4
                 let session_id = transcript.lock().unwrap().session_id().to_string();
                 assert_background_shell_notifications(&ingress, &session_id, &mut events).await;
             }
+            let previous = ingress.handle();
+            let old_path = transcript.lock().unwrap().path().to_owned();
+            previous.delete_and_replace().unwrap();
+            let mut next = None;
+            loop {
+                match events.recv().await.unwrap() {
+                    SessionTransportEvent::SessionStarted { session_id, .. } => {
+                        next = Some(session_id)
+                    }
+                    SessionTransportEvent::SessionDeletionFinished { session_id, result } => {
+                        result.unwrap();
+                        assert_eq!(session_id, previous.id());
+                        assert_eq!(next.as_deref(), Some(ingress.handle().id()));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(original.is_file());
+            assert!(!old_path.exists());
+            assert!(previous.delete_and_replace().is_err());
+            let view = ingress.handle().subscribe().unwrap().view;
+            assert_eq!(view.projection.model_id, "test/current");
+            assert_eq!(view.projection.fake_client, fake.flatten());
+            assert_eq!(view.reasoning_effort, effort);
             ingress.shutdown().unwrap();
             engine.join().await.unwrap();
         })
@@ -1481,6 +1556,9 @@ base_url = "http://127.0.0.1:1"
                 SessionEngine::start(agent, transcript, "model".into(), settings, &watched(&config)).unwrap();
             let ingress = engine.take_ingress();
             let original = ingress.handle();
+            original.0.subagents.record_completed_for_test(run_summary(
+                "old-run", "old-child", "explorer", SubagentStatus::Completed,
+            ));
             let mut original_events = original.subscribe().unwrap().events;
             let manager = ingress.manager().clone();
             let mut events = engine.take_event_egress().into_receiver();
@@ -1516,7 +1594,22 @@ base_url = "http://127.0.0.1:1"
             assert_eq!(ingress.instance_id(), original.instance_id());
             let snapshot = original.subscribe().unwrap().view;
             assert_eq!(snapshot.projection.permission_mode_label, "auto");
+            let peers = directory.path().join("peers");
+            let moved = directory.path().join("peers-away");
+            fs::rename(&peers, &moved).unwrap();
+            ingress.submit(SessionCommand::ResumeSession(resumed_session_id.clone())).unwrap();
+            loop {
+                match events.recv().await.expect("engine event stream") {
+                    SessionTransportEvent::Error(_) => break,
+                    SessionTransportEvent::SessionResumed { .. } => panic!("unexpected session switch"),
+                    _ => {}
+                }
+            }
+            fs::rename(&moved, &peers).unwrap();
+            assert_eq!(ingress.instance_id(), original.instance_id());
+            assert_eq!(original.subscribe().unwrap().view.projection.permission_mode_label, "auto");
             assert!(!original_events.is_closed());
+            assert!(original.0.subagents.completed_result("old-run").is_some());
             ingress
                 .submit_transitional(SessionEngineCommand::ResumeSession(
                     resumed_session_id.clone(),
@@ -1557,6 +1650,7 @@ base_url = "http://127.0.0.1:1"
             assert!(manager.get(&projection.session_id).is_none());
             let current = manager.get(&resumed_session_id).unwrap();
             assert_ne!(original.instance_id(), current.instance_id());
+            assert!(current.0.subagents.completed_result("old-run").is_none());
             assert!(original.subscribe().is_err());
             assert!(original_events.is_closed());
             while let Some(event) = original_events.recv().await {
@@ -1949,7 +2043,7 @@ base_url = "http://127.0.0.1:1/v1"
             &agent, &live, prepared, None, None,
         )
         .unwrap()
-        .commit(&mut agent, &live);
+        .commit(&mut agent, &live, true);
         assert_eq!(agent.subagents_policy(), &expected);
         let resumed = crate::session::prepare_resume_package(dir.path(), &original_id).unwrap();
         crate::session::restore::prepare_routed_resume_install(&agent, &live, resumed, None, None)

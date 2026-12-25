@@ -1140,6 +1140,10 @@ mod integration_tests {
         });
         assert_eq!(ordinals, (1..=8).collect());
         assert_eq!(pool.allocate_swarm_ordinal("other-root").unwrap(), 1);
+        assert_eq!(pool.allocate_ordinal_from_children(&[]), 1);
+        assert_eq!(pool.allocate_ordinal_from_children(&[]), 2);
+        pool.reset_session();
+        assert_eq!(pool.allocate_ordinal_from_children(&[]), 1);
         for stage in 0..=4 {
             let dir = tempfile::tempdir().unwrap();
             let mut parent = TranscriptRecorder::create(dir.path()).unwrap();

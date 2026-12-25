@@ -383,6 +383,19 @@ struct RetainedRoutePreparation {
 }
 
 impl PreparedPrimaryRoute {
+    pub(crate) fn reasoning_effort_for(&self, agent: &Agent) -> Option<ModelReasoningEffort> {
+        agent
+            .session_reasoning_efforts
+            .get(&self.route.display_name())
+            .cloned()
+            .or_else(|| {
+                self.model_catalog
+                    .get(&self.route.model)?
+                    .reasoning_effort
+                    .clone()
+            })
+    }
+
     pub(crate) fn resolved_route(&self) -> Option<&ResolvedModelRoute> {
         self.runtime_route.as_deref()
     }

@@ -47,8 +47,50 @@ impl<'a> TuiSessionCommandAdapter<'a> {
             self.runtime.show_toast(message, ToastKind::Info);
             return Ok(());
         }
+        let pending = match &command {
+            SessionCommand::SubmitPrompt(prompt) => self
+                .runtime
+                .pending_submission
+                .take_if(|entry| entry.id == prompt.id),
+            _ => None,
+        };
+        if pending
+            .as_ref()
+            .is_some_and(|entry| entry.instance != self.runtime.displayed_instance)
+        {
+            self.runtime.show_toast(
+                self.runtime.state().t("runtime.session_engine_unavailable"),
+                ToastKind::Error,
+            );
+            return Ok(());
+        }
+        let handle = self.ingress.handle();
+        if self.runtime.state().session_id.is_some()
+            && self.runtime.displayed_instance != Some(handle.instance_id())
+        {
+            bail!(SESSION_ENGINE_UNAVAILABLE_MESSAGE);
+        }
         if let SessionCommand::SubmitPrompt(prompt) = command {
-            if self.ingress.handle().submit_prompt(prompt.clone())? {
+            let queued = match handle.submit_prompt(prompt.clone()) {
+                Ok(queued) => queued,
+                Err(error) => {
+                    if let Some(entry) = pending
+                        && self.runtime.state.input_buffer.is_empty()
+                        && self.runtime.state.composer_tokens.is_empty()
+                        && !self.runtime.state.shell_mode
+                        && !self.runtime.state.is_read_only_child_view()
+                        && self
+                            .ingress
+                            .manager()
+                            .get(handle.id())
+                            .is_some_and(|live| live.instance_id() == handle.instance_id())
+                    {
+                        self.runtime.state.restore_composer(entry.composer);
+                    }
+                    return Err(error.into());
+                }
+            };
+            if queued {
                 self.runtime.preview_queued_prompt(prompt);
             } else {
                 self.runtime.apply_session_transport_event(
@@ -60,7 +102,7 @@ impl<'a> TuiSessionCommandAdapter<'a> {
             return Ok(());
         }
         let compact = command == SessionCommand::Compact;
-        if self.ingress.submit(command).is_err() {
+        if handle.submit(command).is_err() {
             bail!(SESSION_ENGINE_UNAVAILABLE_MESSAGE);
         }
         if compact {
@@ -69,13 +111,6 @@ impl<'a> TuiSessionCommandAdapter<'a> {
             self.runtime.session_turn_active = true;
             let message = self.runtime.state.t("runtime.compacting_context");
             self.runtime.show_toast(message, ToastKind::Info);
-        }
-        Ok(())
-    }
-
-    fn request_interrupt(&mut self) -> Result<()> {
-        if self.ingress.request_interrupt().is_err() {
-            bail!(SESSION_ENGINE_UNAVAILABLE_MESSAGE);
         }
         Ok(())
     }
@@ -100,7 +135,6 @@ impl SessionCommandHandler for TuiSessionCommandAdapter<'_> {
                     anchor_child_session_id,
                 })
             }
-            SessionCommand::Interrupt => self.request_interrupt(),
             command => self.submit(command),
         }
     }

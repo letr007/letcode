@@ -93,6 +93,12 @@ impl SessionHandle {
         self.send(control)
     }
 
+    pub(crate) fn delete_and_replace(&self) -> Result<(), SessionClosed> {
+        self.send(SessionEngineControl::Command(
+            SessionEngineCommand::DeleteCurrentSession,
+        ))
+    }
+
     pub(crate) fn cancel_task(
         &self,
         kind: SessionTaskKind,
@@ -310,18 +316,19 @@ impl Lease {
         self.0.handle().0.interactions.clone()
     }
 
-    pub(super) fn replace(
+    pub(super) fn replace<T>(
         &self,
-        view: SessionView,
-        recorder: &mut super::TranscriptRecorder,
+        transcript: &std::sync::Mutex<super::TranscriptRecorder>,
+        install: impl FnOnce() -> anyhow::Result<(SessionView, T)>,
         drain: impl FnOnce(),
-    ) -> Result<Interactions, SessionClosed> {
+    ) -> anyhow::Result<(Interactions, T)> {
         let mut current = self.0.selected.write().expect("session selection poisoned");
+        let (view, installed) = install()?;
         let next = self.0.manager.replace(&current, view, drain)?;
-        next.bind_writer(recorder);
+        next.bind_writer(&mut transcript.lock().expect("transcript recorder poisoned"));
         let interactions = next.0.interactions.clone();
         *current = next;
-        Ok(interactions)
+        Ok((interactions, installed))
     }
 }
 

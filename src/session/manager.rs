@@ -102,6 +102,7 @@ impl SessionManager {
         ensure_active(&sessions, current)?;
         current.0.children.close();
         current.0.interactions.close();
+        current.0.subagents.reset_session();
         drain();
         let id = view.projection.session_id.clone();
         current.0.publication.replace(view);

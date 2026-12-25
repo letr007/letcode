@@ -101,6 +101,7 @@ fn project_recorded_resume_snapshot(
 /// Session-owned resume package: records + restore snapshot + open recorder
 /// with legacy branch adopted. Agent restore remains the caller's job.
 pub struct PreparedResume {
+    pub(super) swarm: Option<crate::subagent::swarm::SwarmSnapshot>,
     pub session_id: String,
     pub subagents_policy: crate::configuration::SubagentsConfig,
     pub snapshot: RuntimeRestoreSnapshot,
@@ -152,19 +153,21 @@ pub fn prepare_resume_package(
     }
     let (records, mut recorder) = load_and_open_for_resume(sessions_dir, &session_id)?;
     let subagents_policy = crate::projection::restore_subagents_policy(&records)?;
-    let members_with_pending_results =
-        if subagents_policy.mode == crate::configuration::SubagentMode::Swarm {
-            crate::subagent::swarm::project(sessions_dir, &records)?.members_with_pending_results
-        } else {
-            Vec::new()
-        };
+    let swarm = if subagents_policy.mode == crate::configuration::SubagentMode::Swarm {
+        Some(crate::subagent::swarm::project(sessions_dir, &records)?)
+    } else {
+        None
+    };
     let mut snapshot = project_recorded_resume_snapshot(&session_id, records, sessions_dir)?;
     recorder.adopt_legacy_linear_branch(&snapshot.branch_id)?;
 
-    for member in members_with_pending_results {
+    for member in swarm
+        .iter()
+        .flat_map(|swarm| &swarm.members_with_pending_results)
+    {
         let mut parent = TranscriptRecorder::open_existing(
             crate::event_store::child_sessions_dir(sessions_dir),
-            &member,
+            member,
         )?;
         commit_recovery(&mut parent)?;
     }
@@ -177,6 +180,7 @@ pub fn prepare_resume_package(
     }
 
     Ok(PreparedResume {
+        swarm,
         session_id,
         subagents_policy,
         snapshot,

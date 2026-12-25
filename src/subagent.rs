@@ -11,7 +11,9 @@ pub(crate) use control::{ChildCompletions, SubagentControl};
 pub use governance::SubagentRunGovernance;
 pub(crate) use pool::SubagentCancelOutcome;
 pub(crate) use pool::generate_run_id as generate_message_id;
-pub(crate) use pool::{MessageDelegateFactory, MessageHost, SubagentCapacityExceeded};
+pub(crate) use pool::{
+    MessageDelegateFactory, MessageHost, PreparedSwarm, SubagentCapacityExceeded,
+};
 pub use pool::{SubagentJob, SubagentPool};
 pub(crate) use result::REPORT_PROMPT;
 pub use result::{
