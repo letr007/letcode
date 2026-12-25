@@ -88,7 +88,9 @@ pub(crate) fn record_interrupt_transcript(
     if events.is_empty() {
         return Ok(());
     }
-    recorder.append_transaction(events).map(|_| ())
+    recorder.append_transaction(events)?;
+    recorder.clear_reasoning_observations();
+    Ok(())
 }
 
 pub(crate) fn close_failed_turn(

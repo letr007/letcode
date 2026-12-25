@@ -7,7 +7,8 @@ use crate::session::runner::{
     clear_live_text_at_child_terminal, clear_live_text_before_assistant_persist,
 };
 use crate::session::tasks::delivery::{
-    emit_dropped_child_terminal, publish_background_completion, should_deliver_subagent_completion,
+    Deliveries, emit_dropped_child_terminal, emit_dropped_child_terminals,
+    publish_background_completion, should_deliver_subagent_completion,
 };
 use crate::subagent::{SubagentJob, SubagentStatus};
 use crate::tool::ToolHandler;

@@ -102,7 +102,7 @@ impl McpRuntime {
         Ok(())
     }
 
-    pub(super) async fn shutdown(mut self) -> Result<()> {
+    pub(super) async fn shutdown(&mut self) -> Result<()> {
         self.change.take();
         let result = self.finish(true).await;
         while let Ok(entry) = self.incoming.try_recv() {

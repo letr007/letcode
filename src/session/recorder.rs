@@ -797,6 +797,7 @@ impl TranscriptRecorder {
         self.append(TranscriptEvent::TurnFinalized(event))
     }
 
+    #[cfg(test)]
     pub fn record_turn_interrupted(&mut self, turn_id: Option<u64>) -> Result<()> {
         self.clear_reasoning_observations();
         self.append(TranscriptEvent::TurnInterrupted { turn_id })

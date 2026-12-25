@@ -77,9 +77,8 @@ tools = true
         let runtime = SubagentPool::new();
         let (control, control_rx) = mpsc::unbounded_channel();
         let (events, mut event_rx) = crate::session::runner::SessionTransportEventSender::channel();
-        let (title, _titles) = crate::session::runner::SessionTransportEventSender::channel();
         let lease = Lease(SessionEngineIngress::new(root.clone(), settings.manager.clone(), events.clone(), Publication::new(SessionView::new(Default::default())), control.clone(), runtime.clone(), std::sync::Weak::new()));
-        let task = tokio::spawn(run_engine_loop(agent, transcript.clone(), settings, lease, None, control_rx, control.clone(), events.clone(), title, runtime.clone(), Default::default(), events));
+        let task = tokio::spawn(runtime::run(agent, transcript.clone(), settings, lease, None, control_rx, control.clone(), events.clone(), runtime.clone(), Default::default(), events));
         control.send(SessionEngineControl::Command(SessionEngineCommand::Prompt(crate::user_content::UserMessageSubmission::new("initial", crate::user_content::UserMessageContent::from("initial"))))).unwrap();
         loop {
             match event_rx.recv().await.unwrap() {
