@@ -41,5 +41,5 @@ async fn shutdown_signal() {
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/server/web/server_tests.rs"]
+#[path = "../../tests/internal/server/web/web_tests.rs"]
 mod tests;

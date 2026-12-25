@@ -31,6 +31,17 @@ cargo test --locked --features embed-web
 
 不改动前端且未生成 `web/dist/` 时，可省略 `--features embed-web` 直接运行 `cargo clippy --locked --all-targets -- -D warnings` 与 `cargo test --locked`。
 
+## 可选测试
+
+脱敏模型测试和 HTTP MCP 服务发现测试默认跳过。运行前设置以下环境变量。
+
+- `LETCODE_PII_MODEL_DIR` 指向本地模型目录，目录中包含 `model_int8.onnx`、`model_int8.onnx_data` 和 `tokenizer.json`。
+- `MCP_TEST_URL` 指向提供至少一个工具的 HTTP MCP 测试服务。测试只获取工具目录。
+
+```sh
+cargo test --locked --features embed-web --bin letcode -- --ignored --test-threads=1
+```
+
 ## 测试分层与入口
 
 项目在 `.cargo/config.toml` 中配置了三个测试别名。
