@@ -291,7 +291,7 @@ impl Redactor {
                     }
                     let _loading = Progress::loading();
                     let model = Model::load(&self.dir)?;
-                    let key = masker::load_or_create_key(&self.key)?;
+                    let key = masker::load_or_create_key(&self.key, &self.sessions)?;
                     *self
                         .ready
                         .lock()
@@ -588,7 +588,7 @@ mod tests {
         let _ = std::fs::remove_file(&key_path);
         let ready = Arc::new(Ready {
             model: Model::load(Path::new(&dir)).expect("the model loads"),
-            key: masker::load_or_create_key(&key_path).expect("the key loads"),
+            key: masker::load_or_create_key(&key_path, &cache_dir).expect("the key loads"),
         });
         let mut masker = Masker::new(ready);
         let cancel = AtomicBool::new(false);

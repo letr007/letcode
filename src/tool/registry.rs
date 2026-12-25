@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use tracing::{debug, warn};
 
@@ -8,13 +9,24 @@ use super::{
     ToolExecutionContext, ToolHandler, ToolOutputEmitter, ToolOutputStream, ToolParallelism,
     ToolResult,
 };
+use crate::context_history::{HistoryCursor, HistorySearchEntry};
 use crate::permission::{ToolPermissionClass, ToolScope, classify_tool};
 use crate::request_builder::ToolSpec;
 use crate::workspace::Workspace;
 
+pub(super) type HistoryQuery =
+    Arc<dyn Fn(&HistoryCursor) -> Result<Vec<HistorySearchEntry>> + Send + Sync>;
+
+#[derive(Clone)]
+pub(crate) struct ToolSessionStorage {
+    pub sessions_dir: Arc<Path>,
+    pub history: HistoryQuery,
+}
+
 #[derive(Clone)]
 pub struct ToolRegistry {
     workspace: Arc<Workspace>,
+    storage: Option<ToolSessionStorage>,
     tools: BTreeMap<String, Arc<dyn ToolHandler>>,
     parallelism_overrides: BTreeMap<String, ToolParallelism>,
     scope: ToolScope,
@@ -29,6 +41,7 @@ impl ToolRegistry {
     pub(crate) fn empty(workspace: Arc<Workspace>) -> Self {
         Self {
             workspace,
+            storage: None,
             tools: BTreeMap::new(),
             parallelism_overrides: BTreeMap::new(),
             scope: ToolScope::default(),
@@ -37,6 +50,20 @@ impl ToolRegistry {
 
     pub(crate) fn workspace(&self) -> &Arc<Workspace> {
         &self.workspace
+    }
+
+    pub(crate) fn bind_session_storage(&mut self, storage: ToolSessionStorage) {
+        self.storage = Some(storage);
+    }
+
+    fn sessions_dir(&self) -> Option<&Path> {
+        self.storage
+            .as_ref()
+            .map(|storage| storage.sessions_dir.as_ref())
+    }
+
+    pub(crate) fn is_trusted_artifact_path(&self, path: &Path) -> bool {
+        super::fold_artifact::is_trusted_artifact_path(path, self.sessions_dir())
     }
 
     pub fn register<T>(&mut self, tool: T)
@@ -55,6 +82,7 @@ impl ToolRegistry {
     pub fn scoped(&self, scope: ToolScope) -> Self {
         Self {
             workspace: Arc::clone(&self.workspace),
+            storage: self.storage.clone(),
             tools: self.tools.clone(),
             parallelism_overrides: self.parallelism_overrides.clone(),
             scope,
@@ -178,7 +206,7 @@ impl ToolRegistry {
         &self,
         name: &str,
         args: Value,
-        context: ToolExecutionContext,
+        mut context: ToolExecutionContext,
         emit: ToolOutputEmitter<'_>,
     ) -> ToolResult {
         debug!(tool_name = %name, args = %args, "calling tool");
@@ -194,6 +222,10 @@ impl ToolRegistry {
         };
 
         let history_cursor = context.history_cursor.clone();
+        context.history_query = self
+            .storage
+            .as_ref()
+            .map(|storage| Arc::clone(&storage.history));
         match tool.execute_streaming(args, context, emit).await {
             Ok(mut output) => {
                 if let Some(cursor) = history_cursor
@@ -201,6 +233,7 @@ impl ToolRegistry {
                         name,
                         &mut output,
                         &cursor.session_id,
+                        self.sessions_dir(),
                     )
                     .await
                 {

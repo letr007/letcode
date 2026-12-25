@@ -237,18 +237,17 @@ pub(crate) fn restore_values(values: &HashMap<String, String>, text: &str) -> St
     out
 }
 
-pub(crate) fn load_or_create_key(path: &Path) -> Result<[u8; 32]> {
+pub(crate) fn load_or_create_key(path: &Path, sessions: &Path) -> Result<[u8; 32]> {
     if let Ok(bytes) = std::fs::read(path) {
         let Ok(key) = <[u8; 32]>::try_from(bytes.as_slice()) else {
             bail!("{} is not a 32 byte key", path.display());
         };
         return Ok(key);
     }
-    if let Ok(sessions) = crate::session::configured_sessions_dir()
-        && sessions
-            .join("maps")
-            .read_dir()
-            .is_ok_and(|mut e| e.next().is_some())
+    if sessions
+        .join("maps")
+        .read_dir()
+        .is_ok_and(|mut e| e.next().is_some())
     {
         bail!(
             "{} is missing but masked sessions exist; restore it or the sessions cannot be read",
@@ -329,6 +328,20 @@ fn base32(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_key_is_checked_against_the_bound_session_maps() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = root.path().join("sessions");
+        let maps = sessions.join("maps");
+        std::fs::create_dir_all(&maps).unwrap();
+        std::fs::write(maps.join("one.json"), "{}").unwrap();
+        let key = key_path(root.path());
+        assert!(load_or_create_key(&key, &sessions).is_err());
+        assert!(!key.exists());
+        let created = load_or_create_key(&key, &root.path().join("other")).unwrap();
+        assert_eq!(load_or_create_key(&key, &sessions).unwrap(), created);
+    }
 
     #[test]
     fn one_value_keeps_one_placeholder_and_comes_back() {

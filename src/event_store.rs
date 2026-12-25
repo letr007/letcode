@@ -9,12 +9,12 @@ pub(crate) mod usage_stats;
 mod writer;
 
 pub use crate::runtime_context::{HistoryArchive, HistoryPublication};
+#[cfg(test)]
+pub(crate) use files::read_child_session_records;
 pub(crate) use files::{
     child_session_path, read_child_session_records_allow_partial_tail, remove_session_index_row,
 };
-pub use files::{
-    child_sessions_dir, read_child_session_records, remove_empty_session_file, workspace_root,
-};
+pub use files::{child_sessions_dir, remove_empty_session_file, workspace_root};
 #[cfg(test)]
 pub(crate) use record::{
     CompactionCheckpoint, CompactionFileOperations, LogicalCheckpointRetainedItemV1,

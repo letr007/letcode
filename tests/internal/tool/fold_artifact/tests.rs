@@ -29,18 +29,18 @@ fn trusted_artifact_path_covers_only_our_temp_subdirs() {
     let command = root.join(COMMAND_ARTIFACT_DIR).join("stream-1-2.out");
     let fetch = root.join(FETCH_ARTIFACT_DIR).join("a.txt");
     let search = root.join(SEARCH_ARTIFACT_DIR).join("deadbeef.txt");
-    assert!(is_trusted_artifact_path(Path::new(&command)));
-    assert!(is_trusted_artifact_path(Path::new(&fetch)));
-    assert!(is_trusted_artifact_path(Path::new(&search)));
+    assert!(is_temporary_artifact_path(Path::new(&command)));
+    assert!(is_temporary_artifact_path(Path::new(&fetch)));
+    assert!(is_temporary_artifact_path(Path::new(&search)));
     // Sibling / unrelated paths and the temp root itself are not trusted.
-    assert!(!is_trusted_artifact_path(Path::new(&root)));
-    assert!(!is_trusted_artifact_path(Path::new(
+    assert!(!is_temporary_artifact_path(Path::new(&root)));
+    assert!(!is_temporary_artifact_path(Path::new(
         &root.join("letcode-outside-tool-read-123.txt")
     )));
-    assert!(!is_trusted_artifact_path(Path::new(
+    assert!(!is_temporary_artifact_path(Path::new(
         &root.join("letcode-command-other")
     )));
-    assert!(!is_trusted_artifact_path(Path::new(
+    assert!(!is_temporary_artifact_path(Path::new(
         "/nope/letcode-command/x"
     )));
 }

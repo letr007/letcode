@@ -55,6 +55,17 @@ pub(crate) struct RestoredSession {
 }
 
 impl SessionManager {
+    pub(crate) fn tool_storage(&self) -> crate::tool::ToolSessionStorage {
+        let manager = self.clone();
+        crate::tool::ToolSessionStorage {
+            sessions_dir: self.sessions_dir().into(),
+            history: Arc::new(move |cursor| {
+                let records = manager.history(&cursor.session_id)?;
+                crate::context_history::selected_entries(&records, cursor)
+            }),
+        }
+    }
+
     pub(crate) fn factory(
         &self,
         configuration: Configuration,
@@ -182,6 +193,7 @@ impl SessionStartup {
             config.global.max_tool_calls,
             Arc::clone(&self.guidance),
         )?;
+        agent.bind_session_storage(manager.tool_storage());
         agent.install_memory_snapshot(memory);
         agent.set_fast_mode(FastMode::restore(
             self.fast_mode_tier.as_deref(),

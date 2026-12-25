@@ -1,6 +1,6 @@
 use super::{
-    TranscriptRecord, any_record_where, read_records, read_records_allow_partial_tail,
-    record_is_session_content, session_index,
+    TranscriptRecord, any_record_where, read_records_allow_partial_tail, record_is_session_content,
+    session_index,
 };
 use anyhow::{Context, Result};
 use std::fs;
@@ -20,11 +20,12 @@ pub(crate) fn child_session_path(base_dir: impl AsRef<Path>, child_session_id: &
     session_path(&child_sessions_dir(base_dir), child_session_id)
 }
 
-pub fn read_child_session_records(
+#[cfg(test)]
+pub(crate) fn read_child_session_records(
     base_dir: impl AsRef<Path>,
     child_session_id: &str,
 ) -> Result<Vec<TranscriptRecord>> {
-    read_records(child_session_path(base_dir, child_session_id))
+    super::read_records(child_session_path(base_dir, child_session_id))
 }
 
 pub(crate) fn read_child_session_records_allow_partial_tail(

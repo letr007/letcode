@@ -61,10 +61,7 @@ pub async fn write_artifact(dir_name: &str, body: &[u8], ext: &str) -> Result<St
 /// (e.g. `/var` → `/private/var` on macOS) match the canonical paths produced by
 /// `external_workspace_access_for_tool`. Unresolvable cases fall back to
 /// untrusted (safe default).
-pub fn is_trusted_artifact_path(path: &std::path::Path) -> bool {
-    if is_retained_artifact_path(path) {
-        return true;
-    }
+fn is_temporary_artifact_path(path: &std::path::Path) -> bool {
     let Ok(root) = std::env::temp_dir().canonicalize() else {
         return false;
     };
@@ -81,6 +78,14 @@ pub fn is_trusted_artifact_path(path: &std::path::Path) -> bool {
     .any(|dir| path.starts_with(root.join(dir)))
 }
 
+pub(super) fn is_trusted_artifact_path(
+    path: &std::path::Path,
+    sessions_dir: Option<&std::path::Path>,
+) -> bool {
+    is_temporary_artifact_path(path)
+        || sessions_dir.is_some_and(|dir| is_retained_artifact_path(path, dir))
+}
+
 #[cfg(test)]
 #[path = "../../tests/internal/tool/fold_artifact/tests.rs"]
 mod tests;
@@ -91,6 +96,7 @@ pub(crate) async fn retain_session_outputs(
     tool_name: &str,
     output: &mut super::ToolResult,
     session_id: &str,
+    sessions_dir: Option<&std::path::Path>,
 ) -> Result<()> {
     if !matches!(tool_name, "shell__exec" | "web__fetch" | "search__rg") {
         return Ok(());
@@ -115,9 +121,9 @@ pub(crate) async fn retain_session_outputs(
     {
         return Ok(());
     }
-    let root = crate::session::configured_sessions_dir()?
-        .join("artifacts")
-        .join(session_id);
+    let sessions_dir =
+        sessions_dir.ok_or_else(|| anyhow::anyhow!("sessions directory is not configured"))?;
+    let root = sessions_dir.join("artifacts").join(session_id);
     for (flag, key) in [
         ("folded", "local_path"),
         ("stdout_folded", "stdout_local_path"),
@@ -132,7 +138,7 @@ pub(crate) async fn retain_session_outputs(
             .ok_or_else(|| anyhow::anyhow!("folded output has no original path"))?;
         let path = std::path::PathBuf::from(path);
         anyhow::ensure!(
-            is_trusted_artifact_path(&path),
+            is_trusted_artifact_path(&path, Some(sessions_dir)),
             "folded output is not a built-in artifact"
         );
         let directory = root.clone();
@@ -193,10 +199,8 @@ fn persist_artifact(source: &std::path::Path, directory: &std::path::Path) -> Re
 #[path = "../../tests/internal/tool/fold_artifact/retained_tests.rs"]
 mod retained_tests;
 
-pub(crate) fn is_retained_artifact_path(path: &std::path::Path) -> bool {
-    let Ok(root) = crate::session::configured_sessions_dir()
-        .and_then(|p| Ok(p.join("artifacts").canonicalize()?))
-    else {
+fn is_retained_artifact_path(path: &std::path::Path, sessions_dir: &std::path::Path) -> bool {
+    let Ok(root) = sessions_dir.join("artifacts").canonicalize() else {
         return false;
     };
     let Ok(path) = path.canonicalize() else {

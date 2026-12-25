@@ -79,7 +79,6 @@ pub(crate) async fn run(fast_preferences: fn(&Path) -> (Option<String>, bool)) -
     let root = Arc::new(crate::workspace::Workspace::open(std::env::current_dir()?)?);
     let workspace = root.root().to_owned();
     crate::redact::install(&config.config_dir, &config.global.sessions_dir);
-    crate::session::set_sessions_dir(config.global.sessions_dir.clone());
     let guidance = Arc::new(crate::guidance::Guidance::load(
         root,
         &config.config_dir,

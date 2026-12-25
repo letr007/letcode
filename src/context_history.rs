@@ -381,29 +381,18 @@ pub fn select_tiers(
 #[path = "../tests/internal/context_history/tests.rs"]
 mod tests;
 
-pub fn read_sources(cursor: &HistoryCursor) -> Result<Vec<crate::event_store::TranscriptRecord>> {
-    ensure!(
-        !cursor.session_id.is_empty()
-            && cursor
-                .session_id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')),
-        "invalid history session id"
-    );
-    let root = crate::session::configured_sessions_dir()?;
-    let path = root.join(format!("{}.jsonl", cursor.session_id));
-    let records = if path.is_file() {
-        crate::event_store::read_records(&path)?
-    } else {
-        crate::event_store::read_child_session_records(&root, &cursor.session_id)?
-    };
-    crate::projection::selected_source_records(
-        &records,
+pub(crate) fn selected_entries(
+    records: &[crate::event_store::TranscriptRecord],
+    cursor: &HistoryCursor,
+) -> Result<Vec<HistorySearchEntry>> {
+    let selected = crate::projection::selected_source_records(
+        records,
         crate::projection::SessionContextCursor {
             branch_id: Some(cursor.branch_id.clone()),
             leaf_sequence: cursor.leaf_sequence,
         },
-    )
+    )?;
+    source_entries(&selected)
 }
 
 #[derive(Debug, Clone, Serialize)]

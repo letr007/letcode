@@ -82,8 +82,7 @@ pub(crate) use recorder::ActiveContextExperiment;
 pub(crate) use recorder::{ContextScopeState, TranscriptRecorder, sync_recorder_branch};
 
 pub(crate) use interaction::{InteractionError, InteractionId, InteractionOutcome};
-pub(crate) use lifecycle::configured_sessions_dir;
-pub use lifecycle::{prepare_new_session_package, resolve_session_prefix, set_sessions_dir};
+pub use lifecycle::{prepare_new_session_package, resolve_session_prefix};
 pub(crate) use list::{
     SessionListItem, SessionListSubscription, SessionListUpdate, SessionScope, SessionStatus,
 };

@@ -1,5 +1,5 @@
 use super::{ToolExecutionContext, ToolHandler, ToolParallelism, ToolRegistry};
-use crate::context_history::{HistoryCursor, read_sources, source_entries};
+use crate::context_history::HistoryCursor;
 use crate::permission::ToolPermissionClass;
 use anyhow::{Result, bail, ensure};
 use async_trait::async_trait;
@@ -75,8 +75,10 @@ impl ToolHandler for HistoryTool {
             branch_id,
             leaf_sequence,
         };
-        let records = read_sources(&cursor)?;
-        let mut entries = source_entries(&records)?;
+        let history = context
+            .history_query
+            .ok_or_else(|| anyhow::anyhow!("sessions directory is not configured"))?;
+        let mut entries = history(&cursor)?;
         if let Some(values) = crate::redact::installed().and_then(|redactor| {
             crate::redact::session_restore_map(&redactor, Some(&cursor.session_id))
         }) {

@@ -32,10 +32,9 @@ pub(crate) mod background;
 mod code_analysis;
 pub(crate) mod command;
 mod config_validate;
+mod context_history;
 mod delegation;
 mod fold_artifact;
-pub(crate) use fold_artifact::is_trusted_artifact_path;
-mod context_history;
 mod fs;
 mod git;
 pub(crate) mod mcp;
@@ -91,6 +90,7 @@ pub(crate) fn canonical_subagent_observed_path(root: &Path, path: &str) -> Resul
     }
 }
 pub use registry::ToolRegistry;
+pub(crate) use registry::ToolSessionStorage;
 
 const DEFAULT_READ_LINE_LIMIT: usize = 200;
 const MAX_READ_LINE_LIMIT: usize = 5_000;
@@ -339,6 +339,7 @@ pub type QuestionCallback = Arc<dyn Fn(QuestionRequest) -> QuestionCallbackFutur
 #[derive(Clone, Default)]
 pub struct ToolExecutionContext {
     pub(crate) history_cursor: Option<crate::context_history::HistoryCursor>,
+    history_query: Option<registry::HistoryQuery>,
     pub allow_outside_workspace: bool,
     pub(crate) allow_tool_result_images: bool,
     pub(crate) allow_tool_result_pdf: bool,
@@ -385,6 +386,7 @@ impl ToolExecutionContext {
             allow_tool_result_pdf: false,
             can_background_shell: false,
             history_cursor: None,
+            history_query: None,
             session_id: None,
             question_handler: None,
             prepared_writable_leaf: None,

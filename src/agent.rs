@@ -1593,6 +1593,10 @@ impl Agent {
         self.tools.workspace()
     }
 
+    pub(crate) fn bind_session_storage(&mut self, storage: crate::tool::ToolSessionStorage) {
+        self.tools.bind_session_storage(storage);
+    }
+
     pub(crate) fn guidance(&self) -> Option<&Arc<crate::guidance::Guidance>> {
         self.guidance.as_ref()
     }

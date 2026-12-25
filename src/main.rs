@@ -137,7 +137,6 @@ async fn main() -> Result<()> {
     let _tracing_guards = init_tracing(&config.global.log_file);
     redact::install(&config.config_dir, &config.global.sessions_dir);
 
-    session::set_sessions_dir(config.global.sessions_dir.clone());
     let workspace = Arc::new(Workspace::open(env::current_dir()?)?);
     let workspace_dir = workspace.root().to_owned();
     let guidance = Arc::new(Guidance::load(
