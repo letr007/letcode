@@ -149,11 +149,11 @@ fn fake_local_server(name: &str, body: &str) -> (McpLocalServerConfig, std::path
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn local_stdio_tool_calls_reuse_one_session() {
-    let (server, dir) = fake_local_server(
+fn stateful_server() -> (McpLocalServerConfig, PathBuf) {
+    fake_local_server(
         "session-reuse",
         r#"
+echo opened >> "$0.trace"
 count=0
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -170,8 +170,15 @@ while IFS= read -r line; do
       ;;
   esac
 done
+echo closed >> "$0.trace"
 "#,
-    );
+    )
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_stdio_tool_calls_reuse_one_session() {
+    let (server, dir) = stateful_server();
     let session = McpSession::new(McpTransportConfig::Local(server), 5_000, &dir);
 
     let first = session
@@ -186,6 +193,111 @@ done
     assert_eq!(first["content"][0]["text"], "1");
     assert_eq!(second["content"][0]["text"], "2");
     session.shutdown().await;
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_replacement_reopens_mcp_only_after_the_target_is_ready() {
+    use crate::agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory};
+    use crate::configuration::{AppConfig, ConfigUpdate, Configuration, ModelRoute};
+    use crate::session::engine::SessionEngineCommand;
+    use crate::session::{
+        SessionCommand, SessionEngine, SessionResumeSource, SessionTransportEvent as Event,
+        TranscriptRecorder,
+    };
+
+    async fn next(events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>) -> Event {
+        loop {
+            match events.recv().await.unwrap() {
+                event @ (Event::SessionResumed { .. }
+                | Event::SessionStarted { .. }
+                | Event::Error(_)
+                | Event::McpToolsDiscovered(_)) => return event,
+                Event::McpDiagnostic(notice) => panic!("{}", notice.message),
+                _ => {}
+            }
+        }
+    }
+
+    let (server, dir) = stateful_server();
+    let trace = dir.join("server.sh.trace");
+    let config_path = dir.join("letcode.toml");
+    fs::write(
+        &config_path,
+        format!(
+            r#"
+config_version = 1
+active_provider = "test"
+[global]
+redact = false
+[mcp.local.local]
+command = {}
+[providers.test]
+protocol = "responses"
+model = "model"
+[providers.test.auth]
+type = "bearer"
+credential = "test-key"
+[providers.test.endpoints]
+base_url = "http://127.0.0.1:1"
+[providers.test.models.model.capabilities]
+tools = true
+"#,
+            json!(server.command)
+        ),
+    )
+    .unwrap();
+    timeout(Duration::from_secs(15), async {
+        let mut config = AppConfig::load_from_path(&config_path).unwrap();
+        let settings = crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
+        let snapshot = Configuration::watch(config.clone()).unwrap().snapshot();
+        let mut source = TranscriptRecorder::create(&config.global.sessions_dir).unwrap();
+        source.record_session_started("test/model").unwrap();
+        source.record_user_message("original").unwrap();
+        source.record_assistant_message("done").unwrap();
+        let mut target = TranscriptRecorder::create(&config.global.sessions_dir).unwrap();
+        target.record_session_started("test/model").unwrap();
+        target.record_user_message("target").unwrap();
+        target.record_assistant_message("done").unwrap();
+        let target_id = target.session_id().to_owned();
+        let transcript = Arc::new(std::sync::Mutex::new(source));
+        let route = ModelRoute::new("test", "model");
+        let factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
+            config.providers.clone(), config.global.retry.clone(), config.runtime_catalog.clone(),
+        ));
+        let mut agent = Agent::new("model", 1, 1);
+        agent.apply_prepared_route(factory.prepare_route(route).unwrap());
+        agent.set_primary_route_factory(factory);
+        crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
+        let (mut engine, projection) = SessionEngine::start(agent, transcript, "model".into(), settings, &snapshot).unwrap();
+        let ingress = engine.take_ingress();
+        let mut events = engine.take_event_egress().into_receiver();
+        let online = |event| matches!(event, Event::McpToolsDiscovered(entries)
+            if matches!(entries.as_slice(), [McpServerCatalogEntry { status: McpServerStatus::Online { tool_count: 1 }, .. }]));
+        assert!(online(next(&mut events).await));
+        ingress.submit(SessionCommand::ResumeSession(projection.session_id)).unwrap();
+        assert!(matches!(next(&mut events).await, Event::SessionResumed { source: SessionResumeSource::Current { .. }, .. }));
+        ingress.submit(SessionCommand::ResumeSession(target_id.clone())).unwrap();
+        assert!(matches!(next(&mut events).await, Event::Error(_)));
+        assert_eq!(fs::read_to_string(&trace).unwrap(), "opened\n");
+        drop(target);
+        ingress.submit(SessionCommand::ResumeSession(target_id)).unwrap();
+        let Event::SessionResumed { source: SessionResumeSource::Loaded, token_usage: Some(usage), .. } = next(&mut events).await else {
+            panic!("expected the prepared session")
+        };
+        assert!(usage.prompt_composition.iter().all(|entry| entry.category != "tools_mcp"));
+        assert!(online(next(&mut events).await));
+        assert_eq!(fs::read_to_string(&trace).unwrap(), "opened\nclosed\nopened\n");
+        config.mcp.clear();
+        ingress.submit_transitional(SessionEngineCommand::ConfigUpdate(ConfigUpdate::Snapshot(Arc::new(config)))).unwrap();
+        ingress.submit(SessionCommand::NewSession).unwrap();
+        assert!(matches!(next(&mut events).await, Event::SessionStarted { .. }));
+        assert!(matches!(next(&mut events).await, Event::McpToolsDiscovered(servers) if servers.is_empty()));
+        assert_eq!(fs::read_to_string(&trace).unwrap(), "opened\nclosed\nopened\nclosed\n");
+        ingress.shutdown().unwrap();
+        engine.join().await.unwrap();
+    }).await.expect("MCP replacement timed out");
     let _ = fs::remove_dir_all(dir);
 }
 

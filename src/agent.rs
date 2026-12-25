@@ -1959,6 +1959,7 @@ impl Agent {
                 self.memory_snapshot.as_ref(),
                 self.session_id(),
             ),
+            self.tool_definitions(),
             enforce_budget,
         )
     }
@@ -1990,12 +1991,15 @@ impl Agent {
         runtime_snapshot: &RuntimeSnapshot,
         memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
     ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
+        let mut tools = self.tool_definitions();
+        tools.retain(|tool| tool.origin != crate::request_builder::ToolOrigin::Mcp);
         self.estimate_session_usage(
             model_id,
             model_catalog,
             runtime_route,
             runtime_snapshot,
             self.usage_prelude(&[], memory_snapshot, runtime_snapshot.session_id.as_deref()),
+            tools,
             true,
         )
     }
@@ -2019,6 +2023,7 @@ impl Agent {
         runtime_route: Option<&ResolvedModelRoute>,
         runtime_snapshot: &RuntimeSnapshot,
         mut prelude: Vec<PromptMessage>,
+        tools: Vec<crate::request_builder::ToolSpec>,
         enforce_budget: bool,
     ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
         let mut model = model_catalog
@@ -2036,7 +2041,6 @@ impl Agent {
             model.supports_input_images = route.capabilities.input_images;
             model.supports_input_pdf = route.capabilities.input_pdf;
         }
-        let tools = self.tool_definitions();
         let policy = ProtectedContextPolicy::from_configured_reserve(
             None,
             effective_input_budget_tokens(&model, &tools),

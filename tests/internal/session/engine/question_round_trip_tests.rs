@@ -179,7 +179,6 @@ tools = true
             .route_api_key_configured
             .insert("test/model".into(), true);
         let runtime = SubagentPool::new();
-        let (_mcp, mcp_rx) = mpsc::unbounded_channel();
         let (control, control_rx) = mpsc::unbounded_channel();
         let (events, mut event_rx) = crate::session::runner::SessionTransportEventSender::channel();
         let (title, _titles) = crate::session::runner::SessionTransportEventSender::channel();
@@ -194,7 +193,6 @@ tools = true
             settings,
             lease,
             None,
-            mcp_rx,
             control_rx,
             control.clone(),
             events.clone(),
@@ -236,7 +234,8 @@ tools = true
             .join_next()
             .await
             .expect("engine task")
-            .expect("engine task completed");
+            .expect("engine task completed")
+            .expect("engine shutdown");
         let bodies = stub_tasks
             .join_next()
             .await

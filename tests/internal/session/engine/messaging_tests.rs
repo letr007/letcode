@@ -75,12 +75,11 @@ tools = true
         let mut settings = crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
         settings.route_api_key_configured.insert("test/model".into(), true);
         let runtime = SubagentPool::new();
-        let (_mcp, mcp_rx) = mpsc::unbounded_channel();
         let (control, control_rx) = mpsc::unbounded_channel();
         let (events, mut event_rx) = crate::session::runner::SessionTransportEventSender::channel();
         let (title, _titles) = crate::session::runner::SessionTransportEventSender::channel();
         let lease = Lease(SessionEngineIngress::new(root.clone(), settings.manager.clone(), events.clone(), Publication::new(SessionView::new(Default::default())), control.clone(), runtime.clone(), std::sync::Weak::new()));
-        let task = tokio::spawn(run_engine_loop(agent, transcript.clone(), settings, lease, None, mcp_rx, control_rx, control.clone(), events.clone(), title, runtime.clone(), Default::default(), events));
+        let task = tokio::spawn(run_engine_loop(agent, transcript.clone(), settings, lease, None, control_rx, control.clone(), events.clone(), title, runtime.clone(), Default::default(), events));
         control.send(SessionEngineControl::Command(SessionEngineCommand::Prompt(crate::user_content::UserMessageSubmission::new("initial", crate::user_content::UserMessageContent::from("initial"))))).unwrap();
         loop {
             match event_rx.recv().await.unwrap() {
@@ -153,7 +152,7 @@ tools = true
             assert_eq!(snapshot.members[&member.child_session_id], member);
         }
         control.send(SessionEngineControl::Shutdown).unwrap();
-        task.await.unwrap();
+        task.await.unwrap().unwrap();
         assert!(runtime.enqueue_member_message(&sessions, &records, &root, "late").unwrap_err().to_string().contains("stopping"));
         assert!(!runtime.is_running());
         let (notifications, _notification_rx) = SessionTransportEventSender::channel();

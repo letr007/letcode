@@ -223,6 +223,7 @@ impl BridgeState {
     fn bind_instance(&mut self, instance_id: String) {
         if self.instance_id != instance_id {
             self.instance_id = instance_id;
+            self.settings.mcp_servers.clear();
             self.ring.clear();
             self.ring_bytes = 0;
             self.latest_seq = 0;

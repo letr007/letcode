@@ -4,6 +4,7 @@ use crate::request_builder::ModelReasoningEffort;
 use crate::session::runner::{
     clear_live_text_at_child_terminal, clear_live_text_before_assistant_persist,
 };
+use crate::tool::ToolHandler;
 use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

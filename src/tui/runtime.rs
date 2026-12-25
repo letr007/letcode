@@ -1622,6 +1622,11 @@ impl TuiRuntime {
 // ── 输入、命令分派与主题 ────────────────────────
 impl TuiRuntime {
     fn clear_replaced_session_state(&mut self) {
+        self.state.mcp_servers.clear();
+        self.state.mcp_server_tools.clear();
+        self.state.mcp_updating.clear();
+        self.state.mcp_discovery = crate::tui::state::McpDiscoveryState::Loading;
+        self.refresh_open_mcp_dialog();
         self.child_subscription = None;
         self.state.background_shells.clear();
         self.output_rate_samples.clear();

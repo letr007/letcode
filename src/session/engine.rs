@@ -29,8 +29,6 @@ use crate::session::{
     TokenUsageEvent, TurnOutcome,
 };
 use crate::subagent::{SubagentJob, SubagentPool, SubagentStatus};
-use crate::tool::ToolHandler;
-use crate::tool::mcp;
 
 use super::handle::Lease;
 pub use super::handle::SessionEngineIngress;
@@ -40,6 +38,7 @@ use super::tasks::{SessionShellOutcome, SessionShellTasks, UserShells, shutdown_
 
 mod config_reload;
 mod control;
+mod mcp;
 
 use crate::event_store::{
     ChildSessionSummary, TranscriptEvent, read_records, remove_empty_session_file,
@@ -70,8 +69,7 @@ pub struct SessionEngine {
     event_tx: Option<mpsc::UnboundedSender<SessionTransportEvent>>,
     ingress: Option<SessionEngineIngress>,
     event_rx: Option<mpsc::UnboundedReceiver<SessionTransportEvent>>,
-    engine_task: Option<JoinHandle<()>>,
-    mcp_discovery_task: Option<JoinHandle<()>>,
+    engine_task: Option<JoinHandle<Result<()>>>,
     config_subscription: Option<ConfigSubscription>,
     transcript: Option<(Arc<StdMutex<TranscriptRecorder>>, super::list::Directory)>,
 }
@@ -185,7 +183,6 @@ impl SessionEngine {
                 ingress: None,
                 event_rx: None,
                 engine_task: None,
-                mcp_discovery_task: None,
                 config_subscription: None,
                 transcript: None,
             },
@@ -281,15 +278,6 @@ impl SessionEngine {
         let config_subscription = snapshot.subscribe(move |update| {
             let _ = updates.send_internal(SessionEngineCommand::ConfigUpdate(update));
         });
-        let (mcp_tools_tx, mcp_tools_rx) = mpsc::unbounded_channel();
-        let discovery_config = config.mcp_config.clone();
-        let workspace = Arc::clone(agent.workspace());
-        let mcp_discovery_task = tokio::spawn(async move {
-            let result = mcp::discover_servers(&discovery_config, workspace.root()).await;
-            if let Err(undelivered) = mcp_tools_tx.send(result) {
-                shutdown_discovery(undelivered.0).await;
-            }
-        });
         let child_live_text = crate::session::child_view::ChildLiveText::default();
         let (child_event_tx, child_event_rx) = SessionTransportEventSender::channel();
         spawn_child_event_forwarder(child_event_rx, event_tx.clone());
@@ -319,7 +307,6 @@ impl SessionEngine {
             config,
             lease,
             jev_reviewer,
-            mcp_tools_rx,
             control_rx,
             control_tx.clone(),
             event_tx.clone(),
@@ -337,7 +324,6 @@ impl SessionEngine {
                 ingress: Some(ingress),
                 event_rx: Some(event_rx),
                 engine_task: Some(task),
-                mcp_discovery_task: Some(mcp_discovery_task),
                 config_subscription: Some(config_subscription),
                 transcript: Some((transcript, directory)),
             },
@@ -361,29 +347,15 @@ impl SessionEngine {
         }
     }
 
-    /// Join backend-owned tasks and run transcript cleanup.
-    ///
-    /// Cleanup is attempted even if either task panics. Any join or cleanup
-    /// failure is returned after all owned resources have been reconciled.
     pub async fn join(mut self) -> Result<()> {
         let mut failure = None;
         self.config_subscription.take();
 
-        if let Some(task) = self.engine_task.take()
-            && let Err(error) = task.await
-        {
-            failure = Some(anyhow!("session engine task failed: {error}"));
-        }
-        if let Some(task) = self.mcp_discovery_task.take() {
-            if !task.is_finished() {
-                task.abort();
-            }
-            if let Err(error) = task.await
-                && !error.is_cancelled()
-                && failure.is_none()
-            {
-                failure = Some(anyhow!("MCP discovery task failed: {error}"));
-            }
+        if let Some(task) = self.engine_task.take() {
+            failure = match task.await {
+                Ok(result) => result.err(),
+                Err(error) => Some(anyhow!("session engine task failed: {error}")),
+            };
         }
         if let Some((transcript, directory)) = self.transcript.take() {
             let cleanup = (|| -> Result<()> {
@@ -1325,27 +1297,6 @@ fn reviewer_jev_config(
     crate::configuration::jev_review_for_route(providers, &route)
 }
 
-async fn shutdown_discovery(discovery: Vec<mcp::McpServerDiscovery>) {
-    for entry in discovery {
-        if let Some(session) = entry.session {
-            session.shutdown().await;
-        }
-    }
-}
-
-async fn replace_mcp_session(
-    sessions: &mut HashMap<String, mcp::McpSession>,
-    name: &str,
-    session: Option<mcp::McpSession>,
-) {
-    if let Some(previous) = sessions.remove(name) {
-        previous.shutdown().await;
-    }
-    if let Some(session) = session {
-        sessions.insert(name.to_string(), session);
-    }
-}
-
 fn refresh_peer_session(
     runtime: &crate::peer::PeerRuntime,
     transcript: &Arc<StdMutex<TranscriptRecorder>>,
@@ -1366,7 +1317,6 @@ async fn run_engine_loop(
     mut config: SessionEngineConfig,
     lease: Lease,
     jev_reviewer: Option<std::sync::Arc<dyn crate::agent::AutoReviewService>>,
-    mcp_tools_rx: mpsc::UnboundedReceiver<Vec<mcp::McpServerDiscovery>>,
     mut control_rx: mpsc::UnboundedReceiver<SessionEngineControl>,
     control_tx: mpsc::UnboundedSender<SessionEngineControl>,
     session_transport_tx: SessionTransportEventSender,
@@ -1374,7 +1324,7 @@ async fn run_engine_loop(
     subagent_runtime: SubagentPool,
     child_live_text: crate::session::child_view::ChildLiveText,
     child_event_tx: SessionTransportEventSender,
-) {
+) -> Result<()> {
     let mut interactions = lease.interactions();
     let mut agent = agent;
     let mut model_shells = lease.0.handle().shell_tasks();
@@ -1411,12 +1361,13 @@ async fn run_engine_loop(
             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
                 format!("failed to start peer messaging: {error}"),
             )));
-            return;
+            return Ok(());
         }
     };
     let peer_client = peer_runtime.client();
     let (peer_title_tx, mut peer_title_rx) = SessionTransportEventSender::channel();
-    let mut mcp_tools_rx = Some(mcp_tools_rx);
+    let mut mcp = mcp::McpRuntime::default();
+    mcp.start(&agent, &config);
     // The auto-review service reads both maps from outside the engine loop, so
     // they become shared handles here and leave the configuration value empty.
     let route_api_key_configured = Arc::new(StdMutex::new(std::mem::take(
@@ -1425,8 +1376,6 @@ async fn run_engine_loop(
     let provider_api_key_hints = Arc::new(StdMutex::new(std::mem::take(
         &mut config.provider_api_key_hints,
     )));
-    let mut mcp_registered_tools: HashMap<String, Vec<String>> = HashMap::new();
-    let mut mcp_sessions: HashMap<String, mcp::McpSession> = HashMap::new();
     let subagent_runtime = subagent_runtime;
     let auto_review_service: std::sync::Arc<dyn crate::agent::AutoReviewService> =
         match jev_reviewer {
@@ -1492,7 +1441,7 @@ async fn run_engine_loop(
                 &mut control_rx,
                 &mut deferred_commands,
                 &subagent_runtime,
-                mcp_tools_rx.is_some() && !config.mcp_config.is_empty(),
+                mcp.discovering(),
             ) => {
                 let Some(idle_operation) = idle_operation else {
                     break;
@@ -1525,6 +1474,7 @@ async fn run_engine_loop(
                         }
                     };
                     if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
+                    config.mcp_config.clone_from(&snapshot.mcp);
                     let previous_expert_default_routes = config.expert_default_routes.clone();
                     let previous_expert_allowed_models = config.expert_allowed_models.clone();
                     let result = {
@@ -1907,132 +1857,7 @@ async fn run_engine_loop(
                 let mut continuation = None;
                 let prompt = match command {
                     SessionEngineCommand::ToggleMcpServer(server_name) => {
-                        let Some(server_config) = config.mcp_config.get(&server_name).cloned() else {
-                            let _ = session_transport_tx.send(SessionTransportEvent::McpServerUpdating {
-                                name: server_name.clone(),
-                                updating: false,
-                            });
-                            let _ = session_transport_tx.send(SessionTransportEvent::McpDiagnostic(
-                                NoticeEvent::new(
-                                    format!("No configuration found for MCP server '{server_name}'. Check the MCP settings."),
-                                    NoticeKind::RecoverableError,
-                                )
-                                .with_message_id(NoticeId::McpServerNotConfigured)
-                                .with_args([("server", server_name)]),
-                            ));
-                            continue;
-                        };
-                        let _ = session_transport_tx.send(SessionTransportEvent::McpServerUpdating {
-                            name: server_name.clone(),
-                            updating: true,
-                        });
-                        let enabled = !server_config.enabled;
-                        let persisted_config = match crate::configuration::persist_mcp_server_enabled(
-                            &config.mcp_config_path,
-                            &server_name,
-                            enabled,
-                        ) {
-                            Ok(config) => config,
-                            Err(error) => {
-                                let _ = session_transport_tx.send(SessionTransportEvent::McpServerUpdating {
-                                    name: server_name.clone(),
-                                    updating: false,
-                                });
-                                let _ = session_transport_tx.send(SessionTransportEvent::McpDiagnostic(
-                                    NoticeEvent::new(
-                                        format!("Could not save settings for MCP server '{server_name}'. The change was not applied.\n{error:#}"),
-                                        NoticeKind::RecoverableError,
-                                    )
-                                    .with_message_id(NoticeId::McpSettingsSaveFailed)
-                                    .with_args([("server", server_name), ("error", format!("{error:#}"))]),
-                                ));
-                                continue;
-                            }
-                        };
-                        config.mcp_config.insert(server_name.clone(), persisted_config);
-                        if !enabled {
-                            for tool_name in mcp_registered_tools
-                                .remove(&server_name)
-                                .unwrap_or_default()
-                            {
-                                agent.unregister_tool(&tool_name);
-                            }
-                            replace_mcp_session(&mut mcp_sessions, &server_name, None).await;
-                            let _ = session_transport_tx.send(SessionTransportEvent::McpServerToolsUpdated {
-                                name: server_name.clone(),
-                                tools: Vec::new(),
-                            });
-                            let _ = session_transport_tx.send(SessionTransportEvent::McpServerUpdated(
-                                mcp::McpServerCatalogEntry {
-                                    name: server_name,
-                                    enabled: false,
-                                    status: mcp::McpServerStatus::Disabled,
-                                },
-                            ));
-                            continue;
-                        }
-
-                        let mut one_server = indexmap::IndexMap::new();
-                        one_server.insert(
-                            server_name.clone(),
-                            config.mcp_config
-                                .get(&server_name)
-                                .expect("configured MCP server should remain present")
-                                .clone(),
-                        );
-                        let mcp::McpServerDiscovery {
-                            mut server,
-                            session,
-                            tools,
-                        } = mcp::discover_servers(&one_server, workspace.root())
-                            .await
-                            .into_iter()
-                            .next()
-                            .expect("single MCP server discovery should return one result");
-                        let mut catalog_tools = Vec::new();
-                        match server.status {
-                            mcp::McpServerStatus::Online { .. } => {
-                                let mut registered = Vec::new();
-                                for tool in tools {
-                                    let tool_name = tool.name().to_string();
-                                    let catalog_entry = tool.catalog_entry();
-                                    if let Err(error) = agent.try_register_tool(tool) {
-                                        let _ = session_transport_tx.send(SessionTransportEvent::McpDiagnostic(
-                                            NoticeEvent::new(
-                                                format!("MCP tool '{tool_name}' could not be loaded and is unavailable.\n{error:#}"),
-                                                NoticeKind::RecoverableError,
-                                            )
-                                            .with_message_id(NoticeId::McpToolRegistrationFailed)
-                                            .with_args([("tool", tool_name), ("error", format!("{error:#}"))]),
-                                        ));
-                                    } else {
-                                        registered.push(tool_name);
-                                        catalog_tools.push(catalog_entry);
-                                    }
-                                }
-                                server.status = mcp::McpServerStatus::Online {
-                                    tool_count: registered.len(),
-                                };
-                                mcp_registered_tools.insert(server_name, registered);
-                            }
-                            mcp::McpServerStatus::Offline { ref message } => {
-                                let _ = session_transport_tx.send(SessionTransportEvent::McpDiagnostic(
-                                    NoticeEvent::new(
-                                        format!("Could not load tools from MCP server '{}'.\n{message}", server.name),
-                                        NoticeKind::RecoverableError,
-                                    )
-                                    .with_message_id(NoticeId::McpToolsUnavailable)
-                                    .with_args([("server", server.name.clone()), ("error", message.clone())]),
-                                ));
-                            }
-                            mcp::McpServerStatus::Disabled => unreachable!("enabled server was discovered"),
-                        }
-                        replace_mcp_session(&mut mcp_sessions, &server.name, session).await;
-                        let _ = session_transport_tx.send(SessionTransportEvent::McpServerToolsUpdated {
-                            name: server.name.clone(),
-                            tools: catalog_tools,
-                        });
-                        let _ = session_transport_tx.send(SessionTransportEvent::McpServerUpdated(server));
+                        mcp.toggle(&mut agent, &session_transport_tx, &mut config, server_name).await;
                         continue;
                     }
                     SessionEngineCommand::SwarmMessageReady { root_session_id, generation } => {
@@ -2276,7 +2101,6 @@ async fn run_engine_loop(
                             let _ = session_transport_tx.send(event);
                             continue;
                         }
-                        if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
                         let (memory_snapshot, memory_errors) = agent.guidance()
                             .map(|guidance| guidance.memory_snapshot())
                             .unwrap_or_default();
@@ -2328,6 +2152,7 @@ async fn run_engine_loop(
                         );
                         let resumed_event_records = prepared_install.session().snapshot.records.clone();
                         let fast_mode_auto_disabled = prepared_install.fast_mode_auto_disabled();
+                        if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
                         subagent_runtime.close_swarm_sessions();
                         if let Err(error) = shutdown_shells(&mut user_shells, &model_shells).await {
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
@@ -2340,6 +2165,7 @@ async fn run_engine_loop(
                                 ));
                                 continue;
                             }
+                            mcp.release(&mut agent).await;
                             pending_completions.clear();
                             prepared_install.commit(&mut agent, &transcript, config.new_session_permission_mode).1
                         };
@@ -2364,6 +2190,7 @@ async fn run_engine_loop(
                             Ok(next) => next,
                             Err(_) => break,
                         };
+                        mcp.start(&agent, &config);
                         model_shells = lease.0.handle().shell_tasks();
                         model_shells.set_redactor(agent.redactor());
                         agent.shell_tasks = Some(Arc::new(model_shells.clone()));
@@ -2399,7 +2226,6 @@ async fn run_engine_loop(
                                 client: restored_fake_client,
                             },
                         );
-                        if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
                         auto_review_service.clear_sticky();
                         let _ = session_transport_tx.send(
                             SessionTransportEvent::PermissionModeChanged {
@@ -2432,7 +2258,6 @@ async fn run_engine_loop(
                         continue;
                     }
                     SessionEngineCommand::NewSession => {
-                        if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
                         let prepared_new_route = if let Some(current_route) = agent.primary_route().cloned() {
                             match agent.prepare_primary_route(current_route.clone()) {
                                 Ok(route) => Ok((current_route, route)),
@@ -2507,6 +2332,7 @@ async fn run_engine_loop(
                                 .map(|(name, route)| (name.clone(), route.display_name()))
                                 .collect(),
                         };
+                        if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
                         subagent_runtime.close_swarm_sessions();
                         if let Err(error) = shutdown_shells(&mut user_shells, &model_shells).await {
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
@@ -2519,6 +2345,7 @@ async fn run_engine_loop(
                             let _ = remove_empty_session_file(prepared_install.new_path());
                             continue;
                         }
+                        mcp.release(&mut agent).await;
                         let new_session_fake_client = agent.fake_client();
                         prepared_install.commit(&mut agent, &transcript);
                         pending_completions.clear();
@@ -2541,6 +2368,7 @@ async fn run_engine_loop(
                             Ok(next) => next,
                             Err(_) => break,
                         };
+                        mcp.start(&agent, &config);
                         model_shells = lease.0.handle().shell_tasks();
                         model_shells.set_redactor(agent.redactor());
                         agent.shell_tasks = Some(Arc::new(model_shells.clone()));
@@ -2571,7 +2399,6 @@ async fn run_engine_loop(
                             },
                         );
                         let new_session_model_id = agent.route_display_name();
-                        if let Some(historian) = &agent.historian_runtime { historian.cancel(); }
                         auto_review_service.clear_sticky();
                         if let Err(error) = refresh_peer_session(&peer_runtime, &transcript, false) {
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
@@ -3083,69 +2910,10 @@ async fn run_engine_loop(
                     &child_live_text,
                 ).await;
             }
-            discovery = async {
-                mcp_tools_rx
-                    .as_mut()
-                    .expect("MCP discovery receiver should exist when select branch is enabled")
-                    .recv()
-                    .await
-            }, if mcp_tools_rx.is_some() => {
-                let Some(discovery) = discovery else {
-                    mcp_tools_rx = None;
-                    continue;
-                };
-                mcp_tools_rx = None;
-
-                let mut servers = Vec::with_capacity(discovery.len());
-                for server_discovery in discovery {
-                    let mcp::McpServerDiscovery {
-                        mut server,
-                        session,
-                        tools,
-                    } = server_discovery;
-                    let mut catalog_tools = Vec::new();
-                    if let mcp::McpServerStatus::Offline { message } = &server.status {
-                        let _ = session_transport_tx.send(SessionTransportEvent::McpDiagnostic(
-                            NoticeEvent::new(
-                                format!("Could not load tools from MCP server '{}'.\n{message}", server.name),
-                                NoticeKind::RecoverableError,
-                            )
-                            .with_message_id(NoticeId::McpToolsUnavailable)
-                            .with_args([("server", server.name.clone()), ("error", message.clone())]),
-                        ));
-                    }
-                    let mut registered = Vec::new();
-                    for tool in tools {
-                        let tool_name = tool.name().to_string();
-                        let catalog_entry = tool.catalog_entry();
-                        if let Err(error) = agent.try_register_tool(tool) {
-                            let _ = session_transport_tx.send(SessionTransportEvent::McpDiagnostic(
-                                NoticeEvent::new(
-                                    format!("MCP tool '{tool_name}' could not be loaded and is unavailable.\n{error:#}"),
-                                    NoticeKind::RecoverableError,
-                                )
-                                .with_message_id(NoticeId::McpToolRegistrationFailed)
-                                .with_args([("tool", tool_name), ("error", format!("{error:#}"))]),
-                            ));
-                        } else {
-                            registered.push(tool_name);
-                            catalog_tools.push(catalog_entry);
-                        }
-                    }
-                    if matches!(server.status, mcp::McpServerStatus::Online { .. }) {
-                        server.status = mcp::McpServerStatus::Online {
-                            tool_count: registered.len(),
-                        };
-                        mcp_registered_tools.insert(server.name.clone(), registered);
-                    }
-                    replace_mcp_session(&mut mcp_sessions, &server.name, session).await;
-                    let _ = session_transport_tx.send(SessionTransportEvent::McpServerToolsUpdated {
-                        name: server.name.clone(),
-                        tools: catalog_tools,
-                    });
-                    servers.push(server);
+            discovery = mcp.next(), if mcp.discovering() => {
+                if let Some(discovery) = discovery {
+                    mcp.install(&mut agent, &session_transport_tx, discovery).await;
                 }
-                let _ = session_transport_tx.send(SessionTransportEvent::McpToolsDiscovered(servers));
             }
         }
     }
@@ -3157,17 +2925,9 @@ async fn run_engine_loop(
     if let Err(error) = shutdown_shells(&mut user_shells, &model_shells).await {
         tracing::warn!(%error, "user shell shutdown failed");
     }
-    if let Some(mut receiver) = mcp_tools_rx {
-        receiver.close();
-        if let Some(discovery) = receiver.recv().await {
-            shutdown_discovery(discovery).await;
-        }
-    }
     subagent_runtime.idle().await;
     subagent_runtime.join_background().await;
-    for (_, session) in std::mem::take(&mut mcp_sessions) {
-        session.shutdown().await;
-    }
+    mcp.shutdown(&mut agent).await
 }
 
 #[derive(Debug)]
