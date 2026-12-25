@@ -38,6 +38,7 @@ pub struct ContextScopeState {
 
 pub struct TranscriptRecorder {
     writer: EventWriter,
+    _redaction_map: Option<crate::redact::SessionMap>,
     current_context_branch_id: Option<String>,
     context_scope_state: Arc<Mutex<ContextScopeState>>,
     reasoning_started_at: std::collections::HashMap<String, std::time::Instant>,
@@ -51,6 +52,8 @@ impl TranscriptRecorder {
 
     fn new(writer: EventWriter) -> Self {
         Self {
+            _redaction_map: crate::redact::installed()
+                .map(|redactor| redactor.bind_writer(&writer)),
             writer,
             current_context_branch_id: None,
             context_scope_state: Arc::new(Mutex::new(ContextScopeState::default())),
@@ -109,6 +112,8 @@ impl TranscriptRecorder {
                 Ok((context, branch, turns))
             })?;
         Ok(Self {
+            _redaction_map: crate::redact::installed()
+                .map(|redactor| redactor.bind_writer(&writer)),
             writer,
             current_context_branch_id,
             context_scope_state: Arc::new(Mutex::new(context)),

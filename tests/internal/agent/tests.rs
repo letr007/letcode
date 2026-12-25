@@ -5911,7 +5911,8 @@ fn a_masked_frame_stays_masked_across_switches() {
     crate::redact::install(&config_dir, &sessions_dir);
 
     let mut agent = test_agent();
-    agent.runtime_snapshot.session_id = Some("switch-session".into());
+    let recorder = crate::session::TranscriptRecorder::create(&sessions_dir).unwrap();
+    agent.runtime_snapshot.session_id = Some(recorder.session_id().to_owned());
     agent.set_redaction_enabled(true);
     let secret = "邮箱 zhang@example.com";
     agent

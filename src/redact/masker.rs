@@ -108,7 +108,7 @@ pub(crate) fn tag(key: &[u8; 32], kind: &str, value: &str) -> String {
     base32(&hmac_sha256(key, &data))[..8].to_string()
 }
 
-const OPEN: &str = "{|>";
+pub(super) const OPEN: &str = "{|>";
 const CLOSE: &str = "<|}";
 
 pub(crate) fn is_placeholder(body: &str) -> bool {

@@ -3,6 +3,7 @@ use super::{TranscriptEvent, TranscriptRecord, journal};
 use anyhow::{Context, Result, anyhow, ensure};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 
 use super::journal::{
     FileJournalSink, JOURNAL_SCHEMA_VERSION, JOURNAL_TRANSACTION_COMMIT, JournalRecordEnvelope,
@@ -74,7 +75,7 @@ pub struct EventWriter {
     session_id: String,
     path: PathBuf,
     sink: Box<dyn JournalSink>,
-    writer_lock: Option<TranscriptWriterLock>,
+    writer_lock: Option<Arc<TranscriptWriterLock>>,
     pub(crate) sequence: u64,
     failure: Option<String>,
     on_failure: Option<FailureHandler>,
@@ -106,7 +107,7 @@ impl EventWriter {
             session_id,
             path: file_path,
             sink: Box::new(FileJournalSink(file)),
-            writer_lock: Some(writer_lock),
+            writer_lock: Some(Arc::new(writer_lock)),
             sequence: 0,
             failure: None,
             on_failure: None,
@@ -138,13 +139,20 @@ impl EventWriter {
                 path: file_path,
                 records,
                 sink: Box::new(FileJournalSink(file)),
-                writer_lock: Some(writer_lock),
+                writer_lock: Some(Arc::new(writer_lock)),
                 sequence,
                 failure: None,
                 on_failure: None,
             },
             state,
         ))
+    }
+
+    pub(crate) fn writer_lock(&self) -> Weak<TranscriptWriterLock> {
+        self.writer_lock
+            .as_ref()
+            .map(Arc::downgrade)
+            .unwrap_or_default()
     }
 
     pub(crate) fn on_io_failure(&mut self, handler: impl FnOnce(&str) + Send + 'static) {

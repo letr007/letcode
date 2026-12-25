@@ -2109,12 +2109,9 @@ impl ServerBridge {
                     state.child_turns.finish(&result);
                     let parent_session_id = state.session.id.clone();
                     let child_session_id = result.child_session_id.clone();
-                    let restore = |text: &str| {
-                        crate::redact::restore_session_text(
-                            &parent_session_id,
-                            &crate::redact::restore_session_text(&child_session_id, text),
-                        )
-                    };
+                    let restore_parent = crate::redact::session_text_restorer(&parent_session_id);
+                    let restore_child = crate::redact::session_text_restorer(&child_session_id);
+                    let restore = |text: &str| restore_parent(&restore_child(text));
                     let summary = restore(&result.summary);
                     let mut structured_result = result.structured_result.clone();
                     structured_result.summary = restore(&structured_result.summary);

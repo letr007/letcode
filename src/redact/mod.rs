@@ -198,12 +198,13 @@ fn argmax(row: &[f32]) -> (usize, f32) {
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 pub(crate) use masker::Masker;
 pub(crate) use masker::split_placeholder;
 
-pub(crate) type RestoreMap = std::collections::HashMap<String, String>;
+pub(crate) type RestoreMap = map::Values;
+pub(crate) type SessionMap = Arc<Mutex<map::Map>>;
 
 pub(crate) struct Ready {
     pub(crate) model: Model,
@@ -214,7 +215,7 @@ pub(crate) struct Redactor {
     dir: PathBuf,
     key: PathBuf,
     sessions: PathBuf,
-    maps: Mutex<std::collections::HashMap<String, Arc<Mutex<map::Map>>>>,
+    maps: Mutex<std::collections::HashMap<String, Weak<Mutex<map::Map>>>>,
     ready: Mutex<Option<Arc<Ready>>>,
     init: Mutex<()>,
     started: AtomicBool,
@@ -256,16 +257,36 @@ impl Redactor {
         Ok(Masker::new(ready))
     }
 
-    fn map(&self, session_id: &str) -> Option<Arc<Mutex<map::Map>>> {
+    pub(crate) fn bind_writer(&self, writer: &crate::event_store::EventWriter) -> SessionMap {
+        let id = writer.session_id();
+        let map = Arc::new(Mutex::new(map::Map::new(
+            &self.sessions,
+            id,
+            writer.writer_lock(),
+        )));
+        let mut maps = self.maps.lock().expect("redaction map registry poisoned");
+        maps.retain(|_, entry| entry.strong_count() > 0);
+        maps.insert(id.to_owned(), Arc::downgrade(&map));
+        map
+    }
+
+    fn map(&self, session_id: &str) -> Option<SessionMap> {
         if session_id.is_empty() {
             return None;
         }
-        let mut maps = self.maps.lock().ok()?;
-        Some(Arc::clone(
-            maps.entry(session_id.to_string()).or_insert_with(|| {
-                Arc::new(Mutex::new(map::Map::open(&self.sessions, session_id)))
-            }),
-        ))
+        let active = self
+            .maps
+            .lock()
+            .ok()?
+            .get(session_id)
+            .and_then(Weak::upgrade);
+        Some(active.unwrap_or_else(|| {
+            Arc::new(Mutex::new(map::Map::new(
+                &self.sessions,
+                session_id,
+                Weak::new(),
+            )))
+        }))
     }
 
     fn ready(&self) -> bool {
@@ -439,10 +460,18 @@ pub(crate) fn mask_value(
 }
 
 pub(crate) fn restore_session_text(session_id: &str, text: &str) -> String {
-    crate::redact::installed()
-        .and_then(|redactor| session_restore_map(&redactor, Some(session_id)))
-        .map(|values| restore_text(&values, text))
-        .unwrap_or_else(|| text.to_string())
+    if !text.contains(masker::OPEN) {
+        return text.to_owned();
+    }
+    session_text_restorer(session_id)(text)
+}
+
+pub(crate) fn session_text_restorer(session_id: &str) -> impl Fn(&str) -> String {
+    let values = installed().and_then(|redactor| session_restore_map(&redactor, Some(session_id)));
+    move |text| match &values {
+        Some(values) => restore_text(values, text),
+        None => text.to_owned(),
+    }
 }
 
 pub(crate) fn session_restore_map(
@@ -450,8 +479,13 @@ pub(crate) fn session_restore_map(
     session_id: Option<&str>,
 ) -> Option<Arc<RestoreMap>> {
     let map = redactor.map(session_id?)?;
-    let values = map.lock().ok()?.values().clone();
-    (!values.is_empty()).then(|| Arc::new(values))
+    let values = map
+        .lock()
+        .ok()?
+        .snapshot()
+        .inspect_err(|error| tracing::warn!(%error, "failed to read session redaction map"))
+        .ok()?;
+    (!values.is_empty()).then_some(values)
 }
 
 pub(crate) fn mask_item(

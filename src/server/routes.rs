@@ -1296,17 +1296,15 @@ async fn get_session_children(
     let id_for_task = resolved_id.clone();
     let children = tokio::task::spawn_blocking(move || {
         let members = manager.members(&id_for_task)?;
+        let restore_parent = crate::redact::session_text_restorer(&id_for_task);
         Ok::<_, anyhow::Error>(
             members
                 .into_iter()
                 .map(|child| {
-                    let summary = crate::redact::restore_session_text(
-                        &id_for_task,
-                        &crate::redact::restore_session_text(
-                            &child.child_session_id,
-                            &child.summary,
-                        ),
-                    );
+                    let summary = restore_parent(&crate::redact::restore_session_text(
+                        &child.child_session_id,
+                        &child.summary,
+                    ));
                     ChildSessionView {
                         child_session_id: child.child_session_id,
                         agent_name: child.agent_name,
@@ -4026,14 +4024,19 @@ fn restore_transcript_records_for_session(records: &mut [TranscriptRecord], sess
         return;
     };
     let values = crate::redact::session_restore_map(&redactor, Some(session_id));
+    let mut children = HashMap::new();
     for record in records {
         if let TranscriptEvent::SubagentResult {
             child_session_id, ..
         } = &record.event
-            && let Some(child_values) =
-                crate::redact::session_restore_map(&redactor, Some(child_session_id))
+            && let Some(child_values) = children
+                .entry(child_session_id.clone())
+                .or_insert_with(|| {
+                    crate::redact::session_restore_map(&redactor, Some(child_session_id))
+                })
+                .as_ref()
         {
-            restore_transcript_event(&child_values, &mut record.event);
+            restore_transcript_event(child_values, &mut record.event);
         }
         if let Some(values) = &values {
             restore_transcript_event(values, &mut record.event);

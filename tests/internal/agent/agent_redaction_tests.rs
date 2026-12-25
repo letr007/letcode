@@ -156,11 +156,13 @@ fn tool_history_preserves_json_types_and_the_prepared_output() {
     let model_dir =
         std::env::var("LETCODE_PII_MODEL_DIR").expect("LETCODE_PII_MODEL_DIR is required");
     let _lock = REDACT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (_config, _globals) = install_test_redactor(&model_dir);
+    let (config, _globals) = install_test_redactor(&model_dir);
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let mut agent = test_agent();
         agent.set_redaction_enabled(true);
-        agent.runtime_snapshot.session_id = Some("tool-history".into());
+        let recorder =
+            crate::session::TranscriptRecorder::create(config.path().join("sessions")).unwrap();
+        agent.runtime_snapshot.session_id = Some(recorder.session_id().to_owned());
         install_active_epoch_route(&mut agent, ApiProtocol::Anthropic);
         let arguments = serde_json::json!({
             "text": "alice@example.com", "phone": 13800138000u64, "enabled": true,
