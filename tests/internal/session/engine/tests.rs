@@ -2,9 +2,14 @@ use super::*;
 use crate::agent::{AgentEvent, PrimaryRouteFactory};
 use crate::event_store::read_records;
 use crate::request_builder::ModelReasoningEffort;
+use crate::session::SessionEvent;
 use crate::session::runner::{
     clear_live_text_at_child_terminal, clear_live_text_before_assistant_persist,
 };
+use crate::session::tasks::delivery::{
+    emit_dropped_child_terminal, publish_background_completion, should_deliver_subagent_completion,
+};
+use crate::subagent::SubagentStatus;
 use crate::tool::ToolHandler;
 use std::fs;
 use std::sync::Arc;
@@ -555,7 +560,7 @@ mod integration_tests {
         ];
 
         let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
-        let mut notified = std::collections::HashMap::new();
+        let mut notified = Deliveries::default();
         emit_dropped_child_terminals(&tx, &runtime, &runs, &mut notified);
 
         let mut children = Vec::new();
@@ -587,7 +592,7 @@ mod integration_tests {
         ];
 
         let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
-        let mut notified = std::collections::HashMap::new();
+        let mut notified = Deliveries::default();
         emit_dropped_child_terminals(&tx, &runtime, &runs, &mut notified);
         assert_eq!(
             child_interrupted(rx.try_recv().expect("terminal")),

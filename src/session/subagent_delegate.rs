@@ -401,7 +401,8 @@ impl SubagentDelegate for RunnerSubagentDelegate {
     ) -> Result<Vec<crate::subagent::SubagentRunSummary>> {
         let mut completed = Vec::new();
         while let Some(result) = self.take_member_result()? {
-            let text = crate::session::engine::format_background_subagent_completion(&result);
+            let text =
+                crate::session::tasks::delivery::format_background_subagent_completion(&result);
             let mut transcript = self
                 .transcript
                 .lock()
@@ -587,7 +588,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                         let sender = completion_events
                             .as_ref()
                             .map(|sender| sender.lock().expect("completion sender poisoned"));
-                        crate::session::engine::publish_background_completion(
+                        crate::session::tasks::delivery::publish_background_completion(
                             sender.as_deref().unwrap_or(&events),
                             &owner,
                             parent_tool_call_id.clone(),

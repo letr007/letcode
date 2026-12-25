@@ -2394,7 +2394,7 @@ parallel_tool_calls = true
         let mut second = ingress.handle().subscribe().unwrap();
         let owner = parent_id.clone();
         started.on_completion(move |summary| {
-            crate::session::engine::publish_background_completion(
+            crate::session::tasks::delivery::publish_background_completion(
                 &events,
                 &owner,
                 Some("call-1".into()),

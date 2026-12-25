@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::agent::PrimaryRouteFactory;
+use std::collections::HashMap;
 
 pub(crate) fn reload_has_runtime_delta(
     runtime_fingerprint_unchanged: bool,

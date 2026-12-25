@@ -138,7 +138,7 @@ fn emit_historian_terminal_on_drop(
     result: &Result<SubagentRunSummary>,
 ) {
     if let Ok(summary) = result {
-        crate::session::engine::emit_dropped_child_terminal(event_tx, summary);
+        crate::session::tasks::delivery::emit_dropped_child_terminal(event_tx, summary);
     }
 }
 

@@ -405,7 +405,8 @@ impl AgentRunner {
                 let result = agent
                     .take_member_result()?
                     .ok_or_else(|| anyhow!("member wake has no pending work"))?;
-                super::engine::BackgroundCompletion::Subagent(Ok(result)).start(self, agent)?;
+                super::tasks::delivery::BackgroundCompletion::Subagent(Ok(result))
+                    .start(self, agent)?;
                 return self
                     .run_background_continuation(agent, &Mutex::default(), None)
                     .await;

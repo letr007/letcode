@@ -1,6 +1,6 @@
 use tokio::sync::mpsc;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -21,17 +21,18 @@ use crate::session::runner::{ModelCatalogEntry, ModelCatalogReasoning, ModelCata
 use crate::session::scheduler::{BoundaryRequest, TurnBoundaries, TurnUpdates};
 use crate::session::{
     AgentRunner, ErrorEvent, ErrorId, NoticeEvent, NoticeId, NoticeKind, RuntimeContextDisposition,
-    RuntimeContextUpdatedEvent, SessionCommand, SessionEvent, SessionTransportEvent,
-    TokenUsageEvent, TurnOutcome,
+    RuntimeContextUpdatedEvent, SessionCommand, SessionTransportEvent, TokenUsageEvent,
+    TurnOutcome,
 };
-use crate::subagent::{SubagentJob, SubagentPool, SubagentStatus};
+use crate::subagent::{SubagentJob, SubagentPool};
 
 use super::child_view::ChildView;
 use super::handle::Lease;
 pub use super::handle::SessionEngineIngress;
 use super::navigation::Navigation;
 use super::subscription::{Publication, SessionTransportEventSender, SessionView};
-use super::tasks::{SessionShellOutcome, SessionShellTasks, UserShells, shutdown_shells};
+use super::tasks::delivery::{BackgroundCompletion, Deliveries, emit_dropped_child_terminals};
+use super::tasks::{UserShells, shutdown_shells};
 
 mod compaction;
 mod config_reload;
@@ -509,65 +510,6 @@ fn send_rehydrated_runtime_context(
     Ok(())
 }
 
-pub(crate) fn emit_child_terminal(
-    session_transport_tx: &SessionTransportEventSender,
-    child_session_id: &str,
-) {
-    let _ = session_transport_tx.send(SessionTransportEvent::ChildSessionEvent {
-        child_session_id: child_session_id.to_string(),
-        agent_name: None,
-        parent_tool_call_id: None,
-        event: SessionEvent::Interrupted,
-    });
-}
-
-/// Emits the child-scope terminal for a run whose executor was dropped by cancellation or timeout.
-pub(crate) fn emit_dropped_child_terminal(
-    session_transport_tx: &SessionTransportEventSender,
-    summary: &crate::subagent::SubagentRunSummary,
-) {
-    if matches!(
-        summary.status,
-        SubagentStatus::Cancelled | SubagentStatus::TimedOut
-    ) {
-        emit_child_terminal(session_transport_tx, &summary.child_session_id);
-    }
-}
-
-/// Emits a child-scope terminal for every run whose executor was dropped before publishing one.
-fn emit_dropped_child_terminals(
-    session_transport_tx: &SessionTransportEventSender,
-    subagent_runtime: &SubagentPool,
-    runs: &[SubagentJob],
-    background_deliveries: &mut HashMap<String, BackgroundDelivery>,
-) {
-    if subagent_runtime.manages_sessions() {
-        return;
-    }
-    for run in runs {
-        // The historian runtime publishes its own terminal.
-        if run.agent_name == "historian" {
-            continue;
-        }
-        let dropped = subagent_runtime
-            .completed_result(&run.run_id)
-            .is_some_and(|summary| {
-                matches!(
-                    summary.status,
-                    SubagentStatus::Cancelled | SubagentStatus::TimedOut
-                )
-            });
-        if dropped
-            && background_deliveries
-                .entry(run.run_id.clone())
-                .or_default()
-                .mark_notified()
-        {
-            emit_child_terminal(session_transport_tx, &run.child_session_id);
-        }
-    }
-}
-
 pub(crate) fn record_interrupt_transcript(
     transcript: &Arc<StdMutex<TranscriptRecorder>>,
     interrupt: &InterruptRequest,
@@ -810,9 +752,7 @@ async fn run_engine_loop(
     let mut deferred_commands = VecDeque::new();
     let mut parked_commands = VecDeque::new();
     let mut change_notice_sent = false;
-    let mut background_deliveries: HashMap<String, BackgroundDelivery> = HashMap::new();
-    let mut pending_completions = VecDeque::new();
-    let mut interrupted_revision = None;
+    let mut deliveries = Deliveries::default();
     let mut user_shells = UserShells::new(agent.redactor());
     let mut child_view = ChildView::new(
         &transcript,
@@ -823,12 +763,7 @@ async fn run_engine_loop(
 
     loop {
         if deferred_commands.is_empty()
-            && let Some(completion) = next_completion(
-                &mut pending_completions,
-                &model_shells,
-                &subagent_runtime,
-                &background_deliveries,
-            )
+            && let Some(completion) = deliveries.next(&model_shells, &subagent_runtime)
         {
             deferred_commands.push_back(SessionEngineCommand::ContinueSession(completion));
         }
@@ -1182,8 +1117,7 @@ async fn run_engine_loop(
                         &mut agent, &transcript, &session_transport_tx, &session_id, Navigation::Select(entry_id),
                     );
                     if result.is_ok() {
-                        pending_completions.clear();
-                        model_shells.close_deliveries();
+                        deliveries.discard(&model_shells);
                     }
                     let _ = reply.send(result);
                     continue;
@@ -1205,8 +1139,7 @@ async fn run_engine_loop(
                         );
                         match dispatch_result {
                             Ok(crate::session::coordinator::IdleDispatch::HistoryNavigated) => {
-                                pending_completions.clear();
-                                model_shells.close_deliveries();
+                                deliveries.discard(&model_shells);
                             }
                             Ok(_) => {}
                             Err(error) => {
@@ -1236,23 +1169,11 @@ async fn run_engine_loop(
                     result,
                 } = command
                 {
-                    if generation != subagent_runtime.swarm_generation(&parent_session_id) { continue; }
-                    if !should_deliver_subagent_completion(
-                        &transcript,
-                        &subagent_runtime,
-                        &parent_session_id,
-                        &result,
-                    ) || delivery_superseded(&transcript, launch_revision, interrupted_revision) {
-                        continue;
+                    if let Some(completion) = deliveries.subagent(
+                        &transcript, &subagent_runtime, &parent_session_id, generation, launch_revision, result,
+                    ) {
+                        deferred_commands.push_front(SessionEngineCommand::ContinueSession(completion));
                     }
-                    if let Ok(result) = &result
-                        && background_deliveries.get(&result.run_id).is_some_and(|delivery| delivery.delivery_closed)
-                    {
-                        continue;
-                    }
-                    deferred_commands.push_front(SessionEngineCommand::ContinueSession(
-                        BackgroundCompletion::Subagent(result),
-                    ));
                     continue;
                 }
 
@@ -1292,8 +1213,7 @@ async fn run_engine_loop(
                             }
                             continue;
                         }
-                        pending_completions.clear();
-                        model_shells.close_deliveries();
+                        deliveries.discard(&model_shells);
                         if let Some(tx) = reply {
                             let _ = tx.send(Ok(()));
                         }
@@ -1611,9 +1531,7 @@ async fn run_engine_loop(
                             }
                         };
                         interactions = next;
-                        interrupted_revision = None;
-                        pending_completions.clear();
-                        background_deliveries.clear();
+                        deliveries = Deliveries::default();
                         child_view.reset();
                         if let Err(error) = mcp.shutdown().await {
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
@@ -1813,9 +1731,7 @@ async fn run_engine_loop(
                             }
                         };
                         interactions = next;
-                        interrupted_revision = None;
-                        pending_completions.clear();
-                        background_deliveries.clear();
+                        deliveries = Deliveries::default();
                         child_view.reset();
                         if let Err(error) = mcp.shutdown().await {
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
@@ -1891,7 +1807,7 @@ async fn run_engine_loop(
                 }
 
                 let turn_updates = StdMutex::new(TurnUpdates::default());
-                let (boundaries, mut boundary_rx) = TurnBoundaries::channel(!pending_completions.is_empty());
+                let (boundaries, mut boundary_rx) = TurnBoundaries::channel(deliveries.has_pending());
                 let interruptible = boundaries.clone();
                 let (runner_event_tx, mut runner_event_rx) = SessionTransportEventSender::channel();
                 let completion_events = Arc::new(StdMutex::new(runner_event_tx.clone()));
@@ -1932,11 +1848,8 @@ async fn run_engine_loop(
                         Box<dyn std::future::Future<Output = Result<String>> + Send + '_>,
                     > =
                         if let Some(completion) = continuation {
-                            match completion.start(&runner, &mut agent) {
-                                Ok(task_id) => {
-                                    if let Some(task_id) = task_id {
-                                        background_deliveries.entry(task_id).or_default().close_delivery();
-                                    }
+                            match deliveries.start(completion,&runner, &mut agent) {
+                                Ok(()) => {
                                     Box::pin(runner.run_background_continuation(
                                         &mut agent,
                                         &turn_updates,
@@ -2058,9 +1971,8 @@ async fn run_engine_loop(
                                     SessionEngineCommand::Prompt(_) | SessionEngineCommand::PeerMessage(_)
                                 ));
                                 request.respond(config.submit_while_running, input_waiting, || {
-                                    deliver_completions(
-                                        &mut pending_completions, &model_shells, &transcript, &subagent_runtime,
-                                        &mut background_deliveries, turn_redactor.as_deref(), &turn_updates,
+                                    deliveries.deliver(
+                                        &model_shells, &transcript, &subagent_runtime, turn_redactor.as_deref(), &turn_updates,
                                     )
                                 });
                             }
@@ -2117,20 +2029,15 @@ async fn run_engine_loop(
                                     parent_session_id,
                                     result,
                                 }) => {
-                                    if generation != subagent_runtime.swarm_generation(&parent_session_id) { continue; }
                                     forward_queued_runner_events(&mut runner_event_rx, &session_transport_tx);
-                                    if !should_deliver_subagent_completion(
-                                        &transcript,
-                                        &subagent_runtime,
-                                        &parent_session_id,
-                                        &result,
-                                    ) || delivery_superseded(&transcript, launch_revision, interrupted_revision) {
-                                        continue;
+                                    if let Some(completion) = deliveries.subagent(
+                                        &transcript, &subagent_runtime, &parent_session_id, generation, launch_revision, result,
+                                    ) {
+                                        deliveries.push(completion);
                                     }
-                                    pending_completions.push_back(BackgroundCompletion::Subagent(result));
                                 }
                                 Some(SessionEngineCommand::BackgroundShellCompleted { outcome }) => {
-                                    pending_completions.push_back(BackgroundCompletion::Shell(outcome));
+                                    deliveries.push(BackgroundCompletion::Shell(outcome));
                                 }
                                 Some(command) => {
                                     handle_active_turn_command(
@@ -2156,9 +2063,7 @@ async fn run_engine_loop(
                 };
 
                 if let Some(interrupt) = &interrupted {
-                    pending_completions.clear();
-                    interrupted_revision = Some(interrupt.transcript_revision);
-                    model_shells.close_deliveries();
+                    deliveries.interrupt(&model_shells, interrupt.transcript_revision);
                 }
                 if let Some(error) = &interrupt_failure {
                     let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.clone())));
@@ -2248,7 +2153,7 @@ async fn run_engine_loop(
                                 &session_transport_tx,
                                 &subagent_runtime,
                                 &interrupt.active_runs,
-                                &mut background_deliveries,
+                                &mut deliveries,
                             );
                         }
                     } else {
@@ -2343,235 +2248,9 @@ async fn run_engine_loop(
     mcp.shutdown().await
 }
 
-#[derive(Debug)]
-pub(crate) enum BackgroundCompletion {
-    Shell(SessionShellOutcome),
-    Subagent(Result<crate::subagent::SubagentRunSummary, String>),
-}
-
 enum TurnStep {
     Boundary(BoundaryRequest),
     Finished(Result<String>),
-}
-
-impl BackgroundCompletion {
-    fn message(&self) -> (String, crate::event_store::InternalContinuationSource) {
-        use crate::event_store::InternalContinuationSource;
-        match self {
-            Self::Shell(outcome) => (
-                format_background_shell_completion(outcome),
-                InternalContinuationSource::ShellCompletion,
-            ),
-            Self::Subagent(result) => {
-                let text = match result {
-                    Ok(result) => format_background_subagent_completion(result),
-                    Err(error) => format!(
-                        "A background subagent failed before producing a structured result.\n\n{error}\n\nContinue the user's task and account for this failure."
-                    ),
-                };
-                (text, InternalContinuationSource::SubagentCompletion)
-            }
-        }
-    }
-
-    fn task_id(&self) -> Option<&str> {
-        match self {
-            Self::Shell(outcome) => Some(&outcome.task_id),
-            Self::Subagent(Ok(result)) => Some(&result.run_id),
-            Self::Subagent(Err(_)) => None,
-        }
-    }
-
-    pub(super) fn start(self, runner: &AgentRunner, agent: &mut Agent) -> Result<Option<String>> {
-        let (text, source) = self.message();
-        runner.start_background_turn(agent, text, source)?;
-        if let Self::Subagent(Ok(result)) = &self {
-            agent.install_background_subagent_result(result)?;
-        }
-        Ok(self.task_id().map(str::to_owned))
-    }
-}
-
-fn next_completion(
-    pending: &mut VecDeque<BackgroundCompletion>,
-    model_shells: &SessionShellTasks,
-    subagents: &SubagentPool,
-    deliveries: &HashMap<String, BackgroundDelivery>,
-) -> Option<BackgroundCompletion> {
-    while let Some(completion) = pending.pop_front() {
-        match &completion {
-            BackgroundCompletion::Shell(outcome) if !model_shells.should_deliver(outcome) => {
-                continue;
-            }
-            BackgroundCompletion::Subagent(Ok(result))
-                if subagents.is_foregrounded(&result.run_id)
-                    || deliveries
-                        .get(&result.run_id)
-                        .is_some_and(|delivery| delivery.delivery_closed) =>
-            {
-                continue;
-            }
-            _ => return Some(completion),
-        }
-    }
-    None
-}
-
-fn deliver_completions(
-    pending: &mut VecDeque<BackgroundCompletion>,
-    model_shells: &SessionShellTasks,
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    subagents: &SubagentPool,
-    deliveries: &mut HashMap<String, BackgroundDelivery>,
-    redactor: Option<&crate::redact::Redactor>,
-    updates: &StdMutex<TurnUpdates>,
-) -> Result<()> {
-    while let Some(completion) = next_completion(pending, model_shells, subagents, deliveries) {
-        let (mut text, source) = completion.message();
-        if let Some(redactor) = redactor {
-            let session_id = transcript
-                .lock()
-                .map_err(|_| anyhow!("transcript recorder poisoned"))?
-                .session_id()
-                .to_owned();
-            text = crate::redact::mask_text(redactor, Some(&session_id), &text)?;
-        }
-        transcript
-            .lock()
-            .map_err(|_| anyhow!("transcript recorder poisoned"))?
-            .record_internal_continuation(text, source)?;
-        if let Some(id) = completion.task_id() {
-            deliveries
-                .entry(id.to_owned())
-                .or_default()
-                .close_delivery();
-        }
-        let result = match completion {
-            BackgroundCompletion::Subagent(result) => result.ok(),
-            BackgroundCompletion::Shell(_) => None,
-        };
-        updates
-            .lock()
-            .map_err(|_| anyhow!("turn continuation queue poisoned"))?
-            .deliver(result);
-    }
-    Ok(())
-}
-
-#[derive(Default)]
-pub(crate) struct BackgroundDelivery {
-    notified: bool,
-    delivery_closed: bool,
-}
-
-impl BackgroundDelivery {
-    /// Marks the run notified; returns whether this call was the first.
-    pub(crate) fn mark_notified(&mut self) -> bool {
-        !std::mem::replace(&mut self.notified, true)
-    }
-
-    fn close_delivery(&mut self) {
-        self.delivery_closed = true;
-    }
-}
-
-fn delivery_superseded(
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    launch_revision: u64,
-    interrupted_revision: Option<u64>,
-) -> bool {
-    if interrupted_revision.is_some_and(|revision| launch_revision <= revision) {
-        return true;
-    }
-    let recorder = transcript.lock().unwrap_or_else(|error| error.into_inner());
-    recorder
-        .records()
-        .iter()
-        .rev()
-        .take_while(|record| record.sequence > launch_revision)
-        .any(|record| matches!(record.event, TranscriptEvent::HistoryNavigation { .. }))
-}
-
-pub(crate) fn publish_background_completion(
-    events: &SessionTransportEventSender,
-    parent_session_id: &str,
-    parent_tool_call_id: Option<String>,
-    summary: &crate::subagent::SubagentRunSummary,
-    managed: bool,
-) {
-    let _ = events.send(SessionTransportEvent::BackgroundSubagentCompleted {
-        parent_session_id: parent_session_id.to_owned(),
-        parent_tool_call_id,
-        result: summary.clone(),
-    });
-    if !managed {
-        emit_dropped_child_terminal(events, summary);
-    }
-}
-
-pub(crate) fn should_deliver_subagent_completion(
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    subagent_runtime: &SubagentPool,
-    parent_session_id: &str,
-    result: &Result<crate::subagent::SubagentRunSummary, String>,
-) -> bool {
-    let Ok(summary) = result else {
-        return !subagent_runtime.member_scope_stopped(parent_session_id);
-    };
-    summary.status != SubagentStatus::Cancelled
-        && !subagent_runtime.member_scope_stopped(parent_session_id)
-        && !subagent_runtime.member_scope_stopped(&summary.child_session_id)
-        && !subagent_runtime.is_foregrounded(&summary.run_id)
-        && transcript
-            .lock()
-            .is_ok_and(|recorder| recorder.session_id() == parent_session_id)
-}
-
-pub(crate) fn format_background_shell_completion(outcome: &SessionShellOutcome) -> String {
-    use crate::tool::background::ShellTaskState;
-    let state = match &outcome.state {
-        ShellTaskState::Running => "running".to_string(),
-        ShellTaskState::Exited { code } => format!(
-            "exited (code {})",
-            code.map(|code| code.to_string())
-                .unwrap_or_else(|| "none".to_string())
-        ),
-        ShellTaskState::Killed { reason } => format!("killed ({reason})"),
-    };
-    format!(
-        "A background shell command reached a terminal state.\n\ntask_id: {}\ncommand: {}\nstate: {}\nduration_ms: {}\noutput_bytes: {}\noutput_path: {}\n\n{}\n\nContinue the user's task using this result. Do not repeat work already completed.",
-        outcome.task_id,
-        outcome.command,
-        state,
-        outcome.duration_ms,
-        outcome.output_bytes,
-        outcome.output_path.as_deref().unwrap_or("none"),
-        outcome.preview,
-    )
-}
-
-pub(crate) fn format_background_subagent_completion(
-    result: &crate::subagent::SubagentRunSummary,
-) -> String {
-    if let Some(text) = result.model_text() {
-        return format!(
-            "A background subagent has completed.\n\n{text}\n\nContinue the user's task using this result. Do not repeat work already completed."
-        );
-    }
-    let structured = serde_json::to_string_pretty(&result.structured_result)
-        .unwrap_or_else(|_| result.summary.clone());
-    format!(
-        "A background subagent has completed.\n\nagent: {}\nrun_id: {}\nchild_session_id: {}\nstatus: {}\nfailure_kind: {}\n\n{}\n\nContinue the user's task using this result. Do not repeat work already completed.",
-        result.agent_name,
-        result.run_id,
-        result.child_session_id,
-        result.status.as_str(),
-        result
-            .failure_kind
-            .map(|kind| kind.as_str())
-            .unwrap_or("none"),
-        structured
-    )
 }
 
 #[cfg(test)]

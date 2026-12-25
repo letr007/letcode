@@ -1,3 +1,4 @@
+pub(crate) mod delivery;
 mod model_shell;
 mod user_shell;
 mod view;
