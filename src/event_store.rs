@@ -12,9 +12,7 @@ pub use crate::runtime_context::{HistoryArchive, HistoryPublication};
 pub(crate) use catalog::{TranscriptFile, transcript_files};
 #[cfg(test)]
 pub(crate) use files::read_child_session_records;
-pub(crate) use files::{
-    child_session_path, read_child_session_records_allow_partial_tail, remove_session_index_row,
-};
+pub(crate) use files::{child_session_exists, child_session_path, remove_session_index_row};
 pub use files::{child_sessions_dir, remove_empty_session_file, workspace_root};
 #[cfg(test)]
 pub(crate) use record::{
@@ -57,7 +55,10 @@ pub(crate) use journal::{
     ParsedJournalLine, parse_journal_line, parse_records_content, transaction_fields,
 };
 pub use journal::{read_records, read_records_allow_partial_tail};
-pub(crate) use read::{any_record_where, read_session_history};
+pub(crate) use read::{
+    any_record_where, read_child_session_records_allow_partial_tail,
+    read_main_session_records_allow_partial_tail, read_session_history,
+};
 pub(crate) use summary::truncate_text;
 #[cfg(test)]
 pub(crate) use tests::sync_failing_sink;

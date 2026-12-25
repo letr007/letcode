@@ -180,11 +180,10 @@ pub(crate) fn list_child_sessions_for_parent(
     base_dir: impl AsRef<Path>,
     parent_records: &[TranscriptRecord],
 ) -> Vec<ChildSessionSummary> {
-    let dir = crate::event_store::child_sessions_dir(base_dir);
+    let base_dir = base_dir.as_ref();
     let mut children = crate::projection::project_child_session_summaries(parent_records);
     children.retain(|child| {
-        dir.join(format!("{}.jsonl", child.child_session_id))
-            .exists()
+        crate::event_store::child_session_exists(base_dir, &child.child_session_id)
     });
     children
 }
@@ -193,12 +192,21 @@ pub(crate) fn project_session_members(
     sessions_dir: &Path,
     root_session_id: &str,
 ) -> Result<Vec<ChildSessionSummary>> {
-    let parent_path = sessions_dir.join(format!("{root_session_id}.jsonl"));
-    let records = crate::event_store::read_records_allow_partial_tail(parent_path)?;
-    if crate::projection::restore_subagents_policy(&records)?.mode
+    let records = crate::event_store::read_main_session_records_allow_partial_tail(
+        sessions_dir,
+        root_session_id,
+    )?;
+    project_members_from_records(sessions_dir, &records)
+}
+
+pub(crate) fn project_members_from_records(
+    sessions_dir: &Path,
+    records: &[TranscriptRecord],
+) -> Result<Vec<ChildSessionSummary>> {
+    if crate::projection::restore_subagents_policy(records)?.mode
         == crate::configuration::SubagentMode::Swarm
     {
-        let snapshot = crate::subagent::swarm::project(sessions_dir, &records)?;
+        let snapshot = crate::subagent::swarm::project(sessions_dir, records)?;
         return Ok(snapshot
             .latest_jobs()
             .into_iter()
@@ -216,7 +224,7 @@ pub(crate) fn project_session_members(
             })
             .collect());
     }
-    Ok(SubagentPool::child_sessions(sessions_dir, &records))
+    Ok(SubagentPool::child_sessions(sessions_dir, records))
 }
 
 fn project_child_session_view_with_children(

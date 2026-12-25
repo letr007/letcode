@@ -88,6 +88,30 @@ fn is_user_message(record: &TranscriptRecord) -> bool {
 }
 
 #[test]
+fn archived_member_views_tolerate_only_an_incomplete_last_line() -> Result<()> {
+    use crate::event_store::archive_index;
+
+    let dir = tempfile::tempdir()?;
+    let base = dir.path();
+    archive_index::ensure_archive_subdirs(base)?;
+    let path = archive_index::child_transcript_path(base, "child");
+    let partial = format!("{}\n{{", user_line("child", 1));
+    fs::write(&path, zstd::stream::encode_all(partial.as_bytes(), 1)?)?;
+    let records = read_child_session_records_allow_partial_tail(base, "child")?;
+    assert_eq!(records.len(), 1);
+    assert!(is_user_message(&records[0]));
+    assert!(read_session_history(base, "child").is_err());
+
+    fs::write(
+        &path,
+        zstd::stream::encode_all(format!("{partial}\n").as_bytes(), 1)?,
+    )?;
+    let error = read_child_session_records_allow_partial_tail(base, "child").unwrap_err();
+    assert!(error.to_string().contains(&path.display().to_string()));
+    Ok(())
+}
+
+#[test]
 fn answers_from_a_record_before_the_end_of_the_journal() {
     let (dir, path) = journal_with_two_prompts();
     let total = read_records(&path).expect("read the journal").len();

@@ -27,12 +27,11 @@ use crate::workflow_state::TodoStatus;
 
 use super::manager::WebSessions;
 use super::protocol::{
-    ActiveToolView, ActiveTurnStepView, ActiveTurnView, ApiError, ChildSessionView, HistorySkills,
-    McpServerView, McpToolView, ModelOptionView, PROTOCOL_VERSION, PendingPermissionView,
-    PendingQuestionView, PermissionDecisionKind, PromptCompositionView, QueueItemView,
-    QueuedPromptView, ServerEventEnvelope, ServerSnapshot, SessionMetaView, SessionRunStatus,
-    SettingsSnapshotView, ShellStatus, ShellView, SkillCardView, TodoItemView, TokenUsageView,
-    UpdateSettingsRequest,
+    ActiveToolView, ActiveTurnStepView, ActiveTurnView, ApiError, HistorySkills, McpServerView,
+    McpToolView, ModelOptionView, PROTOCOL_VERSION, PendingPermissionView, PendingQuestionView,
+    PermissionDecisionKind, PromptCompositionView, QueueItemView, QueuedPromptView,
+    ServerEventEnvelope, ServerSnapshot, SessionMetaView, SessionRunStatus, SettingsSnapshotView,
+    ShellStatus, ShellView, SkillCardView, TodoItemView, TokenUsageView, UpdateSettingsRequest,
 };
 use super::push::{PushManager, PushNotificationPayload};
 use super::running_tasks::task_views;
@@ -114,12 +113,6 @@ fn interaction_error(error: InteractionError) -> ApiError {
     }
 }
 
-struct ChildLiveState {
-    agent_name: String,
-    status: String,
-    updated_at_ms: u64,
-}
-
 struct ShellSubmission {
     command: String,
     result: broadcast::Sender<Result<(), ApiError>>,
@@ -136,7 +129,7 @@ struct BridgeState {
     session: SessionMetaView,
     settings: SettingsSnapshotView,
     active_turn: Option<ActiveTurnView>,
-    child_turns: HashMap<String, ChildLiveState>,
+    child_turns: crate::session::SessionMembers,
     pending_queue: Vec<QueueItemView>,
     queued_prompts: Vec<QueuedPromptView>,
     shells: Vec<ShellView>,
@@ -199,7 +192,7 @@ impl BridgeState {
                 models: initial.models,
             },
             active_turn: None,
-            child_turns: HashMap::new(),
+            child_turns: Default::default(),
             pending_queue: Vec::new(),
             queued_prompts: Vec::new(),
             shells: Vec::new(),
@@ -257,12 +250,7 @@ impl BridgeState {
         let mut shells = self.shells.clone();
         for shell in &mut shells {
             if let Some(window) = self.shell_windows.get(&shell.id) {
-                for (stream, chunk) in window.chunks() {
-                    match stream {
-                        ToolOutputStream::Stdout => shell.stdout.push_str(chunk),
-                        ToolOutputStream::Stderr => shell.stderr.push_str(chunk),
-                    }
-                }
+                super::routes::append_shell_output(shell, window);
             }
         }
         shells
@@ -578,23 +566,6 @@ impl ServerBridge {
         self.ingress.handle().subscribe_child(id)
     }
 
-    pub(crate) fn live_children(&self) -> Vec<ChildSessionView> {
-        self.state
-            .read()
-            .expect("bridge state lock poisoned")
-            .child_turns
-            .iter()
-            .map(|(child_id, entry)| ChildSessionView {
-                child_session_id: child_id.clone(),
-                agent_name: entry.agent_name.clone(),
-                status: entry.status.clone(),
-                summary: String::new(),
-                timestamp_ms: entry.updated_at_ms,
-                pool_ordinal: 0,
-            })
-            .collect()
-    }
-
     pub(crate) fn replay_and_subscribe(
         &self,
         instance_id: Option<&str>,
@@ -772,11 +743,25 @@ impl ServerBridge {
             .map_err(|error| ApiError::conflict(error.to_string()))
     }
 
-    pub(crate) fn shells(&self) -> Vec<ShellView> {
-        self.state
-            .read()
-            .expect("bridge state lock poisoned")
-            .shell_views()
+    pub(crate) fn apply_shell_event_sequences(
+        &self,
+        instance: crate::session::SessionInstanceId,
+        shells: &mut [ShellView],
+    ) {
+        let state = self.state.read().expect("bridge state lock poisoned");
+        if state.instance_id != instance.to_string() {
+            return;
+        }
+        let sequences: HashMap<_, _> = state
+            .shells
+            .iter()
+            .filter_map(|shell| Some(((shell.id.as_str(), shell.sequence?), shell.event_seq?)))
+            .collect();
+        for shell in shells {
+            if let Some(sequence) = shell.sequence {
+                shell.event_seq = sequences.get(&(shell.id.as_str(), sequence)).copied();
+            }
+        }
     }
 
     pub(crate) async fn submit_shell(&self, id: String, command: String) -> Result<(), ApiError> {
@@ -1276,9 +1261,9 @@ impl ServerBridge {
                         .shell_windows
                         .insert(id.clone(), OutputWindow::default());
                     let view = super::routes::started_shell_view(
-                        &id,
-                        &command,
-                        &session_id,
+                        id.clone(),
+                        command.clone(),
+                        session_id.clone(),
                         sequence,
                         Some(state.latest_seq + 1),
                     );
@@ -2038,7 +2023,7 @@ impl ServerBridge {
                         status: SessionRunStatus::Idle,
                     };
                     state.active_turn = None;
-                    state.child_turns.clear();
+                    state.child_turns = Default::default();
                     state.pending_queue.clear();
                     state.queued_prompts.clear();
                     state.shells.clear();
@@ -2106,7 +2091,7 @@ impl ServerBridge {
                     state.token_usage = token_usage.map(TokenUsageView::from);
                     state.active_turn = None;
                     if loaded {
-                        state.child_turns.clear();
+                        state.child_turns = Default::default();
                         state.pending_queue.clear();
                         state.queued_prompts.clear();
                         state.pending_shells.clear();
@@ -2165,54 +2150,22 @@ impl ServerBridge {
             } => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
-                    let entry = state
-                        .child_turns
-                        .entry(child_session_id.clone())
-                        .or_insert_with(|| ChildLiveState {
-                            agent_name: agent_name
-                                .clone()
-                                .unwrap_or_else(|| "subagent".to_string()),
-                            status: "running".to_string(),
-                            updated_at_ms: now_unix_ms(),
-                        });
-                    if let Some(name) = agent_name.as_ref().filter(|n| !n.trim().is_empty()) {
-                        entry.agent_name = name.clone();
-                    }
-                    entry.updated_at_ms = now_unix_ms();
+                    let entry =
+                        state
+                            .child_turns
+                            .update(&child_session_id, agent_name.as_deref(), &event);
                     let started = matches!(event, SessionEvent::TurnStarted);
-                    let notify = match event {
-                        SessionEvent::TurnStarted => {
-                            entry.status = "running".into();
-                            true
-                        }
-                        SessionEvent::ToolStarted(_)
-                        | SessionEvent::ToolFinished(_)
-                        | SessionEvent::ToolCancelled(_) => true,
-                        SessionEvent::TurnFinished { outcome } => {
-                            entry.status = match outcome {
-                                TurnOutcome::Completed => "completed",
-                                TurnOutcome::Failed => "failed",
-                                TurnOutcome::Interrupted | TurnOutcome::Aborted => "cancelled",
-                            }
-                            .into();
-                            true
-                        }
-                        SessionEvent::Interrupted => {
-                            entry.status = "cancelled".into();
-                            true
-                        }
-                        SessionEvent::Error(_) => {
-                            entry.status = "failed".into();
-                            true
-                        }
-                        SessionEvent::Done => {
-                            if entry.status == "running" {
-                                entry.status = "completed".into();
-                            }
-                            true
-                        }
-                        _ => false,
-                    };
+                    let notify = matches!(
+                        event,
+                        SessionEvent::TurnStarted
+                            | SessionEvent::ToolStarted(_)
+                            | SessionEvent::ToolFinished(_)
+                            | SessionEvent::ToolCancelled(_)
+                            | SessionEvent::TurnFinished { .. }
+                            | SessionEvent::Interrupted
+                            | SessionEvent::Error(_)
+                            | SessionEvent::Done
+                    );
                     let status = entry.status.clone();
                     let name = entry.agent_name.clone();
                     notify.then(|| {
@@ -2240,9 +2193,7 @@ impl ServerBridge {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     let status_str = result.status.as_str().to_string();
-                    if let Some(entry) = state.child_turns.get_mut(&result.child_session_id) {
-                        entry.status = status_str.clone();
-                    }
+                    state.child_turns.finish(&result);
                     let parent_session_id = state.session.id.clone();
                     let child_session_id = result.child_session_id.clone();
                     let restore = |text: &str| {

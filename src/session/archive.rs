@@ -793,19 +793,32 @@ pub(crate) fn delete_session_family(sessions_dir: &Path, session_id: &str) -> Re
     }
 
     // Rows first: a row failure leaves every transcript in place; a missing row is rebuilt on the next listing.
-    crate::event_store::remove_session_index_row(sessions_dir, session_id);
+    crate::event_store::remove_session_index_row(sessions_dir, session_id)?;
     archive_index::remove(sessions_dir, session_id)?;
 
-    for id in &family {
-        remove_file_if_present(&family_live_transcript(sessions_dir, session_id, id));
-        remove_file_if_present(&family_transcript_archive(sessions_dir, session_id, id));
-        remove_file_if_present(&archive_index::artifacts_path(sessions_dir, id));
-        remove_file_if_present(&sessions_dir.join("maps").join(format!("{id}.json")));
+    for id in family.iter().rev() {
         let live_artifacts = sessions_dir.join("artifacts").join(id);
         if let Err(error) = fs::remove_dir_all(&live_artifacts)
             && error.kind() != std::io::ErrorKind::NotFound
         {
-            warn!(path = %live_artifacts.display(), error = %error, "failed to remove session artifacts");
+            return Err(error).with_context(|| {
+                format!(
+                    "failed to remove session artifacts {}",
+                    live_artifacts.display()
+                )
+            });
+        }
+        for path in [
+            archive_index::artifacts_path(sessions_dir, id),
+            sessions_dir.join("maps").join(format!("{id}.json")),
+            family_transcript_archive(sessions_dir, session_id, id),
+            family_live_transcript(sessions_dir, session_id, id),
+        ] {
+            if let Err(error) = fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(error).with_context(|| format!("failed to remove {}", path.display()));
+            }
         }
     }
 
@@ -815,54 +828,36 @@ pub(crate) fn delete_session_family(sessions_dir: &Path, session_id: &str) -> Re
 
 /// Family ids from the live transcripts when present, the archived copies otherwise.
 fn collect_family_ids(sessions_dir: &Path, parent_session_id: &str) -> Result<Vec<String>> {
-    let staging = staging_root(sessions_dir)
-        .join(format!("{parent_session_id}-{}-delete", std::process::id()));
-    let result = collect_family_ids_with_staging(sessions_dir, parent_session_id, &staging);
-    if let Err(error) = fs::remove_dir_all(&staging)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        warn!(path = %staging.display(), error = %error, "failed to remove delete staging");
-    }
-    result
-}
-
-fn collect_family_ids_with_staging(
-    sessions_dir: &Path,
-    parent_session_id: &str,
-    staging: &Path,
-) -> Result<Vec<String>> {
     let mut ids = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut queue = VecDeque::from([parent_session_id.to_string()]);
-    let mut staging_ready = false;
 
     while let Some(id) = queue.pop_front() {
         if !seen.insert(id.clone()) {
             continue;
         }
         let live = family_live_transcript(sessions_dir, parent_session_id, &id);
-        if live.is_file() {
-            ids.push(id.clone());
+        if live
+            .try_exists()
+            .with_context(|| format!("failed to inspect transcript {}", live.display()))?
+        {
+            ids.push(id);
             queue.extend(child_session_ids(&live)?);
             continue;
         }
         let archived = family_transcript_archive(sessions_dir, parent_session_id, &id);
-        if !archived.is_file() {
+        if !archived
+            .try_exists()
+            .with_context(|| format!("failed to inspect transcript {}", archived.display()))?
+        {
             continue;
         }
-        if !staging_ready {
-            fs::create_dir_all(staging).with_context(|| {
-                format!("failed to create delete staging {}", staging.display())
-            })?;
-            staging_ready = true;
-        }
-        let staged = staging.join(format!("{id}.jsonl"));
-        decompress_transcript(&archived, &staged).with_context(|| {
-            format!("failed to read archived transcript {}", archived.display())
-        })?;
-        let records = read_records_allow_partial_tail(&staged)
-            .with_context(|| format!("archived transcript for session {id} is not readable"))?;
-        ids.push(id.clone());
+        let records = if id == parent_session_id {
+            crate::event_store::read_main_session_records_allow_partial_tail(sessions_dir, &id)?
+        } else {
+            crate::event_store::read_child_session_records_allow_partial_tail(sessions_dir, &id)?
+        };
+        ids.push(id);
         queue.extend(child_session_ids_from_records(&records));
     }
 

@@ -3021,40 +3021,57 @@ async fn child_sessions_and_child_messages_endpoints_project_and_restore() {
     )
     .unwrap();
 
-    let list_res: Value = client
-        .get(format!("{}/v1/sessions/current/children", h.base_url))
-        .bearer_auth(&h.token)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let children = list_res["children"].as_array().unwrap();
-    assert_eq!(children.len(), 1);
-    assert_eq!(children[0]["child_session_id"], "child-1");
-    assert_eq!(children[0]["agent_name"], "explorer");
-    assert_eq!(children[0]["status"], "completed");
+    use crate::event_store::archive_index;
+    let root = sessions_dir.join("sess-test-1.jsonl");
+    let child = children_dir.join("child-1.jsonl");
+    let root_archive = archive_index::transcript_path(&sessions_dir, "sess-test-1");
+    let child_archive = archive_index::child_transcript_path(&sessions_dir, "child-1");
+    for archived in [false, true] {
+        if archived {
+            archive_index::ensure_archive_subdirs(&sessions_dir).unwrap();
+            for (path, target) in [(&root, &root_archive), (&child, &child_archive)] {
+                let data = std::fs::read(path).unwrap();
+                std::fs::write(target, zstd::stream::encode_all(&data[..], 1).unwrap()).unwrap();
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        let list_res: Value = client
+            .get(format!("{}/v1/sessions/current/children", h.base_url))
+            .bearer_auth(&h.token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let children = list_res["children"].as_array().unwrap();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0]["child_session_id"], "child-1");
+        assert_eq!(children[0]["agent_name"], "explorer");
+        assert_eq!(children[0]["status"], "completed");
 
-    let msgs_res: Value = client
-        .get(format!(
-            "{}/v1/sessions/current/children/child-1/messages",
-            h.base_url
-        ))
-        .bearer_auth(&h.token)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let messages = msgs_res["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 2);
-    assert_eq!(messages[0]["role"], "user");
-    assert_eq!(
-        messages[1]["text"],
-        "Found /v1/state, /v1/events, and /v1/prompts."
-    );
+        let msgs_res: Value = client
+            .get(format!(
+                "{}/v1/sessions/current/children/child-1/messages",
+                h.base_url
+            ))
+            .bearer_auth(&h.token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let messages = msgs_res["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(
+            messages[1]["text"],
+            "Found /v1/state, /v1/events, and /v1/prompts."
+        );
+    }
+    assert!(root_archive.is_file() && child_archive.is_file());
+    assert!(!root.exists() && !child.exists());
 }
 
 #[tokio::test]
@@ -4999,10 +5016,25 @@ async fn concurrent_shell_retries_share_the_start_result_after_disconnect() {
     let reconnected = submit();
     tokio::pin!(reconnected);
     assert!(futures_util::poll!(reconnected.as_mut()).is_pending());
+    let started = TranscriptRecord {
+        session_id: "sess-test-1".into(),
+        sequence: 1,
+        timestamp_ms: 100,
+        context_branch_id: None,
+        event: TranscriptEvent::UserShellStarted {
+            id: "shell-1".into(),
+            command: "echo hi".into(),
+        },
+    };
+    std::fs::write(
+        harness._tmp.path().join("sessions/sess-test-1.jsonl"),
+        serde_json::to_string(&started).unwrap() + "\n",
+    )
+    .unwrap();
     harness
         .event_tx
         .send(SessionTransportEvent::UserShellStarted {
-            sequence: 42,
+            sequence: started.sequence,
             id: "shell-1".into(),
             session_id: "sess-test-1".into(),
             command: "echo hi".into(),
@@ -5012,6 +5044,47 @@ async fn concurrent_shell_retries_share_the_start_result_after_disconnect() {
         .await
         .unwrap()
         .unwrap();
+    for (stream, chunk) in [
+        (
+            crate::tool::ToolOutputStream::Stdout,
+            "界".repeat(24 * 1024),
+        ),
+        (crate::tool::ToolOutputStream::Stderr, "end".into()),
+    ] {
+        harness
+            .event_tx
+            .send(SessionTransportEvent::UserShellOutput {
+                session_id: "sess-test-1".into(),
+                id: "shell-1".into(),
+                stream,
+                chunk,
+            })
+            .unwrap();
+    }
+    let listed: Value = harness
+        .client()
+        .get(format!("{}/v1/shells", harness.base_url))
+        .bearer_auth(&harness.token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let shells = listed["shells"].as_array().unwrap();
+    assert_eq!(shells.len(), 1);
+    let shell = &shells[0];
+    assert_eq!(shell["status"], "running");
+    assert_eq!(shell["sequence"], started.sequence);
+    assert_eq!(
+        shell["event_seq"].as_u64(),
+        bridge.snapshot().shells[0].event_seq
+    );
+    assert!(shell["event_seq"].is_u64());
+    assert_eq!(shell["stdout"], "界".repeat((64 * 1024 - 3) / 3));
+    assert_eq!(shell["stderr"], "end");
     reply.send(Ok(())).unwrap();
     submit().await.unwrap();
     assert!(harness.engine.try_recv_control().is_err());

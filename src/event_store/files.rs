@@ -1,7 +1,4 @@
-use super::{
-    TranscriptRecord, any_record_where, read_records_allow_partial_tail, record_is_session_content,
-    session_index,
-};
+use super::{any_record_where, record_is_session_content, session_index};
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,15 +21,13 @@ pub(crate) fn child_session_path(base_dir: impl AsRef<Path>, child_session_id: &
 pub(crate) fn read_child_session_records(
     base_dir: impl AsRef<Path>,
     child_session_id: &str,
-) -> Result<Vec<TranscriptRecord>> {
+) -> Result<Vec<super::TranscriptRecord>> {
     super::read_records(child_session_path(base_dir, child_session_id))
 }
 
-pub(crate) fn read_child_session_records_allow_partial_tail(
-    base_dir: impl AsRef<Path>,
-    child_session_id: &str,
-) -> Result<Vec<TranscriptRecord>> {
-    read_records_allow_partial_tail(child_session_path(base_dir, child_session_id))
+pub(crate) fn child_session_exists(base: &Path, id: &str) -> bool {
+    child_session_path(base, id).is_file()
+        || super::archive_index::child_transcript_path(base, id).is_file()
 }
 
 pub fn remove_empty_session_file(path: impl AsRef<Path>) -> Result<bool> {
@@ -52,13 +47,13 @@ pub fn remove_empty_session_file(path: impl AsRef<Path>) -> Result<bool> {
         )
     })?;
     if let (Some(base_dir), Some(session_id)) = (path.parent(), session_id) {
-        session_index::remove_session(base_dir, &session_id);
+        let _ = session_index::remove_session(base_dir, &session_id);
     }
     Ok(true)
 }
 
-pub(crate) fn remove_session_index_row(base_dir: &Path, session_id: &str) {
-    session_index::remove_session(base_dir, session_id);
+pub(crate) fn remove_session_index_row(base_dir: &Path, session_id: &str) -> Result<()> {
+    session_index::remove_session(base_dir, session_id)
 }
 
 pub fn child_sessions_dir(base_dir: impl AsRef<Path>) -> PathBuf {

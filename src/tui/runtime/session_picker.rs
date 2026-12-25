@@ -129,10 +129,7 @@ impl TuiRuntime {
         let Some(root_session_id) = self.state.session_id.as_deref() else {
             return Ok(());
         };
-        let members = crate::session::child_view::project_session_members(
-            &self.sessions_dir,
-            root_session_id,
-        )?;
+        let members = self.manager.members(root_session_id)?;
         let mut items = vec![DialogItem::new(
             root_session_id,
             self.state.t("runtime.root_session"),

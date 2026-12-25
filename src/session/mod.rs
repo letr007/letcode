@@ -97,6 +97,9 @@ pub(crate) use list::{
 };
 pub(crate) use manager::SessionManager;
 pub use ports::SessionCommandHandler;
+pub(crate) use query::{
+    SessionMembers, SessionUserShell, SessionUserShellState, project_user_shells,
+};
 pub(crate) use queue::{SessionQueue, SessionQueueItem, SessionSetting};
 #[cfg(test)]
 pub(crate) use restore::install_prepared_routed_resume_for_agent;

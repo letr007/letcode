@@ -30,7 +30,9 @@ pub(crate) struct SessionView {
     pub queue: SessionQueue,
     pub output: OutputState,
     pub tasks: SessionTasks,
+    pub members: super::SessionMembers,
     pub user_shells: BTreeMap<String, SessionTransportEvent>,
+    pub(super) carried_shells: BTreeMap<String, u64>,
     pub tools: BTreeMap<String, SessionTransportEvent>,
     pub interactions: BTreeMap<InteractionId, SessionTransportEvent>,
 }
@@ -49,7 +51,9 @@ impl SessionView {
             queue: Default::default(),
             output: OutputState::default(),
             tasks: SessionTasks::default(),
+            members: Default::default(),
             user_shells: BTreeMap::new(),
+            carried_shells: BTreeMap::new(),
             tools: BTreeMap::new(),
             interactions: BTreeMap::new(),
         }
@@ -93,6 +97,16 @@ impl SessionView {
         self.output.apply(event);
         self.tasks.apply(event, &self.projection.session_id);
         match event {
+            ChildSessionEvent {
+                child_session_id,
+                agent_name,
+                event,
+                ..
+            } => {
+                self.members
+                    .update(child_session_id, agent_name.as_deref(), event);
+            }
+            BackgroundSubagentCompleted { result, .. } => self.members.finish(result),
             TurnStarted => self.running = true,
             ManualCompactionStarted | CompactionStarted => self.compacting = true,
             CompactionCommitted { .. }
@@ -126,6 +140,7 @@ impl SessionView {
             UserShellStarted { id, .. } => {
                 self.has_content = true;
                 self.updated_at_ms = unix_timestamp_ms();
+                self.carried_shells.remove(id);
                 self.user_shells.insert(id.clone(), event.clone());
             }
             UserShellFinished { id, .. } => {
@@ -164,14 +179,23 @@ impl SessionView {
                     self.projection.model_id = model.clone();
                 }
                 self.runtime_context = Some(runtime_context.clone());
+                self.carried_shells.clear();
                 if matches!(source, SessionResumeSource::Loaded) {
+                    self.members = Default::default();
                     self.interactions.clear();
+                } else {
+                    for (id, event) in &self.user_shells {
+                        if let UserShellStarted { sequence, .. } = event {
+                            self.carried_shells.insert(id.clone(), *sequence);
+                        }
+                    }
                 }
             }
             SessionStarted {
                 runtime_context, ..
             } => {
                 self.runtime_context = Some(runtime_context.clone());
+                self.members = Default::default();
                 self.interactions.clear();
             }
             _ => {}
@@ -328,6 +352,20 @@ impl Publication {
         let mut state = self.0.lock().expect("session publication poisoned");
         directory.update(&state.view);
         state.directory = Some(directory);
+    }
+
+    pub(super) fn members(&self) -> super::SessionMembers {
+        self.0
+            .lock()
+            .expect("session publication poisoned")
+            .view
+            .members
+            .clone()
+    }
+
+    pub(super) fn shell_snapshot(&self) -> super::query::ShellSnapshot {
+        let state = self.0.lock().expect("session publication poisoned");
+        super::query::ShellSnapshot::from(&state.view)
     }
 
     pub(super) fn subscribe(&self, follow_selection: bool) -> SessionSubscription {

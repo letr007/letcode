@@ -888,10 +888,7 @@ async fn interactive_loop(
                     )
                 );
             }
-            ReplCommand::ChildList => match crate::session::child_view::project_session_members(
-                &sessions_dir,
-                &view.session_id,
-            ) {
+            ReplCommand::ChildList => match ingress.manager().members(&view.session_id) {
                 Ok(members) => {
                     println!(
                         "{}",

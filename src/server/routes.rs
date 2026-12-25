@@ -23,14 +23,11 @@ use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
-use crate::event_store::{
-    TranscriptEvent, TranscriptRecord, read_child_session_records_allow_partial_tail,
-};
+use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::projection::{
     SessionContextCursor, SessionHistoryEntryKind, project_session_history_tree,
     selected_source_records,
 };
-use crate::session::child_view::project_session_members;
 use crate::session::lifecycle::ResolveSessionError;
 use crate::session::{
     SessionListSubscription, SessionListUpdate, SessionManager, SessionScope,
@@ -1061,21 +1058,17 @@ async fn list_shells(
         .resolve_session_id(query.session_id.as_deref())?;
     let manager = state.sessions.manager.clone();
     let id_for_task = resolved_id.clone();
-    let mut shells =
+    let (instance, mut shells) =
         tokio::task::spawn_blocking(move || load_session_shell_views(&manager, &id_for_task))
             .await
             .map_err(|error| {
                 ApiError::internal(format!("shell history read join failed: {error}"))
             })?
             .map_err(map_session_load_error)?;
-    if let Ok(bridge) = state.sessions.bridge_for(Some(&resolved_id)) {
-        for live in bridge.shells() {
-            if let Some(existing) = shells.iter_mut().find(|shell| shell.id == live.id) {
-                *existing = live;
-            } else {
-                shells.push(live);
-            }
-        }
+    if let Some(instance) = instance
+        && let Ok(bridge) = state.sessions.bridge_for(Some(&resolved_id))
+    {
+        bridge.apply_shell_event_sequences(instance, &mut shells);
     }
     Ok(Json(ShellListResponse {
         session_id: resolved_id,
@@ -1299,50 +1292,36 @@ async fn get_session_children(
     AxumPath(session_id): AxumPath<String>,
 ) -> Result<Json<ChildSessionsResponse>, ApiError> {
     let resolved_id = state.sessions.resolve_session_id(Some(&session_id))?;
-    let sessions_dir = state.sessions_dir.clone();
+    let manager = state.sessions.manager.clone();
     let id_for_task = resolved_id.clone();
-    let mut children = tokio::task::spawn_blocking(move || {
-        let direct = sessions_dir.join(format!("{id_for_task}.jsonl"));
-        if !direct.is_file() {
-            return Ok::<_, anyhow::Error>(Vec::new());
-        }
-        let members = project_session_members(&sessions_dir, &id_for_task)?;
-        Ok(members
-            .into_iter()
-            .map(|child| {
-                let summary = crate::redact::restore_session_text(
-                    &id_for_task,
-                    &crate::redact::restore_session_text(&child.child_session_id, &child.summary),
-                );
-                ChildSessionView {
-                    child_session_id: child.child_session_id,
-                    agent_name: child.agent_name,
-                    status: child.status,
-                    summary,
-                    timestamp_ms: child.timestamp_ms as u64,
-                    pool_ordinal: child.pool_ordinal,
-                }
-            })
-            .collect::<Vec<_>>())
+    let children = tokio::task::spawn_blocking(move || {
+        let members = manager.members(&id_for_task)?;
+        Ok::<_, anyhow::Error>(
+            members
+                .into_iter()
+                .map(|child| {
+                    let summary = crate::redact::restore_session_text(
+                        &id_for_task,
+                        &crate::redact::restore_session_text(
+                            &child.child_session_id,
+                            &child.summary,
+                        ),
+                    );
+                    ChildSessionView {
+                        child_session_id: child.child_session_id,
+                        agent_name: child.agent_name,
+                        status: child.status,
+                        summary,
+                        timestamp_ms: child.timestamp_ms as u64,
+                        pool_ordinal: child.pool_ordinal,
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
     })
     .await
     .map_err(|error| ApiError::internal(format!("children read join failed: {error}")))?
     .map_err(map_session_load_error)?;
-
-    if let Ok(bridge) = state.sessions.bridge_for(Some(&resolved_id)) {
-        for live in bridge.live_children() {
-            if let Some(existing) = children
-                .iter_mut()
-                .find(|c| c.child_session_id == live.child_session_id)
-            {
-                if existing.status.eq_ignore_ascii_case("running") || live.status == "running" {
-                    existing.status = live.status;
-                }
-            } else {
-                children.push(live);
-            }
-        }
-    }
 
     Ok(Json(ChildSessionsResponse {
         session_id: resolved_id,
@@ -1367,33 +1346,14 @@ async fn get_child_session_messages(
     let live = bridge
         .as_ref()
         .and_then(|bridge| bridge.subscribe_child(&child_id_clean));
-    let live_belongs = bridge.as_ref().is_some_and(|bridge| {
-        bridge
-            .live_children()
-            .iter()
-            .any(|child| child.child_session_id == child_id_clean)
-    });
-    let sessions_dir = state.sessions_dir.clone();
+    let manager = state.sessions.manager.clone();
     let parent_for_task = resolved_parent.clone();
     let child_for_task = child_id_clean.clone();
     let (messages, active_turn) = tokio::task::spawn_blocking(move || {
-        if live.is_none() && !live_belongs {
-            let parent_path = sessions_dir.join(format!("{parent_for_task}.jsonl"));
-            let belongs = parent_path.is_file()
-                && project_session_members(&sessions_dir, &parent_for_task)?
-                    .iter()
-                    .any(|child| child.child_session_id == child_for_task);
-            if !belongs {
-                return Err(anyhow::Error::new(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("child session {child_for_task} not found"),
-                )));
-            }
-        }
         let active_turn = live.as_ref().map(child_active_turn);
         let mut records = match live {
             Some(child) => child.records,
-            None => read_child_session_records_allow_partial_tail(&sessions_dir, &child_for_task)?,
+            None => manager.child_history(&parent_for_task, &child_for_task)?,
         };
         restore_transcript_records_for_session(&mut records, &child_for_task);
         restore_transcript_records_for_session(&mut records, &parent_for_task);
@@ -3850,74 +3810,94 @@ fn load_session_history_messages(
 fn load_session_shell_views(
     manager: &SessionManager,
     session_id: &str,
-) -> anyhow::Result<Vec<ShellView>> {
-    let records = load_session_records(manager, session_id)?;
-    let selected = selected_source_records(
-        &records,
-        SessionContextCursor {
-            branch_id: None,
-            leaf_sequence: None,
-        },
-    )?;
-    Ok(project_shell_views(&selected))
+) -> anyhow::Result<(Option<crate::session::SessionInstanceId>, Vec<ShellView>)> {
+    let resolved = resolve_session_prefix(manager.sessions_dir(), session_id)?;
+    let (instance, shells) = manager.shells(&resolved)?;
+    let values = crate::redact::installed()
+        .and_then(|redactor| crate::redact::session_restore_map(&redactor, Some(&resolved)));
+    let views = shells
+        .into_iter()
+        .map(|(id, shell)| shell_view(id, shell, values.as_deref()))
+        .collect();
+    Ok((instance, views))
 }
 
 pub(crate) fn project_shell_views(records: &[TranscriptRecord]) -> Vec<ShellView> {
-    let mut shells: Vec<ShellView> = Vec::new();
-    let mut indices: HashMap<String, usize> = HashMap::new();
-    for record in records {
-        match &record.event {
-            TranscriptEvent::UserShellStarted { id, command } => {
-                let view =
-                    started_shell_view(id, command, &record.session_id, record.sequence, None);
-                if let Some(&index) = indices.get(id) {
-                    shells[index] = view;
-                } else {
-                    indices.insert(id.clone(), shells.len());
-                    shells.push(view);
+    crate::session::project_user_shells(records)
+        .into_iter()
+        .map(|(id, shell)| shell_view(id, shell, None))
+        .collect()
+}
+
+fn shell_view(
+    id: String,
+    shell: crate::session::SessionUserShell,
+    values: Option<&crate::redact::RestoreMap>,
+) -> ShellView {
+    use crate::session::SessionUserShellState;
+    let mut view = started_shell_view(id, shell.command, shell.session_id, shell.sequence, None);
+    if let Some(values) = values
+        && !matches!(shell.state, SessionUserShellState::Running(_))
+    {
+        view.command = crate::redact::restore_text(values, &view.command);
+    }
+    match shell.state {
+        SessionUserShellState::Running(window) => append_shell_output(&mut view, &window),
+        SessionUserShellState::Interrupted => {
+            view.status = ShellStatus::Error;
+            view.error = Some("interrupted: shell completion was not recorded".into());
+        }
+        SessionUserShellState::Finished(mut result) => {
+            if let Some(values) = values {
+                restore_shell_result(values, &mut result);
+            }
+            match result {
+                Ok(result) => {
+                    view.status = if result.cancelled {
+                        ShellStatus::Cancelled
+                    } else {
+                        ShellStatus::Finished
+                    };
+                    view.stdout = result.stdout.text;
+                    view.stderr = result.stderr.text;
+                    view.stdout_truncated = result.stdout.truncated;
+                    view.stderr_truncated = result.stderr.truncated;
+                    view.exit_code = result.exit_code;
+                    view.cancelled = result.cancelled;
+                }
+                Err(error) => {
+                    view.status = ShellStatus::Error;
+                    view.error = Some(error);
                 }
             }
-            TranscriptEvent::UserShellFinished {
-                id,
-                command,
-                result,
-            } => {
-                let sequence = indices
-                    .get(id)
-                    .and_then(|&index| shells[index].sequence)
-                    .unwrap_or(record.sequence);
-                let view =
-                    shell_view_from_result(id, command, result, &record.session_id, sequence);
-                if let Some(&index) = indices.get(id) {
-                    shells[index] = view;
-                } else {
-                    indices.insert(id.clone(), shells.len());
-                    shells.push(view);
-                }
-            }
-            _ => {}
         }
     }
-    for shell in &mut shells {
-        if shell.status == ShellStatus::Running {
-            shell.status = ShellStatus::Error;
-            shell.error = Some("interrupted: shell completion was not recorded".to_string());
+    view
+}
+
+pub(super) fn append_shell_output(
+    view: &mut ShellView,
+    window: &crate::session::output::OutputWindow,
+) {
+    for (stream, chunk) in window.chunks() {
+        match stream {
+            crate::tool::ToolOutputStream::Stdout => view.stdout.push_str(chunk),
+            crate::tool::ToolOutputStream::Stderr => view.stderr.push_str(chunk),
         }
     }
-    shells
 }
 
 pub(super) fn started_shell_view(
-    id: &str,
-    command: &str,
-    session_id: &str,
+    id: String,
+    command: String,
+    session_id: String,
     sequence: u64,
     event_seq: Option<u64>,
 ) -> ShellView {
     ShellView {
-        id: id.to_owned(),
-        session_id: session_id.to_owned(),
-        command: command.to_owned(),
+        id,
+        session_id,
+        command,
         sequence: Some(sequence),
         event_seq,
         status: ShellStatus::Running,
@@ -3928,51 +3908,6 @@ pub(super) fn started_shell_view(
         exit_code: None,
         cancelled: false,
         error: None,
-    }
-}
-
-fn shell_view_from_result(
-    id: &str,
-    command: &str,
-    result: &std::result::Result<crate::tool::command::ShellResult, String>,
-    session_id: &str,
-    sequence: u64,
-) -> ShellView {
-    match result {
-        Ok(shell) => ShellView {
-            id: id.to_string(),
-            session_id: session_id.to_string(),
-            command: command.to_string(),
-            sequence: Some(sequence),
-            event_seq: None,
-            status: if shell.cancelled {
-                ShellStatus::Cancelled
-            } else {
-                ShellStatus::Finished
-            },
-            stdout: shell.stdout.text.clone(),
-            stderr: shell.stderr.text.clone(),
-            stdout_truncated: shell.stdout.truncated,
-            stderr_truncated: shell.stderr.truncated,
-            exit_code: shell.exit_code,
-            cancelled: shell.cancelled,
-            error: None,
-        },
-        Err(message) => ShellView {
-            id: id.to_string(),
-            session_id: session_id.to_string(),
-            command: command.to_string(),
-            sequence: Some(sequence),
-            event_seq: None,
-            status: ShellStatus::Error,
-            stdout: String::new(),
-            stderr: String::new(),
-            stdout_truncated: false,
-            stderr_truncated: false,
-            exit_code: None,
-            cancelled: false,
-            error: Some(message.clone()),
-        },
     }
 }
 
@@ -4116,6 +4051,20 @@ fn restore_user_message(values: &crate::redact::RestoreMap, content: &mut UserMe
     content.replace_parts(parts);
 }
 
+fn restore_shell_result(
+    values: &crate::redact::RestoreMap,
+    result: &mut Result<crate::tool::command::ShellResult, String>,
+) {
+    use crate::redact::restore_text;
+    match result {
+        Ok(result) => {
+            result.stdout.text = restore_text(values, &result.stdout.text);
+            result.stderr.text = restore_text(values, &result.stderr.text);
+        }
+        Err(error) => *error = restore_text(values, error),
+    }
+}
+
 fn restore_transcript_event(values: &crate::redact::RestoreMap, event: &mut TranscriptEvent) {
     use crate::redact::{restore_text, restore_value};
 
@@ -4137,13 +4086,7 @@ fn restore_transcript_event(values: &crate::redact::RestoreMap, event: &mut Tran
             command, result, ..
         } => {
             *command = restore_text(values, command);
-            match result {
-                Ok(result) => {
-                    result.stdout.text = restore_text(values, &result.stdout.text);
-                    result.stderr.text = restore_text(values, &result.stderr.text);
-                }
-                Err(error) => *error = restore_text(values, error),
-            }
+            restore_shell_result(values, result);
         }
         TranscriptEvent::ToolCallStarted { args, .. } => {
             restore_value(values, args);

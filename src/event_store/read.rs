@@ -23,17 +23,53 @@ pub(crate) fn read_session_history(base: &Path, id: &str) -> Result<Vec<Transcri
     }
     let archive = super::archive_index::transcript_path(base, id);
     if archive.try_exists()? {
-        return read_archive(&archive);
+        return read_archive(&archive, false);
     }
-    read_archive(&super::archive_index::child_transcript_path(base, id))
+    read_archive(
+        &super::archive_index::child_transcript_path(base, id),
+        false,
+    )
 }
 
-pub(super) fn read_archive(path: &Path) -> Result<Vec<TranscriptRecord>> {
+pub(crate) fn read_main_session_records_allow_partial_tail(
+    base: &Path,
+    id: &str,
+) -> Result<Vec<TranscriptRecord>> {
+    read_live_or_archived(
+        &super::files::session_path(base, id),
+        &super::archive_index::transcript_path(base, id),
+    )
+}
+
+pub(crate) fn read_child_session_records_allow_partial_tail(
+    base: impl AsRef<Path>,
+    id: &str,
+) -> Result<Vec<TranscriptRecord>> {
+    let base = base.as_ref();
+    read_live_or_archived(
+        &super::files::child_session_path(base, id),
+        &super::archive_index::child_transcript_path(base, id),
+    )
+}
+
+fn read_live_or_archived(live: &Path, archived: &Path) -> Result<Vec<TranscriptRecord>> {
+    if live
+        .try_exists()
+        .with_context(|| format!("failed to inspect transcript {}", live.display()))?
+    {
+        return super::read_records_allow_partial_tail(live);
+    }
+    read_archive(archived, true)
+}
+
+fn read_archive(path: &Path, allow_partial_tail: bool) -> Result<Vec<TranscriptRecord>> {
     let input = fs::File::open(path)
         .with_context(|| format!("failed to read transcript {}", path.display()))?;
     let mut data = String::new();
-    zstd::stream::read::Decoder::new(input)?.read_to_string(&mut data)?;
-    super::parse_records_content(path, &data, false)
+    zstd::stream::read::Decoder::new(input)
+        .and_then(|mut decoder| decoder.read_to_string(&mut data))
+        .with_context(|| format!("failed to decompress transcript {}", path.display()))?;
+    super::parse_records_content(path, &data, allow_partial_tail)
 }
 
 /// Whether any record satisfies `predicate`, stopping at the first match.

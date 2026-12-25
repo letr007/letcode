@@ -92,22 +92,11 @@ pub(super) fn read_session(
     session_id: &str,
     child: bool,
 ) -> Result<Vec<TranscriptRecord>> {
-    let live = if child {
-        crate::event_store::child_session_path(sessions_dir, session_id)
+    if child {
+        crate::event_store::read_child_session_records_allow_partial_tail(sessions_dir, session_id)
     } else {
-        sessions_dir.join(format!("{session_id}.jsonl"))
-    };
-    if live.exists() {
-        return crate::event_store::read_records_allow_partial_tail(live);
+        crate::event_store::read_main_session_records_allow_partial_tail(sessions_dir, session_id)
     }
-    let archived = if child {
-        crate::event_store::archive_index::child_transcript_path(sessions_dir, session_id)
-    } else {
-        crate::event_store::archive_index::transcript_path(sessions_dir, session_id)
-    };
-    let file = std::fs::File::open(&archived)?;
-    let content = zstd::stream::decode_all(file)?;
-    crate::event_store::parse_records_content(&archived, std::str::from_utf8(&content)?, true)
 }
 
 pub(crate) fn project(

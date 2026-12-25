@@ -124,11 +124,12 @@ pub(crate) fn write_sidecar(base_dir: &Path, file_name: &str, bytes: &[u8]) -> R
     Ok(())
 }
 
-pub(super) fn remove_session(base_dir: &Path, session_id: &str) {
+pub(super) fn remove_session(base_dir: &Path, session_id: &str) -> Result<()> {
     let mut index = load_index(base_dir);
     if index.sessions.remove(session_id).is_some() {
-        let _ = save_index(base_dir, &index);
+        save_index(base_dir, &index)?;
     }
+    Ok(())
 }
 
 /// List sessions using the sidecar index, rescanning only stale or missing rows.

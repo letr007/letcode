@@ -101,6 +101,24 @@ fn deleting_an_archived_family_removes_archive_and_rows() {
 }
 
 #[test]
+fn a_failed_child_removal_keeps_the_parent_available_for_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (parent_id, parent_path, child_id, child_path) = write_family(dir.path());
+    let blocked = archive_index::child_transcript_path(dir.path(), &child_id);
+    fs::create_dir_all(&blocked).unwrap();
+
+    let error = delete_session_family(dir.path(), &parent_id).unwrap_err();
+    assert!(error.to_string().contains(&blocked.display().to_string()));
+    assert!(parent_path.is_file());
+    assert!(child_path.is_file());
+
+    fs::remove_dir(blocked).unwrap();
+    assert_eq!(delete_session_family(dir.path(), &parent_id).unwrap(), 2);
+    assert!(!parent_path.exists());
+    assert!(!child_path.exists());
+}
+
+#[test]
 fn a_locked_member_keeps_the_whole_family() {
     let dir = tempfile::tempdir().unwrap();
     let sessions_dir = dir.path();
@@ -131,6 +149,17 @@ fn idle_family_archives_and_restores_byte_identical() {
     assert_eq!(report.archived_sessions, vec![parent_id.clone()]);
     assert_eq!(report.archived_transcripts, 2);
     assert!(report.original_bytes > report.archived_bytes);
+    let members =
+        crate::session::child_view::project_session_members(dir.path(), &parent_id).unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].child_session_id, child_id);
+    let child =
+        crate::event_store::read_child_session_records_allow_partial_tail(dir.path(), &child_id)
+            .unwrap();
+    assert!(child.iter().any(|record| matches!(
+        &record.event,
+        TranscriptEvent::AssistantTurn(turn) if turn.text().as_deref() == Some("answer")
+    )));
     assert!(!parent_path.exists());
     assert!(!child_path.exists());
     assert!(archive_index::transcript_path(dir.path(), &parent_id).is_file());
