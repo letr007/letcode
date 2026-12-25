@@ -1,18 +1,58 @@
-//! Session-owned idle settings mutations shared by TUI and line CLI.
-//!
-//! These helpers apply agent configuration changes and record transcript
-//! provenance when the value actually changes. Frontends retain presentation
-//! concerns (confirm dialogs, model catalog validation, status printing).
-
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 
 use crate::agent::Agent;
 use crate::configuration::ModelRoute;
 use crate::permission::PermissionMode;
 use crate::request_builder::ModelReasoningEffort;
 use crate::session::TranscriptRecorder;
+
+#[derive(Debug, Default)]
+pub(crate) struct SessionInitialSettings {
+    pub model_id: Option<String>,
+    pub reasoning_effort: Option<ModelReasoningEffort>,
+    pub permission_mode: Option<PermissionMode>,
+    pub fast_mode: Option<Option<crate::fast_mode::FastModeTier>>,
+    pub fake_client: Option<Option<crate::fake::FakeClient>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct InvalidInitialSetting(pub &'static str);
+
+impl std::fmt::Display for InvalidInitialSetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid {}", self.0)
+    }
+}
+
+impl SessionInitialSettings {
+    pub(crate) fn apply(self, agent: &mut Agent) -> Result<()> {
+        if let Some(effort) = self.reasoning_effort
+            && agent.reasoning_effort().as_ref() != Some(&effort)
+        {
+            agent
+                .set_reasoning_effort(effort)
+                .context(InvalidInitialSetting("reasoning_effort"))?;
+        }
+        if let Some(mode) = self.permission_mode {
+            agent.set_permission_mode(mode);
+        }
+        if let Some(tier) = self.fast_mode
+            && !agent.set_fast_mode_tier(tier)
+        {
+            return Err(anyhow!(
+                "unavailable for model '{}'",
+                agent.route_display_name()
+            ))
+            .context(InvalidInitialSetting("fast_mode"));
+        }
+        if let Some(client) = self.fake_client {
+            agent.set_fake_client(client);
+        }
+        Ok(())
+    }
+}
 
 /// The result of a model apply that can disable Fast Mode before transcript
 /// provenance is recorded.

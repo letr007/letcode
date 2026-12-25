@@ -53,18 +53,21 @@ pub(crate) async fn run() -> Result<()> {
     let sessions_dir = config.global.sessions_dir.clone();
     let installation_id = bootstrap.installation_id;
     let manager = crate::session::SessionManager::default();
-    let factory: super::ServerSessionFactory = Arc::new(move |resume| {
+    let factory: super::ServerSessionFactory = Arc::new(move |launch| {
         crate::spawn_server_session(
             configuration.snapshot(),
             &sessions_dir,
             &guidance,
             &manager,
             &installation_id,
-            resume,
+            launch,
         )
     });
     let create = factory.clone();
-    let spawned = tokio::task::spawn_blocking(move || create(None)).await??;
+    let spawned = tokio::task::spawn_blocking(move || {
+        create(super::SessionLaunch::Create(Default::default()))
+    })
+    .await??;
     let auth = Arc::new(AuthManager::new(Some(bootstrap.token.clone()), Vec::new())?);
     let push = Arc::new(PushManager::relay(
         bootstrap.callback_url,

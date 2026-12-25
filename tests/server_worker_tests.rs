@@ -111,6 +111,20 @@ base_url = "http://{address}/v1"
 
 [providers.local.models.fixture-model.capabilities]
 tools = true
+
+[providers.secondary]
+auth.type = "none"
+protocol = "responses"
+model = "session-model"
+base_url = "http://{address}/v1"
+
+[providers.secondary.models.session-model.capabilities]
+reasoning = true
+service_tier = true
+
+[providers.secondary.models.session-model.generation]
+reasoning_effort = "low"
+reasoning_efforts = ["low", "deep"]
 "#,
             sessions = json!(self.sessions.to_str().unwrap()),
             log = json!(self.home.join("letcode.log").to_str().unwrap()),
@@ -840,6 +854,76 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
     )
     .await;
     expect_status(status, 202, "default and global settings", &body);
+
+    let initial = json!({
+        "model_id": "secondary/session-model",
+        "permission_mode": "safe",
+        "reasoning_effort": "deep",
+        "fast_mode": "fast",
+        "fake_client": "codex",
+    });
+    let config_before = std::fs::read(&sandbox.config).unwrap();
+    for (field, value) in [
+        ("model_id", "missing/model"),
+        ("reasoning_effort", "medium"),
+    ] {
+        let mut invalid = initial.clone();
+        invalid[field] = json!(value);
+        let (status, body) = http(supervisor.address, "POST", "/v1/sessions", Some(&invalid)).await;
+        expect_status(status, 400, "invalid initial settings", &body);
+        assert!(
+            json_body(&body, "initial settings error")["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(field)
+        );
+    }
+    let (status, body) = http(supervisor.address, "GET", "/v1/state", None).await;
+    expect_status(
+        status,
+        200,
+        "default session after rejected creation",
+        &body,
+    );
+    assert_eq!(
+        json_body(&body, "unchanged default session")["instance_id"],
+        instance
+    );
+    let (status, body) = http(supervisor.address, "POST", "/v1/sessions", Some(&initial)).await;
+    expect_status(status, 201, "create with initial settings", &body);
+    let created = json_body(&body, "new session");
+    let settings = &created["snapshot"]["settings"];
+    for (field, value) in initial.as_object().unwrap() {
+        assert_eq!(&settings[field], value, "{field}");
+    }
+    assert_eq!(settings["model_label"], "session-model");
+    assert_eq!(std::fs::read(&sandbox.config).unwrap(), config_before);
+    let id = created["session_id"].as_str().unwrap();
+    let records: Vec<Value> = std::fs::read_to_string(sandbox.sessions.join(format!("{id}.jsonl")))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records[0]["kind"], "session_started");
+    assert_eq!(records[0]["model"], initial["model_id"]);
+    assert!(
+        records
+            .iter()
+            .any(|record| record["kind"] == "reasoning_effort_changed"
+                && record["model_id"] == initial["model_id"]
+                && record["effort"] == "deep")
+    );
+    assert!(
+        records.iter().any(
+            |record| record["kind"] == "fake_client_changed" && record["new_client"] == "codex"
+        )
+    );
+    assert!(
+        records
+            .iter()
+            .any(|record| record["kind"] == "permission_mode_changed"
+                && record["new_mode"] == "safe")
+    );
 
     let alpha = open_workspace(&supervisor, &sandbox.alpha).await;
     let beta = open_workspace(&supervisor, &sandbox.beta).await;

@@ -9,6 +9,7 @@ import type {
   ServerSnapshot,
   ShellListResponse,
   SessionActivatedResponse,
+  SessionInitialSettings,
   SessionListResponse,
   SessionTarget,
   SessionHistoryResponse,
@@ -289,8 +290,13 @@ export async function cancelQuestion(
   });
 }
 
-export async function createSession(): Promise<SessionActivatedResponse | undefined> {
-  return request<SessionActivatedResponse | undefined>("/v1/sessions", { method: "POST" });
+export async function createSession(
+  settings?: SessionInitialSettings,
+): Promise<SessionActivatedResponse | undefined> {
+  return request<SessionActivatedResponse | undefined>("/v1/sessions", {
+    method: "POST",
+    body: JSON.stringify(settings),
+  });
 }
 
 export async function resumeSession(

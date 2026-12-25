@@ -461,11 +461,9 @@ fn spawn_server_session(
     guidance: &Arc<Guidance>,
     manager: &session::SessionManager,
     installation_id: &str,
-    resume_session_id: Option<String>,
+    launch: server::SessionLaunch,
 ) -> Result<server::SpawnedServerSession> {
     let config = Arc::clone(&snapshot.config);
-    let (_, active_provider) = config.active_provider();
-    let active_route = config.active_route();
     let api_key_hint = format!(
         "Set [providers.<name>.auth].credential in {} or set <NAME>_API_KEY environment variable.",
         config.config_path.display(),
@@ -482,6 +480,30 @@ fn spawn_server_session(
         .collect::<IndexMap<_, _>>();
 
     let (mut agent, startup_notices) = primary_agent(&config, Arc::clone(guidance))?;
+    let mut engine_config = session_engine_config(
+        &config,
+        provider_api_key_hints,
+        api_key_hint,
+        startup_notices,
+    );
+
+    engine_config.sessions_dir = sessions_dir.to_path_buf();
+    engine_config.manager = manager.clone();
+    engine_config.follow_selection = false;
+
+    let active_route = match &launch {
+        server::SessionLaunch::Create(settings) => match &settings.model_id {
+            Some(id) => engine_config
+                .model_routes
+                .get(id)
+                .cloned()
+                .ok_or_else(|| anyhow!("unknown model: {id}"))
+                .context(session::settings::InvalidInitialSetting("model_id"))?,
+            None => config.active_route(),
+        },
+        server::SessionLaunch::Resume(_) => config.active_route(),
+    };
+    let active_provider = &config.providers[&active_route.provider];
     let startup_preferences = tui::preferences::TuiPreferences::load_from_dir(&config.config_dir);
     agent.set_fast_mode(FastMode::restore(
         startup_preferences.fast_mode_tier.as_deref(),
@@ -538,19 +560,11 @@ fn spawn_server_session(
     agent.set_primary_route_factory(primary_route_factory);
     install_expert_route_factory(&mut agent, &config)?;
 
-    let mut engine_config = session_engine_config(
-        &config,
-        provider_api_key_hints,
-        api_key_hint,
-        startup_notices,
-    );
-
-    engine_config.sessions_dir = sessions_dir.to_path_buf();
-    engine_config.manager = manager.clone();
-    engine_config.follow_selection = false;
-
-    match resume_session_id {
-        None => {
+    match launch {
+        server::SessionLaunch::Create(settings) => {
+            let default_effort = agent.reasoning_effort();
+            settings.apply(&mut agent)?;
+            let reasoning_effort = agent.reasoning_effort();
             let recorder = Arc::new(Mutex::new(TranscriptRecorder::create(sessions_dir)?));
             configure_agent_runtime_snapshot_provider(&mut agent, &recorder);
             agent.set_context_scope_state(
@@ -566,10 +580,26 @@ fn spawn_server_session(
                 recorder.record_session_workspace(event_store::workspace_root(
                     guidance.workspace.root(),
                 ))?;
+                if agent.permission_mode() != config.permissions.mode {
+                    recorder.record_permission_mode_changed(
+                        config.permissions.mode.to_string(),
+                        agent.permission_mode().to_string(),
+                    )?;
+                }
+                if let Some(effort) = &reasoning_effort
+                    && Some(effort) != default_effort.as_ref()
+                {
+                    recorder.record_reasoning_effort_changed(
+                        active_route.display_name(),
+                        effort.clone(),
+                    )?;
+                }
+                if let Some(client) = agent.fake_client() {
+                    recorder.record_fake_client_changed(None, Some(client))?;
+                }
                 sync_agent_context_scope_from_recorder(&mut agent, &recorder)?;
             }
             let model_label = active_provider.model_label(&active_route.model);
-            let reasoning_effort = agent.reasoning_effort();
             let (engine, projection) = session::SessionEngine::start(
                 agent,
                 recorder,
@@ -588,7 +618,7 @@ fn spawn_server_session(
                 records: Vec::new(),
             })
         }
-        Some(raw_session_id) => {
+        server::SessionLaunch::Resume(raw_session_id) => {
             let resolved_id = session::resolve_session_prefix(sessions_dir, &raw_session_id)?;
             let prepared = session::prepare_resume_package(sessions_dir, resolved_id)?;
             let route = session::restore::prepare_restored_model_route(

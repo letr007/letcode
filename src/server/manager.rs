@@ -6,6 +6,7 @@ use anyhow::Result;
 use tokio::sync::{broadcast, watch};
 
 use crate::request_builder::ModelReasoningEffort;
+use crate::session::settings::{InvalidInitialSetting, SessionInitialSettings};
 use crate::session::{SessionEngine, SessionEngineProjection};
 
 use super::bridge::{ServerBridge, ServerInitialState};
@@ -28,8 +29,13 @@ pub struct SpawnedServerSession {
     pub records: Vec<crate::event_store::TranscriptRecord>,
 }
 
-pub type ServerSessionFactory =
-    Arc<dyn Fn(Option<String>) -> Result<SpawnedServerSession> + Send + Sync>;
+pub(crate) enum SessionLaunch {
+    Create(SessionInitialSettings),
+    Resume(String),
+}
+
+pub(crate) type ServerSessionFactory =
+    Arc<dyn Fn(SessionLaunch) -> Result<SpawnedServerSession> + Send + Sync>;
 
 #[derive(Clone)]
 pub(super) enum ListUpdate {
@@ -204,15 +210,22 @@ impl SessionManager {
 
     pub(crate) async fn create_session(
         self: &Arc<Self>,
+        settings: SessionInitialSettings,
     ) -> Result<Option<SessionActivatedResponse>, ApiError> {
         let Some(factory) = self.factory.clone() else {
             self.bridge_for(None)?.new_session()?;
             return Ok(None);
         };
-        let spawned = tokio::task::spawn_blocking(move || factory(None))
+        let spawned = tokio::task::spawn_blocking(move || factory(SessionLaunch::Create(settings)))
             .await
             .map_err(|error| ApiError::internal(format!("failed to create session: {error}")))?
-            .map_err(|error| ApiError::internal(error.to_string()))?;
+            .map_err(|error| {
+                if error.is::<InvalidInitialSetting>() {
+                    ApiError::bad_request(format!("{error:#}"))
+                } else {
+                    ApiError::internal(format!("{error:#}"))
+                }
+            })?;
 
         let (_, bridge) = self.register_spawned_session(spawned)?;
         let snapshot = bridge.snapshot();
@@ -243,7 +256,7 @@ impl SessionManager {
         }
 
         let target = session_id.clone();
-        let spawned = tokio::task::spawn_blocking(move || factory(Some(target)))
+        let spawned = tokio::task::spawn_blocking(move || factory(SessionLaunch::Resume(target)))
             .await
             .map_err(|error| ApiError::internal(format!("failed to open session: {error}")))?
             .map_err(|error| {

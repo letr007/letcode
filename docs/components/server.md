@@ -59,7 +59,9 @@ SessionManager 为每个运行实例分配 `instance_id`。Web Server 从 [Sessi
 | `instance_id` | 一个运行实例 | 将会话详情订阅和控制请求绑定到目标实例 |
 | `seq` | 实例内的事件流 | 定位已收到的事件，供断线后补发 |
 
-Web UI 新建会话时随请求提交[初始设置](session.md#启动与运行资源)。创建请求返回的会话快照包含已生效的设置。客户端通过 `POST /v1/sessions/{id}/resume` 打开已有会话。SessionManager 复用活动实例，或从历史恢复新实例。创建、恢复和读取当前视图的响应都包含 `instance_id`。
+Web UI 通过 `POST /v1/sessions` 新建会话。请求体可包含五项[初始设置](session.md#启动与运行资源)，分别为 `model_id`、`reasoning_effort`、`permission_mode`、`fast_mode` 和 `fake_client`。省略的字段沿用启动默认值。`fast_mode` 和 `fake_client` 取 `null` 时关闭对应功能。初始设置在首次返回的会话快照中生效。
+
+客户端通过 `POST /v1/sessions/{id}/resume` 打开已有会话。SessionManager 复用活动实例，或从历史恢复新实例。创建、恢复和读取当前视图的响应都包含 `instance_id`。
 
 客户端按 `session_id` 查询[会话记录](session.md#会话查询)，可分页读取历史消息、查看分支树、查询 Shell 命令和子会话列表。
 

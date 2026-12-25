@@ -17,7 +17,7 @@ use web_push_native::p256::SecretKey;
 
 use super::auth::AuthManager;
 use super::bridge::{ServerBridge, ServerInitialState};
-use super::manager::{ServerSessionFactory, SessionManager, SpawnedServerSession};
+use super::manager::{ServerSessionFactory, SessionLaunch, SessionManager, SpawnedServerSession};
 use super::protocol::{HistorySkills, ModelOptionView};
 use super::push::{PushManager, PushNotificationPayload};
 use super::routes::{
@@ -3756,10 +3756,10 @@ async fn multi_session_concurrency_and_cross_session_routing() {
     let handles_for_factory = spawned_handles.clone();
     let sessions_dir_for_factory = sessions_dir.clone();
 
-    let factory: ServerSessionFactory = Arc::new(move |resume_id| {
-        let session_id = match resume_id {
-            Some(id) => id,
-            None => {
+    let factory: ServerSessionFactory = Arc::new(move |launch| {
+        let session_id = match launch {
+            SessionLaunch::Resume(id) => id,
+            SessionLaunch::Create(_) => {
                 let n = next_id.fetch_add(1, Ordering::Relaxed);
                 let id = format!("sess-{n}");
                 let record = serde_json::to_string(&TranscriptRecord {
@@ -4145,10 +4145,10 @@ async fn session_list_includes_all_active_drafts() {
     > = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let next_id = Arc::new(AtomicUsize::new(2));
     let handles_for_factory = spawned_handles.clone();
-    let factory: ServerSessionFactory = Arc::new(move |resume_id| {
-        let session_id = match resume_id {
-            Some(id) => id,
-            None => format!("sess-{}", next_id.fetch_add(1, Ordering::Relaxed)),
+    let factory: ServerSessionFactory = Arc::new(move |launch| {
+        let session_id = match launch {
+            SessionLaunch::Resume(id) => id,
+            SessionLaunch::Create(_) => format!("sess-{}", next_id.fetch_add(1, Ordering::Relaxed)),
         };
         let (engine, ctrl_rx, event_tx) = SessionEngine::new_managed();
         handles_for_factory
@@ -5354,10 +5354,10 @@ async fn session_list_stays_available_after_closing_or_deleting_the_last_instanc
     > = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let next_id = Arc::new(AtomicUsize::new(2));
     let handles_for_factory = spawned_handles.clone();
-    let factory: ServerSessionFactory = Arc::new(move |resume_id| {
-        let session_id = match resume_id {
-            Some(id) => id,
-            None => format!("sess-{}", next_id.fetch_add(1, Ordering::Relaxed)),
+    let factory: ServerSessionFactory = Arc::new(move |launch| {
+        let session_id = match launch {
+            SessionLaunch::Resume(id) => id,
+            SessionLaunch::Create(_) => format!("sess-{}", next_id.fetch_add(1, Ordering::Relaxed)),
         };
         let (engine, ctrl_rx, event_tx) = SessionEngine::new_managed();
         handles_for_factory

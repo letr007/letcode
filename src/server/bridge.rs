@@ -12,7 +12,6 @@ use tokio::time::{Instant, Sleep};
 
 use crate::fake::FakeClient;
 use crate::fast_mode::FastModeTier;
-use crate::permission::PermissionMode;
 use crate::projection::restore_latest_todo_snapshot;
 use crate::request_builder::ModelReasoningEffort;
 use crate::session::{
@@ -1125,46 +1124,38 @@ impl ServerBridge {
         self.submit_command(SessionCommand::Compact)
     }
 
-    pub(crate) fn update_settings(&self, request: UpdateSettingsRequest) -> Result<(), ApiError> {
+    pub(crate) fn update_settings(
+        &self,
+        mut request: UpdateSettingsRequest,
+    ) -> Result<(), ApiError> {
+        let toggle_mcp_server = request.toggle_mcp_server.take();
+        let effort = request
+            .reasoning_effort
+            .take()
+            .map(|raw| {
+                parse_reasoning_effort(&raw).ok_or_else(|| {
+                    ApiError::bad_request(format!("unknown reasoning_effort: {raw}"))
+                })
+            })
+            .transpose()?;
+        let settings = request.session_settings()?;
         let mut commands = Vec::new();
-        if let Some(model_id) = request.model_id {
-            let model_id = model_id.trim().to_string();
-            if model_id.is_empty() {
-                return Err(ApiError::bad_request("model_id must not be empty"));
-            }
+        if let Some(model_id) = settings.model_id {
             commands.push(SessionCommand::SetModel(model_id));
         }
-        if let Some(effort_raw) = request.reasoning_effort {
-            let effort = parse_reasoning_effort(&effort_raw).ok_or_else(|| {
-                ApiError::bad_request(format!("unknown reasoning_effort: {effort_raw}"))
-            })?;
+        if let Some(effort) = effort {
             commands.push(SessionCommand::SetReasoningEffort(effort));
         }
-        if let Some(mode_raw) = request.permission_mode {
-            let mode = PermissionMode::parse(&mode_raw).ok_or_else(|| {
-                ApiError::bad_request(format!("unknown permission_mode: {mode_raw}"))
-            })?;
+        if let Some(mode) = settings.permission_mode {
             commands.push(SessionCommand::SetPermissionMode(mode));
         }
-        if let Some(fast_opt) = request.fast_mode {
-            let tier = match fast_opt.as_deref().map(str::trim) {
-                None | Some("") | Some("off") => None,
-                Some(other) => Some(FastModeTier::parse(other).ok_or_else(|| {
-                    ApiError::bad_request(format!("unknown fast_mode tier: {other}"))
-                })?),
-            };
+        if let Some(tier) = settings.fast_mode {
             commands.push(SessionCommand::SetFastMode(tier));
         }
-        if let Some(fake_opt) = request.fake_client {
-            let client = match fake_opt.as_deref().map(str::trim) {
-                None | Some("") | Some("off") => None,
-                Some(other) => Some(FakeClient::parse(other).ok_or_else(|| {
-                    ApiError::bad_request(format!("unknown fake_client: {other}"))
-                })?),
-            };
+        if let Some(client) = settings.fake_client {
             commands.push(SessionCommand::SetFakeClient(client));
         }
-        if let Some(server_name) = request.toggle_mcp_server {
+        if let Some(server_name) = toggle_mcp_server {
             let server_name = server_name.trim().to_string();
             if server_name.is_empty() {
                 return Err(ApiError::bad_request("toggle_mcp_server must not be empty"));

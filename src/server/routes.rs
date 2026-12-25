@@ -1173,8 +1173,18 @@ async fn session_list(state: &AppState) -> Result<SessionListResponse, ApiError>
     Ok(SessionListResponse { sessions: active })
 }
 
-async fn create_session(State(state): State<AppState>) -> Result<Response, ApiError> {
-    match state.sessions.create_session().await? {
+async fn create_session(
+    State(state): State<AppState>,
+    body: axum::body::Bytes,
+) -> Result<Response, ApiError> {
+    let settings = if body.is_empty() {
+        Default::default()
+    } else {
+        let Json(request) = Json::<UpdateSettingsRequest>::from_bytes(&body)
+            .map_err(|error| ApiError::bad_request(error.body_text()))?;
+        request.session_settings()?
+    };
+    match state.sessions.create_session(settings).await? {
         Some(activated) => Ok((StatusCode::CREATED, Json(activated)).into_response()),
         None => Ok(StatusCode::ACCEPTED.into_response()),
     }

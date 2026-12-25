@@ -417,13 +417,16 @@ export interface VapidPublicKeyResponse {
 
 export type PermissionDecisionKind = "allow_once" | "allow_always" | "deny";
 
-export interface UpdateSettingsRequest {
-  session_id?: string;
+export interface SessionInitialSettings {
   model_id?: string;
   reasoning_effort?: string;
   permission_mode?: string;
   fast_mode?: string | null;
   fake_client?: string | null;
+}
+
+export interface UpdateSettingsRequest extends SessionInitialSettings {
+  session_id?: string;
   redact_enabled?: boolean;
   toggle_mcp_server?: string;
 }

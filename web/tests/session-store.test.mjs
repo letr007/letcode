@@ -407,46 +407,39 @@ test("redaction reflects the session update after saving the setting", async () 
 test("creating a session inherits the previous session settings", async () => {
   app.store.messages.push({ id: "old", role: "user", text: "previous" });
   for (const session of app.store.sessions) session.is_empty_draft = false;
-  const created = makeSnapshot("B", 6, {
-    model_id: "openai/gpt-4",
-    model_label: "GPT-4",
-    reasoning_effort: "low",
-    permission_mode: "safe",
-    fast_mode: null,
-    fake_client: null,
-    mcp_servers: [{ name: "docs", enabled: false }],
-  });
-  const settingsRequests = [];
+  const requests = [];
   override = (url, init) => {
     if (url.pathname === "/v1/sessions" && init?.method === "POST") {
-      return Response.json({ session_id: "B", instance_id: created.instance_id, snapshot: created });
+      const settings = JSON.parse(init.body);
+      requests.push(settings);
+      const snapshot = makeSnapshot("B", 6, {
+        ...settings,
+        model_label: "Inherited model",
+        mcp_servers: [{ name: "docs", enabled: false }],
+      });
+      return Response.json({ session_id: "B", instance_id: snapshot.instance_id, snapshot });
     }
-    if (url.pathname === "/v1/sessions" && init?.method !== "POST") {
+    if (url.pathname === "/v1/sessions") {
       return Response.json({ sessions: [{ id: "A", is_empty_draft: false }] });
     }
     if (url.pathname === "/v1/settings" && init?.method === "PATCH") {
-      settingsRequests.push(JSON.parse(init.body));
+      requests.push(JSON.parse(init.body));
       return new Response(null, { status: 202 });
     }
-    return undefined;
   };
 
   await app.startNewSession();
 
   assert.equal(app.store.snapshot.session.id, "B");
-  assert.deepEqual(settingsRequests, [
-    {
-      model_id: "openai/gpt-5",
-      permission_mode: "default",
-      fast_mode: null,
-      fake_client: null,
-      reasoning_effort: "medium",
-    },
-    { toggle_mcp_server: "docs" },
-  ]);
-  assert.equal(app.store.snapshot.settings.model_id, "openai/gpt-5");
-  assert.equal(app.store.snapshot.settings.permission_mode, "default");
-  assert.equal(app.store.snapshot.settings.reasoning_effort, "medium");
+  assert.deepEqual(requests, [{
+    model_id: "openai/gpt-5",
+    permission_mode: "default",
+    fast_mode: null,
+    fake_client: null,
+    reasoning_effort: "medium",
+  }]);
+  assert.equal(app.store.snapshot.settings.model_label, "Inherited model");
+  assert.equal(app.store.snapshot.settings.mcp_servers[0].enabled, false);
 });
 
 test("a remote session switch selects and reconnects the effective session", async () => {

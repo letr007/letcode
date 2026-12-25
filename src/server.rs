@@ -19,7 +19,7 @@ use anyhow::{Context, Result, bail};
 use crate::configuration::ServerConfig;
 use crate::tui::i18n::Translator;
 
-pub use manager::{ServerSessionFactory, SpawnedServerSession};
+pub(crate) use manager::{ServerSessionFactory, SessionLaunch, SpawnedServerSession};
 pub(crate) use protocol::{
     ModelOptionView, PromptCompositionView, SkillCardView, TodoItemView, TokenUsageView,
 };

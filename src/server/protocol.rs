@@ -4,6 +4,10 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::fake::FakeClient;
+use crate::fast_mode::FastModeTier;
+use crate::permission::PermissionMode;
+use crate::session::settings::SessionInitialSettings;
 use crate::subagent::StructuredSubagentResult;
 use crate::tool::QuestionSpec;
 
@@ -202,6 +206,47 @@ pub(crate) struct UpdateSettingsRequest {
     pub redact_enabled: Option<bool>,
     #[serde(default)]
     pub toggle_mcp_server: Option<String>,
+}
+
+impl UpdateSettingsRequest {
+    pub(super) fn session_settings(self) -> Result<SessionInitialSettings, ApiError> {
+        let mut settings = SessionInitialSettings {
+            reasoning_effort: self.reasoning_effort.map(Into::into),
+            ..Default::default()
+        };
+        if let Some(model_id) = self.model_id {
+            let model_id = model_id.trim().to_string();
+            if model_id.is_empty() {
+                return Err(ApiError::bad_request("model_id must not be empty"));
+            }
+            settings.model_id = Some(model_id);
+        }
+        if let Some(mode_raw) = self.permission_mode {
+            let mode = PermissionMode::parse(&mode_raw).ok_or_else(|| {
+                ApiError::bad_request(format!("unknown permission_mode: {mode_raw}"))
+            })?;
+            settings.permission_mode = Some(mode);
+        }
+        if let Some(fast_opt) = self.fast_mode {
+            let tier = match fast_opt.as_deref().map(str::trim) {
+                None | Some("") | Some("off") => None,
+                Some(other) => Some(FastModeTier::parse(other).ok_or_else(|| {
+                    ApiError::bad_request(format!("unknown fast_mode tier: {other}"))
+                })?),
+            };
+            settings.fast_mode = Some(tier);
+        }
+        if let Some(fake_opt) = self.fake_client {
+            let client = match fake_opt.as_deref().map(str::trim) {
+                None | Some("") | Some("off") => None,
+                Some(other) => Some(FakeClient::parse(other).ok_or_else(|| {
+                    ApiError::bad_request(format!("unknown fake_client: {other}"))
+                })?),
+            };
+            settings.fake_client = Some(client);
+        }
+        Ok(settings)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
