@@ -1,10 +1,5 @@
-//! Child/parent session view projection shared by frontends.
-//!
-//! Phase R extracts navigation selection and restore projection for child and
-//! parent transcript viewing. Event emission remains frontend-owned.
-
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
@@ -20,7 +15,10 @@ use crate::runtime_context::RuntimeActiveContext;
 use crate::session::restore::{
     default_resume_cursor, project_runtime_restore_snapshot_with_children,
 };
-use crate::session::{ChildNavigation, TranscriptRecorder};
+use crate::session::runner::SessionTransportEventSender;
+use crate::session::{
+    ChildNavigation, ErrorEvent, NoticeEvent, NoticeId, SessionTransportEvent, TranscriptRecorder,
+};
 use crate::subagent::SubagentPool;
 
 /// Streaming assistant text of a child session that is still in flight.
@@ -168,7 +166,7 @@ pub fn project_child_session_view_from_file(
     project_child_session_view_with_children(
         sessions_dir,
         parent_session_id,
-        children,
+        &children,
         navigation,
         anchor_child_session_id,
         live_text,
@@ -229,12 +227,12 @@ pub(crate) fn project_members_from_records(
 fn project_child_session_view_with_children(
     sessions_dir: &Path,
     parent_session_id: String,
-    children: Vec<ChildSessionSummary>,
+    children: &[ChildSessionSummary],
     navigation: ChildNavigation,
     anchor_child_session_id: Option<&str>,
     live_text: &ChildLiveText,
 ) -> Result<Option<ChildViewProjection>> {
-    let Some(index) = select_child_navigation_index(&children, navigation, anchor_child_session_id)
+    let Some(index) = select_child_navigation_index(children, navigation, anchor_child_session_id)
     else {
         return Ok(None);
     };
@@ -258,8 +256,276 @@ fn project_child_session_view_with_children(
         pool_ordinal: child.pool_ordinal,
         records,
         runtime_context,
-        in_progress_assistant_text: live_text.get(&child.child_session_id),
+        in_progress_assistant_text: if child.status == "running" {
+            live_text.get(&child.child_session_id)
+        } else {
+            live_text.clear(&child.child_session_id);
+            None
+        },
     }))
+}
+
+pub(super) struct ChildView {
+    transcript: Arc<Mutex<TranscriptRecorder>>,
+    events: SessionTransportEventSender,
+    sessions_dir: PathBuf,
+    pub(super) live_text: ChildLiveText,
+    selected: Option<Selection>,
+    refresh: tokio::time::Interval,
+}
+
+pub(super) struct Selection {
+    parent_id: String,
+    child_id: String,
+    shown: Position,
+    journals: Option<Journals>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Position {
+    last_sequence: Option<u64>,
+    index: usize,
+    total: usize,
+}
+
+#[derive(PartialEq, Eq)]
+struct Journals {
+    parent: Option<JournalFingerprint>,
+    members: HashMap<String, Option<JournalFingerprint>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct JournalFingerprint {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn journal_fingerprint(path: &Path) -> Option<JournalFingerprint> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some(JournalFingerprint {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+    })
+}
+
+impl ChildView {
+    pub(super) fn new(
+        transcript: &Arc<Mutex<TranscriptRecorder>>,
+        events: &SessionTransportEventSender,
+        sessions_dir: &Path,
+        live_text: ChildLiveText,
+    ) -> Self {
+        let mut refresh = tokio::time::interval(std::time::Duration::from_millis(250));
+        refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        Self {
+            transcript: Arc::clone(transcript),
+            events: events.clone(),
+            sessions_dir: sessions_dir.to_owned(),
+            live_text,
+            selected: None,
+            refresh,
+        }
+    }
+
+    pub(super) fn child(&mut self, navigation: ChildNavigation, anchor: Option<&str>) {
+        if navigation == ChildNavigation::Toggle && self.selected.is_some() {
+            return self.parent();
+        }
+        if let Some(selected) = emit_view_child(
+            &self.transcript,
+            &self.events,
+            Some(&self.sessions_dir),
+            navigation,
+            anchor,
+            &self.live_text,
+        ) {
+            self.selected = Some(selected);
+        }
+    }
+
+    pub(super) fn parent(&mut self) {
+        emit_view_parent(&self.transcript, &self.events, Some(&self.sessions_dir));
+        self.selected = None;
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.selected = None;
+        if let Ok(mut pending) = self.live_text.inner.lock() {
+            pending.clear();
+        }
+    }
+
+    pub(super) async fn refresh_when_due(&mut self) {
+        if self.selected.is_none() {
+            return std::future::pending().await;
+        }
+        self.refresh.tick().await;
+        if let Err(error) = self.refresh() {
+            let _ = self
+                .events
+                .send(SessionTransportEvent::Error(ErrorEvent::new(format!(
+                    "failed to refresh child transcript: {error}"
+                ))));
+        }
+    }
+
+    fn refresh(&mut self) -> Result<()> {
+        let Some(selected) = self.selected.as_mut() else {
+            return Ok(());
+        };
+        let recorder = self
+            .transcript
+            .lock()
+            .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+        let parent = journal_fingerprint(recorder.path());
+        drop(recorder);
+        let members = selected
+            .journals
+            .iter()
+            .flat_map(|journals| journals.members.keys())
+            .map(|id| {
+                let path = crate::event_store::child_session_path(&self.sessions_dir, id);
+                (id.clone(), journal_fingerprint(&path))
+            })
+            .collect();
+        let mut journals = Journals { parent, members };
+        if selected.journals.as_ref() == Some(&journals) {
+            return Ok(());
+        }
+        let children = project_session_members(&self.sessions_dir, &selected.parent_id)?;
+        let Some(view) = project_child_session_view_with_children(
+            &self.sessions_dir,
+            selected.parent_id.clone(),
+            &children,
+            ChildNavigation::Session(selected.child_id.clone()),
+            None,
+            &self.live_text,
+        )?
+        else {
+            return Ok(());
+        };
+        let position = view.position();
+        if position != selected.shown {
+            view.send(&self.events);
+            selected.shown = position;
+        }
+        let members = children
+            .into_iter()
+            .map(|child| {
+                let id = child.child_session_id;
+                let fingerprint = journals.members.remove(&id).flatten();
+                (id, fingerprint)
+            })
+            .collect();
+        journals.members = members;
+        selected.journals = Some(journals);
+        Ok(())
+    }
+}
+
+impl ChildViewProjection {
+    fn position(&self) -> Position {
+        Position {
+            last_sequence: self.records.last().map(|record| record.sequence),
+            index: self.index,
+            total: self.total,
+        }
+    }
+
+    fn send(self, events: &SessionTransportEventSender) {
+        let _ = events.send(SessionTransportEvent::ChildSessionViewed {
+            parent_session_id: self.parent_session_id,
+            child_session_id: self.child_session_id,
+            agent_name: self.agent_name,
+            index: self.index,
+            total: self.total,
+            pool_ordinal: self.pool_ordinal,
+            records: self.records,
+            runtime_context: self.runtime_context,
+            in_progress_assistant_text: self.in_progress_assistant_text,
+        });
+    }
+}
+
+pub(super) fn emit_view_parent(
+    transcript: &Arc<Mutex<TranscriptRecorder>>,
+    event_tx: &SessionTransportEventSender,
+    sessions_dir: Option<&Path>,
+) {
+    let dir = match sessions_dir.map(Path::to_path_buf) {
+        Some(dir) => Ok(dir),
+        None => sessions_dir_from_transcript(transcript),
+    };
+    match dir.and_then(|dir| project_parent_session_view(transcript, dir)) {
+        Ok(projected) => {
+            let snapshot = projected.snapshot;
+            let _ = event_tx.send(SessionTransportEvent::ParentSessionViewed {
+                session_id: snapshot.session_id,
+                branch_id: snapshot.branch_id,
+                records: snapshot.records,
+                model_id: snapshot.latest_model,
+                token_usage: None,
+                runtime_context: projected.runtime_context,
+            });
+        }
+        Err(error) => {
+            let _ = event_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!(
+                "failed to view parent transcript: {error}"
+            ))));
+        }
+    }
+}
+
+pub(super) fn emit_view_child(
+    transcript: &Arc<Mutex<TranscriptRecorder>>,
+    event_tx: &SessionTransportEventSender,
+    sessions_dir: Option<&Path>,
+    navigation: ChildNavigation,
+    anchor_child_session_id: Option<&str>,
+    live_text: &ChildLiveText,
+) -> Option<Selection> {
+    let dir = match sessions_dir.map(Path::to_path_buf) {
+        Some(dir) => Ok(dir),
+        None => sessions_dir_from_transcript(transcript),
+    };
+    match dir.and_then(|dir| {
+        let parent_session_id = transcript
+            .lock()
+            .map_err(|_| anyhow!("transcript recorder poisoned"))?
+            .session_id()
+            .to_string();
+        project_child_session_view_from_file(
+            dir,
+            parent_session_id,
+            navigation,
+            anchor_child_session_id,
+            live_text,
+        )
+    }) {
+        Ok(None) => {
+            let _ = event_tx.send(SessionTransportEvent::Notice(
+                NoticeEvent::info("No child subagent transcripts for this session")
+                    .with_message_id(NoticeId::NoChildTranscripts),
+            ));
+            None
+        }
+        Ok(Some(view)) => {
+            let selected = Selection {
+                parent_id: view.parent_session_id.clone(),
+                child_id: view.child_session_id.clone(),
+                shown: view.position(),
+                journals: None,
+            };
+            view.send(event_tx);
+            Some(selected)
+        }
+        Err(error) => {
+            let _ = event_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!(
+                "failed to view child transcript: {error}"
+            ))));
+            None
+        }
+    }
 }
 
 #[cfg(test)]

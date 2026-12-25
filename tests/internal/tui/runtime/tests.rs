@@ -16,9 +16,8 @@ use crate::session::engine::{
     ActiveSessionOperation, InterruptRequest, ManualCompactionNavigation,
     ManualCompactionOperation, SessionEngineCommand, SessionEngineControl,
     derive_interrupt_request, enqueue_deferred_command, flush_parked_commands,
-    format_background_subagent_completion, initial_session_metadata,
-    manual_compaction_session_token_usage, next_idle_session_operation, park_active_turn_command,
-    record_interrupt_transcript, rehydrate_agent_from_transcript, run_manual_compaction,
+    format_background_subagent_completion, initial_session_metadata, next_idle_session_operation,
+    park_active_turn_command, record_interrupt_transcript, rehydrate_agent_from_transcript,
     select_active_session_operation, select_manual_compaction_operation,
 };
 use crate::session::restore::restored_session_token_usage;

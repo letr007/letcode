@@ -12,10 +12,7 @@ use anyhow::{Result, anyhow};
 
 use crate::agent::Agent;
 use crate::session::TranscriptRecorder;
-use crate::session::child_view::{
-    ChildLiveText, project_child_session_view_from_file, project_parent_session_view,
-    sessions_dir_from_transcript,
-};
+use crate::session::child_view::{ChildLiveText, emit_view_child, emit_view_parent};
 use crate::session::command::SessionCommand;
 use crate::session::event::{ErrorEvent, NoticeEvent, NoticeId};
 use crate::session::navigation::{Navigation, NavigationFailure};
@@ -265,20 +262,14 @@ impl SessionCoordinator {
                 Ok(IdleDispatch::Handled)
             }
             SessionCommand::ViewParent => {
-                Self::emit_view_parent(transcript, event_tx, sessions_dir);
+                emit_view_parent(transcript, event_tx, sessions_dir);
                 Ok(IdleDispatch::Handled)
             }
             SessionCommand::ViewChild {
                 navigation,
                 anchor_child_session_id,
             } => {
-                let navigation = match navigation {
-                    crate::session::ChildNavigation::Toggle => {
-                        crate::session::ChildNavigation::First
-                    }
-                    other => other,
-                };
-                Self::emit_view_child(
+                emit_view_child(
                     transcript,
                     event_tx,
                     sessions_dir,
@@ -473,99 +464,6 @@ impl SessionCoordinator {
             let _ = event_tx.send(SessionTransportEvent::ReasoningEffortChanged { effort });
         }
         Ok(draft)
-    }
-
-    /// Emit parent transcript view events without requiring a mutable agent.
-    ///
-    /// Safe to call while a turn holds `&mut Agent` (navigation-only path).
-    pub(crate) fn emit_view_parent(
-        transcript: &Arc<Mutex<TranscriptRecorder>>,
-        event_tx: &SessionTransportEventSender,
-        sessions_dir: Option<&Path>,
-    ) {
-        let dir = match sessions_dir.map(Path::to_path_buf) {
-            Some(dir) => Ok(dir),
-            None => sessions_dir_from_transcript(transcript),
-        };
-        match dir.and_then(|dir| project_parent_session_view(transcript, dir)) {
-            Ok(projected) => {
-                let snapshot = projected.snapshot;
-                let _ = event_tx.send(SessionTransportEvent::ParentSessionViewed {
-                    session_id: snapshot.session_id,
-                    branch_id: snapshot.branch_id,
-                    records: snapshot.records,
-                    model_id: snapshot.latest_model,
-                    token_usage: None,
-                    runtime_context: projected.runtime_context,
-                });
-            }
-            Err(error) => {
-                let _ = event_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!(
-                    "failed to view parent transcript: {error}"
-                ))));
-            }
-        }
-    }
-
-    /// Emit child transcript view events without requiring a mutable agent.
-    ///
-    /// Safe to call while a turn holds `&mut Agent` (navigation-only path).
-    /// Returns the selected child session id when a child view was emitted.
-    pub(crate) fn emit_view_child(
-        transcript: &Arc<Mutex<TranscriptRecorder>>,
-        event_tx: &SessionTransportEventSender,
-        sessions_dir: Option<&Path>,
-        navigation: crate::session::ChildNavigation,
-        anchor_child_session_id: Option<&str>,
-        live_text: &ChildLiveText,
-    ) -> Option<String> {
-        let dir = match sessions_dir.map(Path::to_path_buf) {
-            Some(dir) => Ok(dir),
-            None => sessions_dir_from_transcript(transcript),
-        };
-        match dir.and_then(|dir| {
-            let parent_session_id = transcript
-                .lock()
-                .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?
-                .session_id()
-                .to_string();
-            project_child_session_view_from_file(
-                dir,
-                parent_session_id,
-                navigation,
-                anchor_child_session_id,
-                live_text,
-            )
-        }) {
-            Ok(None) => {
-                let _ = event_tx.send(SessionTransportEvent::Notice(
-                    NoticeEvent::info("No child subagent transcripts for this session")
-                        .with_message_id(NoticeId::NoChildTranscripts),
-                ));
-                None
-            }
-            Ok(Some(view)) => {
-                let child_session_id = view.child_session_id.clone();
-                let _ = event_tx.send(SessionTransportEvent::ChildSessionViewed {
-                    parent_session_id: view.parent_session_id,
-                    child_session_id: view.child_session_id,
-                    agent_name: view.agent_name,
-                    index: view.index,
-                    total: view.total,
-                    pool_ordinal: view.pool_ordinal,
-                    records: view.records,
-                    runtime_context: view.runtime_context,
-                    in_progress_assistant_text: view.in_progress_assistant_text,
-                });
-                Some(child_session_id)
-            }
-            Err(error) => {
-                let _ = event_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!(
-                    "failed to view child transcript: {error}"
-                ))));
-                None
-            }
-        }
     }
 
     /// Whether this command is currently handled as idle work by the coordinator.

@@ -4,23 +4,19 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{
-    Arc, Mutex as StdMutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex as StdMutex};
 
 use anyhow::{Result, anyhow, bail};
 #[cfg(test)]
 use serde_json::json;
 use tokio::task::JoinHandle;
 
-use crate::agent::{Agent, AgentEvent, ConfiguredPrimaryRouteFactory, ManualCompactionOutcome};
+use crate::agent::{Agent, ConfiguredPrimaryRouteFactory};
 use crate::configuration::{
     AppConfig, ConfigSnapshot, ConfigSubscription, ConfigUpdate, ModelRoute, ProviderConfig,
     SubmitWhileRunning,
 };
 use crate::runtime_context::RuntimeActiveContext;
-use crate::session::journal::persist_agent_event;
 use crate::session::runner::{ModelCatalogEntry, ModelCatalogReasoning, ModelCatalogUpdatedEvent};
 use crate::session::scheduler::{BoundaryRequest, TurnBoundaries, TurnUpdates};
 use crate::session::{
@@ -30,19 +26,19 @@ use crate::session::{
 };
 use crate::subagent::{SubagentJob, SubagentPool, SubagentStatus};
 
+use super::child_view::ChildView;
 use super::handle::Lease;
 pub use super::handle::SessionEngineIngress;
 use super::navigation::Navigation;
 use super::subscription::{Publication, SessionTransportEventSender, SessionView};
 use super::tasks::{SessionShellOutcome, SessionShellTasks, UserShells, shutdown_shells};
 
+mod compaction;
 mod config_reload;
 mod control;
 mod mcp;
 
-use crate::event_store::{
-    ChildSessionSummary, TranscriptEvent, read_records, remove_empty_session_file,
-};
+use crate::event_store::{TranscriptEvent, remove_empty_session_file};
 use crate::session::{TranscriptRecorder, sync_recorder_branch};
 pub(crate) use config_reload::*;
 pub(crate) use control::*;
@@ -471,82 +467,6 @@ fn report_load_errors(tx: &SessionTransportEventSender, errors: Vec<String>) {
     }
 }
 
-fn current_runtime_context(
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-) -> Result<RuntimeActiveContext> {
-    let (session_id, records, branch_id) = {
-        let recorder = transcript
-            .lock()
-            .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?;
-        (
-            recorder.session_id().to_string(),
-            recorder.records().to_vec(),
-            recorder
-                .current_context_branch_id()
-                .unwrap_or(crate::event_store::ROOT_CONTEXT_BRANCH_ID)
-                .to_string(),
-        )
-    };
-    runtime_context_from_records(&records, &session_id, Some(&branch_id))
-}
-
-fn record_manual_compaction_error(
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    message: String,
-) -> ErrorEvent {
-    let message = match transcript
-        .lock()
-        .map_err(|_| anyhow!("transcript recorder poisoned"))
-        .and_then(|mut recorder| recorder.record_error(message.clone()))
-    {
-        Ok(()) => message,
-        Err(error) => {
-            format!("{message} (additionally failed to record transcript error: {error})")
-        }
-    };
-    ErrorEvent::new(message)
-}
-
-fn record_manual_compaction_failure(
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    error: String,
-) -> ErrorEvent {
-    let message = format!("failed to compact context: {error}");
-    let mut event = record_manual_compaction_error(transcript, message.clone());
-    if event.message != message {
-        event.details = Some(std::mem::replace(&mut event.message, message));
-    }
-    event
-        .with_message_id(ErrorId::ManualCompactionFailed)
-        .with_args([("error", error)])
-}
-
-fn runtime_context_from_records(
-    records: &[crate::event_store::TranscriptRecord],
-    session_id: &str,
-    branch_id: Option<&str>,
-) -> Result<RuntimeActiveContext> {
-    crate::projection::project_runtime_active_context(
-        session_id,
-        records,
-        crate::projection::SessionContextCursor {
-            branch_id: branch_id.map(str::to_string),
-            leaf_sequence: None,
-        },
-    )
-}
-
-fn sessions_dir_for_transcript(transcript: &Arc<StdMutex<TranscriptRecorder>>) -> Result<PathBuf> {
-    let recorder = transcript
-        .lock()
-        .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?;
-    recorder
-        .path()
-        .parent()
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| anyhow::anyhow!("transcript path has no parent directory"))
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InterruptRequest {
     pub(crate) parent_tool_calls: Vec<(String, String)>,
@@ -730,7 +650,7 @@ pub(crate) fn rehydrate_agent_from_transcript(
             branch_id: None,
             leaf_sequence: None,
         },
-        &sessions_dir_for_transcript(transcript)?,
+        super::child_view::sessions_dir_from_transcript(transcript)?,
     )?;
     let branch_id = snapshot.branch_id.clone();
     let max_turn_id = snapshot.max_turn_id;
@@ -741,290 +661,6 @@ pub(crate) fn rehydrate_agent_from_transcript(
     agent.restore_turn_sequence(max_turn_id);
     sync_recorder_branch(&mut recorder, &branch_id);
     Ok(())
-}
-
-pub(crate) fn manual_compaction_session_token_usage(agent: &Agent) -> Result<TokenUsageEvent>
-where
-{
-    let usage = agent.session_token_usage()?;
-    Ok(TokenUsageEvent::with_breakdown(
-        usage.used_tokens,
-        usage.context_window_tokens,
-        usage.input_tokens,
-        0,
-        0,
-    ))
-}
-
-pub(crate) async fn run_manual_compaction(
-    agent: &mut Agent,
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    session_transport_tx: &SessionTransportEventSender,
-    sessions_dir: &std::path::Path,
-    control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
-    deferred_commands: &mut VecDeque<SessionEngineCommand>,
-    visible_child_session_id: &mut Option<String>,
-    visible_child_view_state: &mut Option<VisibleChildViewState>,
-    child_live_text: &crate::session::child_view::ChildLiveText,
-) -> bool
-where
-{
-    let transcript = Arc::clone(transcript);
-    // main/runner already install an equivalent transcript→snapshot provider.
-    // Only fill it in when a direct Agent caller left the slot empty.
-    if !agent.has_runtime_snapshot_provider() {
-        let snapshot_transcript = Arc::clone(&transcript);
-        agent.set_runtime_snapshot_provider(Arc::new(move || {
-            let transcript = snapshot_transcript
-                .lock()
-                .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?;
-            let records = read_records(transcript.path())?;
-            Ok(crate::projection::project_runtime_restore_snapshot(
-                transcript.session_id().to_string(),
-                records,
-                crate::projection::SessionContextCursor {
-                    branch_id: transcript.current_context_branch_id().map(str::to_string),
-                    leaf_sequence: None,
-                },
-                &[],
-            )?
-            .snapshot)
-        }));
-    }
-    let event_transcript = Arc::clone(&transcript);
-    let event_session_transport_tx = session_transport_tx.clone();
-    // Persistence is the compaction transaction boundary. A cancellation that
-    // arrives after it must retain the record.
-    let compaction_persisted = Arc::new(AtomicBool::new(false));
-    let event_compaction_persisted = Arc::clone(&compaction_persisted);
-    let on_event = move |event| {
-        let transcript = Arc::clone(&event_transcript);
-        let session_transport_tx = event_session_transport_tx.clone();
-        let compaction_persisted = Arc::clone(&event_compaction_persisted);
-        async move {
-            match event {
-                AgentEvent::ContextCompactionStarted { .. } => {
-                    let _ = session_transport_tx.send(SessionTransportEvent::CompactionStarted);
-                }
-                AgentEvent::ContextCompactionNoProgress(no_progress) => {
-                    let _ =
-                        session_transport_tx.send(SessionTransportEvent::CompactionNoProgress {
-                            blockers: no_progress
-                                .blockers
-                                .into_iter()
-                                .map(|blocker| blocker.label().to_string())
-                                .collect(),
-                        });
-                }
-                AgentEvent::ContextCompactionFailed { .. } => {
-                    let _ = session_transport_tx.send(SessionTransportEvent::CompactionFailed);
-                }
-                event @ (AgentEvent::HistoryPublished { .. }
-                | AgentEvent::HistoryApplied { .. }) => {
-                    let applied = matches!(&event, AgentEvent::HistoryApplied { .. });
-                    let mut recorder = transcript
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?;
-                    persist_agent_event(&mut recorder, &event)?;
-                    drop(recorder);
-                    if applied {
-                        compaction_persisted.store(true, Ordering::Release);
-                        let _ = session_transport_tx
-                            .send(SessionTransportEvent::CompactionCommitted { summary: None });
-                    }
-                }
-                AgentEvent::ContextCompacted(event) => {
-                    let summary = event.summary.clone();
-                    let mut recorder = transcript
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?;
-                    persist_agent_event(&mut recorder, &AgentEvent::ContextCompacted(event))?;
-                    drop(recorder);
-                    compaction_persisted.store(true, Ordering::Release);
-                    // Persistence acknowledges the transaction. A closed
-                    // presentation channel cannot roll it back.
-                    let _ = session_transport_tx.send(SessionTransportEvent::CompactionCommitted {
-                        summary: Some(summary),
-                    });
-                }
-                AgentEvent::ContextCompactionDelta { delta } => {
-                    let _ = session_transport_tx
-                        .send(SessionTransportEvent::CompactionPreviewDelta { delta });
-                }
-                _ => {}
-            }
-            Ok(())
-        }
-    };
-    let mut on_start = || Ok(());
-    // Drop the compaction future before reporting cancellation so a late
-    // durable acknowledgement from a cancelled attempt cannot reach the UI.
-    let compaction_result = {
-        let compact = agent.compact_session_stream_async(on_event, &mut on_start);
-        tokio::pin!(compact);
-        loop {
-            match select_manual_compaction_operation(
-                control_rx,
-                deferred_commands,
-                compact.as_mut(),
-            )
-            .await
-            {
-                ManualCompactionOperation::Rejected(command) => {
-                    reject_busy(command, session_transport_tx, true);
-                }
-                ManualCompactionOperation::Withdrawal(request, removed) => {
-                    request.complete(removed, session_transport_tx);
-                }
-                // Navigation only reads the transcript, so it is serviced without
-                // disturbing the pinned compaction future or the agent borrow.
-                ManualCompactionOperation::Navigation(navigation) => match navigation {
-                    ManualCompactionNavigation::ViewChild {
-                        navigation,
-                        anchor_child_session_id,
-                    } => {
-                        apply_engine_view_child(
-                            &transcript,
-                            session_transport_tx,
-                            Some(sessions_dir),
-                            navigation,
-                            anchor_child_session_id.as_deref(),
-                            visible_child_session_id,
-                            visible_child_view_state,
-                            child_live_text,
-                        );
-                    }
-                    ManualCompactionNavigation::ViewParent => {
-                        crate::session::SessionCoordinator::emit_view_parent(
-                            &transcript,
-                            session_transport_tx,
-                            Some(sessions_dir),
-                        );
-                        *visible_child_session_id = None;
-                        *visible_child_view_state = None;
-                    }
-                },
-                terminal => break terminal,
-            }
-        }
-    };
-
-    let shutdown = matches!(compaction_result, ManualCompactionOperation::Shutdown);
-    let outcome = match compaction_result {
-        ManualCompactionOperation::Navigation(_)
-        | ManualCompactionOperation::Withdrawal(..)
-        | ManualCompactionOperation::Rejected(_) => {
-            unreachable!("immediate commands are serviced while compaction stays pinned")
-        }
-        ManualCompactionOperation::Interrupted | ManualCompactionOperation::Shutdown => {
-            if let Some(historian) = &agent.historian_runtime {
-                historian.cancel();
-            }
-            // Manual compaction is not a model turn: do not write
-            // TurnInterrupted. Restore the mutable agent from durable state so
-            // the next command starts cleanly.
-            let rehydrated = match rehydrate_agent_from_transcript(agent, &transcript) {
-                Ok(()) => true,
-                Err(error) => {
-                    let _ =
-                        session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
-                            format!("failed to restore cancelled compaction context: {error}"),
-                        )));
-                    false
-                }
-            };
-            if compaction_persisted.load(Ordering::Acquire) {
-                // The durable callback won before cancellation. The candidate
-                // may not have been installed in memory yet, so rehydration is
-                // authoritative.
-                if rehydrated {
-                    match manual_compaction_session_token_usage(agent) {
-                        Ok(token_usage) => {
-                            let _ = session_transport_tx
-                                .send(SessionTransportEvent::SessionTokenUsage(token_usage));
-                        }
-                        Err(error) => {
-                            let _ = session_transport_tx.send(SessionTransportEvent::Error(
-                                ErrorEvent::new(format!(
-                                    "failed to refresh committed compacted token usage: {error}"
-                                )),
-                            ));
-                        }
-                    }
-                }
-                match current_runtime_context(&transcript) {
-                    Ok(context) => {
-                        let _ = session_transport_tx.send(
-                            SessionTransportEvent::RuntimeContextUpdated(
-                                RuntimeContextUpdatedEvent {
-                                    context,
-                                    disposition: RuntimeContextDisposition::Advance,
-                                },
-                            ),
-                        );
-                    }
-                    Err(error) => {
-                        let _ = session_transport_tx.send(SessionTransportEvent::Error(
-                            ErrorEvent::new(format!(
-                                "failed to refresh committed compacted context: {error}"
-                            )),
-                        ));
-                    }
-                }
-            } else {
-                let _ = session_transport_tx.send(SessionTransportEvent::CompactionCancelled);
-            }
-            if shutdown {
-                TurnOutcome::Aborted
-            } else {
-                TurnOutcome::Interrupted
-            }
-        }
-        ManualCompactionOperation::Completed(Ok(ManualCompactionOutcome::Compacted { .. })) => {
-            match manual_compaction_session_token_usage(agent) {
-                Ok(token_usage) => {
-                    let _ = session_transport_tx
-                        .send(SessionTransportEvent::SessionTokenUsage(token_usage));
-                }
-                Err(error) => {
-                    let event = record_manual_compaction_error(
-                        &transcript,
-                        format!("failed to refresh compacted token usage: {error}"),
-                    );
-                    let _ = session_transport_tx.send(SessionTransportEvent::Error(event));
-                }
-            }
-            match current_runtime_context(&transcript) {
-                Ok(context) => {
-                    let _ = session_transport_tx.send(
-                        SessionTransportEvent::RuntimeContextUpdated(RuntimeContextUpdatedEvent {
-                            context,
-                            disposition: RuntimeContextDisposition::Advance,
-                        }),
-                    );
-                }
-                Err(error) => {
-                    let event = record_manual_compaction_error(
-                        &transcript,
-                        format!("failed to refresh compacted context: {error}"),
-                    );
-                    let _ = session_transport_tx.send(SessionTransportEvent::Error(event));
-                }
-            }
-            TurnOutcome::Completed
-        }
-        ManualCompactionOperation::Completed(Ok(ManualCompactionOutcome::NoProgress(_))) => {
-            TurnOutcome::Completed
-        }
-        ManualCompactionOperation::Completed(Err(error)) => {
-            let event = record_manual_compaction_failure(&transcript, error.to_string());
-            let _ = session_transport_tx.send(SessionTransportEvent::Error(event));
-            TurnOutcome::Failed
-        }
-    };
-
-    let _ = session_transport_tx.send(SessionTransportEvent::TurnFinished { outcome });
-    shutdown
 }
 
 fn session_title_from_records(records: &[crate::event_store::TranscriptRecord]) -> Option<String> {
@@ -1049,240 +685,6 @@ pub(crate) fn initial_session_metadata(
         recorder.session_id().to_string(),
         session_title_from_records(recorder.records()),
     ))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct VisibleChildViewState {
-    record_count: usize,
-    index: usize,
-    total: usize,
-}
-
-fn apply_engine_view_child(
-    transcript: &std::sync::Arc<std::sync::Mutex<crate::session::TranscriptRecorder>>,
-    session_transport_tx: &SessionTransportEventSender,
-    sessions_dir: Option<&std::path::Path>,
-    navigation: crate::session::ChildNavigation,
-    anchor_child_session_id: Option<&str>,
-    visible_child_session_id: &mut Option<String>,
-    visible_child_view_state: &mut Option<VisibleChildViewState>,
-    child_live_text: &crate::session::child_view::ChildLiveText,
-) {
-    if navigation == crate::session::ChildNavigation::Toggle && visible_child_session_id.is_some() {
-        crate::session::SessionCoordinator::emit_view_parent(
-            transcript,
-            session_transport_tx,
-            sessions_dir,
-        );
-        *visible_child_session_id = None;
-        *visible_child_view_state = None;
-    } else {
-        let effective_nav = match navigation {
-            crate::session::ChildNavigation::Toggle => crate::session::ChildNavigation::First,
-            other => other,
-        };
-        if let Some(child_session_id) = crate::session::SessionCoordinator::emit_view_child(
-            transcript,
-            session_transport_tx,
-            sessions_dir,
-            effective_nav,
-            anchor_child_session_id,
-            child_live_text,
-        ) {
-            *visible_child_session_id = Some(child_session_id);
-            *visible_child_view_state = None;
-        }
-    }
-}
-
-/// Size and modification time of a journal file, read without opening it.
-///
-/// Journals only grow apart from tail repair, which moves either field anyway,
-/// so an unchanged fingerprint means there is nothing new to read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct JournalFingerprint {
-    len: u64,
-    modified: Option<std::time::SystemTime>,
-}
-
-fn journal_fingerprint(path: &std::path::Path) -> Option<JournalFingerprint> {
-    let metadata = std::fs::metadata(path).ok()?;
-    Some(JournalFingerprint {
-        len: metadata.len(),
-        modified: metadata.modified().ok(),
-    })
-}
-
-#[derive(Debug, Clone)]
-struct VisibleChildViewResolution {
-    parent_session_id: String,
-    index: usize,
-    total: usize,
-    child: ChildSessionSummary,
-    member_session_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
-struct VisibleChildViewCache {
-    parent_journal: Option<JournalFingerprint>,
-    member_journals: Vec<(String, Option<JournalFingerprint>)>,
-    resolution: VisibleChildViewResolution,
-}
-
-fn resolve_visible_child_view(
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    sessions_dir: &std::path::Path,
-    child_session_id: &str,
-) -> Result<Option<VisibleChildViewResolution>> {
-    let parent_session_id = transcript
-        .lock()
-        .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?
-        .session_id()
-        .to_string();
-    let children =
-        crate::session::child_view::project_session_members(sessions_dir, &parent_session_id)?;
-    Ok(children
-        .iter()
-        .enumerate()
-        .find(|(_, child)| child.child_session_id == child_session_id)
-        .map(|(index, child)| VisibleChildViewResolution {
-            parent_session_id,
-            index,
-            total: children.len(),
-            child: child.clone(),
-            member_session_ids: children
-                .iter()
-                .map(|child| child.child_session_id.clone())
-                .collect(),
-        }))
-}
-
-async fn refresh_visible_child_session_view(
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    session_transport_tx: &SessionTransportEventSender,
-    sessions_dir: &std::path::Path,
-    visible_child_session_id: &mut Option<String>,
-    visible_child_view_state: &mut Option<VisibleChildViewState>,
-    visible_child_view_cache: &mut Option<VisibleChildViewCache>,
-    child_live_text: &crate::session::child_view::ChildLiveText,
-) {
-    let Some(child_session_id) = visible_child_session_id.as_deref() else {
-        return;
-    };
-    let member_journals: Vec<_> = visible_child_view_cache
-        .as_ref()
-        .map(|cache| {
-            cache
-                .member_journals
-                .iter()
-                .map(|(session_id, _)| {
-                    (
-                        session_id.clone(),
-                        journal_fingerprint(&crate::event_store::child_session_path(
-                            sessions_dir,
-                            session_id,
-                        )),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let parent_journal = transcript
-        .lock()
-        .ok()
-        .and_then(|recorder| journal_fingerprint(recorder.path()));
-    let settled = visible_child_view_cache.as_ref().is_some_and(|cache| {
-        cache.resolution.child.child_session_id == child_session_id
-            && cache.member_journals == member_journals
-            && cache.parent_journal == parent_journal
-    });
-    // A cleared view state is still owed a full pass.
-    if settled && visible_child_view_state.is_some() {
-        return;
-    }
-    let records = match crate::event_store::read_child_session_records_allow_partial_tail(
-        sessions_dir,
-        child_session_id,
-    ) {
-        Ok(records) => records,
-        Err(error) => {
-            let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
-                format!("failed to refresh child transcript: {error}"),
-            )));
-            return;
-        }
-    };
-
-    let resolution = match visible_child_view_cache.as_ref().filter(|cache| {
-        cache.resolution.child.child_session_id == child_session_id
-            && cache.parent_journal == parent_journal
-            && cache.member_journals == member_journals
-    }) {
-        Some(cache) => Some(cache.resolution.clone()),
-        None => match resolve_visible_child_view(transcript, sessions_dir, child_session_id) {
-            Ok(resolution) => resolution,
-            Err(error) => {
-                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
-                    format!("failed to refresh child transcript: {error}"),
-                )));
-                return;
-            }
-        },
-    };
-    let Some(resolution) = resolution else {
-        return;
-    };
-    let view_state = VisibleChildViewState {
-        record_count: records.len(),
-        index: resolution.index,
-        total: resolution.total,
-    };
-    *visible_child_view_cache = Some(VisibleChildViewCache {
-        parent_journal,
-        member_journals: resolution
-            .member_session_ids
-            .iter()
-            .map(|session_id| {
-                let fingerprint = member_journals
-                    .iter()
-                    .find(|(id, _)| id == session_id)
-                    .and_then(|(_, fingerprint)| *fingerprint);
-                (session_id.clone(), fingerprint)
-            })
-            .collect(),
-        resolution: resolution.clone(),
-    });
-    if visible_child_view_state.is_some_and(|state| state == view_state) {
-        return;
-    }
-
-    let runtime_context = match runtime_context_from_records(&records, child_session_id, None) {
-        Ok(context) => context,
-        Err(error) => {
-            let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
-                format!("failed to refresh child transcript context: {error}"),
-            )));
-            return;
-        }
-    };
-    *visible_child_view_state = Some(view_state);
-    let in_progress_assistant_text = if resolution.child.status == "running" {
-        child_live_text.get(&resolution.child.child_session_id)
-    } else {
-        child_live_text.clear(&resolution.child.child_session_id);
-        None
-    };
-    let _ = session_transport_tx.send(SessionTransportEvent::ChildSessionViewed {
-        parent_session_id: resolution.parent_session_id,
-        child_session_id: resolution.child.child_session_id,
-        agent_name: resolution.child.agent_name,
-        index: resolution.index,
-        total: resolution.total,
-        pool_ordinal: resolution.child.pool_ordinal,
-        records,
-        runtime_context,
-        in_progress_assistant_text,
-    });
 }
 
 fn spawn_child_event_forwarder(
@@ -1412,11 +814,12 @@ async fn run_engine_loop(
     let mut pending_completions = VecDeque::new();
     let mut interrupted_revision = None;
     let mut user_shells = UserShells::new(agent.redactor());
-    let mut visible_child_session_id = None;
-    let mut visible_child_view_state = None;
-    let mut visible_child_view_cache = None;
-    let mut child_refresh = tokio::time::interval(std::time::Duration::from_millis(250));
-    child_refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut child_view = ChildView::new(
+        &transcript,
+        &session_transport_tx,
+        &config.sessions_dir,
+        child_live_text,
+    );
 
     loop {
         if deferred_commands.is_empty()
@@ -1788,16 +1191,9 @@ async fn run_engine_loop(
 
                 if let Some(session_command) = session_engine_command_as_idle_session_command(&command) {
                     if let SessionEngineCommand::ViewChild { navigation, anchor_child_session_id } = &command {
-                        apply_engine_view_child(
-                            &transcript,
-                            &session_transport_tx,
-                            Some(config.sessions_dir.as_path()),
-                            navigation.clone(),
-                            anchor_child_session_id.as_deref(),
-                            &mut visible_child_session_id,
-                            &mut visible_child_view_state,
-                            &child_live_text,
-                        );
+                        child_view.child(navigation.clone(), anchor_child_session_id.as_deref());
+                    } else if matches!(command, SessionEngineCommand::ViewParent) {
+                        child_view.parent();
                     } else {
                         let dispatch_result = crate::session::SessionCoordinator::dispatch_idle_command(
                             session_command,
@@ -1805,7 +1201,7 @@ async fn run_engine_loop(
                             &transcript,
                             &session_transport_tx,
                             Some(config.sessions_dir.as_path()),
-                            &child_live_text,
+                            &child_view.live_text,
                         );
                         match dispatch_result {
                             Ok(crate::session::coordinator::IdleDispatch::HistoryNavigated) => {
@@ -1819,10 +1215,6 @@ async fn run_engine_loop(
                                 ));
                                 continue;
                             }
-                        }
-                        if matches!(command, SessionEngineCommand::ViewParent) {
-                            visible_child_session_id = None;
-                            visible_child_view_state = None;
                         }
                     }
                     continue;
@@ -2015,16 +1407,13 @@ async fn run_engine_loop(
                             continue;
                         }
 
-                        let compact = run_manual_compaction(
+                        let compact = compaction::run(
                             &mut agent,
                             &transcript,
                             &session_transport_tx,
-                            &config.sessions_dir,
                             &mut control_rx,
                             &mut deferred_commands,
-                            &mut visible_child_session_id,
-                            &mut visible_child_view_state,
-                            &child_live_text,
+                            &mut child_view,
                         );
                         let shutdown = mcp.drive(&session_transport_tx, compact).await;
                         if shutdown {
@@ -2072,7 +1461,7 @@ async fn run_engine_loop(
                                     subagent_runtime.resume_swarm(&config.sessions_dir, &records)?;
                                     let runner = AgentRunner::with_transcript(session_transport_tx.clone(), transcript.clone())
                                         .with_interactions(interactions.clone())
-                                    .with_child_live_text(child_live_text.clone())
+                                    .with_child_live_text(child_view.live_text.clone())
                                         .with_subagent_runtime(
                                             subagent_runtime.clone(), config.sessions_dir.clone(),
                                             route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner()).clone(),
@@ -2225,9 +1614,7 @@ async fn run_engine_loop(
                         interrupted_revision = None;
                         pending_completions.clear();
                         background_deliveries.clear();
-                        visible_child_session_id = None;
-                        visible_child_view_state = None;
-                        visible_child_view_cache = None;
+                        child_view.reset();
                         if let Err(error) = mcp.shutdown().await {
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
                         }
@@ -2238,7 +1625,7 @@ async fn run_engine_loop(
                         if let Some(swarm) = prepared_swarm {
                             let runner = AgentRunner::with_transcript(session_transport_tx.clone(), transcript.clone())
                                 .with_interactions(interactions.clone())
-                                .with_child_live_text(child_live_text.clone())
+                                .with_child_live_text(child_view.live_text.clone())
                                 .with_subagent_runtime(subagent_runtime.clone(), config.sessions_dir.clone(),
                                     route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner()).clone(),
                                     provider_api_key_hints.lock().unwrap_or_else(|error| error.into_inner()).clone(),
@@ -2429,9 +1816,7 @@ async fn run_engine_loop(
                         interrupted_revision = None;
                         pending_completions.clear();
                         background_deliveries.clear();
-                        visible_child_session_id = None;
-                        visible_child_view_state = None;
-                        visible_child_view_cache = None;
+                        child_view.reset();
                         if let Err(error) = mcp.shutdown().await {
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
                         }
@@ -2516,7 +1901,7 @@ async fn run_engine_loop(
                 )
                     .with_interactions(interactions.clone())
                     .with_session_title_event_sender(peer_title_tx.clone())
-                    .with_child_live_text(child_live_text.clone())
+                    .with_child_live_text(child_view.live_text.clone())
                     .with_subagent_runtime_inner(
                         subagent_runtime.clone(),
                         config.sessions_dir.clone(),
@@ -2597,6 +1982,7 @@ async fn run_engine_loop(
                                     let _ = title_event_tx.send(event);
                                     continue;
                                 }
+                                _ = child_view.refresh_when_due() => continue,
                                 operation = select_active_session_operation_with_events(
                                     &mut control_rx,
                                     &mut deferred_commands,
@@ -2722,26 +2108,9 @@ async fn run_engine_loop(
                                     navigation,
                                     anchor_child_session_id,
                                 }) => {
-                                    apply_engine_view_child(
-                                        &transcript,
-                                        &session_transport_tx,
-                                        Some(config.sessions_dir.as_path()),
-                                        navigation,
-                                        anchor_child_session_id.as_deref(),
-                                        &mut visible_child_session_id,
-                                        &mut visible_child_view_state,
-                                        &child_live_text,
-                                    );
+                                    child_view.child(navigation, anchor_child_session_id.as_deref());
                                 }
-                                Some(SessionEngineCommand::ViewParent) => {
-                                    crate::session::SessionCoordinator::emit_view_parent(
-                                        &transcript,
-                                        &session_transport_tx,
-                                        Some(config.sessions_dir.as_path()),
-                                    );
-                                    visible_child_session_id = None;
-                                    visible_child_view_state = None;
-                                }
+                                Some(SessionEngineCommand::ViewParent) => child_view.parent(),
                                 Some(SessionEngineCommand::BackgroundSubagentCompleted {
                                     generation,
                                     launch_revision,
@@ -2958,17 +2327,7 @@ async fn run_engine_loop(
                 flush_parked_commands(&mut deferred_commands, &mut parked_commands);
                 change_notice_sent = false;
             }
-            _ = child_refresh.tick(), if visible_child_session_id.is_some() => {
-                refresh_visible_child_session_view(
-                    &transcript,
-                    &session_transport_tx,
-                    &config.sessions_dir,
-                    &mut visible_child_session_id,
-                    &mut visible_child_view_state,
-                    &mut visible_child_view_cache,
-                    &child_live_text,
-                ).await;
-            }
+            _ = child_view.refresh_when_due() => {}
         }
     }
     drop(lease);

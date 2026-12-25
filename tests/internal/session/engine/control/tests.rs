@@ -19,11 +19,30 @@ async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
         .expect("queue a child view request");
     let mut deferred_commands = VecDeque::new();
 
-    let drained = drain_manual_compaction_controls(&mut control_rx, &mut deferred_commands);
-
+    control_tx
+        .send(SessionEngineControl::Command(
+            SessionEngineCommand::ViewParent,
+        ))
+        .unwrap();
+    let pending = std::future::pending::<()>();
+    tokio::pin!(pending);
     assert!(matches!(
-        drained.navigation,
-        Some(ManualCompactionNavigation::ViewChild { .. })
+        select_manual_compaction_operation(
+            &mut control_rx,
+            &mut deferred_commands,
+            pending.as_mut()
+        )
+        .await,
+        ManualCompactionOperation::Navigation(ManualCompactionNavigation::ViewChild { .. })
+    ));
+    assert!(matches!(
+        select_manual_compaction_operation(
+            &mut control_rx,
+            &mut deferred_commands,
+            pending.as_mut()
+        )
+        .await,
+        ManualCompactionOperation::Navigation(ManualCompactionNavigation::ViewParent)
     ));
     let (reply, received) = tokio::sync::oneshot::channel();
     for command in [
@@ -149,8 +168,12 @@ async fn interrupt_discards_only_peer_messages_before_its_fifo_boundary() {
     ] {
         tx.send(control).unwrap();
     }
-    let drained = drain_manual_compaction_controls(&mut rx, &mut deferred);
-    assert!(drained.interrupted);
+    let pending = std::future::pending::<()>();
+    tokio::pin!(pending);
+    assert!(matches!(
+        select_manual_compaction_operation(&mut rx, &mut deferred, pending.as_mut()).await,
+        ManualCompactionOperation::Interrupted
+    ));
     assert_eq!(deferred.len(), 1);
     assert!(matches!(
         next_idle_session_operation(&mut rx, &mut deferred).await,

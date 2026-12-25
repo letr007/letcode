@@ -784,63 +784,6 @@ pub(crate) fn forward_queued_runner_events(
     }
 }
 
-fn manual_compaction_navigation(
-    command: &SessionEngineCommand,
-) -> Option<ManualCompactionNavigation> {
-    match command {
-        SessionEngineCommand::ViewChild {
-            navigation,
-            anchor_child_session_id,
-        } => Some(ManualCompactionNavigation::ViewChild {
-            navigation: navigation.clone(),
-            anchor_child_session_id: anchor_child_session_id.clone(),
-        }),
-        SessionEngineCommand::ViewParent => Some(ManualCompactionNavigation::ViewParent),
-        _ => None,
-    }
-}
-
-struct DrainedManualCompactionControls {
-    shutdown: bool,
-    interrupted: bool,
-    navigation: Option<ManualCompactionNavigation>,
-}
-
-/// Same FIFO deferral as [`drain_queued_session_controls`], except that queued
-/// navigation is returned instead of parked, so a request that arrived before
-/// the loop was entered is still serviced during compaction.
-fn drain_manual_compaction_controls(
-    control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
-    deferred_commands: &mut VecDeque<SessionEngineCommand>,
-) -> DrainedManualCompactionControls {
-    let mut drained = DrainedManualCompactionControls {
-        shutdown: false,
-        interrupted: false,
-        navigation: None,
-    };
-    loop {
-        match control_rx.try_recv() {
-            Ok(SessionEngineControl::Command(command)) => {
-                match manual_compaction_navigation(&command) {
-                    Some(navigation) if drained.navigation.is_none() => {
-                        drained.navigation = Some(navigation)
-                    }
-                    _ => enqueue_deferred_command(deferred_commands, command),
-                }
-            }
-            Ok(SessionEngineControl::Interrupt) => {
-                discard_queued_peer_messages(deferred_commands);
-                drained.interrupted = true;
-            }
-            Ok(SessionEngineControl::Shutdown) | Err(mpsc::error::TryRecvError::Disconnected) => {
-                drained.shutdown = true;
-                return drained;
-            }
-            Err(mpsc::error::TryRecvError::Empty) => return drained,
-        }
-    }
-}
-
 pub(crate) async fn select_manual_compaction_operation<T, F>(
     control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
     deferred_commands: &mut VecDeque<SessionEngineCommand>,
@@ -850,36 +793,47 @@ where
     F: Future<Output = T> + ?Sized,
 {
     loop {
-        let drained = drain_manual_compaction_controls(control_rx, deferred_commands);
-        if drained.shutdown {
-            return ManualCompactionOperation::Shutdown;
-        }
-        if drained.interrupted {
-            return ManualCompactionOperation::Interrupted;
-        }
-        if let Some(navigation) = drained.navigation {
-            return ManualCompactionOperation::Navigation(navigation);
-        }
-        if let Some((request, removed)) = take_queued_withdrawal(deferred_commands) {
-            return ManualCompactionOperation::Withdrawal(request, removed);
+        match drain_queued_session_controls(control_rx, deferred_commands) {
+            QueuedSessionEngineControlSignal::Shutdown => {
+                return ManualCompactionOperation::Shutdown;
+            }
+            QueuedSessionEngineControlSignal::Interrupt => {
+                return ManualCompactionOperation::Interrupted;
+            }
+            QueuedSessionEngineControlSignal::NoSignal => {}
         }
         if let Some(index) = deferred_commands.iter().position(|command| {
-            active_disposition(command) == crate::session::ActiveTurnCommandDisposition::Reject
+            matches!(
+                command,
+                SessionEngineCommand::ViewChild { .. }
+                    | SessionEngineCommand::ViewParent
+                    | SessionEngineCommand::CancelQueuedPrompt(_)
+            ) || active_disposition(command) == crate::session::ActiveTurnCommandDisposition::Reject
         }) {
-            return ManualCompactionOperation::Rejected(deferred_commands.remove(index).unwrap());
+            return match deferred_commands.remove(index).unwrap() {
+                SessionEngineCommand::ViewChild {
+                    navigation,
+                    anchor_child_session_id,
+                } => ManualCompactionOperation::Navigation(ManualCompactionNavigation::ViewChild {
+                    navigation,
+                    anchor_child_session_id,
+                }),
+                SessionEngineCommand::ViewParent => {
+                    ManualCompactionOperation::Navigation(ManualCompactionNavigation::ViewParent)
+                }
+                SessionEngineCommand::CancelQueuedPrompt(request) => {
+                    let removed =
+                        cancel_prompt_before(deferred_commands, &request.submission_id, index);
+                    ManualCompactionOperation::Withdrawal(request, removed)
+                }
+                command => ManualCompactionOperation::Rejected(command),
+            };
         }
 
         tokio::select! {
             biased;
             control = control_rx.recv() => match control {
-                Some(SessionEngineControl::Command(command)) => {
-                    match manual_compaction_navigation(&command) {
-                        Some(navigation) => {
-                            return ManualCompactionOperation::Navigation(navigation)
-                        }
-                        None => enqueue_deferred_command(deferred_commands, command),
-                    }
-                }
+                Some(SessionEngineControl::Command(command)) => enqueue_deferred_command(deferred_commands,command),
                 Some(SessionEngineControl::Interrupt) => {
                     discard_queued_peer_messages(deferred_commands);
                     return match drain_queued_session_controls(control_rx, deferred_commands) {
