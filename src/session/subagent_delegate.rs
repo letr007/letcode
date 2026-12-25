@@ -11,9 +11,7 @@ use crate::agent::{
 use crate::session::TranscriptRecorder;
 use crate::session::child_view::ChildLiveText;
 use crate::session::engine::{SessionEngineCommand, SessionEngineControl};
-use crate::subagent::{
-    ChildCompletions, SubagentControl, SubagentFailureKind, SubagentPool, SubagentStatus,
-};
+use crate::subagent::{SubagentControl, SubagentFailureKind, SubagentPool, SubagentStatus};
 use crate::tool::{ToolResult, ToolSubagentCall, ToolSubagentControl};
 
 use super::events::{SessionTransportEvent, SessionTransportEventSender};
@@ -45,7 +43,7 @@ pub(crate) fn launch_subagent_call(
 #[derive(Clone)]
 pub(super) struct RunnerSubagentDelegate {
     pub(super) interactions: crate::session::interaction::Interactions,
-    pub(super) child_completions: Option<ChildCompletions>,
+    pub(super) member_delivery: bool,
     pub(super) runtime: SubagentPool,
     pub(super) sessions_dir: PathBuf,
     pub(super) transcript: Arc<Mutex<TranscriptRecorder>>,
@@ -210,7 +208,6 @@ impl RunnerSubagentDelegate {
             self.sessions_dir.clone(),
             self.transcript.clone(),
         )
-        .with_completions(self.child_completions.clone())
     }
     pub(super) fn install_swarm(&self, agent: &Agent, prepared: crate::subagent::PreparedSwarm) {
         let control_tx = self
@@ -247,7 +244,7 @@ impl RunnerSubagentDelegate {
             Arc::new(move |runtime, transcript| {
                 Ok(Arc::new(RunnerSubagentDelegate {
                     interactions: interactions.clone(),
-                    child_completions: Some(ChildCompletions::default()),
+                    member_delivery: true,
                     runtime,
                     sessions_dir: sessions_dir.clone(),
                     transcript,
@@ -377,11 +374,22 @@ impl SubagentDelegate for RunnerSubagentDelegate {
     ) -> Result<Arc<dyn SubagentDelegate>> {
         let mut delegate = self.clone();
         delegate.transcript = transcript;
-        delegate.child_completions = (self.background_control_tx.is_some()
-            || self.child_completions.is_some())
-        .then(ChildCompletions::default);
+        delegate.member_delivery = self.background_control_tx.is_some() || self.member_delivery;
         delegate.background_control_tx = None;
         Ok(Arc::new(delegate))
+    }
+
+    fn take_member_result(&self) -> Result<Option<crate::subagent::SubagentRunSummary>> {
+        if !self.member_delivery {
+            return Ok(None);
+        }
+        let id = self
+            .transcript
+            .lock()
+            .map_err(|_| anyhow!("transcript recorder poisoned"))?
+            .session_id()
+            .to_owned();
+        self.runtime.take_member_result(&id)
     }
 
     fn take_completed(
@@ -389,23 +397,24 @@ impl SubagentDelegate for RunnerSubagentDelegate {
         redactor: Option<Arc<crate::redact::Redactor>>,
     ) -> Result<Vec<crate::subagent::SubagentRunSummary>> {
         let mut completed = Vec::new();
-        self.subagent_control()
-            .take_completed(&mut |caller, result| {
-                let text = crate::session::engine::format_background_subagent_completion(result);
-                let text = match &redactor {
-                    Some(redactor) => crate::redact::mask_text(redactor, Some(caller), &text)?,
-                    None => text,
-                };
-                self.transcript
-                    .lock()
-                    .map_err(|_| anyhow!("transcript recorder poisoned"))?
-                    .record_internal_continuation(
-                        text,
-                        crate::event_store::InternalContinuationSource::SubagentCompletion,
-                    )?;
-                completed.push(result.clone());
-                Ok(())
-            })?;
+        while let Some(result) = self.take_member_result()? {
+            let text = crate::session::engine::format_background_subagent_completion(&result);
+            let mut transcript = self
+                .transcript
+                .lock()
+                .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+            let text = match &redactor {
+                Some(redactor) => {
+                    crate::redact::mask_text(redactor, Some(transcript.session_id()), &text)?
+                }
+                None => text,
+            };
+            transcript.record_internal_continuation(
+                text,
+                crate::event_store::InternalContinuationSource::SubagentCompletion,
+            )?;
+            completed.push(result);
+        }
         Ok(completed)
     }
 
@@ -476,10 +485,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                     .as_millis()
             );
             let background = invocation.input.background;
-            if background
-                && self.background_control_tx.is_none()
-                && self.child_completions.is_none()
-            {
+            if background && self.background_control_tx.is_none() && !self.member_delivery {
                 return Ok(ready(ToolResult::err(
                     tool_name,
                     "background execution is unavailable in this runtime",
@@ -550,7 +556,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                 let runtime = self.runtime.clone();
                 let generation = runtime.swarm_generation(&parent_session_id);
                 let control_tx = self.background_control_tx.clone();
-                let child_completions = self.child_completions.clone();
+                let member_delivery = self.member_delivery;
                 return Ok(Box::pin(async move {
                     let abort_runtime = runtime.clone();
                     let abort = abort_runtime.spawn_background(async move {
@@ -558,16 +564,27 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                             .complete_started_run(started)
                             .await
                             .map_err(|error| error.to_string());
-                        if let Some(queue) = child_completions {
-                            if let (Some(tx), Ok(summary)) = (parent_events, &result) {
-                                let _ =
-                                    tx.send(SessionTransportEvent::BackgroundSubagentCompleted {
-                                        parent_session_id,
-                                        parent_tool_call_id,
-                                        result: summary.clone(),
-                                    });
+                        if member_delivery {
+                            match (parent_events, result) {
+                                (Some(tx), Ok(result)) => {
+                                    let _ = tx.send(
+                                        SessionTransportEvent::BackgroundSubagentCompleted {
+                                            parent_session_id,
+                                            parent_tool_call_id,
+                                            result,
+                                        },
+                                    );
+                                }
+                                (Some(tx), Err(error)) => {
+                                    let _ = tx.send(SessionTransportEvent::Error(
+                                        crate::session::ErrorEvent::new(error),
+                                    ));
+                                }
+                                (None, Err(error)) => {
+                                    tracing::error!(%error, "member delegation failed")
+                                }
+                                (None, Ok(_)) => {}
                             }
-                            queue.push(result);
                         } else if let Some(control_tx) = control_tx {
                             let _ = control_tx.send(SessionEngineControl::Command(
                                 SessionEngineCommand::BackgroundSubagentCompleted {

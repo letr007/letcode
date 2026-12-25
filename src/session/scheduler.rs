@@ -93,6 +93,9 @@ where
         )
         .with_boundaries(boundaries.clone());
         let turn = AgentTurnContext::begin(agent, user_content)?;
+        if agent.starts_from_member_wakeup() {
+            agent.drain_turn_continuations()?;
+        }
         let context = ModelTurnContext::new(&route, agent.fake_context_for(&route.protocol_id));
         let mut driver = AgentTurnDriver::new(
             agent,

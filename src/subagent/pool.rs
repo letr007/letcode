@@ -75,22 +75,30 @@ pub(crate) enum SubagentCancelOutcome {
 }
 
 pub struct ForegroundRunGuard {
-    state: Arc<Mutex<SubagentPoolState>>,
+    runtime: SubagentPool,
     run_id: String,
+    member: Option<(String, String)>,
     retained: bool,
 }
 
 impl ForegroundRunGuard {
-    fn new(state: Arc<Mutex<SubagentPoolState>>, run_id: String) -> Self {
-        Self {
-            state,
-            run_id,
-            retained: false,
-        }
-    }
-
     pub fn retain(&mut self) {
         self.retained = true;
+        if let Some((root, parent)) = &self.member {
+            let mut state = self
+                .runtime
+                .state
+                .lock()
+                .expect("subagent pool lock poisoned");
+            if let Some(mailbox) = state
+                .swarms
+                .get_mut(root)
+                .and_then(|swarm| swarm.mailboxes.get_mut(parent))
+            {
+                mailbox.results.retain(|id| id != &self.run_id);
+            }
+            self.runtime.changed.notify_waiters();
+        }
     }
 }
 
@@ -99,8 +107,14 @@ impl Drop for ForegroundRunGuard {
         if self.retained {
             return;
         }
-        if let Ok(mut state) = self.state.lock() {
-            state.foregrounded_by_run.remove(&self.run_id);
+        self.runtime
+            .state
+            .lock()
+            .expect("subagent pool lock poisoned")
+            .foregrounded_by_run
+            .remove(&self.run_id);
+        if let Some((root, _)) = &self.member {
+            self.runtime.dispatch_member_work(root, None);
         }
     }
 }
@@ -249,8 +263,7 @@ struct SwarmAdmission<'a> {
 }
 
 struct RunReservation {
-    state: Arc<Mutex<SubagentPoolState>>,
-    changed: Arc<tokio::sync::Notify>,
+    runtime: SubagentPool,
     run_id: String,
     finalized: Arc<std::sync::atomic::AtomicBool>,
     activated: bool,
@@ -266,6 +279,7 @@ impl RunReservation {
         timeout_secs: Option<u64>,
     ) -> Result<Option<Instant>> {
         let mut state = self
+            .runtime
             .state
             .lock()
             .map_err(|_| anyhow!("subagent pool lock poisoned"))?;
@@ -324,7 +338,7 @@ impl RunReservation {
         }
         self.activated = true;
         drop(state);
-        self.changed.notify_waiters();
+        self.runtime.changed.notify_waiters();
         Ok(deadline)
     }
 }
@@ -334,10 +348,18 @@ impl Drop for RunReservation {
         if self.activated {
             return;
         }
-        if let Ok(mut state) = self.state.lock() {
-            state.active_by_run.remove(&self.run_id);
+        let root = self
+            .runtime
+            .state
+            .lock()
+            .expect("subagent pool lock poisoned")
+            .active_by_run
+            .remove(&self.run_id)
+            .and_then(|slot| slot.swarm_root);
+        if let Some(root) = root {
+            self.runtime.dispatch_member_work(&root, None);
         }
-        self.changed.notify_waiters();
+        self.runtime.changed.notify_waiters();
     }
 }
 
@@ -406,6 +428,9 @@ impl ActiveRunGuard {
                 .get(&self.run_id)
                 .and_then(|slot| slot.swarm_root.clone())
             {
+                if self.terminal_context.background {
+                    state.member_result(&root, &self.terminal_context.parent_session_id, &summary);
+                }
                 state
                     .swarms
                     .get_mut(&root)
@@ -539,23 +564,19 @@ fn finalize_cancelled_run(
     if let Some(lease) = &context.lease {
         lease.finish(summary.status);
     }
-    if let Ok(mut state) = state.lock() {
+    let root = {
+        let mut state = state.lock().expect("subagent pool lock poisoned");
         cancel_descendants(&mut state, run_id);
-        if let Some(root) = state
-            .active_by_run
-            .get(run_id)
-            .and_then(|slot| slot.swarm_root.clone())
-            && let Some(mailbox) = state
-                .swarms
-                .get_mut(&root)
-                .and_then(|authority| authority.mailboxes.get_mut(&context.child_session_id))
-        {
-            mailbox.waking = false;
-        }
         state
             .completed_by_run
             .insert(run_id.to_string(), summary.clone());
-        state.active_by_run.remove(run_id);
+        state
+            .active_by_run
+            .remove(run_id)
+            .and_then(|slot| slot.swarm_root)
+    };
+    if let Some(root) = root {
+        runtime.dispatch_member_work(&root, Some(&context.child_session_id));
     }
     changed.notify_waiters();
     summary
@@ -978,7 +999,10 @@ impl SubagentPool {
                 !state.active_by_run.is_empty()
                     || state.swarms.values().any(|authority| {
                         authority.mailboxes.iter().any(|(target, mailbox)| {
-                            authority.members.contains_key(target) && mailbox.waking
+                            authority.members.contains_key(target)
+                                && (mailbox.waking
+                                    || (authority.message_host.is_some()
+                                        && !mailbox.results.is_empty()))
                         })
                     })
             })
@@ -1017,16 +1041,19 @@ impl SubagentPool {
         {
             return Ok(None);
         }
-        Ok(Some(ForegroundRunGuard::new(
-            Arc::clone(&self.state),
-            run_id.to_string(),
-        )))
-    }
-
-    pub fn release_foreground(&self, run_id: &str) {
-        if let Ok(mut state) = self.state.lock() {
-            state.foregrounded_by_run.remove(run_id);
-        }
+        let slot = &state.active_by_run[run_id];
+        let parent = &slot.child.parent_session_id;
+        let member = slot
+            .swarm_root
+            .as_ref()
+            .filter(|root| *root != parent)
+            .map(|root| (root.clone(), parent.clone()));
+        Ok(Some(ForegroundRunGuard {
+            runtime: self.clone(),
+            run_id: run_id.to_owned(),
+            member,
+            retained: false,
+        }))
     }
 
     pub fn is_foregrounded(&self, run_id: &str) -> bool {
@@ -1195,8 +1222,7 @@ impl SubagentPool {
         drop(state);
         self.changed.notify_waiters();
         Ok(RunReservation {
-            state: Arc::clone(&self.state),
-            changed: Arc::clone(&self.changed),
+            runtime: self.clone(),
             run_id,
             finalized,
             activated: false,
@@ -1595,7 +1621,7 @@ impl SubagentPool {
             });
         }
         let path_access = run_path_access(&template, &governance.input, scope.as_ref())?;
-        let mut reservation = self.reserve_governed_run(
+        let reservation = self.reserve_governed_run(
             path_access.clone(),
             takeover_child_session_id.as_deref(),
             swarm_parent
@@ -1854,7 +1880,7 @@ impl SubagentPool {
                 .set_subagent_delegate(parent.child_delegate(Arc::clone(&child_transcript))?);
         }
         if message_resume {
-            child_agent.mark_member_message_start();
+            child_agent.mark_member_wakeup();
         }
 
         if let Err(error) = record_parent_started(
@@ -1917,10 +1943,7 @@ impl SubagentPool {
             }
             if let Ok(mut state) = self.state.lock() {
                 state.completed_by_run.insert(run_id.clone(), summary);
-                state.active_by_run.remove(&run_id);
             }
-            self.changed.notify_waiters();
-            reservation.activated = true;
             return Err(error);
         }
 
@@ -2515,7 +2538,7 @@ where
     drop(guard);
     drop(child_transcript);
     if let Some(root) = message_root {
-        runtime.release_message_owner(&root, &child_session_id);
+        runtime.dispatch_member_work(&root, Some(&child_session_id));
     }
     Ok(summary)
 }

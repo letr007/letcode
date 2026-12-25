@@ -529,6 +529,10 @@ pub trait SubagentDelegate: Send + Sync {
         bail!("recursive delegation is unavailable in this subagent runtime")
     }
 
+    fn take_member_result(&self) -> Result<Option<crate::event_store::SubagentRunSummary>> {
+        Ok(None)
+    }
+
     fn take_completed(
         &self,
         _redactor: Option<Arc<crate::redact::Redactor>>,
@@ -677,7 +681,7 @@ pub struct Agent {
     context_scope_state: Arc<std::sync::Mutex<ContextScopeState>>,
     runtime_snapshot_provider: Option<RuntimeSnapshotProvider>,
     turn_continuation_provider: Option<TurnContinuationProvider>,
-    member_message_start: bool,
+    member_wakeup: bool,
     logical_request_observations: LogicalRequestObservationTracker,
     provider_usage_anchor: Option<ProviderUsageAnchor>,
     request_projection_generation: u64,
@@ -936,7 +940,7 @@ impl AgentFactory {
             context_scope_state: Arc::new(std::sync::Mutex::new(ContextScopeState::default())),
             runtime_snapshot_provider: None,
             turn_continuation_provider: None,
-            member_message_start: false,
+            member_wakeup: false,
             logical_request_observations: LogicalRequestObservationTracker::default(),
             provider_usage_anchor: None,
             request_projection_generation: 0,
@@ -1508,7 +1512,7 @@ impl Agent {
             context_scope_state: Arc::new(std::sync::Mutex::new(ContextScopeState::default())),
             runtime_snapshot_provider: None,
             turn_continuation_provider: None,
-            member_message_start: false,
+            member_wakeup: false,
             logical_request_observations: LogicalRequestObservationTracker::default(),
             provider_usage_anchor: None,
             request_projection_generation: 0,
@@ -2086,12 +2090,12 @@ impl Agent {
         Ok((usage, composition))
     }
 
-    pub(crate) fn mark_member_message_start(&mut self) {
-        self.member_message_start = true;
+    pub(crate) fn mark_member_wakeup(&mut self) {
+        self.member_wakeup = true;
     }
 
-    pub(crate) fn starts_from_member_message(&self) -> bool {
-        self.member_message_start
+    pub(crate) fn starts_from_member_wakeup(&self) -> bool {
+        self.member_wakeup
     }
 
     pub(crate) fn prepare_subagent_runtime(&self) -> Result<()> {
@@ -2113,6 +2117,16 @@ impl Agent {
         self.subagent_delegate
             .as_ref()
             .map(|delegate| delegate.take_user_message())
+            .transpose()
+            .map(Option::flatten)
+    }
+
+    pub(crate) fn take_member_result(
+        &self,
+    ) -> Result<Option<crate::event_store::SubagentRunSummary>> {
+        self.subagent_delegate
+            .as_ref()
+            .map(|delegate| delegate.take_member_result())
             .transpose()
             .map(Option::flatten)
     }
@@ -2559,11 +2573,7 @@ impl Agent {
         TurnContinuationProviderGuard::install(self, Some(provider))
     }
 
-    async fn drain_turn_continuations<E, Efut>(&mut self, _on_event: &mut E) -> Result<bool>
-    where
-        E: FnMut(AgentEvent) -> Efut,
-        Efut: Future<Output = Result<()>>,
-    {
+    pub(crate) fn drain_turn_continuations(&mut self) -> Result<bool> {
         let mut messages = self
             .turn_continuation_provider
             .as_ref()
@@ -2987,7 +2997,7 @@ impl Agent {
             context_scope_state: Arc::new(std::sync::Mutex::new(ContextScopeState::default())),
             runtime_snapshot_provider: None,
             turn_continuation_provider: None,
-            member_message_start: false,
+            member_wakeup: false,
             logical_request_observations: LogicalRequestObservationTracker::default(),
             provider_usage_anchor: None,
             request_projection_generation: 0,

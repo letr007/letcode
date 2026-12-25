@@ -23,6 +23,7 @@ pub(crate) struct MessageHost {
 #[derive(Default)]
 pub(super) struct Mailbox {
     pub pending: VecDeque<String>,
+    pub results: VecDeque<String>,
     pub waking: bool,
     pub wake_cancelled: bool,
     pub stopped: bool,
@@ -36,6 +37,52 @@ pub(super) enum SwarmStop<'a> {
 }
 
 impl SubagentPoolState {
+    pub(super) fn member_result(&mut self, root: &str, parent: &str, result: &SubagentRunSummary) {
+        if root == parent || result.status == SubagentStatus::Cancelled {
+            return;
+        }
+        let authority = self.swarms.get_mut(root).expect("active swarm");
+        let mailbox = authority.mailboxes.entry(parent.to_owned()).or_default();
+        if !mailbox.stopped {
+            mailbox.results.push_back(result.run_id.clone());
+        }
+    }
+
+    fn reserve_result_wakes(&mut self, root: &str) -> Vec<String> {
+        let occupied = self.swarm_occupancy(root);
+        let authority = self.swarms.get_mut(root).expect("active swarm");
+        let capacity = authority
+            .policy
+            .as_ref()
+            .expect("frozen policy")
+            .max_concurrent
+            .saturating_sub(occupied);
+        let mut ready = Vec::new();
+        for (target, mailbox) in &mut authority.mailboxes {
+            if ready.len() == capacity {
+                break;
+            }
+            if mailbox.waking
+                || mailbox.results.is_empty()
+                || self
+                    .active_by_run
+                    .values()
+                    .any(|slot| slot.member_session_id() == Some(target.as_str()))
+            {
+                continue;
+            }
+            if mailbox
+                .results
+                .iter()
+                .any(|id| !self.foregrounded_by_run.contains(id))
+            {
+                mailbox.waking = true;
+                ready.push(target.clone());
+            }
+        }
+        ready
+    }
+
     pub(super) fn stop_swarm_mailboxes(&mut self, scope: SwarmStop<'_>) -> Vec<(String, String)> {
         let mut targets = Vec::new();
         for (root, authority) in &mut self.swarms {
@@ -63,6 +110,7 @@ impl SubagentPoolState {
                     mailbox.stopped = true;
                 }
                 mailbox.execution_sender = None;
+                mailbox.results.clear();
                 if &target != root || matches!(scope, SwarmStop::Shutdown) {
                     pending.extend(
                         authority
@@ -486,6 +534,31 @@ impl SubagentPool {
         Ok(mailbox.pending.pop_front())
     }
 
+    pub(crate) fn take_member_result(&self, target: &str) -> Result<Option<SubagentRunSummary>> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow!("subagent pool lock poisoned"))?;
+        let SubagentPoolState {
+            swarms,
+            completed_by_run,
+            foregrounded_by_run,
+            ..
+        } = &mut *state;
+        let Some(mailbox) = swarms
+            .values_mut()
+            .find_map(|authority| authority.mailboxes.get_mut(target))
+        else {
+            return Ok(None);
+        };
+        let id = mailbox
+            .results
+            .iter()
+            .position(|id| !foregrounded_by_run.contains(id))
+            .and_then(|index| mailbox.results.remove(index));
+        Ok(id.map(|id| completed_by_run[&id].clone()))
+    }
+
     pub(crate) fn member_scope_stopped(&self, session_id: &str) -> bool {
         self.state.lock().is_ok_and(|state| {
             state.swarms.values().any(|authority| {
@@ -532,15 +605,16 @@ impl SubagentPool {
                 return 0;
             };
             let mailbox = authority.mailboxes.entry(target.to_string()).or_default();
-            let count = mailbox.pending.len();
+            let count = mailbox.pending.len() + mailbox.results.len();
             mailbox.pending.clear();
+            mailbox.results.clear();
             mailbox.stopped |= stopped;
             (authority.message_host.clone(), count, !active && !stopped)
         };
         self.changed.notify_waiters();
         if count == 0 {
             if release_owner {
-                self.release_message_owner(root, target);
+                self.dispatch_member_work(root, Some(target));
             }
             return 0;
         }
@@ -574,7 +648,7 @@ impl SubagentPool {
             }
         }
         if release_owner {
-            self.release_message_owner(root, target);
+            self.dispatch_member_work(root, Some(target));
         }
         count
     }
@@ -606,28 +680,33 @@ impl SubagentPool {
         0
     }
 
-    pub(super) fn release_message_owner(&self, root: &str, target: &str) {
-        let host = {
-            let Ok(mut state) = self.state.lock() else {
-                return;
-            };
+    pub(super) fn dispatch_member_work(&self, root: &str, released: Option<&str>) {
+        let (host, ready) = {
+            let mut state = self.state.lock().expect("subagent pool lock poisoned");
             let Some(authority) = state.swarms.get_mut(root) else {
                 return;
             };
-            let Some(mailbox) = authority.mailboxes.get_mut(target) else {
-                return;
-            };
-            mailbox.wake_cancelled = false;
-            mailbox.waking = !mailbox.stopped && !mailbox.pending.is_empty();
-            if mailbox.waking {
-                authority.message_host.clone()
-            } else {
-                None
+            let mut ready = Vec::new();
+            if let Some(target) = released
+                && let Some(mailbox) = authority.mailboxes.get_mut(target)
+            {
+                mailbox.wake_cancelled = false;
+                mailbox.waking = !mailbox.stopped && !mailbox.pending.is_empty();
+                if mailbox.waking {
+                    ready.push(target.to_owned());
+                }
             }
+            let host = authority.message_host.clone();
+            if host.is_some() {
+                ready.extend(state.reserve_result_wakes(root));
+            }
+            (host, ready)
         };
         self.changed.notify_waiters();
         if let Some(host) = host {
-            self.wake_message_target(root.to_string(), target.to_string(), host);
+            for id in ready {
+                self.wake_message_target(root.to_string(), id, host.clone());
+            }
         }
     }
 }

@@ -1154,8 +1154,7 @@ where
 
     async fn refresh_continuations(&mut self) -> std::result::Result<(), ModelFailure> {
         self.agent
-            .drain_turn_continuations(self.on_event)
-            .await
+            .drain_turn_continuations()
             .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         Ok(())
     }
@@ -1254,8 +1253,7 @@ where
         if allow_background
             && self
                 .agent
-                .drain_turn_continuations(self.on_event)
-                .await
+                .drain_turn_continuations()
                 .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?
         {
             return Ok(AgentContinuation::Continue);

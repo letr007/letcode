@@ -139,7 +139,7 @@ fn credential_delegate(
     parent.set_subagent_child_factory(Arc::new(factory));
     RunnerSubagentDelegate {
         interactions: Default::default(),
-        child_completions: None,
+        member_delivery: false,
         runtime: SubagentPool::new(),
         sessions_dir: std::env::temp_dir(),
         transcript: temp_transcript(),

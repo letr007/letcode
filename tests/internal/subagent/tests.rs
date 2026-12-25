@@ -952,15 +952,38 @@ mod integration_tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::time::{Duration, timeout};
 
-        for (sender_backed, background) in
-            [(false, false), (true, false), (false, true), (true, true)]
-        {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Delivery {
+            Foreground,
+            Wait,
+            Wake,
+            StopWaiting,
+            Cancel,
+        }
+
+        for (sender_backed, delivery) in [false, true].into_iter().flat_map(|sender| {
+            [
+                Delivery::Foreground,
+                Delivery::Wait,
+                Delivery::Wake,
+                Delivery::StopWaiting,
+                Delivery::Cancel,
+            ]
+            .map(|delivery| (sender, delivery))
+        }) {
+            let background = delivery != Delivery::Foreground;
+            let wake = matches!(delivery, Delivery::Wake | Delivery::StopWaiting);
+            let delayed = wake || delivery == Delivery::Cancel;
+            let release = Arc::new(tokio::sync::Notify::new());
+            let respond = release.clone();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
                 timeout(Duration::from_secs(5), async move {
                     let mut expected_tools = None;
-                    for request_index in 0..if background { 4 } else { 3 } {
+                    let mut pending = None;
+                    let requests = if wake || delivery == Delivery::Wait { 4 } else { 3 };
+                    for request_index in 0..requests {
                         let (mut socket, _) = listener.accept().await.unwrap();
                         let mut request = Vec::new();
                         let body = loop {
@@ -996,7 +1019,11 @@ mod integration_tests {
                         let background_run_id = body["input"].as_array().unwrap().iter().filter_map(|item| {
                             let output: serde_json::Value = serde_json::from_str(item["output"].as_str()?).ok()?;
                             output["data"]["run_id"].as_str().map(str::to_owned)
-                        }).next().filter(|_| background && !body["input"].as_array().unwrap().iter().any(|item| item["name"] == "agent__wait"));
+                        }).next().filter(|_| delivery == Delivery::Wait && !body["input"].as_array().unwrap().iter().any(|item| item["name"] == "agent__wait"));
+                        let grandchild = request_index != 0 && !body["input"].as_array().unwrap().iter().any(|item| item["name"] == "agent__explore");
+                        if wake && request_index == 3 {
+                            assert_eq!(body["input"].to_string().matches("nested completed").count(), 1);
+                        }
                         let events = if request_index == 0 {
                             let args = json!({"task":"nested readonly task", "background":background}).to_string();
                             vec![
@@ -1012,13 +1039,27 @@ mod integration_tests {
                                 json!({"type":"response.output_item.done","item":{"type":"function_call","id":"item-wait","call_id":"call-wait","name":"agent__wait","arguments":args}}),
                             ]
                         } else {
-                            vec![json!({"type":"response.output_text.delta","delta":"done"})]
+                            let reply = if grandchild { "nested completed" } else { "done" };
+                            vec![json!({"type":"response.output_text.delta","delta":reply})]
                         };
                         let mut events = events;
                         events.push(json!({"type":"response.completed","response":{"id":format!("resp-{request_index}"),"status":"completed"}}));
                         let body: String = events.iter().map(|event| format!("data: {event}\n\n")).collect();
                         let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                        socket.write_all(response.as_bytes()).await.unwrap();
+                        if delayed && grandchild {
+                            let respond = respond.clone();
+                            pending = Some(tokio::spawn(async move {
+                                respond.notified().await;
+                                if delivery != Delivery::Cancel {
+                                    socket.write_all(response.as_bytes()).await.unwrap();
+                                }
+                            }));
+                        } else {
+                            socket.write_all(response.as_bytes()).await.unwrap();
+                        }
+                    }
+                    if let Some(pending) = pending {
+                        pending.await.unwrap();
                     }
                 }).await.unwrap();
             });
@@ -1043,6 +1084,7 @@ parallel_tool_calls = true
             parent.set_subagents_policy(crate::configuration::SubagentsConfig {
                 mode: crate::configuration::SubagentMode::Swarm,
                 max_depth: 2,
+                max_concurrent: 2,
                 ..Default::default()
             });
             parent.set_model_route_authority(
@@ -1104,27 +1146,30 @@ parallel_tool_calls = true
                 Some(control_tx),
                 sender_backed.then(|| events.clone()),
             );
-            runner.install_subagent_delegate_for_test(&mut parent);
-            let started = runtime
-                .start_named_governed(
-                    &parent,
-                    "explorer",
-                    crate::agent::SubagentInvocation {
-                        prompt: "outer readonly task".into(),
-                        input: test_governance().input,
-                        model: None,
-                        parent_tool_call_id: None,
-                    },
-                    dir.path(),
-                    root_id,
-                    "turn-1".into(),
-                    Some(recorder.clone()),
-                    sender_backed.then(|| crate::session::runner::subagent_event_sender(events)),
-                )
-                .unwrap();
+            runner.prepare_subagent_runtime(&mut parent).unwrap();
+            let launch = || {
+                runtime
+                    .start_named_governed(
+                        &parent,
+                        "explorer",
+                        crate::agent::SubagentInvocation {
+                            prompt: "outer readonly task".into(),
+                            input: test_governance().input,
+                            model: None,
+                            parent_tool_call_id: None,
+                        },
+                        dir.path(),
+                        root_id.clone(),
+                        "turn-1".into(),
+                        Some(recorder.clone()),
+                        sender_backed
+                            .then(|| crate::session::runner::subagent_event_sender(events.clone())),
+                    )
+                    .unwrap()
+            };
             let result = timeout(
                 Duration::from_secs(5),
-                runtime.complete_started_run(started),
+                runtime.complete_started_run(launch()),
             )
             .await
             .unwrap()
@@ -1135,16 +1180,62 @@ parallel_tool_calls = true
                 "{}",
                 result.summary
             );
+            if delivery == Delivery::Cancel {
+                let grandchild = runtime.active_jobs().pop().unwrap();
+                assert!(runtime.cancel_run(&grandchild.run_id));
+            }
+            if delivery == Delivery::StopWaiting {
+                let id = runtime.active_jobs().pop().unwrap().run_id;
+                let claim = runtime.claim_foreground(&id).unwrap().unwrap();
+                release.notify_one();
+                timeout(Duration::from_secs(3), runtime.wait_for_result(&id))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                let slots = [launch(), launch()];
+                drop(claim);
+                assert_eq!(runtime.active_jobs().len(), 2);
+                drop(slots);
+            } else {
+                release.notify_one();
+            }
+            assert!(runtime.wait_until_idle().await);
             server.await.unwrap();
             let records = read_records(recorder.lock().unwrap().path()).unwrap();
             let snapshot = runtime.swarm_snapshot(dir.path(), &records).unwrap();
-            assert_eq!(snapshot.members.len(), 2);
+            let expected_members = if delivery == Delivery::StopWaiting {
+                4
+            } else {
+                2
+            };
+            assert_eq!(snapshot.members.len(), expected_members);
             let grandchild = snapshot
                 .members
                 .values()
                 .find(|member| member.depth == 2)
                 .unwrap();
             assert_eq!(grandchild.parent_session_id, result.child_session_id);
+            if delayed {
+                let member = crate::event_store::read_child_session_records(
+                    dir.path(),
+                    &result.child_session_id,
+                )
+                .unwrap();
+                let starts = member
+                    .iter()
+                    .filter(|r| {
+                        matches!(r.event, crate::event_store::TranscriptEvent::TurnStarted(_))
+                    })
+                    .count();
+                let deliveries = member.windows(2).filter(|pair| matches!(&pair[0].event,
+                    crate::event_store::TranscriptEvent::InternalContinuation {
+                        source: crate::event_store::InternalContinuationSource::SubagentCompletion, text
+                    } if text.contains("nested completed")
+                ) && matches!(pair[1].event, crate::event_store::TranscriptEvent::TurnStarted(_))).count();
+                let expected = usize::from(wake);
+                assert_eq!((starts, deliveries), (1 + expected, expected));
+            }
             assert!(control_rx.try_recv().is_err());
             assert!(!runtime.is_running());
         }
@@ -2230,38 +2321,6 @@ parallel_tool_calls = true
             .await
             .expect("second run succeeds after cancellation");
         assert_eq!(next.status, SubagentStatus::Completed);
-    }
-
-    #[test]
-    fn swarm_member_receives_completed_work_without_cancelled_notifications() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let transcript = TranscriptRecorder::create(dir.path())?;
-        let completions = ChildCompletions::default();
-        for (id, status) in [
-            ("first", SubagentStatus::Cancelled),
-            ("second", SubagentStatus::Completed),
-        ] {
-            completions.push(Ok(build_runtime_summary(
-                id,
-                id,
-                "explorer",
-                status,
-                id.into(),
-            )));
-        }
-        let control = SubagentControl::new(
-            SubagentPool::new(),
-            dir.path().to_owned(),
-            Arc::new(Mutex::new(transcript)),
-        )
-        .with_completions(Some(completions));
-        let mut delivered = Vec::new();
-        control.take_completed(&mut |_, summary| {
-            delivered.push(summary.run_id.clone());
-            Ok(())
-        })?;
-        assert_eq!(delivered, ["second"]);
-        Ok(())
     }
 
     #[tokio::test]

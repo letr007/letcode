@@ -7,7 +7,7 @@ mod route_factory;
 pub(crate) mod swarm;
 pub use swarm::SwarmMember;
 
-pub(crate) use control::{ChildCompletions, SubagentControl};
+pub(crate) use control::SubagentControl;
 pub use governance::SubagentRunGovernance;
 pub(crate) use pool::SubagentCancelOutcome;
 pub(crate) use pool::generate_run_id as generate_message_id;

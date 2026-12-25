@@ -6,28 +6,14 @@ use std::sync::{Arc, Mutex};
 
 use crate::event_store::TranscriptEvent;
 use crate::session::TranscriptRecorder;
-use crate::subagent::{SubagentJob, SubagentPool, SubagentRunSummary, SubagentStatus};
+use crate::subagent::{SubagentJob, SubagentPool};
 use crate::tool::{ToolResult, ToolSubagentControl};
-
-#[derive(Clone, Default)]
-pub(crate) struct ChildCompletions {
-    queue: Arc<Mutex<Vec<std::result::Result<SubagentRunSummary, String>>>>,
-}
-
-impl ChildCompletions {
-    pub(crate) fn push(&self, result: std::result::Result<SubagentRunSummary, String>) {
-        if let Ok(mut queue) = self.queue.lock() {
-            queue.push(result);
-        }
-    }
-}
 
 #[derive(Clone)]
 pub(crate) struct SubagentControl {
     runtime: SubagentPool,
     sessions_dir: PathBuf,
     transcript: Arc<Mutex<TranscriptRecorder>>,
-    child_completions: Option<ChildCompletions>,
 }
 
 impl SubagentControl {
@@ -40,13 +26,7 @@ impl SubagentControl {
             runtime,
             sessions_dir,
             transcript,
-            child_completions: None,
         }
-    }
-
-    pub(crate) fn with_completions(mut self, completions: Option<ChildCompletions>) -> Self {
-        self.child_completions = completions;
-        self
     }
 
     pub(crate) fn control(
@@ -154,13 +134,10 @@ impl SubagentControl {
                             )
                             .with_model_text(model_text))
                         }
-                        None => {
-                            self.runtime.release_foreground(run_id);
-                            Ok(ToolResult::err(
-                                tool_name,
-                                format!("subagent run ended without a terminal result: {run_id}"),
-                            ))
-                        }
+                        None => Ok(ToolResult::err(
+                            tool_name,
+                            format!("subagent run ended without a terminal result: {run_id}"),
+                        )),
                     }
                 }
                 ToolSubagentControl::Cancel(run_id) => {
@@ -183,38 +160,6 @@ impl SubagentControl {
                 }
             }
         })
-    }
-
-    pub(crate) fn take_completed(
-        &self,
-        deliver: &mut dyn FnMut(&str, &SubagentRunSummary) -> Result<()>,
-    ) -> Result<()> {
-        let Some(queue) = &self.child_completions else {
-            return Ok(());
-        };
-        let caller = self
-            .transcript
-            .lock()
-            .map_err(|_| anyhow!("transcript recorder poisoned"))?
-            .session_id()
-            .to_string();
-        if self.runtime.member_scope_stopped(&caller) {
-            return Ok(());
-        }
-        let mut queue = queue
-            .queue
-            .lock()
-            .map_err(|_| anyhow!("child completion queue poisoned"))?;
-        for result in queue.drain(..) {
-            let result = result.map_err(|error| anyhow!("background subagent failed: {error}"))?;
-            if result.status == SubagentStatus::Cancelled
-                || self.runtime.is_foregrounded(&result.run_id)
-            {
-                continue;
-            }
-            deliver(&caller, &result)?;
-        }
-        Ok(())
     }
 
     fn job(&self, run_id: &str) -> Result<Option<SubagentJob>> {

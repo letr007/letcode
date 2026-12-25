@@ -200,7 +200,7 @@ impl AgentRunner {
         if let Some(transcript) = self_.transcript.clone() {
             self_.subagent_delegate = Some(Arc::new(RunnerSubagentDelegate {
                 interactions: self_.interactions.clone(),
-                child_completions: None,
+                member_delivery: false,
                 runtime,
                 sessions_dir,
                 transcript,
@@ -265,7 +265,7 @@ impl AgentRunner {
     }
 
     async fn prepare_turn_runtime(&self, agent: &mut Agent) -> Result<()> {
-        if self.child_session_id.is_none() || agent.starts_from_member_message() {
+        if self.child_session_id.is_none() || agent.starts_from_member_wakeup() {
             load_turn_instructions(agent).await?;
         }
         self.prepare_subagent_runtime(agent)
@@ -393,10 +393,18 @@ impl AgentRunner {
     }
 
     pub(crate) async fn run_child_turn(&self, agent: &mut Agent, prompt: String) -> Result<String> {
-        let prompt = if agent.starts_from_member_message() {
-            agent
-                .take_member_message()?
-                .ok_or_else(|| anyhow!("member message run has no pending work"))?
+        let prompt = if agent.starts_from_member_wakeup() {
+            if let Some(message) = agent.take_member_message()? {
+                message
+            } else {
+                let result = agent
+                    .take_member_result()?
+                    .ok_or_else(|| anyhow!("member wake has no pending work"))?;
+                super::engine::BackgroundCompletion::Subagent(Ok(result)).start(self, agent)?;
+                return self
+                    .run_background_continuation(agent, Arc::default(), None)
+                    .await;
+            }
         } else {
             prompt
         };

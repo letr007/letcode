@@ -2999,7 +2999,7 @@ impl BackgroundCompletion {
         }
     }
 
-    fn start(self, runner: &AgentRunner, agent: &mut Agent) -> Result<Option<String>> {
+    pub(super) fn start(self, runner: &AgentRunner, agent: &mut Agent) -> Result<Option<String>> {
         let (text, source) = self.message();
         runner.start_background_turn(agent, text, source)?;
         if let Self::Subagent(Ok(result)) = &self {
