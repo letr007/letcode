@@ -303,11 +303,11 @@ fn completions_adapter_fragmented_tools_reasoning_usage_and_done() {
     );
     assert!(events.iter().any(|event| matches!(
         event,
-        ModelEvent::Usage {
+        ModelEvent::Usage(crate::model::ModelTokenUsage {
             reasoning_tokens: Some(1),
             cached_input_tokens: Some(3),
             ..
-        }
+        })
     )));
     assert!(events.iter().any(|event| matches!(
         event,
@@ -684,10 +684,10 @@ fn completions_decoder_handles_refusal_deepseek_cache_and_http_errors() {
     cache_events.extend(deepseek_cache.finish().unwrap());
     assert!(cache_events.iter().any(|event| matches!(
         event,
-        ModelEvent::Usage {
+        ModelEvent::Usage(crate::model::ModelTokenUsage {
             cached_input_tokens: Some(80),
             ..
-        }
+        })
     )));
     assert!(cache_events.iter().any(|event| matches!(
         event,
@@ -892,13 +892,13 @@ fn completions_non_streaming_json_decodes_tool_calls_and_usage() {
         if id == "call-2" && name == "read" && arguments == &serde_json::json!({"path":"README.md"}))));
     assert!(events.iter().any(|event| matches!(
         event,
-        ModelEvent::Usage {
-            input_tokens: 12,
-            output_tokens: 7,
-            total_tokens: 19,
+        ModelEvent::Usage(crate::model::ModelTokenUsage {
+            input_tokens: Some(12),
+            output_tokens: Some(7),
+            total_tokens: Some(19),
             reasoning_tokens: Some(1),
             cached_input_tokens: Some(2),
-        }
+        })
     )));
     assert!(matches!(
         events.last(),

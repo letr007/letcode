@@ -35,8 +35,7 @@ pub(crate) use crate::tool::subagent::{
 pub(crate) use catalog::{AgentFactory, AgentTemplate};
 pub(crate) use events::{
     AgentEvent, LlmRequestTelemetry, LlmRequestTelemetryPhase, LlmRetryLifecycle,
-    ManualCompactionOutcome, ModelStreamIssueKind, PromptCompositionEntry,
-    ProviderUsageCompleteness, TokenUsageEstimate,
+    ManualCompactionOutcome, ModelStreamIssueKind, PromptCompositionEntry, TokenUsageEstimate,
 };
 pub(crate) use factory::{SubagentChildFactory, SubagentDelegate};
 pub(crate) use history_runtime::{HistorianFailure, HistoryCoordinator, HistoryWork};

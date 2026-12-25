@@ -114,11 +114,11 @@ pub(super) struct ResponsesStreamResponse {
 #[derive(Debug, Deserialize, Serialize, Default)]
 pub(super) struct ResponsesUsage {
     #[serde(default)]
-    pub(super) input_tokens: u64,
+    pub(super) input_tokens: Option<u64>,
     #[serde(default)]
-    pub(super) output_tokens: u64,
+    pub(super) output_tokens: Option<u64>,
     #[serde(default)]
-    pub(super) total_tokens: u64,
+    pub(super) total_tokens: Option<u64>,
     #[serde(default)]
     pub(super) input_tokens_details: Option<ResponsesTokenDetails>,
     #[serde(default)]
@@ -134,7 +134,7 @@ pub(super) struct ResponsesUsage {
 #[derive(Debug, Deserialize, Serialize, Default)]
 pub(super) struct ResponsesTokenDetails {
     #[serde(default)]
-    pub(super) cached_tokens: u64,
+    pub(super) cached_tokens: Option<u64>,
     #[serde(default)]
     pub(super) cache_write_tokens: Option<u64>,
     pub(super) reasoning_tokens: Option<u64>,
@@ -485,6 +485,7 @@ impl ResponsesDecoder {
                 let response = event
                     .response
                     .ok_or_else(|| decode_invalid("failed response is required"))?;
+                self.emit_usage(response.usage.as_ref(), output);
                 let failure = response_failure(FailurePhase::Decode, response.error);
                 output.push(ModelEvent::Failure(failure));
                 self.terminal = true;
@@ -733,19 +734,20 @@ impl ResponsesDecoder {
             usage
                 .input_tokens_details
                 .as_ref()
-                .and_then(|details| (details.cached_tokens > 0).then_some(details.cached_tokens))
+                .and_then(|details| details.cached_tokens)
         });
-        output.push(ModelEvent::Usage {
+        let tokens = crate::model::ModelTokenUsage {
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
-            total_tokens: if usage.total_tokens == 0 {
-                usage.input_tokens + usage.output_tokens
-            } else {
-                usage.total_tokens
-            },
+            total_tokens: usage
+                .total_tokens
+                .or_else(|| Some(usage.input_tokens?.saturating_add(usage.output_tokens?))),
             reasoning_tokens,
             cached_input_tokens,
-        });
+        };
+        if tokens != crate::model::ModelTokenUsage::default() {
+            output.push(ModelEvent::Usage(tokens));
+        }
         let write_tokens = usage
             .cache_creation_input_tokens
             .or(usage.cache_write_input_tokens)

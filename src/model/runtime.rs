@@ -5,8 +5,8 @@ pub(crate) use context::{ModelPromptSource, ModelPromptSourceKind, ModelTurnCont
 use super::decorator::FakeRequestDecorator;
 use super::{
     ContentPart, FailureKind, FailurePhase, ModelEvent, ModelFailure, ModelMessage,
-    ModelRequestInput, PreparedHttpRequest, PreparedRequestInspection, ResolvedModelRoute,
-    RetryHint, RuntimeRetryConfig, TerminalStatus, TransportResponse,
+    ModelRequestInput, ModelTokenUsage, PreparedHttpRequest, PreparedRequestInspection,
+    ResolvedModelRoute, RetryHint, RuntimeRetryConfig, TerminalStatus, TransportResponse,
 };
 use async_trait::async_trait;
 use futures_util::Stream;
@@ -395,15 +395,6 @@ pub struct ModelToolCall {
 pub enum ModelToolArguments {
     Pending(String),
     Complete(serde_json::Value),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ModelTokenUsage {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub total_tokens: u64,
-    pub reasoning_tokens: Option<u64>,
-    pub cached_input_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1155,21 +1146,7 @@ impl AttemptAccumulator {
             }
             ModelEvent::Terminal { status } => self.terminal = Some(status),
             ModelEvent::Failure(failure) => return Err(failure),
-            ModelEvent::Usage {
-                input_tokens,
-                output_tokens,
-                total_tokens,
-                reasoning_tokens,
-                cached_input_tokens,
-            } => {
-                self.usage.tokens = Some(ModelTokenUsage {
-                    input_tokens,
-                    output_tokens,
-                    total_tokens,
-                    reasoning_tokens,
-                    cached_input_tokens,
-                });
-            }
+            ModelEvent::Usage(usage) => self.usage.tokens = Some(usage),
             ModelEvent::Cache {
                 hit,
                 read_tokens,

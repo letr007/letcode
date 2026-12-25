@@ -334,12 +334,12 @@ fn anthropic_adapter_chunked_signed_tool_usage_ping_and_terminal() {
     )));
     assert!(output.iter().any(|event| matches!(
         event,
-        ModelEvent::Usage {
-            input_tokens: 15,
-            output_tokens: 4,
-            total_tokens: 19,
+        ModelEvent::Usage(crate::model::ModelTokenUsage {
+            input_tokens: Some(15),
+            output_tokens: Some(4),
+            total_tokens: Some(19),
             ..
-        }
+        })
     )));
     assert!(output.iter().any(|event| matches!(
         event,
@@ -382,10 +382,10 @@ fn anthropic_decoder_accepts_repeated_message_delta_and_skips_unknown_events() {
     assert!(matches!(
         output.as_slice(),
         [
-            ModelEvent::Usage {
-                output_tokens: 4,
+            ModelEvent::Usage(crate::model::ModelTokenUsage {
+                output_tokens: Some(4),
                 ..
-            },
+            }),
             ModelEvent::Terminal {
                 status: TerminalStatus::Completed
             }
@@ -999,12 +999,12 @@ fn anthropic_json_response_decodes_signed_thinking_and_tool_response() {
     )));
     assert!(output.iter().any(|event| matches!(
         event,
-        ModelEvent::Usage {
-            input_tokens: 12,
-            output_tokens: 5,
-            total_tokens: 17,
+        ModelEvent::Usage(crate::model::ModelTokenUsage {
+            input_tokens: Some(12),
+            output_tokens: Some(5),
+            total_tokens: Some(17),
             ..
-        }
+        })
     )));
     assert!(output.iter().any(|event| matches!(
         event,

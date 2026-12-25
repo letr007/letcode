@@ -324,13 +324,13 @@ impl GoogleDecoder {
             }
         };
         if let Some(usage) = &self.usage {
-            output.push(ModelEvent::Usage {
-                input_tokens: usage.prompt_tokens,
-                output_tokens: usage.candidates_tokens,
-                total_tokens: usage.total_tokens,
+            output.push(ModelEvent::Usage(crate::model::ModelTokenUsage {
+                input_tokens: Some(usage.prompt_tokens),
+                output_tokens: Some(usage.candidates_tokens),
+                total_tokens: Some(usage.total_tokens),
                 reasoning_tokens: usage.thoughts_tokens,
                 cached_input_tokens: usage.cached_tokens,
-            });
+            }));
             if let Some(read_tokens) = usage.cached_tokens.filter(|tokens| *tokens > 0) {
                 output.push(ModelEvent::Cache {
                     hit: true,

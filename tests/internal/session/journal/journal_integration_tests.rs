@@ -1,10 +1,11 @@
 use super::{ContextProjection, JournalEffect, persist_agent_event};
 use crate::agent::{
     AgentEvent, CompactionBlocker, CompactionNoProgress, CompactionTrigger, ContextCompactionEvent,
-    LlmRequestTelemetry, LlmRequestTelemetryPhase, ProviderUsageCompleteness, TokenUsageEstimate,
+    LlmRequestTelemetry, LlmRequestTelemetryPhase,
 };
 use crate::configuration::ApiProtocol;
 use crate::event_store::{TranscriptEvent, read_records};
+use crate::model::ModelTokenUsage;
 use crate::projection::{restore_runtime_snapshot, restore_session_history};
 use crate::session::TranscriptRecorder;
 use crate::session::journal::persist_turn_start;
@@ -25,7 +26,7 @@ fn recorder(name: &str) -> TranscriptRecorder {
 fn telemetry(
     phase: LlmRequestTelemetryPhase,
     attempt: usize,
-    usage: Option<TokenUsageEstimate>,
+    usage: Option<ModelTokenUsage>,
 ) -> AgentEvent {
     AgentEvent::LlmRequestTelemetry(LlmRequestTelemetry {
         logical_request_id: "turn-7-iteration-2".into(),
@@ -76,7 +77,6 @@ fn telemetry(
         cohort_comparable: true,
         cohort_changed: false,
         usage,
-        usage_completeness: ProviderUsageCompleteness::Complete,
         cache_write_tokens: None,
         provider_response_id: Some("opaque-response-id".into()),
         error_class: None,

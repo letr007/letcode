@@ -217,12 +217,12 @@ fn google_adapter_decodes_complete_json_response() {
     assert!(matches!(&events[0], ModelEvent::TextDelta { text } if text == "hello"));
     assert!(matches!(
         &events[1],
-        ModelEvent::Usage {
-            input_tokens: 4,
-            output_tokens: 2,
-            total_tokens: 6,
+        ModelEvent::Usage(crate::model::ModelTokenUsage {
+            input_tokens: Some(4),
+            output_tokens: Some(2),
+            total_tokens: Some(6),
             ..
-        }
+        })
     ));
     assert!(matches!(
         &events[2],
@@ -519,13 +519,13 @@ fn google_decoder_streams_thought_text_usage_and_terminal() {
     assert!(matches!(&events[3], ModelEvent::TextDelta { text } if text == "hello"));
     assert!(matches!(
         &events[4],
-        ModelEvent::Usage {
-            input_tokens: 11,
-            output_tokens: 3,
-            total_tokens: 19,
+        ModelEvent::Usage(crate::model::ModelTokenUsage {
+            input_tokens: Some(11),
+            output_tokens: Some(3),
+            total_tokens: Some(19),
             reasoning_tokens: Some(5),
             cached_input_tokens: None,
-        }
+        })
     ));
     assert!(matches!(
         &events[5],

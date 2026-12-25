@@ -1,15 +1,14 @@
 use super::*;
-use crate::agent::{
-    LlmRequestTelemetry, LlmRequestTelemetryPhase, ProviderUsageCompleteness, TokenUsageEstimate,
-};
+use crate::agent::{LlmRequestTelemetry, LlmRequestTelemetryPhase};
 use crate::configuration::ApiProtocol;
 use crate::event_store::{TurnStartedEvent, child_sessions_dir};
+use crate::model::ModelTokenUsage;
 use crate::session::TranscriptRecorder;
 use std::sync::Arc;
 
 fn telemetry(
     phase: LlmRequestTelemetryPhase,
-    usage: Option<TokenUsageEstimate>,
+    usage: Option<ModelTokenUsage>,
 ) -> LlmRequestTelemetry {
     LlmRequestTelemetry {
         logical_request_id: "turn-1-iteration-1".into(),
@@ -59,11 +58,6 @@ fn telemetry(
         first_breaker: None,
         cohort_comparable: false,
         cohort_changed: false,
-        usage_completeness: if usage.is_some() {
-            ProviderUsageCompleteness::Complete
-        } else {
-            ProviderUsageCompleteness::UsageMissing
-        },
         cache_write_tokens: usage.as_ref().map(|_| 5),
         usage,
         provider_response_id: None,
@@ -71,17 +65,17 @@ fn telemetry(
     }
 }
 
-fn usage(input_tokens: u64, cached_tokens: u64, output_tokens: u64) -> TokenUsageEstimate {
-    TokenUsageEstimate {
-        used_tokens: input_tokens + output_tokens,
-        context_window_tokens: 1_000,
-        input_tokens,
-        output_tokens,
-        cached_tokens,
+fn usage(input_tokens: u64, cached_tokens: u64, output_tokens: u64) -> ModelTokenUsage {
+    ModelTokenUsage {
+        total_tokens: Some(input_tokens + output_tokens),
+        input_tokens: Some(input_tokens),
+        output_tokens: Some(output_tokens),
+        cached_input_tokens: Some(cached_tokens),
+        reasoning_tokens: None,
     }
 }
 
-fn record_request(recorder: &mut TranscriptRecorder, usage: Option<TokenUsageEstimate>) {
+fn record_request(recorder: &mut TranscriptRecorder, usage: Option<ModelTokenUsage>) {
     let prepared = telemetry(LlmRequestTelemetryPhase::Prepared, None);
     recorder.record_llm_request_telemetry(prepared).unwrap();
     let completed = telemetry(LlmRequestTelemetryPhase::Completed, usage);
@@ -243,7 +237,7 @@ fn reported_usage_survives_retry_interruption_and_archive_changes() {
     let mut writer = TranscriptRecorder::create(root).unwrap();
     writer.record_session_workspace("/work").unwrap();
     let mut failed = telemetry(LlmRequestTelemetryPhase::Failed, Some(usage(11, 0, 3)));
-    failed.usage_completeness = ProviderUsageCompleteness::CacheDetailsMissing;
+    failed.usage.as_mut().unwrap().cached_input_tokens = None;
     writer.record_llm_request_telemetry(failed).unwrap();
     let report = || {
         usage_report(

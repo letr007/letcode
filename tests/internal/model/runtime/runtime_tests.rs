@@ -441,13 +441,13 @@ fn partial_failure_preserves_reasoning_text_replay_and_pending_tools() {
         })
         .unwrap();
     accumulator
-        .consume_observed(ModelEvent::Usage {
-            input_tokens: 11,
-            output_tokens: 3,
-            total_tokens: 14,
+        .consume_observed(ModelEvent::Usage(crate::model::ModelTokenUsage {
+            input_tokens: Some(11),
+            output_tokens: Some(3),
+            total_tokens: Some(14),
             reasoning_tokens: Some(1),
             cached_input_tokens: None,
-        })
+        }))
         .unwrap();
     let failure = accumulator.failed(
         ModelFailure::new(FailurePhase::Transport, FailureKind::Http)
@@ -457,7 +457,7 @@ fn partial_failure_preserves_reasoning_text_replay_and_pending_tools() {
         ModelToolCall {id, arguments: ModelToolArguments::Pending(raw), ..},
         ModelToolCall {id: other, arguments: ModelToolArguments::Complete(_), ..},
     ] if id == "call" && raw == "{" && other == "other"));
-    assert_eq!(failure.partial.usage.tokens.unwrap().total_tokens, 14);
+    assert_eq!(failure.partial.usage.tokens.unwrap().total_tokens, Some(14));
     assert_eq!(failure.partial.usage.cache, None);
     assert!(matches!(
         failure.partial.assistant.content.as_slice(),
@@ -724,7 +724,7 @@ mod integration_tests {
         assert_eq!(*events.lock().unwrap(), ["discarded", "reset", "summary"]);
         assert_eq!(usage.len(), 2);
         assert_eq!(usage[0], ModelAttemptUsage::default());
-        assert_eq!(usage[1].tokens.unwrap().total_tokens, 14);
+        assert_eq!(usage[1].tokens.unwrap().total_tokens, Some(14));
         assert_eq!(usage[1].cache.unwrap().read_tokens, 4);
         assert!(transport.responses.lock().unwrap().is_empty());
     }
@@ -771,7 +771,7 @@ mod integration_tests {
         assert!(
             usage
                 .iter()
-                .all(|attempt| attempt.tokens.unwrap().total_tokens == 17)
+                .all(|attempt| attempt.tokens.unwrap().total_tokens == Some(17))
         );
     }
 
@@ -1701,9 +1701,10 @@ tools = true
         let attempts = events
             .iter()
             .filter_map(|event| match event {
-                AgentEvent::LlmRequestTelemetry(sample) => {
-                    Some((sample.phase, sample.usage.map(|usage| usage.used_tokens)))
-                }
+                AgentEvent::LlmRequestTelemetry(sample) => Some((
+                    sample.phase,
+                    sample.usage.and_then(|usage| usage.total_tokens),
+                )),
                 _ => None,
             })
             .collect::<Vec<_>>();

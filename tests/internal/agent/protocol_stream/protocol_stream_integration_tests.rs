@@ -114,13 +114,13 @@ async fn output_duration_measures_full_attempt_through_hidden_reasoning_and_shor
         .unwrap();
     tokio::time::advance(Duration::from_millis(600)).await;
     driver
-        .observe_event(&ModelEvent::Usage {
-            input_tokens: 100,
-            output_tokens: 1_200,
-            total_tokens: 1_300,
+        .observe_event(&ModelEvent::Usage(crate::model::ModelTokenUsage {
+            input_tokens: Some(100),
+            output_tokens: Some(1_200),
+            total_tokens: Some(1_300),
             reasoning_tokens: None,
             cached_input_tokens: None,
-        })
+        }))
         .await
         .unwrap();
     driver
@@ -172,7 +172,8 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
         {
             usage.push((
                 telemetry.attempt,
-                tokens.used_tokens,
+                tokens.total_tokens,
+                tokens.cached_input_tokens,
                 telemetry.cache_write_tokens,
                 telemetry.duration_ms,
             ));
@@ -206,13 +207,13 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
     driver.attempt_started(0, 1).await.unwrap();
     tokio::time::advance(Duration::from_secs(30)).await;
     driver
-        .observe_event(&ModelEvent::Usage {
-            input_tokens: 12,
-            output_tokens: 2,
-            total_tokens: 14,
+        .observe_event(&ModelEvent::Usage(crate::model::ModelTokenUsage {
+            input_tokens: Some(12),
+            output_tokens: Some(2),
+            total_tokens: Some(14),
             reasoning_tokens: None,
             cached_input_tokens: None,
-        })
+        }))
         .await
         .unwrap();
     driver
@@ -247,13 +248,13 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
         .await
         .unwrap();
     driver
-        .observe_event(&ModelEvent::Usage {
-            input_tokens: 100,
-            output_tokens: 200,
-            total_tokens: 300,
+        .observe_event(&ModelEvent::Usage(crate::model::ModelTokenUsage {
+            input_tokens: Some(100),
+            output_tokens: Some(200),
+            total_tokens: Some(300),
             reasoning_tokens: None,
-            cached_input_tokens: None,
-        })
+            cached_input_tokens: Some(0),
+        }))
         .await
         .unwrap();
     driver
@@ -283,7 +284,10 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
     assert_eq!(durations, vec![Some(2_000)]);
     assert_eq!(
         usage,
-        [(1, 14, Some(5), Some(30_000)), (2, 300, None, Some(2_000))]
+        [
+            (1, Some(14), None, Some(5), Some(30_000)),
+            (2, Some(300), Some(0), None, Some(2_000))
+        ]
     );
 }
 

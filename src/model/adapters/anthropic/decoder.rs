@@ -457,13 +457,13 @@ impl AnthropicDecoder {
                 .input_tokens
                 .saturating_add(cached_read)
                 .saturating_add(cached_write);
-            output.push(ModelEvent::Usage {
-                input_tokens,
-                output_tokens: usage.output_tokens,
-                total_tokens: input_tokens.saturating_add(usage.output_tokens),
+            output.push(ModelEvent::Usage(crate::model::ModelTokenUsage {
+                input_tokens: Some(input_tokens),
+                output_tokens: Some(usage.output_tokens),
+                total_tokens: Some(input_tokens.saturating_add(usage.output_tokens)),
                 reasoning_tokens: None,
                 cached_input_tokens: usage.cache_read_input_tokens,
-            });
+            }));
             if usage.cache_read_input_tokens.unwrap_or(0) > 0
                 || usage.cache_creation_input_tokens.unwrap_or(0) > 0
                 || usage.cache_write_input_tokens.unwrap_or(0) > 0

@@ -235,8 +235,8 @@ pub(crate) fn render_report(
             &tr.t_fmt(
                 "historian.tokens",
                 &[
-                    ("input", &input_tokens.to_string()),
-                    ("output", &output_tokens.to_string()),
+                    ("input", &value(*input_tokens)),
+                    ("output", &value(*output_tokens)),
                 ],
             ),
             normal,

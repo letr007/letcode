@@ -2,7 +2,7 @@ use super::iteration::{AgentIterationDriver, failure_with_cleanup};
 use super::model_request::{model_request_from_prompt_plan, observe_prepared_model_request};
 use crate::agent::events::{
     AgentEvent, LlmRequestErrorClass, LlmRequestTelemetry, LlmRequestTelemetryPhase,
-    LlmRetryLifecycle, ModelStreamIssueKind, ProviderUsageCompleteness, TokenUsageEstimate,
+    LlmRetryLifecycle, ModelStreamIssueKind, TokenUsageEstimate,
 };
 use crate::agent::request_builder::{
     HistoryItem, HistoryToolCall, ModelRequestMetadata, PromptMessage, ProtectedContextPolicy,
@@ -216,13 +216,11 @@ pub(crate) struct ResolvedTurnDriver<'a, F, E, A> {
     tool_call_count: usize,
     final_text: String,
     prepared: Option<PreparedResolvedIteration>,
-    usage: Option<TokenUsageEstimate>,
+    usage: Option<crate::model::ModelTokenUsage>,
     attempt_started_at: Option<Instant>,
     output_duration_ms: Option<u64>,
     response_id: Option<String>,
-    cache_read_tokens: Option<u64>,
     cache_write_tokens: Option<u64>,
-    cache_details_present: bool,
     current_attempt: usize,
     scheduled_retry: Option<LlmRetryLifecycle>,
     reasoning_summary_items: BTreeSet<String>,
@@ -262,9 +260,7 @@ impl<'a, F, E, A> ResolvedTurnDriver<'a, F, E, A> {
             attempt_started_at: None,
             output_duration_ms: None,
             response_id: None,
-            cache_read_tokens: None,
             cache_write_tokens: None,
-            cache_details_present: false,
             current_attempt: 1,
             scheduled_retry: None,
             reasoning_summary_items: BTreeSet::new(),
@@ -460,17 +456,9 @@ where
     }
 
     fn attempt_telemetry(&self, prepared: &PreparedResolvedIteration) -> LlmRequestTelemetry {
-        let mut completed = prepared.telemetry.completed(
-            self.usage,
-            self.response_id.clone(),
-            if self.usage.is_none() {
-                ProviderUsageCompleteness::UsageMissing
-            } else if self.cache_details_present {
-                ProviderUsageCompleteness::Complete
-            } else {
-                ProviderUsageCompleteness::CacheDetailsMissing
-            },
-        );
+        let mut completed = prepared
+            .telemetry
+            .completed(self.usage, self.response_id.clone());
         completed.attempt = self.current_attempt;
         completed.duration_ms = self.elapsed_ms();
         completed.cache_write_tokens = self.cache_write_tokens;
@@ -570,10 +558,23 @@ where
         let recorded = self
             .record_assistant_turn(assistant, allowed_call_ids)
             .await?;
-        if let (Some(prepared), Some(usage)) = (&self.prepared, self.usage) {
+        if let (Some(prepared), Some(tokens)) = (&self.prepared, self.usage)
+            && let (Some(input_tokens), Some(output_tokens), Some(used_tokens)) = (
+                tokens.input_tokens,
+                tokens.output_tokens,
+                tokens.total_tokens,
+            )
+        {
+            let usage = TokenUsageEstimate {
+                used_tokens,
+                context_window_tokens: prepared.build.budget.context_window_tokens,
+                input_tokens,
+                output_tokens,
+                cached_tokens: tokens.cached_input_tokens.unwrap_or(0),
+            };
             let mut cache_report = prepared.build.cache_usage_report();
-            if self.cache_details_present {
-                cache_report = cache_report.with_actual_cached_tokens(usage.cached_tokens);
+            if let Some(cached_tokens) = tokens.cached_input_tokens {
+                cache_report = cache_report.with_actual_cached_tokens(cached_tokens);
             }
             cache_report.configured = prepared.telemetry.cache_configured;
             cache_report.hint_serialized = prepared.telemetry.cache_hint_serialized;
@@ -593,8 +594,6 @@ where
             })
             .await
             .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
-        }
-        if let Some(usage) = self.usage {
             self.agent.install_provider_usage_anchor(usage);
         }
         Ok(recorded)
@@ -669,9 +668,7 @@ where
         self.current_attempt = attempt;
         self.usage = None;
         self.response_id = None;
-        self.cache_read_tokens = None;
         self.cache_write_tokens = None;
-        self.cache_details_present = false;
         self.reasoning_summary_items.clear();
         self.reasoning_text.clear();
         self.async_tool_gate_open = true;
@@ -757,10 +754,7 @@ where
     }
 
     async fn observe_event(&mut self, event: &ModelEvent) -> Result<()> {
-        if matches!(
-            event,
-            ModelEvent::Usage { .. } | ModelEvent::Terminal { .. }
-        ) {
+        if matches!(event, ModelEvent::Usage(_) | ModelEvent::Terminal { .. }) {
             self.output_duration_ms = self.elapsed_ms();
         }
         match event {
@@ -842,41 +836,12 @@ where
             } => {
                 self.observe_async_tool_done(id, name, arguments).await?;
             }
-            ModelEvent::Usage {
-                input_tokens,
-                output_tokens,
-                total_tokens,
-                cached_input_tokens,
-                ..
-            } => {
-                let Some(prepared) = &self.prepared else {
-                    return Ok(());
-                };
-                let cached_tokens = cached_input_tokens.unwrap_or(0);
-                self.cache_details_present |= cached_input_tokens.is_some();
-                let usage = TokenUsageEstimate {
-                    used_tokens: *total_tokens,
-                    context_window_tokens: prepared.build.budget.context_window_tokens,
-                    input_tokens: *input_tokens,
-                    output_tokens: *output_tokens,
-                    cached_tokens: self.cache_read_tokens.unwrap_or(cached_tokens),
-                };
-                self.usage = Some(usage);
-            }
+            ModelEvent::Usage(usage) => self.usage = Some(*usage),
             ModelEvent::ResponseMetadata { response_id } => {
                 self.response_id = Some(response_id.clone());
             }
-            ModelEvent::Cache {
-                read_tokens,
-                write_tokens,
-                ..
-            } => {
-                self.cache_read_tokens = Some(*read_tokens);
+            ModelEvent::Cache { write_tokens, .. } => {
                 self.cache_write_tokens = Some(*write_tokens);
-                self.cache_details_present = true;
-                if let Some(usage) = self.usage.as_mut() {
-                    usage.cached_tokens = *read_tokens;
-                }
             }
             _ => {}
         }

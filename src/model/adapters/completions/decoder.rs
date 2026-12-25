@@ -440,16 +440,16 @@ impl CompletionsState {
             .as_ref()
             .and_then(|details| details.cache_write_tokens)
             .unwrap_or(0);
-        output.push(ModelEvent::Usage {
-            input_tokens: usage.prompt_tokens,
-            output_tokens: usage.completion_tokens,
-            total_tokens: usage.total_tokens,
+        output.push(ModelEvent::Usage(crate::model::ModelTokenUsage {
+            input_tokens: Some(usage.prompt_tokens),
+            output_tokens: Some(usage.completion_tokens),
+            total_tokens: Some(usage.total_tokens),
             reasoning_tokens: usage
                 .completion_tokens_details
                 .as_ref()
                 .and_then(|details| details.reasoning_tokens),
             cached_input_tokens: cached_tokens,
-        });
+        }));
         let read_tokens = cached_tokens.unwrap_or(0);
         if read_tokens > 0 || cache_write_tokens > 0 {
             output.push(ModelEvent::Cache {

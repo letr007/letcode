@@ -1,6 +1,15 @@
 use super::{ModelFailure, OpaqueReplayState};
 use serde_json::Value;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ModelTokenUsage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    pub cached_input_tokens: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelEvent {
     MessageBoundary {
@@ -46,13 +55,7 @@ pub enum ModelEvent {
         name: String,
         arguments: Value,
     },
-    Usage {
-        input_tokens: u64,
-        output_tokens: u64,
-        total_tokens: u64,
-        reasoning_tokens: Option<u64>,
-        cached_input_tokens: Option<u64>,
-    },
+    Usage(ModelTokenUsage),
     Cache {
         hit: bool,
         read_tokens: u64,

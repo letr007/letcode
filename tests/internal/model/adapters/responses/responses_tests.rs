@@ -671,6 +671,37 @@ fn decoder_rejects_incomplete_or_contradictory_output_items() {
 }
 
 #[test]
+fn failed_responses_deliver_reported_counts_before_the_error() {
+    let (capabilities, generation) = all_support();
+    let binding = binding("standard", capabilities, generation);
+    let mut decoder = binding.new_decoder(ResponseMode::Sse);
+    let failure = serde_json::json!({
+        "type": "response.failed",
+        "response": {
+            "status": "failed",
+            "usage": {"input_tokens": 11, "input_tokens_details": {"cached_tokens": 0}},
+            "error": {"code": "server_error", "message": "failed"}
+        }
+    });
+    let events = decoder
+        .push(&sse("response.failed", &failure.to_string()))
+        .unwrap();
+    assert!(matches!(
+        events.as_slice(),
+        [
+            ModelEvent::Usage(crate::model::ModelTokenUsage {
+                input_tokens: Some(11),
+                output_tokens: None,
+                total_tokens: None,
+                cached_input_tokens: Some(0),
+                ..
+            }),
+            ModelEvent::Failure(_),
+        ]
+    ));
+}
+
+#[test]
 fn decoder_reports_malformed_failed_error_incomplete_and_missing_terminal() {
     let (capabilities, generation) = all_support();
     let binding = binding("standard", capabilities, generation);
@@ -848,11 +879,11 @@ fn responses_json_response_emits_output_items_in_order() {
     )));
     assert!(events.iter().any(|event| matches!(
         event,
-        ModelEvent::Usage {
-            input_tokens: 5,
-            output_tokens: 3,
+        ModelEvent::Usage(crate::model::ModelTokenUsage {
+            input_tokens: Some(5),
+            output_tokens: Some(3),
             ..
-        }
+        })
     )));
     assert!(matches!(
         events.last(),

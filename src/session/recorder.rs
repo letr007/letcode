@@ -1,4 +1,4 @@
-use crate::agent::{LlmRequestTelemetry, LlmRequestTelemetryPhase, ProviderUsageCompleteness};
+use crate::agent::{LlmRequestTelemetry, LlmRequestTelemetryPhase};
 use crate::event_store::{
     BackgroundShellResult, ContextCompactionEvent, EventTransaction, EventWriter,
     HistorianExchangeEvent, InternalContinuationSource, NormalizedSubagentInput,
@@ -442,6 +442,7 @@ impl TranscriptRecorder {
 
     pub fn record_llm_request_telemetry(&mut self, telemetry: LlmRequestTelemetry) -> Result<()> {
         let usage = telemetry.usage;
+        let usage_completeness = telemetry.usage_completeness();
         let phase = match telemetry.phase {
             LlmRequestTelemetryPhase::Prepared => "prepared",
             LlmRequestTelemetryPhase::Completed => "completed",
@@ -513,15 +514,10 @@ impl TranscriptRecorder {
             routing_key: telemetry
                 .routing_key
                 .map(|value| truncate_text(&value, 256)),
-            // `cached_tokens == 0` is retained for UI compatibility when a
-            // provider omits cache details, but it is not a provider fact.
-            provider_cached_tokens: (telemetry.usage_completeness
-                == ProviderUsageCompleteness::Complete)
-                .then(|| usage.map(|value| value.cached_tokens))
-                .flatten(),
-            provider_input_tokens: usage.map(|value| value.input_tokens),
-            provider_output_tokens: usage.map(|value| value.output_tokens),
-            provider_total_tokens: usage.map(|value| value.used_tokens),
+            provider_cached_tokens: usage.and_then(|value| value.cached_input_tokens),
+            provider_input_tokens: usage.and_then(|value| value.input_tokens),
+            provider_output_tokens: usage.and_then(|value| value.output_tokens),
+            provider_total_tokens: usage.and_then(|value| value.total_tokens),
             provider_response_id: telemetry
                 .provider_response_id
                 .as_deref()
@@ -533,7 +529,7 @@ impl TranscriptRecorder {
             first_breaker: telemetry.first_breaker.map(|value| value.as_str().into()),
             cohort_comparable: telemetry.cohort_comparable,
             cohort_changed: telemetry.cohort_changed,
-            usage_completeness: telemetry.usage_completeness.as_str().into(),
+            usage_completeness: usage_completeness.as_str().into(),
             cache_write_tokens: telemetry.cache_write_tokens,
             original_history_items: telemetry.original_history_items,
             retained_history_items: telemetry.retained_history_items,

@@ -78,6 +78,7 @@ pub struct TokenUsageEstimate {
 pub enum ProviderUsageCompleteness {
     Complete,
     UsageMissing,
+    Partial,
     CacheDetailsMissing,
 }
 
@@ -86,6 +87,7 @@ impl ProviderUsageCompleteness {
         match self {
             Self::Complete => "complete",
             Self::UsageMissing => "usage_missing",
+            Self::Partial => "partial",
             Self::CacheDetailsMissing => "cache_details_missing",
         }
     }
@@ -140,11 +142,25 @@ pub struct LlmRequestTelemetry {
     pub first_breaker: Option<crate::agent::request_builder::LogicalRequestBreaker>,
     pub cohort_comparable: bool,
     pub cohort_changed: bool,
-    pub usage: Option<TokenUsageEstimate>,
-    pub usage_completeness: ProviderUsageCompleteness,
+    pub usage: Option<crate::model::ModelTokenUsage>,
     pub cache_write_tokens: Option<u64>,
     pub provider_response_id: Option<String>,
     pub error_class: Option<LlmRequestErrorClass>,
+}
+
+impl LlmRequestTelemetry {
+    pub(crate) fn usage_completeness(&self) -> ProviderUsageCompleteness {
+        match self.usage {
+            None => ProviderUsageCompleteness::UsageMissing,
+            Some(usage) if usage.input_tokens.is_none() || usage.output_tokens.is_none() => {
+                ProviderUsageCompleteness::Partial
+            }
+            Some(usage) if usage.cached_input_tokens.is_none() => {
+                ProviderUsageCompleteness::CacheDetailsMissing
+            }
+            Some(_) => ProviderUsageCompleteness::Complete,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

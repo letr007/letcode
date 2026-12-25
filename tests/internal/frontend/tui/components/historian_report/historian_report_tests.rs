@@ -37,16 +37,16 @@ pub(crate) fn sample_report() -> HistorianReport {
         elapsed_ms: 8400,
         usage: vec![
             UsageUpdate::Usage {
-                input_tokens: 100,
-                output_tokens: 10,
-                total_tokens: 110,
+                input_tokens: Some(100),
+                output_tokens: Some(10),
+                total_tokens: Some(110),
                 reasoning_tokens: None,
                 cached_input_tokens: None,
             },
             UsageUpdate::Usage {
-                input_tokens: 120,
-                output_tokens: 20,
-                total_tokens: 140,
+                input_tokens: Some(120),
+                output_tokens: Some(20),
+                total_tokens: Some(140),
                 reasoning_tokens: None,
                 cached_input_tokens: None,
             },

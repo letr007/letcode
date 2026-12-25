@@ -1,6 +1,6 @@
 use crate::agent::events::{
     LlmRequestErrorClass, LlmRequestTelemetry, LlmRequestTelemetryPhase, PromptCompositionEntry,
-    ProviderUsageCompleteness, TokenUsageEstimate,
+    TokenUsageEstimate,
 };
 use crate::agent::prelude::{
     fake_codex_context, prepend_fake_claude_client_blocks, runtime_context_message,
@@ -449,7 +449,6 @@ impl LlmRequestTelemetry {
             cohort_comparable: observation.cohort_comparable,
             cohort_changed: observation.cohort_changed,
             usage: None,
-            usage_completeness: ProviderUsageCompleteness::UsageMissing,
             cache_write_tokens: None,
             provider_response_id: None,
             error_class: None,
@@ -458,15 +457,13 @@ impl LlmRequestTelemetry {
 
     pub(crate) fn completed(
         &self,
-        usage: Option<TokenUsageEstimate>,
+        usage: Option<crate::model::ModelTokenUsage>,
         provider_response_id: Option<String>,
-        usage_completeness: ProviderUsageCompleteness,
     ) -> Self {
         let mut telemetry = self.clone();
         telemetry.phase = LlmRequestTelemetryPhase::Completed;
         telemetry.usage = usage;
         telemetry.provider_response_id = provider_response_id;
-        telemetry.usage_completeness = usage_completeness;
         telemetry
     }
 

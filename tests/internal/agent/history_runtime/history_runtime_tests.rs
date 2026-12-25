@@ -414,7 +414,7 @@ max_output_tokens=4096
             }).expect("persisted structured Historian report");
             assert_eq!(report.publication.compartments.len(), 1);
             assert_eq!(report.source_session_id, recorder.lock().unwrap().session_id());
-            assert!(matches!(report.usage.last(), Some(crate::agent::historian::UsageUpdate::Usage { input_tokens:200, output_tokens:60, .. })));
+            assert!(matches!(report.usage.last(), Some(crate::agent::historian::UsageUpdate::Usage { input_tokens: Some(200), output_tokens: Some(60), .. })));
             assert!(!records.iter().any(|r|matches!(r.event,TranscriptEvent::ContextCompaction(_))));
             let restored=crate::projection::restore_session_history(&records).unwrap();
             assert!(restored.iter().any(|item|matches!(item,HistoryItem::UserMessage {content} if content.text.contains("New work"))));

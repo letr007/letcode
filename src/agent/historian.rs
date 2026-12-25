@@ -506,9 +506,9 @@ pub(crate) enum HistorianReportKind {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum UsageUpdate {
     Usage {
-        input_tokens: u64,
-        output_tokens: u64,
-        total_tokens: u64,
+        input_tokens: Option<u64>,
+        output_tokens: Option<u64>,
+        total_tokens: Option<u64>,
         reasoning_tokens: Option<u64>,
         cached_input_tokens: Option<u64>,
     },
