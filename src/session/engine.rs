@@ -244,6 +244,11 @@ impl SessionEngine {
             control_tx.clone(),
             subagent_runtime.clone(),
         );
+        ingress.handle().bind_writer(
+            &mut *transcript
+                .lock()
+                .map_err(|_| anyhow!("transcript recorder poisoned"))?,
+        );
         let initial = if config.follow_selection {
             publication.subscribe(true)
         } else {
@@ -364,12 +369,13 @@ impl SessionEngine {
         }
         if let Some(transcript) = self.transcript.take() {
             let cleanup = (|| -> Result<()> {
-                let path = transcript
+                let recorder = transcript
                     .lock()
-                    .map_err(|_| anyhow!("transcript recorder poisoned"))?
-                    .path()
-                    .to_path_buf();
-                remove_empty_session_file(path).map(|_| ())
+                    .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+                if let Some(failure) = recorder.io_failure() {
+                    return Err(anyhow!("{failure}"));
+                }
+                remove_empty_session_file(recorder.path()).map(|_| ())
             })();
             if let Err(error) = cleanup
                 && failure.is_none()
@@ -2302,6 +2308,7 @@ async fn run_engine_loop(
                         );
                         interactions = match lease.replace(
                             view,
+                            &mut transcript.lock().expect("transcript recorder poisoned"),
                             || retire_queued_commands(&mut deferred_commands, &mut control_rx),
                         ) {
                             Ok(next) => next,
@@ -2483,6 +2490,7 @@ async fn run_engine_loop(
                         );
                         interactions = match lease.replace(
                             view,
+                            &mut transcript.lock().expect("transcript recorder poisoned"),
                             || retire_queued_commands(&mut deferred_commands, &mut control_rx),
                         ) {
                             Ok(next) => next,

@@ -230,6 +230,56 @@ max_output_tokens = 4096
 }
 
 #[tokio::test]
+async fn shell_start_log_failure_closes_the_session_before_launch() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let mut harness = harness(FirstResponse::Text, None).await;
+        let handle = harness.ingress.handle();
+        let manager = harness.ingress.manager().clone();
+        let log = {
+            let mut recorder = harness.transcript.lock().unwrap();
+            recorder.replace_sink_for_test(crate::event_store::sync_failing_sink(Arc::default()));
+            recorder.path().to_owned()
+        };
+        let error = handle
+            .start_shell("write".into(), "echo launched > launched".into())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("injected sync failure"));
+        assert!(manager.get(handle.id()).is_none());
+        assert!(handle.submit(SessionCommand::Interrupt).is_err());
+        let mut failures = Vec::new();
+        while let Some(event) = harness.events.recv().await {
+            match event {
+                SessionTransportEvent::Error(error) => failures.push(observed_error(&error)),
+                SessionTransportEvent::UserShellStarted { .. } => {
+                    panic!("shell started before commit")
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            failures
+                .iter()
+                .any(|error| error.contains("injected sync failure"))
+        );
+        let error = harness.engine.join().await.unwrap_err();
+        assert!(error.to_string().contains("injected sync failure"));
+        assert!(!harness.workspace.join("launched").exists());
+        let recovered =
+            TranscriptRecorder::open_existing(log.parent().unwrap(), handle.id()).unwrap();
+        assert!(
+            recovered
+                .records()
+                .iter()
+                .all(|record| !matches!(record.event, TranscriptEvent::UserShellStarted { .. }))
+        );
+        harness.stub.abort();
+    })
+    .await
+    .expect("session shutdown timed out");
+}
+
+#[tokio::test]
 async fn instruction_errors_preserve_input_and_each_turn_uses_one_snapshot() {
     tokio::time::timeout(Duration::from_secs(30), async {
         let release = Arc::new(tokio::sync::Notify::new());

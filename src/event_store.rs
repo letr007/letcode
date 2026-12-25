@@ -57,7 +57,7 @@ pub use journal::{read_records, read_records_allow_partial_tail};
 pub(crate) use read::any_record_where;
 pub(crate) use summary::truncate_text;
 #[cfg(test)]
-pub(crate) use writer::RecorderHealth;
+pub(crate) use tests::sync_failing_sink;
 pub(crate) use writer::{EventTransaction, EventWriter, TranscriptWriterLock};
 
 #[cfg(test)]

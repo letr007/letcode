@@ -10,11 +10,7 @@ use super::journal::{
 };
 use super::record::normalize_transcript_event_for_v2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecorderHealth {
-    Healthy,
-    Poisoned,
-}
+type FailureHandler = Box<dyn FnOnce(&str) + Send>;
 
 pub(crate) struct TranscriptWriterLock {
     _file: fs::File,
@@ -80,7 +76,8 @@ pub struct EventWriter {
     sink: Box<dyn JournalSink>,
     writer_lock: Option<TranscriptWriterLock>,
     pub(crate) sequence: u64,
-    pub(crate) health: RecorderHealth,
+    failure: Option<String>,
+    on_failure: Option<FailureHandler>,
     records: Vec<TranscriptRecord>,
 }
 
@@ -111,7 +108,8 @@ impl EventWriter {
             sink: Box::new(FileJournalSink(file)),
             writer_lock: Some(writer_lock),
             sequence: 0,
-            health: RecorderHealth::Healthy,
+            failure: None,
+            on_failure: None,
             records: Vec::new(),
         })
     }
@@ -142,14 +140,29 @@ impl EventWriter {
                 sink: Box::new(FileJournalSink(file)),
                 writer_lock: Some(writer_lock),
                 sequence,
-                health: RecorderHealth::Healthy,
+                failure: None,
+                on_failure: None,
             },
             state,
         ))
     }
 
-    fn poison_after_io_failure(&mut self) {
-        self.health = RecorderHealth::Poisoned;
+    pub(crate) fn on_io_failure(&mut self, handler: impl FnOnce(&str) + Send + 'static) {
+        self.on_failure = Some(Box::new(handler));
+    }
+
+    pub(crate) fn io_failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
+
+    fn poison_after_io_failure(&mut self, error: &std::io::Error) {
+        let failure = self.failure.insert(format!(
+            "failed to write session log '{}': {error}",
+            self.path.display()
+        ));
+        if let Some(report) = self.on_failure.take() {
+            report(failure);
+        }
         self.writer_lock.take();
     }
 
@@ -165,7 +178,8 @@ impl EventWriter {
             sink,
             writer_lock: None,
             sequence: 0,
-            health: RecorderHealth::Healthy,
+            failure: None,
+            on_failure: None,
             records: Vec::new(),
         }
     }
@@ -190,7 +204,7 @@ impl EventWriter {
         context_branch_id: Option<String>,
     ) -> Result<&TranscriptRecord> {
         ensure!(
-            self.health == RecorderHealth::Healthy,
+            self.failure.is_none(),
             "transcript recorder is poisoned after a previous I/O failure"
         );
         let event = normalize_transcript_event_for_v2(event)?;
@@ -239,7 +253,7 @@ impl EventWriter {
                 }
             });
         if let Err(error) = result {
-            self.poison_after_io_failure();
+            self.poison_after_io_failure(&error);
             return Err(error.into());
         }
         Ok(())
@@ -250,7 +264,7 @@ impl EventWriter {
         events: Vec<(TranscriptEvent, Option<String>)>,
     ) -> Result<EventTransaction<'_>> {
         ensure!(
-            self.health == RecorderHealth::Healthy,
+            self.failure.is_none(),
             "transcript recorder is poisoned after a previous I/O failure"
         );
         ensure!(

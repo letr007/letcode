@@ -186,9 +186,18 @@ impl Publication {
         state.view = view;
     }
 
-    pub(super) fn close(&self) {
+    pub(super) fn close(&self, failure: Option<&str>) {
         let mut state = self.0.lock().expect("session publication poisoned");
         state.closed = true;
+        if let Some(failure) = failure {
+            for subscriber in &state.subscribers {
+                let _ = subscriber
+                    .tx
+                    .send(SessionTransportEvent::Error(super::ErrorEvent::new(
+                        failure,
+                    )));
+            }
+        }
         state.subscribers.clear();
     }
 

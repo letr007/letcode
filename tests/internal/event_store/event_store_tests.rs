@@ -59,7 +59,7 @@ fn recorder_with_sink(sink: impl JournalSink + 'static) -> TranscriptRecorder {
     TranscriptRecorder::with_sink_for_test(Box::new(sink))
 }
 
-pub(super) fn sync_failing_sink(calls: Arc<Mutex<Vec<&'static str>>>) -> Box<dyn JournalSink> {
+pub(crate) fn sync_failing_sink(calls: Arc<Mutex<Vec<&'static str>>>) -> Box<dyn JournalSink> {
     Box::new(FailingSink {
         fail: FailPoint::Sync,
         calls,
@@ -638,7 +638,7 @@ fn journal_io_failures_poison_recorder_without_advancing_sequence() {
             calls: Arc::clone(&calls),
         });
         assert!(recorder.record_user_message("first").is_err());
-        assert_eq!(recorder.health(), RecorderHealth::Poisoned);
+        assert!(recorder.io_failure().is_some());
         assert_eq!(recorder.sequence(), 0);
         assert!(recorder.record_user_message("second").is_err());
         assert_eq!(recorder.sequence(), 0);
@@ -833,7 +833,7 @@ fn transaction_io_failure_poison_does_not_advance_or_switch_scope() {
         assert_eq!(recorder.sequence(), 0);
         assert_eq!(recorder.current_context_branch_id(), Some("parent"));
         assert!(recorder.records().is_empty());
-        assert_eq!(recorder.health(), RecorderHealth::Poisoned);
+        assert!(recorder.io_failure().is_some());
         assert_eq!(
             *calls.lock().unwrap(),
             match fail {
@@ -1142,7 +1142,7 @@ mod restoration {
             }));
 
             assert!(recorder.record_session_title("fails").is_err());
-            assert_eq!(recorder.health(), RecorderHealth::Poisoned);
+            assert!(recorder.io_failure().is_some());
             let reopened = TranscriptRecorder::open_existing(&base_dir, &session_id)
                 .expect("poisoned recorder must release its writer lock");
             assert_eq!(reopened.sequence(), 1);

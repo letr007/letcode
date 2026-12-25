@@ -46,6 +46,16 @@ pub(super) struct Endpoint {
 pub(crate) struct SessionHandle(pub(super) Arc<Endpoint>);
 
 impl SessionHandle {
+    pub(super) fn bind_writer(&self, recorder: &mut super::TranscriptRecorder) {
+        let weak = Arc::downgrade(&self.0);
+        recorder.on_io_failure(move |error| {
+            if let Some(endpoint) = weak.upgrade() {
+                let handle = Self(endpoint);
+                let _ = handle.0.interactions.manager.stop(&handle, Some(error));
+            }
+        });
+    }
+
     pub(crate) fn id(&self) -> &str {
         &self.0.session_id
     }
@@ -215,10 +225,12 @@ impl Lease {
     pub(super) fn replace(
         &self,
         view: SessionView,
+        recorder: &mut super::TranscriptRecorder,
         drain: impl FnOnce(),
     ) -> Result<Interactions, SessionClosed> {
         let mut current = self.0.selected.write().expect("session selection poisoned");
         let next = self.0.manager.replace(&current, view, drain)?;
+        next.bind_writer(recorder);
         let interactions = next.0.interactions.clone();
         *current = next;
         Ok(interactions)

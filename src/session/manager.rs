@@ -77,7 +77,15 @@ impl SessionManager {
     }
 
     pub(crate) fn close(&self, handle: &SessionHandle) -> Result<(), SessionClosed> {
-        self.unregister(handle)?;
+        self.stop(handle, None)
+    }
+
+    pub(super) fn stop(
+        &self,
+        handle: &SessionHandle,
+        failure: Option<&str>,
+    ) -> Result<(), SessionClosed> {
+        self.unregister(handle, failure)?;
         handle
             .0
             .control
@@ -86,15 +94,19 @@ impl SessionManager {
     }
 
     pub(super) fn release(&self, handle: &SessionHandle) {
-        let _ = self.unregister(handle);
+        let _ = self.unregister(handle, None);
     }
 
-    fn unregister(&self, handle: &SessionHandle) -> Result<(), SessionClosed> {
+    fn unregister(
+        &self,
+        handle: &SessionHandle,
+        failure: Option<&str>,
+    ) -> Result<(), SessionClosed> {
         let mut sessions = self.sessions.lock().expect("session registry poisoned");
         ensure_active(&sessions, handle)?;
         sessions.remove(handle.id());
         handle.0.interactions.close();
-        handle.0.publication.close();
+        handle.0.publication.close(failure);
         Ok(())
     }
 }

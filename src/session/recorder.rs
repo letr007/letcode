@@ -11,7 +11,7 @@ use crate::event_store::{
     ValidationAdvisory, read_records, truncate_text,
 };
 #[cfg(test)]
-use crate::event_store::{JournalSink, RecorderHealth, TurnStartedEvent, transcript_records_match};
+use crate::event_store::{JournalSink, TurnStartedEvent, transcript_records_match};
 use crate::projection::{BranchTurn, TurnProjection};
 use crate::user_content::UserMessageContent;
 use crate::workflow_state::{AutoContinueState, TodoItem};
@@ -133,9 +133,12 @@ impl TranscriptRecorder {
         self.writer.sequence
     }
 
-    #[cfg(test)]
-    pub(crate) fn health(&self) -> RecorderHealth {
-        self.writer.health
+    pub(super) fn on_io_failure(&mut self, handler: impl FnOnce(&str) + Send + 'static) {
+        self.writer.on_io_failure(handler);
+    }
+
+    pub(crate) fn io_failure(&self) -> Option<&str> {
+        self.writer.io_failure()
     }
 
     #[cfg(test)]
