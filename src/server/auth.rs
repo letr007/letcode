@@ -7,7 +7,6 @@ use anyhow::{Context, Result};
 use axum::http::{HeaderMap, HeaderValue, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use qrcode::{QrCode, render::unicode};
 use subtle::ConstantTimeEq;
 
 pub(crate) const SESSION_COOKIE_NAME: &str = "letcode_session";
@@ -275,16 +274,6 @@ pub(crate) fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
         }
     }
     None
-}
-
-pub(crate) fn render_qr_terminal(url: &str) -> Result<String> {
-    let code = QrCode::new(url.as_bytes()).context("failed to encode QR code")?;
-    Ok(code
-        .render::<unicode::Dense1x2>()
-        .dark_color(unicode::Dense1x2::Light)
-        .light_color(unicode::Dense1x2::Dark)
-        .quiet_zone(true)
-        .build())
 }
 
 pub(crate) fn random_token(byte_len: usize) -> Result<String> {

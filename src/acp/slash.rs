@@ -1,34 +1,20 @@
-//! Slash commands ACP clients send as prompt content.
-//!
-//! ACP carries a command as prompt text (`/model test/model`), so dispatch
-//! reads the same vocabulary the terminal frontend parses. An advertised
-//! command reaches the engine as a session command and is answered from the
-//! engine report carrying its outcome, so it is either applied or refused with
-//! the engine's reason.
-//!
-//! Text that names a letcode command this frontend does not dispatch is refused
-//! as well: the client was told which commands this session accepts, and a
-//! command ACP cannot apply has no engine turn to start.
-
 use agent_client_protocol::schema::v1::{
     AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, SessionUpdate,
     UnstructuredCommandInput,
 };
 
-use crate::command::{command_metadata, parse_command};
+use super::session_state::parse_reasoning_effort;
+use crate::fast_mode::FastModeTier;
+use crate::model::ModelReasoningEffort;
+use crate::permission::PermissionMode;
 use crate::session::SessionCommand;
 
-/// A command this frontend dispatches to the engine.
 struct SlashCommand {
-    /// The name clients advertise. The slash they send it with is implied.
     name: &'static str,
     description: &'static str,
-    /// The values the command's argument selects, shown until the client sends
-    /// one. A command taking no argument advertises none.
     hint: Option<&'static str>,
 }
 
-/// The commands whose outcome the engine reports.
 const COMMANDS: [SlashCommand; 9] = [
     SlashCommand {
         name: "permission",
@@ -77,7 +63,6 @@ const COMMANDS: [SlashCommand; 9] = [
     },
 ];
 
-/// The update that tells a client which commands this session accepts.
 pub(super) fn update() -> SessionUpdate {
     SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(
         COMMANDS
@@ -95,72 +80,63 @@ pub(super) fn update() -> SessionUpdate {
     ))
 }
 
-/// What the text of a prompt asks this frontend to do.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SlashRequest {
-    /// Ordinary prompt content: the engine runs it as a turn.
     Prompt,
-    /// A command this frontend dispatches to the engine.
     Command(SessionCommand),
-    /// Command text this frontend answers with an error instead of dispatching.
     Rejected(String),
 }
 
-/// Reads prompt text as a command.
 pub(super) fn request(text: &str) -> SlashRequest {
-    let Some(command) = advertised_command(text) else {
-        return refused_command(text);
+    let mut words = text.split_whitespace();
+    let Some(name) = words.next().and_then(|word| word.strip_prefix('/')) else {
+        return SlashRequest::Prompt;
     };
-    match parse_command(text) {
-        // The command has no engine form when its argument is missing or names
-        // no value: there is nothing for the engine to apply.
-        Ok(intent) => match SessionCommand::from_command_intent(intent) {
-            Some(dispatched) => SlashRequest::Command(dispatched),
-            None => SlashRequest::Rejected(usage(command)),
+    let Some(command) = COMMANDS.iter().find(|command| command.name == name) else {
+        return match name {
+            "help" | "?" | "exit" | "quit" | "perm" | "language" | "lang" | "agents" | "think"
+            | "display" | "tools" | "tool-output" | "scrollbar" | "panel" | "theme" | "fake"
+            | "redact" | "tree" | "rename" | "context" | "mcp" | "skill" | "config" | "status"
+            | "child" => SlashRequest::Rejected(format!("/{name} is not available over ACP")),
+            _ => SlashRequest::Prompt,
+        };
+    };
+    let parsed = match (name, words.next(), words.next()) {
+        ("compact", None, None) => Some(SessionCommand::Compact),
+        ("new", None, None) => Some(SessionCommand::NewSession),
+        ("undo", None, None) => Some(SessionCommand::Undo),
+        ("redo", None, None) => Some(SessionCommand::Redo),
+        ("model", Some(id), None) => Some(SessionCommand::SetModel(id.into())),
+        ("resume", Some(id), None) => Some(SessionCommand::ResumeSession(id.into())),
+        ("permission", Some(mode), None) => {
+            PermissionMode::parse(mode).map(SessionCommand::SetPermissionMode)
+        }
+        ("reasoning", Some(value), None) => match parse_reasoning_effort(value) {
+            ModelReasoningEffort::Custom(_) => None,
+            effort => Some(SessionCommand::SetReasoningEffort(effort)),
         },
-        Err(_) => SlashRequest::Rejected(usage(command)),
+        ("fast", Some(tier), None) if tier.eq_ignore_ascii_case("off") => {
+            Some(SessionCommand::SetFastMode(None))
+        }
+        ("fast", Some(tier), None) => {
+            FastModeTier::parse(tier).map(|tier| SessionCommand::SetFastMode(Some(tier)))
+        }
+        _ => None,
+    };
+    match parsed {
+        Some(command) => SlashRequest::Command(command),
+        None => SlashRequest::Rejected(usage(command)),
     }
 }
 
-/// Slash text that names a letcode command this frontend does not dispatch.
-///
-/// A command this session does not accept is answered as such instead of
-/// reaching the model, because a client sends commands it expects letcode to
-/// run. Text naming no command at all stays prompt content: a client that
-/// writes a path, a sentence, or a word letcode does not know keeps reaching
-/// the engine the way it did before commands existed.
-fn refused_command(text: &str) -> SlashRequest {
-    let Some(name) = named_command(text) else {
-        return SlashRequest::Prompt;
-    };
-    SlashRequest::Rejected(format!("{name} is not available over ACP"))
-}
-
-/// The letcode command `text` opens with, if it names one.
-fn named_command(text: &str) -> Option<&'static str> {
-    let token = text.split_whitespace().next()?;
-    command_metadata()
-        .iter()
-        .find(|entry| entry.name == token)
-        .map(|entry| entry.name)
-}
-
-/// The advertised command `text` opens with.
-fn advertised_command(text: &str) -> Option<&'static SlashCommand> {
-    let rest = text.trim_start().strip_prefix('/')?;
-    COMMANDS.iter().find(|command| {
-        rest.strip_prefix(command.name)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
-    })
-}
-
-/// The usage line the command vocabulary documents `command` with.
 fn usage(command: &SlashCommand) -> String {
-    let usage = command_metadata()
-        .iter()
-        .find(|entry| entry.name.strip_prefix('/') == Some(command.name))
-        .map_or(command.name, |entry| entry.usage);
-    format!("Usage: {usage}")
+    match (command.name, command.hint) {
+        ("model", _) => "Usage: /model <id>".into(),
+        ("resume", _) => "Usage: /resume <session_id>".into(),
+        ("fast", Some(tiers)) => format!("Usage: /fast [{tiers}]"),
+        (name, Some(values)) => format!("Usage: /{name} <{values}>"),
+        (name, None) => format!("Usage: /{name}"),
+    }
 }
 
 #[cfg(test)]

@@ -1062,13 +1062,13 @@ fn apply_engine_view_child(
     transcript: &std::sync::Arc<std::sync::Mutex<crate::session::TranscriptRecorder>>,
     session_transport_tx: &SessionTransportEventSender,
     sessions_dir: Option<&std::path::Path>,
-    navigation: crate::command::ChildNavigation,
+    navigation: crate::session::ChildNavigation,
     anchor_child_session_id: Option<&str>,
     visible_child_session_id: &mut Option<String>,
     visible_child_view_state: &mut Option<VisibleChildViewState>,
     child_live_text: &crate::session::child_view::ChildLiveText,
 ) {
-    if navigation == crate::command::ChildNavigation::Toggle && visible_child_session_id.is_some() {
+    if navigation == crate::session::ChildNavigation::Toggle && visible_child_session_id.is_some() {
         crate::session::SessionCoordinator::emit_view_parent(
             transcript,
             session_transport_tx,
@@ -1078,7 +1078,7 @@ fn apply_engine_view_child(
         *visible_child_view_state = None;
     } else {
         let effective_nav = match navigation {
-            crate::command::ChildNavigation::Toggle => crate::command::ChildNavigation::First,
+            crate::session::ChildNavigation::Toggle => crate::session::ChildNavigation::First,
             other => other,
         };
         if let Some(child_session_id) = crate::session::SessionCoordinator::emit_view_child(

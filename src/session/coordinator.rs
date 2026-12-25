@@ -273,8 +273,8 @@ impl SessionCoordinator {
                 anchor_child_session_id,
             } => {
                 let navigation = match navigation {
-                    crate::command::ChildNavigation::Toggle => {
-                        crate::command::ChildNavigation::First
+                    crate::session::ChildNavigation::Toggle => {
+                        crate::session::ChildNavigation::First
                     }
                     other => other,
                 };
@@ -515,7 +515,7 @@ impl SessionCoordinator {
         transcript: &Arc<Mutex<TranscriptRecorder>>,
         event_tx: &SessionTransportEventSender,
         sessions_dir: Option<&Path>,
-        navigation: crate::command::ChildNavigation,
+        navigation: crate::session::ChildNavigation,
         anchor_child_session_id: Option<&str>,
         live_text: &ChildLiveText,
     ) -> Option<String> {

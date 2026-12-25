@@ -63,7 +63,7 @@ pub(crate) enum SessionEngineCommand {
         target_entry_id: String,
     },
     ViewChild {
-        navigation: crate::command::ChildNavigation,
+        navigation: crate::session::ChildNavigation,
         anchor_child_session_id: Option<String>,
     },
     ViewParent,
@@ -433,7 +433,7 @@ pub(super) fn reject_busy(
 /// Transcript navigation request carried out while compaction is still running.
 pub(crate) enum ManualCompactionNavigation {
     ViewChild {
-        navigation: crate::command::ChildNavigation,
+        navigation: crate::session::ChildNavigation,
         anchor_child_session_id: Option<String>,
     },
     ViewParent,

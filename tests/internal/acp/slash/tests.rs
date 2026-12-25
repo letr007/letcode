@@ -1,4 +1,5 @@
 use super::*;
+use crate::command::command_metadata;
 use crate::permission::PermissionMode;
 use crate::request_builder::ModelReasoningEffort;
 
@@ -18,6 +19,17 @@ fn advertised_commands_dispatch_the_commands_the_engine_confirms() {
             ModelReasoningEffort::High
         ))
     );
+    for (value, effort) in [
+        ("OFF", ModelReasoningEffort::None),
+        ("x-high", ModelReasoningEffort::Xhigh),
+        ("extra-high", ModelReasoningEffort::Xhigh),
+        ("max", ModelReasoningEffort::Max),
+    ] {
+        assert_eq!(
+            request(&format!("/reasoning {value}")),
+            SlashRequest::Command(SessionCommand::SetReasoningEffort(effort))
+        );
+    }
     assert_eq!(
         request("/compact"),
         SlashRequest::Command(SessionCommand::Compact)
@@ -57,6 +69,7 @@ fn advertised_commands_name_commands_the_project_serves() {
             .iter()
             .find(|entry| entry.name.strip_prefix('/') == Some(command.name))
             .unwrap_or_else(|| panic!("the project serves no /{}", command.name));
+        assert_eq!(usage(command), format!("Usage: {}", entry.usage));
         assert!(
             entry.visible_in_slash,
             "/{} is advertised to clients but hidden from the local command list",
@@ -75,6 +88,14 @@ fn a_command_written_without_its_value_reports_how_to_write_it() {
             command.name
         );
     }
+    assert!(matches!(
+        request("/reasoning turbo"),
+        SlashRequest::Rejected(_)
+    ));
+    assert_eq!(
+        request("/undo now"),
+        SlashRequest::Rejected("Usage: /undo".into())
+    );
     assert_eq!(
         request("/model"),
         SlashRequest::Rejected("Usage: /model <id>".to_string())

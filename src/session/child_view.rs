@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
 
-use crate::command::ChildNavigation;
 use crate::event_store::{
     ChildSessionSummary, TranscriptRecord, read_child_session_records_allow_partial_tail,
     read_records,
@@ -18,10 +17,10 @@ use crate::projection::{
     RuntimeRestoreSnapshot, SessionContextCursor, project_runtime_restore_snapshot,
 };
 use crate::runtime_context::RuntimeActiveContext;
-use crate::session::TranscriptRecorder;
 use crate::session::restore::{
     default_resume_cursor, project_runtime_restore_snapshot_with_children,
 };
+use crate::session::{ChildNavigation, TranscriptRecorder};
 use crate::subagent::SubagentPool;
 
 /// Streaming assistant text of a child session that is still in flight.

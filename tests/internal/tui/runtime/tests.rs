@@ -6727,7 +6727,7 @@ fn child_command_toggles_between_child_and_parent_views() {
     assert_eq!(
         cmd,
         Some(RuntimeCommand::ViewChild {
-            navigation: crate::command::ChildNavigation::First,
+            navigation: crate::session::ChildNavigation::First,
             anchor_child_session_id: None,
         })
     );
@@ -6770,7 +6770,7 @@ fn child_command_toggles_between_child_and_parent_views() {
     assert_eq!(
         cmd,
         Some(RuntimeCommand::ViewChild {
-            navigation: crate::command::ChildNavigation::Next,
+            navigation: crate::session::ChildNavigation::Next,
             anchor_child_session_id: None,
         })
     );
@@ -8861,7 +8861,7 @@ mod integration_tests {
         control_tx
             .send(SessionEngineControl::Command(
                 SessionEngineCommand::ViewChild {
-                    navigation: crate::command::ChildNavigation::Next,
+                    navigation: crate::session::ChildNavigation::Next,
                     anchor_child_session_id: Some("child-1".into()),
                 },
             ))
@@ -8879,7 +8879,7 @@ mod integration_tests {
         assert!(matches!(
             operation,
             ManualCompactionOperation::Navigation(ManualCompactionNavigation::ViewChild {
-                navigation: crate::command::ChildNavigation::Next,
+                navigation: crate::session::ChildNavigation::Next,
                 anchor_child_session_id: Some(anchor),
             }) if anchor == "child-1"
         ));

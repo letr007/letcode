@@ -12,7 +12,7 @@ async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
     control_tx
         .send(SessionEngineControl::Command(
             SessionEngineCommand::ViewChild {
-                navigation: crate::command::ChildNavigation::Next,
+                navigation: crate::session::ChildNavigation::Next,
                 anchor_child_session_id: None,
             },
         ))

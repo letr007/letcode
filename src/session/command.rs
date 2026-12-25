@@ -3,7 +3,6 @@
 //! Keep this enum free of presentation types (no ratatui, no layout). CLI, TUI,
 //! and future GUI should all map user intent onto these variants.
 
-use crate::command::ChildNavigation;
 use crate::fast_mode::FastModeTier;
 use crate::permission::PermissionMode;
 use crate::request_builder::ModelReasoningEffort;
@@ -20,6 +19,16 @@ pub(crate) enum ActiveTurnCommandDisposition {
     Defer,
     Reject,
     Interrupt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChildNavigation {
+    Toggle,
+    First,
+    Next,
+    Prev,
+    List,
+    Session(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,73 +121,6 @@ impl SessionCommand {
 
     pub(crate) fn active_turn_disposition(&self) -> ActiveTurnCommandDisposition {
         self.schedule().active_turn
-    }
-
-    /// Map a shared slash/line [`crate::command::CommandIntent`] into a session
-    /// command when the intent is backend-owned. Presentation-only intents
-    /// (`Help`, browse UIs, local display toggles) return `None`.
-    pub fn from_command_intent(intent: crate::command::CommandIntent) -> Option<Self> {
-        use crate::command::CommandIntent;
-        use crate::user_content::UserMessageSubmission;
-
-        match intent {
-            CommandIntent::Language(_) => None,
-            CommandIntent::Prompt(text) => {
-                // Stable FE→BE shape: id + content (text/attachments live on content).
-                let id = format!(
-                    "cmd-prompt-{}",
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_nanos())
-                        .unwrap_or(0)
-                );
-                Some(Self::SubmitPrompt(UserMessageSubmission::new(
-                    id,
-                    crate::user_content::UserMessageContent::from(text),
-                )))
-            }
-            CommandIntent::Compact => Some(Self::Compact),
-            CommandIntent::Tree => Some(Self::ShowHistoryTree),
-            CommandIntent::Undo => Some(Self::Undo),
-            CommandIntent::Redo => Some(Self::Redo),
-            CommandIntent::Child(nav) => Some(Self::ViewChild {
-                navigation: nav,
-                anchor_child_session_id: None,
-            }),
-            CommandIntent::PermissionSet(mode) => Some(Self::SetPermissionMode(mode)),
-            CommandIntent::ModelSet(model) => Some(Self::SetModel(model)),
-            CommandIntent::FastSet(tier) => Some(Self::SetFastMode(tier)),
-            CommandIntent::ReasoningSet(effort) => Some(Self::SetReasoningEffort(effort)),
-            CommandIntent::Fake(crate::command::FakeCommand::Set(client)) => {
-                Some(Self::SetFakeClient(client))
-            }
-            CommandIntent::Resume(id) => Some(Self::ResumeSession(id)),
-            CommandIntent::Rename(Some(title)) => Some(Self::RenameSession(title)),
-            CommandIntent::Rename(None) => None,
-            CommandIntent::NewSession => Some(Self::NewSession),
-            CommandIntent::Help
-            | CommandIntent::Exit
-            | CommandIntent::PermissionShow
-            | CommandIntent::ModelShow
-            | CommandIntent::AgentsShow
-            | CommandIntent::FastShow
-            | CommandIntent::ReasoningShow
-            | CommandIntent::DisplayShow
-            | CommandIntent::DisplaySet(_)
-            | CommandIntent::ToolsShow
-            | CommandIntent::ToolsSet(_)
-            | CommandIntent::TranscriptScrollbarSet(_)
-            | CommandIntent::PanelSet(_)
-            | CommandIntent::Theme(_)
-            | CommandIntent::ToggleRedact
-            | CommandIntent::Fake(crate::command::FakeCommand::Show)
-            | CommandIntent::ResumeShow
-            | CommandIntent::ContextBrowse
-            | CommandIntent::McpBrowse
-            | CommandIntent::SkillBrowse
-            | CommandIntent::ConfigShow
-            | CommandIntent::UsageStats => None,
-        }
     }
 }
 

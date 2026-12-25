@@ -10,8 +10,8 @@ use agent_client_protocol::schema::v1::{
     SessionConfigSelectOption, SessionMode, SessionModeState, SessionUpdate,
 };
 
+use crate::model::ModelReasoningEffort;
 use crate::permission::PermissionMode;
-use crate::request_builder::ModelReasoningEffort;
 use crate::session::runner::{ModelCatalogEntry, ModelCatalogUpdatedEvent};
 
 /// Configuration option ids exchanged with the client.
@@ -265,8 +265,15 @@ fn select_options(
 /// Reads a reasoning level from the engine's vocabulary. Levels come from
 /// configured values, so an unlisted one is a provider-specific custom level.
 pub(super) fn parse_reasoning_effort(value: &str) -> ModelReasoningEffort {
-    crate::command::parse_reasoning_effort(value)
-        .unwrap_or_else(|| ModelReasoningEffort::Custom(value.to_string()))
+    let normalized = value.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "off" => ModelReasoningEffort::None,
+        "x-high" | "extra-high" => ModelReasoningEffort::Xhigh,
+        _ => match ModelReasoningEffort::from(normalized) {
+            ModelReasoningEffort::Custom(_) => ModelReasoningEffort::Custom(value.to_owned()),
+            effort => effort,
+        },
+    }
 }
 
 #[cfg(test)]

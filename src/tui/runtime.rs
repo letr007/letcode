@@ -8,8 +8,8 @@ use crossterm::event::{Event, KeyEventKind};
 use tokio::sync::mpsc;
 
 use crate::command::{
-    ChildNavigation as SharedChildNavigation, CommandIntent, DisplayMode, FakeCommand, PanelMode,
-    ThemeCommand, TranscriptScrollbarMode, parse_command,
+    CommandIntent, DisplayMode, FakeCommand, PanelMode, ThemeCommand, TranscriptScrollbarMode,
+    parse_command,
 };
 use crate::event_store::SessionSummary;
 use crate::event_store::archive::ArchiveRunReport;
@@ -43,8 +43,9 @@ use super::theme_file::{
 };
 use crate::session::runner::ModelCatalogUpdatedEvent;
 use crate::session::{
-    PermissionResponse, SessionEngine, SessionEngineIngress, SessionInstanceId, SessionManager,
-    SessionQueue, SessionQueueItem, SessionResumeSource, SessionSetting, SessionTransportEvent,
+    ChildNavigation as SharedChildNavigation, PermissionResponse, SessionEngine,
+    SessionEngineIngress, SessionInstanceId, SessionManager, SessionQueue, SessionQueueItem,
+    SessionResumeSource, SessionSetting, SessionTransportEvent,
 };
 use assistant::{
     AssistantDeltaStream, AssistantTypewriter, assistant_delta_event, assistant_delta_parts,
@@ -2528,7 +2529,8 @@ impl TuiRuntime {
         let session_command = parsed_command
             .as_ref()
             .ok()
-            .and_then(|intent| crate::session::SessionCommand::from_command_intent(intent.clone()));
+            .cloned()
+            .and_then(CommandIntent::into_session_command);
         if session_command
             .as_ref()
             .is_some_and(|command| self.history_command_is_unavailable(command))
@@ -2865,10 +2867,7 @@ impl TuiRuntime {
             }
         };
 
-        // Backend-owned intents share classification with the CLI via SessionCommand.
-        if let Some(session_command) =
-            crate::session::SessionCommand::from_command_intent(intent.clone())
-        {
+        if let Some(session_command) = intent.clone().into_session_command() {
             return self.handle_backend_session_command(session_command);
         }
 
@@ -2929,9 +2928,7 @@ impl TuiRuntime {
             | CommandIntent::Resume(_)
             | CommandIntent::Rename(Some(_))
             | CommandIntent::NewSession
-            | CommandIntent::Child(_) => unreachable!(
-                "backend-owned CommandIntent must map through SessionCommand::from_command_intent"
-            ),
+            | CommandIntent::Child(_) => unreachable!("unmapped session command"),
         }
     }
 

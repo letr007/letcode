@@ -1,6 +1,8 @@
 use crate::configuration::PermissionMode;
 use crate::fast_mode::FastModeTier;
 use crate::request_builder::ModelReasoningEffort;
+use crate::session::{ChildNavigation, SessionCommand};
+use crate::user_content::{UserMessageContent, UserMessageSubmission};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,16 +62,6 @@ impl DisplayMode {
             Self::Standard | Self::Full => ToolsDisplayMode::Detailed,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChildNavigation {
-    Toggle,
-    First,
-    Next,
-    Prev,
-    List,
-    Session(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -213,6 +205,66 @@ pub enum CommandIntent {
     ConfigShow,
     UsageStats,
     Child(ChildNavigation),
+}
+
+impl CommandIntent {
+    pub(crate) fn into_session_command(self) -> Option<SessionCommand> {
+        match self {
+            Self::Prompt(text) => {
+                let id = format!(
+                    "cmd-prompt-{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0)
+                );
+                Some(SessionCommand::SubmitPrompt(UserMessageSubmission::new(
+                    id,
+                    UserMessageContent::from(text),
+                )))
+            }
+            Self::Compact => Some(SessionCommand::Compact),
+            Self::Tree => Some(SessionCommand::ShowHistoryTree),
+            Self::Undo => Some(SessionCommand::Undo),
+            Self::Redo => Some(SessionCommand::Redo),
+            Self::Child(nav) => Some(SessionCommand::ViewChild {
+                navigation: nav,
+                anchor_child_session_id: None,
+            }),
+            Self::PermissionSet(mode) => Some(SessionCommand::SetPermissionMode(mode)),
+            Self::ModelSet(model) => Some(SessionCommand::SetModel(model)),
+            Self::FastSet(tier) => Some(SessionCommand::SetFastMode(tier)),
+            Self::ReasoningSet(effort) => Some(SessionCommand::SetReasoningEffort(effort)),
+            Self::Fake(FakeCommand::Set(client)) => Some(SessionCommand::SetFakeClient(client)),
+            Self::Resume(id) => Some(SessionCommand::ResumeSession(id)),
+            Self::Rename(Some(title)) => Some(SessionCommand::RenameSession(title)),
+            Self::NewSession => Some(SessionCommand::NewSession),
+            Self::Language(_)
+            | Self::Help
+            | Self::Exit
+            | Self::PermissionShow
+            | Self::ModelShow
+            | Self::AgentsShow
+            | Self::FastShow
+            | Self::ReasoningShow
+            | Self::DisplayShow
+            | Self::DisplaySet(_)
+            | Self::ToolsShow
+            | Self::ToolsSet(_)
+            | Self::TranscriptScrollbarSet(_)
+            | Self::PanelSet(_)
+            | Self::Theme(_)
+            | Self::ToggleRedact
+            | Self::Fake(FakeCommand::Show)
+            | Self::ResumeShow
+            | Self::Rename(None)
+            | Self::ContextBrowse
+            | Self::McpBrowse
+            | Self::SkillBrowse
+            | Self::ConfigShow
+            | Self::UsageStats => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

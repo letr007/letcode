@@ -1,17 +1,13 @@
 use super::*;
+use crate::command::{CommandIntent, FakeCommand};
 
 #[test]
 fn rename_maps_to_backend_and_applies_during_an_active_turn() {
     assert_eq!(
-        SessionCommand::from_command_intent(crate::command::CommandIntent::Rename(Some(
-            "Fix the parser".into()
-        ))),
+        CommandIntent::Rename(Some("Fix the parser".into())).into_session_command(),
         Some(SessionCommand::RenameSession("Fix the parser".into()))
     );
-    assert_eq!(
-        SessionCommand::from_command_intent(crate::command::CommandIntent::Rename(None)),
-        None
-    );
+    assert_eq!(CommandIntent::Rename(None).into_session_command(), None);
     let command = SessionCommand::RenameSession("Fix the parser".into());
     assert!(command.schedule().idle);
     assert_eq!(
@@ -28,16 +24,12 @@ fn fake_set_maps_to_backend_and_show_stays_local() {
         crate::fake::FakeClient::Anthropic,
     ] {
         assert_eq!(
-            SessionCommand::from_command_intent(crate::command::CommandIntent::Fake(
-                crate::command::FakeCommand::Set(Some(client))
-            )),
+            CommandIntent::Fake(FakeCommand::Set(Some(client))).into_session_command(),
             Some(SessionCommand::SetFakeClient(Some(client)))
         );
     }
     assert_eq!(
-        SessionCommand::from_command_intent(crate::command::CommandIntent::Fake(
-            crate::command::FakeCommand::Show
-        )),
+        CommandIntent::Fake(FakeCommand::Show).into_session_command(),
         None
     );
     assert_eq!(

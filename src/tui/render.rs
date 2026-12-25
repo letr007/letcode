@@ -1300,8 +1300,19 @@ fn ease(elapsed: Duration, window: Duration) -> f32 {
     progress * progress * (3.0 - 2.0 * progress)
 }
 
+fn env_flag_enabled(name: &str) -> bool {
+    std::env::var(name)
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
 fn is_programmer_day() -> bool {
-    if crate::env_flag_enabled("LETCODE_DEBUG_PROGRAMMER_DAY") {
+    if env_flag_enabled("LETCODE_DEBUG_PROGRAMMER_DAY") {
         return true;
     }
     let Some(local) = local_time() else {

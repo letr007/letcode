@@ -1967,7 +1967,7 @@ base_url = "http://127.0.0.1:1"
         let view = crate::session::child_view::project_child_session_view_from_file(
             &sessions_dir,
             &root_id,
-            crate::command::ChildNavigation::Prev,
+            crate::session::ChildNavigation::Prev,
             Some(&deepest_id),
             &live_text,
         )

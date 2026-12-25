@@ -1,5 +1,5 @@
 use std::future::IntoFuture;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,9 +16,6 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-
-use crate::tui::i18n::{Translator, system_language};
-use crate::tui::preferences::TuiPreferences;
 
 use super::ResolvedServerSettings;
 use super::auth::AuthManager;
@@ -38,16 +35,36 @@ struct Supervisor {
     global: GlobalState,
 }
 
+pub(super) fn local_access_url(addr: SocketAddr) -> String {
+    let ip = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    format!("http://{}", SocketAddr::new(ip, addr.port()))
+}
+
+pub(crate) struct ServerStartup<'a> {
+    pub local_addr: SocketAddr,
+    pub public_url: Option<&'a str>,
+    pub generated_token: Option<&'a str>,
+    pub web_enabled: bool,
+    pub has_web_assets: bool,
+    pub pairing_url: Option<String>,
+    pub browser_url: Option<&'a str>,
+}
+
 pub(crate) async fn run(
     config_path: std::path::PathBuf,
     settings: ResolvedServerSettings,
     installation_id: String,
+    on_ready: impl FnOnce(ServerStartup<'_>),
 ) -> Result<()> {
     let listener = TcpListener::bind(settings.bind)
         .await
         .with_context(|| format!("failed to bind server on {}", settings.bind))?;
     let local_addr = listener.local_addr()?;
-    let local_url = super::local_access_url(local_addr);
+    let local_url = local_access_url(local_addr);
     let config_dir = crate::configuration::config_dir_of(&config_path);
     let auth = Arc::new(AuthManager::new(
         settings.token.clone(),
@@ -86,21 +103,24 @@ pub(crate) async fn run(
         workspaces.start(workspaces.default_id()).await?;
     }
     let router = build_router(state, global, settings.web_enabled);
-    let translator = Translator::new(
-        TuiPreferences::load_from_dir(&config_dir)
-            .explicit_language()
-            .unwrap_or_else(system_language),
-    );
-    super::print_startup_banner(
+    let base_url = settings.public_url.as_deref().unwrap_or(&local_url);
+    let pairing_url = if settings.web_enabled {
+        auth.issue_pair_code()
+            .inspect_err(|error| tracing::warn!(%error, "failed to issue pairing code"))
+            .ok()
+            .map(|code| format!("{base_url}/pair?code={code}"))
+    } else {
+        None
+    };
+    on_ready(ServerStartup {
         local_addr,
-        settings.public_url.as_deref(),
-        &auth,
-        settings.web_enabled,
-        &translator,
-    );
-    if settings.web_enabled && settings.open_browser {
-        super::open_in_browser(settings.public_url.as_deref().unwrap_or(&local_url));
-    }
+        public_url: settings.public_url.as_deref(),
+        generated_token: auth.is_generated().then(|| auth.master_token()),
+        web_enabled: settings.web_enabled,
+        has_web_assets: super::assets::has_embedded_assets(),
+        pairing_url,
+        browser_url: (settings.web_enabled && settings.open_browser).then_some(base_url),
+    });
     let (stop_tx, mut stop_rx) = watch::channel(false);
     let server = axum::serve(
         listener,

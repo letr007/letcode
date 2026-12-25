@@ -94,7 +94,7 @@ fn project_child(dir: &Path, child_id: &str) -> ChildViewProjection {
         dir,
         "parent".into(),
         vec![summary],
-        crate::command::ChildNavigation::First,
+        crate::session::ChildNavigation::First,
         None,
         &ChildLiveText::default(),
     )

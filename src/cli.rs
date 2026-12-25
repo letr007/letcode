@@ -4,18 +4,23 @@
 //! [`SessionEngineIngress`], present [`SessionTransportEvent`] on stdout, and
 //! submit permission and question responses by interaction id.
 
+mod banner;
+mod config;
+mod options;
 mod render;
 
+pub(crate) use banner::print_server_banner;
+pub(crate) use config::{run_config_validate, run_generate_schema, run_update_models};
+pub(crate) use options::{CliOptions, EntryMode, USAGE};
+
 use self::render::CliRenderer;
-use crate::command::{
-    ChildNavigation, CommandIntent, ToolsDisplayMode, command_metadata, parse_command,
-};
+use crate::command::{CommandIntent, ToolsDisplayMode, command_metadata, parse_command};
 use crate::configuration::{AppConfig, ModelRoute};
 use crate::fake::FakeClient;
 use crate::guidance::skills::SkillCard;
 use crate::permission::PermissionMode;
 use crate::request_builder::{ModelReasoningEffort, ModelRequestMetadata};
-use crate::session::SessionScope;
+use crate::session::{ChildNavigation, SessionScope};
 use crate::session::{
     InteractionId, PermissionRequestEvent, PermissionResponse, SessionCommand, SessionEngine,
     SessionEngineIngress, SessionEngineProjection, SessionManager, SessionTransportEvent,
@@ -1868,7 +1873,7 @@ fn parse_repl_command(input: &str) -> ReplCommand {
         return ReplCommand::ChildList;
     }
 
-    if let Some(session_command) = SessionCommand::from_command_intent(intent.clone()) {
+    if let Some(session_command) = intent.clone().into_session_command() {
         return repl_command_from_session_command(session_command);
     }
 
@@ -1912,9 +1917,7 @@ fn parse_repl_command(input: &str) -> ReplCommand {
         | CommandIntent::Resume(_)
         | CommandIntent::Rename(Some(_))
         | CommandIntent::NewSession
-        | CommandIntent::Child(_) => unreachable!(
-            "backend-owned CommandIntent must map through SessionCommand::from_command_intent"
-        ),
+        | CommandIntent::Child(_) => unreachable!("unmapped session command"),
     }
 }
 

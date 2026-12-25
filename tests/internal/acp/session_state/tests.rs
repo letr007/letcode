@@ -122,6 +122,10 @@ fn model_options_keep_the_active_route_when_the_catalog_drops_it() {
 
 #[test]
 fn reasoning_options_list_the_active_models_levels() {
+    assert_eq!(
+        parse_reasoning_effort("Turbo"),
+        ModelReasoningEffort::Custom("Turbo".into())
+    );
     let mut state = SessionState::new(
         "default",
         "test/model",

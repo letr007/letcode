@@ -39,7 +39,7 @@ pub(crate) use child::{ChildLease, ChildOwner, ChildSubscription};
 #[cfg(test)]
 pub(crate) use child_view::project_parent_session_view;
 pub(crate) use command::ActiveTurnCommandDisposition;
-pub use command::SessionCommand;
+pub use command::{ChildNavigation, SessionCommand};
 pub use context_scope::sync_agent_context_scope_from_recorder;
 pub use coordinator::SessionCoordinator;
 pub use engine::{
