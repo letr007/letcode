@@ -271,7 +271,7 @@ fn context_details_leave_room_for_mcp_and_todos() {
     state.set_mcp_servers(vec![crate::tool::mcp::McpServerCatalogEntry {
         name: "docs".into(),
         enabled: true,
-        status: crate::tool::mcp::McpServerStatus::Online { tool_count: 2 },
+        status: crate::tool::mcp::McpServerStatus::online_for_test(2),
     }]);
     state.set_token_usage(crate::tui::state::ModelTokenUsage {
         used_tokens: 10_000,
@@ -357,7 +357,7 @@ fn mcp_list_respects_width_and_height_limits() {
             .map(|index| crate::tool::mcp::McpServerCatalogEntry {
                 name: format!("very-long-mcp-server-name-{index}"),
                 enabled: true,
-                status: crate::tool::mcp::McpServerStatus::Online { tool_count: 12 },
+                status: crate::tool::mcp::McpServerStatus::online_for_test(12),
             })
             .collect(),
     );
@@ -415,7 +415,7 @@ fn sidebar_collapses_context_mcp_and_todo_sections() {
     state.set_mcp_servers(vec![crate::tool::mcp::McpServerCatalogEntry {
         name: "docs".into(),
         enabled: true,
-        status: crate::tool::mcp::McpServerStatus::Online { tool_count: 2 },
+        status: crate::tool::mcp::McpServerStatus::online_for_test(2),
     }]);
     state.latest_todo = Some(crate::tui::timeline::TodoView {
         items: vec![crate::agent::TodoItem {
@@ -455,9 +455,7 @@ fn sidebar_scroll_reveals_overflow_content() {
             .map(|index| crate::tool::mcp::McpServerCatalogEntry {
                 name: format!("server-{index}"),
                 enabled: true,
-                status: crate::tool::mcp::McpServerStatus::Online {
-                    tool_count: index + 1,
-                },
+                status: crate::tool::mcp::McpServerStatus::online_for_test(index + 1),
             })
             .collect(),
     );
@@ -488,7 +486,7 @@ fn sidebar_renders_mcp_server_list() {
         crate::tool::mcp::McpServerCatalogEntry {
             name: "docs".into(),
             enabled: true,
-            status: crate::tool::mcp::McpServerStatus::Online { tool_count: 3 },
+            status: crate::tool::mcp::McpServerStatus::online_for_test(3),
         },
         crate::tool::mcp::McpServerCatalogEntry {
             name: "broken".into(),

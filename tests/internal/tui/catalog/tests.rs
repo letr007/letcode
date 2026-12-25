@@ -6,7 +6,7 @@ fn maps_mcp_servers_to_compact_status_rows() {
         &[McpServerCatalogEntry {
             name: "docs".into(),
             enabled: true,
-            status: McpServerStatus::Online { tool_count: 2 },
+            status: McpServerStatus::online_for_test(2),
         }],
         &std::collections::HashSet::new(),
         Language::En,

@@ -26,13 +26,34 @@ pub(crate) struct ToolSessionStorage {
     pub history: HistoryQuery,
 }
 
+pub(super) type Handlers = BTreeMap<String, Arc<dyn ToolHandler>>;
+
 #[derive(Clone)]
 pub struct ToolRegistry {
     workspace: Arc<Workspace>,
     storage: Option<ToolSessionStorage>,
-    tools: BTreeMap<String, Arc<dyn ToolHandler>>,
+    tools: Handlers,
+    mcp: Option<tokio::sync::watch::Receiver<Handlers>>,
     parallelism_overrides: BTreeMap<String, ToolParallelism>,
     scope: ToolScope,
+}
+
+pub(super) fn insert_handler(
+    tools: &mut Handlers,
+    overrides: &BTreeMap<String, ToolParallelism>,
+    tool: Arc<dyn ToolHandler>,
+) -> Result<()> {
+    let name = tool.name().to_string();
+    if tools.contains_key(&name) {
+        bail!("tool '{name}' is already registered");
+    }
+    if overrides.get(&name) == Some(&ToolParallelism::Parallel)
+        && tool.parallelism() != ToolParallelism::Parallel
+    {
+        bail!("tool '{name}' does not declare parallel execution support");
+    }
+    tools.insert(name, tool);
+    Ok(())
 }
 
 impl ToolRegistry {
@@ -46,6 +67,7 @@ impl ToolRegistry {
             workspace,
             storage: None,
             tools: BTreeMap::new(),
+            mcp: None,
             parallelism_overrides: BTreeMap::new(),
             scope: ToolScope::default(),
         }
@@ -87,6 +109,7 @@ impl ToolRegistry {
             workspace: Arc::clone(&self.workspace),
             storage: self.storage.clone(),
             tools: self.tools.clone(),
+            mcp: self.mcp.clone(),
             parallelism_overrides: self.parallelism_overrides.clone(),
             scope,
         }
@@ -99,9 +122,30 @@ impl ToolRegistry {
         self
     }
 
-    /// Remove a dynamically registered tool. Returns whether it was present.
-    pub fn remove(&mut self, name: &str) -> bool {
-        self.tools.remove(name).is_some()
+    pub(crate) fn bind_mcp(&mut self) -> super::ToolMcpCatalog {
+        let (catalog, receiver) = super::ToolMcpCatalog::new();
+        self.tools
+            .retain(|_, tool| tool.origin() != crate::request_builder::ToolOrigin::Mcp);
+        self.mcp = Some(receiver);
+        catalog
+    }
+
+    pub(crate) fn refresh_mcp(&mut self) -> bool {
+        let Some(receiver) = &mut self.mcp else {
+            return false;
+        };
+        if !matches!(receiver.has_changed(), Ok(true)) {
+            return false;
+        }
+        let current = receiver.borrow_and_update();
+        self.tools
+            .retain(|_, tool| tool.origin() != crate::request_builder::ToolOrigin::Mcp);
+        self.tools.extend(
+            current
+                .iter()
+                .map(|(name, tool)| (name.clone(), tool.clone())),
+        );
+        true
     }
 
     pub fn scope(&self) -> ToolScope {
@@ -121,17 +165,7 @@ impl ToolRegistry {
     where
         T: ToolHandler + 'static,
     {
-        let name = tool.name().to_string();
-        if self.tools.contains_key(&name) {
-            bail!("tool '{name}' is already registered");
-        }
-        if self.parallelism_overrides.get(&name) == Some(&ToolParallelism::Parallel)
-            && tool.parallelism() != ToolParallelism::Parallel
-        {
-            bail!("tool '{name}' does not declare parallel execution support");
-        }
-        self.tools.insert(name, Arc::new(tool));
-        Ok(())
+        insert_handler(&mut self.tools, &self.parallelism_overrides, Arc::new(tool))
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {

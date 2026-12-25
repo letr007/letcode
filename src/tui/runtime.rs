@@ -1578,6 +1578,13 @@ impl TuiRuntime {
             SessionTransportEvent::McpToolsDiscovered(servers) => {
                 self.state.set_mcp_servers(servers.clone());
                 self.refresh_open_mcp_dialog();
+                if let Some(name) = self
+                    .state
+                    .dialog()
+                    .and_then(|dialog| dialog.mcp_server_name.clone())
+                {
+                    self.refresh_open_mcp_tools_dialog(&name);
+                }
             }
             SessionTransportEvent::McpServerUpdated(server) => {
                 self.state.update_mcp_server(server.clone());
@@ -1589,10 +1596,6 @@ impl TuiRuntime {
             SessionTransportEvent::McpServerUpdating { name, updating } => {
                 self.state.set_mcp_server_updating(name.clone(), *updating);
                 self.refresh_open_mcp_dialog();
-            }
-            SessionTransportEvent::McpServerToolsUpdated { name, tools } => {
-                self.state.set_mcp_server_tools(name.clone(), tools.clone());
-                self.refresh_open_mcp_tools_dialog(name);
             }
             SessionTransportEvent::McpDiagnostic(notice) => {
                 self.show_toast(notice.message.clone(), ToastKind::Error);
@@ -1669,7 +1672,6 @@ impl TuiRuntime {
 impl TuiRuntime {
     fn clear_replaced_session_state(&mut self) {
         self.state.mcp_servers.clear();
-        self.state.mcp_server_tools.clear();
         self.state.mcp_updating.clear();
         self.state.mcp_discovery = crate::tui::state::McpDiscoveryState::Loading;
         self.refresh_open_mcp_dialog();

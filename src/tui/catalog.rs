@@ -18,9 +18,9 @@ pub fn mcp_dialog_items(
             } else {
                 match &server.status {
                     McpServerStatus::Disabled => format!("○ {}", translator.t("status.disabled")),
-                    McpServerStatus::Online { tool_count } => translator.t_fmt(
+                    McpServerStatus::Online { tools } => translator.t_fmt(
                         "status.mcp_online_tools",
-                        &[("count", &tool_count.to_string())],
+                        &[("count", &tools.len().to_string())],
                     ),
                     McpServerStatus::Offline { .. } => {
                         format!("● {}", translator.t("status.offline"))

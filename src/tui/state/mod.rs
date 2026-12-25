@@ -1518,7 +1518,6 @@ pub struct TuiState {
     pub phase: AppPhase,
     pub dialog: Option<DialogState>,
     pub mcp_servers: Vec<crate::tool::mcp::McpServerCatalogEntry>,
-    pub mcp_server_tools: HashMap<String, Vec<crate::tool::mcp::McpToolCatalogEntry>>,
     pub mcp_updating: HashSet<String>,
     pub mcp_discovery: McpDiscoveryState,
     pub skill_cards: Vec<SkillCard>,
@@ -1639,7 +1638,6 @@ impl Default for TuiState {
             phase: AppPhase::Idle,
             dialog: None,
             mcp_servers: Vec::new(),
-            mcp_server_tools: HashMap::new(),
             mcp_updating: HashSet::new(),
             mcp_discovery: McpDiscoveryState::Loading,
             skill_cards: Vec::new(),
@@ -2451,12 +2449,12 @@ impl TuiState {
         }
     }
 
-    pub fn set_mcp_server_tools(
-        &mut self,
-        name: String,
-        tools: Vec<crate::tool::mcp::McpToolCatalogEntry>,
-    ) {
-        self.mcp_server_tools.insert(name, tools);
+    pub(super) fn mcp_tools(&self, name: &str) -> &[crate::tool::mcp::McpToolCatalogEntry] {
+        self.mcp_servers
+            .iter()
+            .find(|server| server.name == name)
+            .map(|server| server.status.tools())
+            .unwrap_or_default()
     }
 
     pub fn set_input(&mut self, input: impl Into<String>) {

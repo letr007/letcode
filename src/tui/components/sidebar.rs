@@ -874,15 +874,15 @@ fn render_mcp_status(
                     let (marker, status, color) = if state.mcp_updating.contains(&server.name) {
                         ("◌", state.t("status.updating"), theme.warning)
                     } else {
-                        match server.status {
+                        match &server.status {
                             McpServerStatus::Disabled => {
                                 ("○", state.t("status.disabled"), theme.muted_text)
                             }
-                            McpServerStatus::Online { tool_count } => (
+                            McpServerStatus::Online { tools } => (
                                 "●",
                                 state.t_fmt(
                                     "sidebar.mcp_server_online",
-                                    &[("count", &tool_count.to_string())],
+                                    &[("count", &tools.len().to_string())],
                                 ),
                                 theme.success,
                             ),

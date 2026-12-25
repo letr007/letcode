@@ -315,7 +315,7 @@ async fn waiting_mcp_switch_keeps_shell_receipts_and_responds_to_stop() {
     let Some(IdleSessionOperation::Command(SessionEngineCommand::RunShell {
         reply: Some(reply),
         ..
-    })) = next_ready_session_operation(&mut rx, &mut queued, &pool, true).await
+    })) = next_ready_session_operation(&mut rx, &mut queued, &pool, mcp::Phase::Discovering).await
     else {
         panic!("shell must start during discovery");
     };
@@ -323,7 +323,7 @@ async fn waiting_mcp_switch_keeps_shell_receipts_and_responds_to_stop() {
     received.await.unwrap().unwrap();
 
     let child = pool.starting_reservation_for_test();
-    let waiting = next_ready_session_operation(&mut rx, &mut queued, &pool, false);
+    let waiting = next_ready_session_operation(&mut rx, &mut queued, &pool, mcp::Phase::Ready);
     let interrupt = async {
         tokio::time::sleep(Duration::from_secs(4)).await;
         tx.send(SessionEngineControl::Interrupt).unwrap();
@@ -331,7 +331,8 @@ async fn waiting_mcp_switch_keeps_shell_receipts_and_responds_to_stop() {
     let (result, ()) = tokio::join!(waiting, interrupt);
     assert!(matches!(result, Some(IdleSessionOperation::Interrupt)));
     drop(child);
-    let waiting = next_ready_session_operation(&mut rx, &mut queued, &pool, true);
+    let waiting =
+        next_ready_session_operation(&mut rx, &mut queued, &pool, mcp::Phase::Discovering);
     let shutdown = async { tx.send(SessionEngineControl::Shutdown).unwrap() };
     let (result, ()) = tokio::join!(waiting, shutdown);
     assert!(result.is_none());

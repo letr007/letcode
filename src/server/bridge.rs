@@ -1900,24 +1900,7 @@ impl ServerBridge {
             SessionTransportEvent::McpToolsDiscovered(entries) => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
-                    let existing_tools: HashMap<String, Vec<McpToolView>> = state
-                        .settings
-                        .mcp_servers
-                        .drain(..)
-                        .map(|s| (s.name, s.tools))
-                        .collect();
-                    state.settings.mcp_servers = entries
-                        .into_iter()
-                        .map(|entry| {
-                            let is_online = matches!(entry.status, McpServerStatus::Online { .. });
-                            let tools = if is_online {
-                                existing_tools.get(&entry.name).cloned().unwrap_or_default()
-                            } else {
-                                Vec::new()
-                            };
-                            mcp_server_view(entry, false, tools)
-                        })
-                        .collect();
+                    state.settings.mcp_servers = entries.into_iter().map(mcp_server_view).collect();
                     let settings = state.settings.clone();
                     state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
                 };
@@ -1926,57 +1909,16 @@ impl ServerBridge {
             SessionTransportEvent::McpServerUpdated(entry) => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
-                    let is_online = matches!(entry.status, McpServerStatus::Online { .. });
+                    let view = mcp_server_view(entry);
                     if let Some(existing) = state
                         .settings
                         .mcp_servers
                         .iter_mut()
-                        .find(|s| s.name == entry.name)
+                        .find(|s| s.name == view.name)
                     {
-                        let tools = if is_online {
-                            std::mem::take(&mut existing.tools)
-                        } else {
-                            Vec::new()
-                        };
-                        *existing = mcp_server_view(entry, false, tools);
+                        *existing = view;
                     } else {
-                        state
-                            .settings
-                            .mcp_servers
-                            .push(mcp_server_view(entry, false, Vec::new()));
-                    }
-                    let settings = state.settings.clone();
-                    state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
-                };
-                let _ = self.broadcast_tx.send(envelope);
-            }
-            SessionTransportEvent::McpServerToolsUpdated { name, tools } => {
-                let tool_views: Vec<McpToolView> = tools
-                    .into_iter()
-                    .map(|tool| McpToolView {
-                        name: tool.name,
-                        description: tool.description,
-                    })
-                    .collect();
-                let envelope = {
-                    let mut state = self.state.write().expect("bridge state lock poisoned");
-                    if let Some(existing) = state
-                        .settings
-                        .mcp_servers
-                        .iter_mut()
-                        .find(|s| s.name == name)
-                    {
-                        existing.tools = tool_views;
-                    } else {
-                        state.settings.mcp_servers.push(McpServerView {
-                            name,
-                            enabled: true,
-                            status: "online".to_string(),
-                            tool_count: tool_views.len(),
-                            error: None,
-                            updating: false,
-                            tools: tool_views,
-                        });
+                        state.settings.mcp_servers.push(view);
                     }
                     let settings = state.settings.clone();
                     state.push_event("settings_changed", serde_json::to_value(&settings).unwrap())
@@ -2235,7 +2177,7 @@ impl ServerBridge {
                 };
                 let _ = self.broadcast_tx.send(envelope);
             }
-            SessionTransportEvent::Notice(ev) => {
+            SessionTransportEvent::Notice(ev) | SessionTransportEvent::McpDiagnostic(ev) => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     state.push_event(
@@ -2830,23 +2772,28 @@ fn current_redact_status(enabled: bool) -> Option<String> {
     })
 }
 
-fn mcp_server_view(
-    entry: McpServerCatalogEntry,
-    updating: bool,
-    tools: Vec<McpToolView>,
-) -> McpServerView {
-    let (status, tool_count, error) = match entry.status {
-        McpServerStatus::Disabled => ("disabled".to_string(), 0, None),
-        McpServerStatus::Online { tool_count } => ("online".to_string(), tool_count, None),
-        McpServerStatus::Offline { message } => ("offline".to_string(), 0, Some(message)),
+fn mcp_server_view(entry: McpServerCatalogEntry) -> McpServerView {
+    let tools = entry
+        .status
+        .tools()
+        .iter()
+        .map(|tool| McpToolView {
+            name: tool.name.clone(),
+            description: tool.description.clone(),
+        })
+        .collect::<Vec<_>>();
+    let (status, error) = match entry.status {
+        McpServerStatus::Disabled => ("disabled", None),
+        McpServerStatus::Online { .. } => ("online", None),
+        McpServerStatus::Offline { message } => ("offline", Some(message)),
     };
     McpServerView {
         name: entry.name,
         enabled: entry.enabled,
-        status,
-        tool_count,
+        status: status.to_string(),
+        tool_count: tools.len(),
         error,
-        updating,
+        updating: false,
         tools,
     }
 }

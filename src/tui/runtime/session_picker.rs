@@ -299,19 +299,14 @@ impl TuiRuntime {
                 )
             })
             .unwrap_or_default();
-        let tools = self
-            .state
-            .mcp_server_tools
-            .get(&server_name)
-            .cloned()
-            .unwrap_or_default();
+        let items = mcp_tool_dialog_items(self.state.mcp_tools(&server_name));
         let description = self.mcp_tools_dialog_description(&server_name);
         let mut dialog = DialogState::new(
             DialogKind::McpToolsPicker,
             self.state
                 .t_fmt("runtime.mcp_tools", &[("server", &server_name)]),
             description,
-            mcp_tool_dialog_items(&tools),
+            items,
         );
         dialog.mcp_server_name = Some(server_name);
         dialog.mcp_primary_query = Some(primary_query);
@@ -326,20 +321,15 @@ impl TuiRuntime {
             .find(|server| server.name == server_name)
             .map(|server| match &server.status {
                 mcp::McpServerStatus::Disabled => self.state.t("runtime.mcp_disabled"),
-                mcp::McpServerStatus::Online { tool_count } => self
+                mcp::McpServerStatus::Online { tools } => self
                     .state
-                    .t_fmt("runtime.mcp_online", &[("count", &tool_count.to_string())]),
+                    .t_fmt("runtime.mcp_online", &[("count", &tools.len().to_string())]),
                 mcp::McpServerStatus::Offline { .. } => self.state.t("runtime.mcp_offline"),
             })
     }
 
     pub(super) fn refresh_open_mcp_tools_dialog(&mut self, server_name: &str) {
-        let tools = self
-            .state
-            .mcp_server_tools
-            .get(server_name)
-            .cloned()
-            .unwrap_or_default();
+        let items = mcp_tool_dialog_items(self.state.mcp_tools(server_name));
         let description = self.mcp_tools_dialog_description(server_name);
         let Some(dialog) = self.state.dialog_mut().filter(|dialog| {
             dialog.kind == DialogKind::McpToolsPicker
@@ -349,7 +339,7 @@ impl TuiRuntime {
         };
 
         let selected_id = dialog.selected_item().map(|item| item.id.clone());
-        dialog.items = mcp_tool_dialog_items(&tools);
+        dialog.items = items;
         dialog.description = description;
         dialog.selected = selected_id
             .as_deref()

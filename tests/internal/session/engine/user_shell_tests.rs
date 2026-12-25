@@ -118,6 +118,14 @@ async fn harness(
     first_response: FirstResponse,
     hold: Option<Arc<tokio::sync::Notify>>,
 ) -> StubHarness {
+    configured_harness(first_response, hold, |_| {}).await
+}
+
+async fn configured_harness(
+    first_response: FirstResponse,
+    hold: Option<Arc<tokio::sync::Notify>>,
+    configure: impl FnOnce(&mut SessionEngineConfig),
+) -> StubHarness {
     let directory = tempfile::tempdir().expect("temp directory");
     let workspace = directory.path().join("workspace");
     fs::create_dir_all(&workspace).expect("create workspace");
@@ -209,8 +217,9 @@ max_output_tokens = 4096
     }
     crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
 
-    let settings =
+    let mut settings =
         crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
+    configure(&mut settings);
     let (mut engine, _) = SessionEngine::start(
         agent,
         Arc::clone(&transcript),
@@ -232,6 +241,179 @@ max_output_tokens = 4096
         events,
         workspace,
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn enabling_a_slow_mcp_server_keeps_withdrawal_shell_and_close_available() {
+    use crate::session::SessionTransportEvent as Event;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let mut h = configured_harness(FirstResponse::Text, None, |settings| {
+            let path = &settings.mcp_config_path;
+            let mut text = fs::read_to_string(path).unwrap();
+            text.push_str(
+                r#"
+[mcp.waiting]
+enabled = false
+[mcp.waiting.local]
+command = ["sh", "-c", "exec sleep 60"]
+"#,
+            );
+            fs::write(path, text).unwrap();
+            settings.mcp_config = AppConfig::load_from_path(path).unwrap().mcp;
+        })
+        .await;
+        h.ingress
+            .submit(SessionCommand::ToggleMcpServer("waiting".to_string()))
+            .unwrap();
+        loop {
+            match h.events.recv().await.unwrap() {
+                Event::McpServerUpdating { updating: true, .. } => break,
+                Event::McpDiagnostic(notice) => panic!("{}", notice.message),
+                _ => {}
+            }
+        }
+        let handle = h.ingress.handle();
+        assert!(
+            handle
+                .submit_prompt(UserMessageSubmission::new(
+                    "pending",
+                    UserMessageContent::from("queued")
+                ))
+                .unwrap()
+        );
+        handle
+            .start_shell("live".into(), "pwd".into())
+            .await
+            .unwrap();
+        handle.withdraw_prompt("pending".into()).await.unwrap();
+        let view = handle.subscribe().unwrap().view;
+        assert!(view.mcp_updating.contains("waiting"));
+        assert!(!view.running);
+        assert!(h.requests.lock().unwrap().is_empty());
+        h.ingress.shutdown().unwrap();
+        h.engine.join().await.unwrap();
+        h.stub.abort();
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_progress_is_live_and_a_queued_turn_takes_the_new_catalog() {
+    use crate::configuration::{McpLocalServerConfig, McpServerConfig, McpTransportConfig};
+    use crate::session::SessionTransportEvent as Event;
+
+    let server = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}}\n' "$id"
+      ;;
+    *'"method":"tools/list"'*)
+      while [ ! -e "$1" ]; do sleep 0.02; done
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"probe","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}]}}\n' "$id"
+      ;;
+  esac
+done
+"#;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut h =
+            configured_harness(FirstResponse::ToolCall, Some(release.clone()), |settings| {
+                settings.submit_while_running = SubmitWhileRunning::Queue;
+                for name in ["slow", "fast"] {
+                    settings.mcp_config.insert(
+                        name.into(),
+                        McpServerConfig {
+                            enabled: true,
+                            timeout_ms: 10_000,
+                            transport: McpTransportConfig::Local(McpLocalServerConfig {
+                                command: vec![
+                                    "sh".into(),
+                                    "-c".into(),
+                                    server.into(),
+                                    "fake".into(),
+                                    name.into(),
+                                ],
+                                environment: Default::default(),
+                            }),
+                        },
+                    );
+                }
+            })
+            .await;
+        let prompt = |id: &str| {
+            SessionCommand::SubmitPrompt(UserMessageSubmission::new(
+                id,
+                UserMessageContent::from(id),
+            ))
+        };
+        h.ingress.submit(prompt("first")).unwrap();
+        loop {
+            match h.events.recv().await.unwrap() {
+                Event::ToolStarted(tool) if tool.name == "test__hold" => break,
+                Event::Error(event) => panic!("{}", event.message),
+                _ => {}
+            }
+        }
+        h.ingress.submit(prompt("second")).unwrap();
+        for (name, expected) in [("fast", vec!["fast"]), ("slow", vec!["slow", "fast"])] {
+            fs::write(h.workspace.join(name), "").unwrap();
+            loop {
+                match h.events.recv().await.unwrap() {
+                    Event::McpToolsDiscovered(entries) => {
+                        assert_eq!(
+                            entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+                            expected
+                        );
+                        let snapshot = h.ingress.handle().subscribe().unwrap().view;
+                        assert!(snapshot.running);
+                        assert_eq!(
+                            snapshot.mcp_servers[name].status.tools()[0].name,
+                            format!("mcp__{name}__probe")
+                        );
+                        break;
+                    }
+                    Event::McpDiagnostic(notice) => panic!("{}", notice.message),
+                    Event::TurnFinished { .. } => panic!("turn left the held tool"),
+                    _ => {}
+                }
+            }
+        }
+        release.notify_one();
+        let mut finished = 0;
+        while finished < 2 {
+            match h.events.recv().await.unwrap() {
+                Event::TurnFinished { outcome } => {
+                    assert_eq!(outcome, TurnOutcome::Completed);
+                    finished += 1;
+                }
+                Event::Error(event) => panic!("{}", event.message),
+                _ => {}
+            }
+        }
+        h.ingress.shutdown().unwrap();
+        h.engine.join().await.unwrap();
+        h.stub.abort();
+        let requests = h.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        for name in ["mcp__fast__probe", "mcp__slow__probe"] {
+            let present = |payload: &serde_json::Value| {
+                payload["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["name"] == name)
+            };
+            assert!(!present(&requests[0]) && !present(&requests[1]));
+            assert!(present(&requests[2]));
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

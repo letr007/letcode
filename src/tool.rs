@@ -40,6 +40,8 @@ mod fold_artifact;
 mod fs;
 mod git;
 pub(crate) mod mcp;
+mod mcp_catalog;
+pub(crate) use mcp_catalog::ToolMcpCatalog;
 pub(crate) mod memory;
 mod paths;
 pub(crate) mod peer;

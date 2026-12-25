@@ -2440,14 +2440,15 @@ impl Agent {
         Ok(())
     }
 
-    /// Unregister a dynamically owned tool, such as an MCP tool for a server
-    /// that has just been disabled. Default tools are otherwise unchanged.
-    pub fn unregister_tool(&mut self, name: &str) -> bool {
-        let removed = self.tools.remove(name);
-        if removed {
+    pub(crate) fn bind_mcp_catalog(&mut self) -> crate::tool::ToolMcpCatalog {
+        self.invalidate_request_projection();
+        self.tools.bind_mcp()
+    }
+
+    pub(crate) fn refresh_mcp_catalog(&mut self) {
+        if self.tools.refresh_mcp() {
             self.invalidate_request_projection();
         }
-        removed
     }
 
     pub fn register_skill_registry(&mut self, registry: Arc<SkillRegistry>) -> Result<()> {
@@ -3425,6 +3426,7 @@ impl Agent {
     ) -> Result<()> {
         let turn_id = self.next_turn_id.saturating_add(1);
         commit(TurnStartedEvent { turn_id })?;
+        self.tools.refresh_mcp();
         self.invalidate_request_projection();
         self.next_turn_id = turn_id;
         self.turn = TurnRuntimeState::new(self.next_turn_id);

@@ -245,10 +245,6 @@ pub(crate) enum SessionTransportEvent {
         name: String,
         updating: bool,
     },
-    McpServerToolsUpdated {
-        name: String,
-        tools: Vec<crate::tool::mcp::McpToolCatalogEntry>,
-    },
     McpDiagnostic(NoticeEvent),
     SessionTitleUpdated {
         session_id: String,
@@ -397,7 +393,6 @@ impl SessionTransportEvent {
             Self::McpToolsDiscovered(_)
             | Self::McpServerUpdated(_)
             | Self::McpServerUpdating { .. }
-            | Self::McpServerToolsUpdated { .. }
             | Self::McpDiagnostic(_)
             | Self::SessionTitleUpdated { .. } => None,
             Self::TurnFinished { outcome } => {

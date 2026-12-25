@@ -2245,7 +2245,7 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
             crate::tool::mcp::McpServerCatalogEntry {
                 name: "docs".to_string(),
                 enabled: true,
-                status: crate::tool::mcp::McpServerStatus::Online { tool_count: 3 },
+                status: crate::tool::mcp::McpServerStatus::online_for_test(3),
             },
         ]))
         .unwrap();
@@ -2693,18 +2693,14 @@ async fn delete_session_selected_skills_mcp_tools_and_missing_history_404() {
             crate::tool::mcp::McpServerCatalogEntry {
                 name: "docs".to_string(),
                 enabled: true,
-                status: crate::tool::mcp::McpServerStatus::Online { tool_count: 1 },
+                status: crate::tool::mcp::McpServerStatus::Online {
+                    tools: Arc::from([crate::tool::mcp::McpToolCatalogEntry {
+                        name: "search".to_string(),
+                        description: "Search docs".to_string(),
+                    }]),
+                },
             },
         ]))
-        .unwrap();
-    h.event_tx
-        .send(SessionTransportEvent::McpServerToolsUpdated {
-            name: "docs".to_string(),
-            tools: vec![crate::tool::mcp::McpToolCatalogEntry {
-                name: "search".to_string(),
-                description: "Search docs".to_string(),
-            }],
-        })
         .unwrap();
     tokio::time::sleep(Duration::from_millis(60)).await;
     let state: Value = client

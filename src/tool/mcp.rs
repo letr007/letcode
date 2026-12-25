@@ -33,8 +33,17 @@ pub struct McpServerCatalogEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpServerStatus {
     Disabled,
-    Online { tool_count: usize },
+    Online { tools: Arc<[McpToolCatalogEntry]> },
     Offline { message: String },
+}
+
+impl McpServerStatus {
+    pub(crate) fn tools(&self) -> &[McpToolCatalogEntry] {
+        match self {
+            Self::Online { tools } => tools,
+            Self::Disabled | Self::Offline { .. } => &[],
+        }
+    }
 }
 
 /// Discovery outcome for one configured server. Tool details are available only
@@ -64,69 +73,69 @@ pub struct McpTool {
     session: McpSession,
 }
 
-/// Discover every configured MCP server independently, preserving config order.
-/// A server failure is represented in that server's status and does not discard
-/// tools found from other servers. Disabled servers are never contacted.
-pub async fn discover_servers(
-    config: &IndexMap<String, McpServerConfig>,
+pub(crate) async fn discover_servers(
+    config: IndexMap<String, McpServerConfig>,
     workspace_dir: &Path,
-) -> Vec<McpServerDiscovery> {
-    let configured = config
-        .iter()
-        .enumerate()
-        .map(|(index, (name, server))| (index, name.clone(), server.clone()))
-        .collect::<Vec<_>>();
-    let mut discovered = stream::iter(configured)
-        .map(|(index, name, server)| async move {
-            if !server.enabled {
-                return (
-                    index,
-                    McpServerDiscovery {
-                        server: McpServerCatalogEntry {
-                            name,
-                            enabled: false,
-                            status: McpServerStatus::Disabled,
-                        },
-                        session: None,
-                        tools: Vec::new(),
-                    },
-                );
-            }
-            let result = discover_server_tools(name.clone(), server, workspace_dir).await;
-            let (status, session, tools) = match result {
-                Ok((session, tools)) => (
-                    McpServerStatus::Online {
-                        tool_count: tools.len(),
-                    },
-                    Some(session),
-                    tools,
-                ),
-                Err(error) => (
-                    McpServerStatus::Offline {
-                        message: format!("{error:#}"),
-                    },
-                    None,
-                    Vec::new(),
-                ),
-            };
-            (
-                index,
-                McpServerDiscovery {
-                    server: McpServerCatalogEntry {
-                        name,
-                        enabled: true,
-                        status,
-                    },
-                    session,
-                    tools,
-                },
+    mut emit: impl FnMut(McpServerDiscovery),
+) {
+    let mut groups = IndexMap::<String, Vec<_>>::new();
+    for (name, config) in config {
+        groups
+            .entry(sanitize_tool_name_component(&name))
+            .or_default()
+            .push((name, config));
+    }
+    // Servers sharing a normalized namespace must register their tools in config order.
+    let discoveries = stream::iter(groups.into_values()).flat_map_unordered(
+        MCP_DISCOVERY_CONCURRENCY,
+        |servers| {
+            Box::pin(
+                stream::iter(servers)
+                    .then(|(name, config)| discover_server(name, config, workspace_dir)),
             )
-        })
-        .buffer_unordered(MCP_DISCOVERY_CONCURRENCY)
-        .collect::<Vec<_>>()
-        .await;
-    discovered.sort_by_key(|(index, _)| *index);
-    discovered.into_iter().map(|(_, result)| result).collect()
+        },
+    );
+    tokio::pin!(discoveries);
+    while let Some(entry) = discoveries.next().await {
+        emit(entry);
+    }
+}
+
+pub(crate) async fn discover_server(
+    name: String,
+    server: McpServerConfig,
+    workspace_dir: &Path,
+) -> McpServerDiscovery {
+    let enabled = server.enabled;
+    let (status, session, tools) = if enabled {
+        match discover_server_tools(name.clone(), server, workspace_dir).await {
+            Ok((session, tools)) => (
+                McpServerStatus::Online {
+                    tools: tools.iter().map(McpTool::catalog_entry).collect(),
+                },
+                Some(session),
+                tools,
+            ),
+            Err(error) => (
+                McpServerStatus::Offline {
+                    message: format!("{error:#}"),
+                },
+                None,
+                Vec::new(),
+            ),
+        }
+    } else {
+        (McpServerStatus::Disabled, None, Vec::new())
+    };
+    McpServerDiscovery {
+        server: McpServerCatalogEntry {
+            name,
+            enabled,
+            status,
+        },
+        session,
+        tools,
+    }
 }
 
 async fn discover_server_tools(

@@ -1354,8 +1354,7 @@ async fn run_engine_loop(
     };
     let peer_client = peer_runtime.client();
     let (peer_title_tx, mut peer_title_rx) = SessionTransportEventSender::channel();
-    let mut mcp = mcp::McpRuntime::default();
-    mcp.start(&agent, &config);
+    let mut mcp = mcp::McpRuntime::start(&mut agent, &config);
     // The auto-review service reads both maps from outside the engine loop, so
     // they become shared handles here and leave the configuration value empty.
     let route_api_key_configured = Arc::new(StdMutex::new(std::mem::take(
@@ -1412,6 +1411,7 @@ async fn run_engine_loop(
         {
             deferred_commands.push_back(SessionEngineCommand::ContinueSession(completion));
         }
+        let mcp_phase = mcp.phase();
         tokio::select! {
             biased;
             Some(event) = peer_title_rx.recv() => {
@@ -1426,11 +1426,14 @@ async fn run_engine_loop(
                 }
                 let _ = title_event_tx.send(event);
             }
+            discovery = mcp.next(), if mcp_phase != mcp::Phase::Ready => {
+                mcp.receive(&session_transport_tx, discovery).await;
+            }
             idle_operation = next_ready_session_operation(
                 &mut control_rx,
                 &mut deferred_commands,
                 &subagent_runtime,
-                mcp.discovering(),
+                mcp_phase,
             ) => {
                 let Some(idle_operation) = idle_operation else {
                     break;
@@ -1450,7 +1453,8 @@ async fn run_engine_loop(
                     }
                     IdleSessionOperation::Command(command) => command,
                 };
-                let _applying = session_transport_tx.begin_idle(&command);
+                agent.refresh_mcp_catalog();
+                let applying = session_transport_tx.begin_idle(&command);
 
                 if let SessionEngineCommand::ConfigUpdate(update) = command {
                     let snapshot = match update {
@@ -1487,6 +1491,7 @@ async fn run_engine_loop(
                             format!("failed to reload configuration: {error}"),
                         )));
                     } else {
+                        mcp.reload_parallelism(&mut agent, &session_transport_tx);
                         user_shells.set_redactor(agent.redactor());
                         model_shells.set_redactor(agent.redactor());
                         if reviewer_policy_changed(
@@ -1846,7 +1851,7 @@ async fn run_engine_loop(
                 let mut continuation = None;
                 let prompt = match command {
                     SessionEngineCommand::ToggleMcpServer(server_name) => {
-                        mcp.toggle(&mut agent, &session_transport_tx, &mut config, server_name).await;
+                        mcp.toggle(&agent, &session_transport_tx, &mut config, server_name, applying);
                         continue;
                     }
                     SessionEngineCommand::SwarmMessageReady { root_session_id, generation } => {
@@ -1994,7 +1999,7 @@ async fn run_engine_loop(
                             continue;
                         }
 
-                        let shutdown = run_manual_compaction(
+                        let compact = run_manual_compaction(
                             &mut agent,
                             &transcript,
                             &session_transport_tx,
@@ -2004,8 +2009,8 @@ async fn run_engine_loop(
                             &mut visible_child_session_id,
                             &mut visible_child_view_state,
                             &child_live_text,
-                        )
-                        .await;
+                        );
+                        let shutdown = mcp.drive(&session_transport_tx, compact).await;
                         if shutdown {
                             deferred_commands.clear();
                             break;
@@ -2206,8 +2211,10 @@ async fn run_engine_loop(
                         visible_child_session_id = None;
                         visible_child_view_state = None;
                         visible_child_view_cache = None;
-                        mcp.release(&mut agent).await;
-                        mcp.start(&agent, &config);
+                        if let Err(error) = mcp.shutdown().await {
+                            let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
+                        }
+                        mcp = mcp::McpRuntime::start(&mut agent, &config);
                         model_shells = lease.0.handle().shell_tasks();
                         model_shells.set_redactor(agent.redactor());
                         agent.shell_tasks = Some(Arc::new(model_shells.clone()));
@@ -2408,8 +2415,10 @@ async fn run_engine_loop(
                         visible_child_session_id = None;
                         visible_child_view_state = None;
                         visible_child_view_cache = None;
-                        mcp.release(&mut agent).await;
-                        mcp.start(&agent, &config);
+                        if let Err(error) = mcp.shutdown().await {
+                            let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
+                        }
+                        mcp = mcp::McpRuntime::start(&mut agent, &config);
                         model_shells = lease.0.handle().shell_tasks();
                         model_shells.set_redactor(agent.redactor());
                         agent.shell_tasks = Some(Arc::new(model_shells.clone()));
@@ -2539,6 +2548,7 @@ async fn run_engine_loop(
                                 Some(boundaries),
                             ))
                         };
+                    let run = mcp.drive(&session_transport_tx, run);
                     tokio::pin!(run);
                     let mut interrupted = None;
                     let mut shutdown = false;
@@ -2940,11 +2950,6 @@ async fn run_engine_loop(
                     &child_live_text,
                 ).await;
             }
-            discovery = mcp.next(), if mcp.discovering() => {
-                if let Some(discovery) = discovery {
-                    mcp.install(&mut agent, &session_transport_tx, discovery).await;
-                }
-            }
         }
     }
     drop(lease);
@@ -2957,7 +2962,7 @@ async fn run_engine_loop(
     }
     subagent_runtime.idle().await;
     subagent_runtime.join_background().await;
-    mcp.shutdown(&mut agent).await
+    mcp.shutdown().await
 }
 
 #[derive(Debug)]

@@ -1360,7 +1360,7 @@ fn mcp_toggle_is_deferred_while_a_turn_is_running() {
         .set_mcp_servers(vec![crate::tool::mcp::McpServerCatalogEntry {
             name: "docs".into(),
             enabled: true,
-            status: crate::tool::mcp::McpServerStatus::Online { tool_count: 1 },
+            status: crate::tool::mcp::McpServerStatus::online_for_test(1),
         }]);
     runtime.show_mcp_dialog().expect("opens picker");
     runtime.session_turn_active = true;
@@ -1384,7 +1384,7 @@ fn mcp_toggle_is_rejected_while_the_server_is_updating() {
         .set_mcp_servers(vec![crate::tool::mcp::McpServerCatalogEntry {
             name: "docs".into(),
             enabled: true,
-            status: crate::tool::mcp::McpServerStatus::Online { tool_count: 1 },
+            status: crate::tool::mcp::McpServerStatus::online_for_test(1),
         }]);
     runtime.show_mcp_dialog().expect("opens picker");
 

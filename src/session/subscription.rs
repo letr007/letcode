@@ -31,6 +31,8 @@ pub(crate) struct SessionView {
     pub output: OutputState,
     pub tasks: SessionTasks,
     pub members: super::SessionMembers,
+    pub mcp_servers: indexmap::IndexMap<String, crate::tool::mcp::McpServerCatalogEntry>,
+    pub mcp_updating: std::collections::BTreeSet<String>,
     pub user_shells: BTreeMap<String, SessionTransportEvent>,
     pub(super) carried_shells: BTreeMap<String, u64>,
     pub tools: BTreeMap<String, SessionTransportEvent>,
@@ -52,6 +54,8 @@ impl SessionView {
             output: OutputState::default(),
             tasks: SessionTasks::default(),
             members: Default::default(),
+            mcp_servers: Default::default(),
+            mcp_updating: Default::default(),
             user_shells: BTreeMap::new(),
             carried_shells: BTreeMap::new(),
             tools: BTreeMap::new(),
@@ -154,6 +158,23 @@ impl SessionView {
                     Some(crate::redact::restore_session_text(session_id, title));
             }
             ModelChanged { model_id } => self.projection.model_id = model_id.clone(),
+            McpToolsDiscovered(entries) => {
+                self.mcp_servers = entries
+                    .iter()
+                    .map(|entry| (entry.name.clone(), entry.clone()))
+                    .collect();
+            }
+            McpServerUpdating { name, updating } => {
+                if *updating {
+                    self.mcp_updating.insert(name.clone());
+                } else {
+                    self.mcp_updating.remove(name);
+                }
+            }
+            McpServerUpdated(entry) => {
+                self.mcp_updating.remove(&entry.name);
+                self.mcp_servers.insert(entry.name.clone(), entry.clone());
+            }
             PermissionModeChanged { mode } => self.projection.permission_mode_label = mode.clone(),
             ReasoningEffortChanged { effort } => self.reasoning_effort = Some(effort.clone()),
             FastModeTierChanged { tier } => self.projection.fast_mode_tier = *tier,
@@ -182,6 +203,8 @@ impl SessionView {
                 self.carried_shells.clear();
                 if matches!(source, SessionResumeSource::Loaded) {
                     self.members = Default::default();
+                    self.mcp_servers.clear();
+                    self.mcp_updating.clear();
                     self.interactions.clear();
                 } else {
                     for (id, event) in &self.user_shells {
@@ -196,6 +219,8 @@ impl SessionView {
             } => {
                 self.runtime_context = Some(runtime_context.clone());
                 self.members = Default::default();
+                self.mcp_servers.clear();
+                self.mcp_updating.clear();
                 self.interactions.clear();
             }
             _ => {}

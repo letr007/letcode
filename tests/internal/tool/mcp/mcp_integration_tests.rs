@@ -7,6 +7,28 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
 use tokio::time::sleep;
 
+impl McpServerStatus {
+    pub(crate) fn online_for_test(count: usize) -> Self {
+        Self::Online {
+            tools: (0..count)
+                .map(|index| McpToolCatalogEntry {
+                    name: format!("mcp__test__tool_{index}"),
+                    description: String::new(),
+                })
+                .collect(),
+        }
+    }
+}
+
+async fn discover_configured(
+    config: &IndexMap<String, McpServerConfig>,
+    dir: &Path,
+) -> Vec<McpServerDiscovery> {
+    let mut results = Vec::new();
+    discover_servers(config.clone(), dir, |entry| results.push(entry)).await;
+    results
+}
+
 #[tokio::test]
 async fn discovery_reports_the_server_startup_error() {
     let dir = tempfile::tempdir().expect("temporary directory");
@@ -23,7 +45,7 @@ async fn discovery_reports_the_server_startup_error() {
         },
     )]);
 
-    let discovered = discover_servers(&config, dir.path()).await;
+    let discovered = discover_configured(&config, dir.path()).await;
     let McpServerStatus::Offline { message } = &discovered[0].server.status else {
         panic!("a missing server command must be reported as offline");
     };
@@ -268,13 +290,29 @@ tools = true
         ));
         let mut agent = Agent::new("model", 1, 1);
         agent.apply_prepared_route(factory.prepare_route(route).unwrap());
+        agent.set_tool_parallelism([("mcp__local__bump".into(), crate::tool::ToolParallelism::Parallel)]).unwrap();
         agent.set_primary_route_factory(factory);
         crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
         let (mut engine, projection) = SessionEngine::start(agent, transcript, "model".into(), settings, &snapshot).unwrap();
         let ingress = engine.take_ingress();
         let mut events = engine.take_event_egress().into_receiver();
         let online = |event| matches!(event, Event::McpToolsDiscovered(entries)
-            if matches!(entries.as_slice(), [McpServerCatalogEntry { status: McpServerStatus::Online { tool_count: 1 }, .. }]));
+            if matches!(entries.as_slice(), [McpServerCatalogEntry { status: McpServerStatus::Online { tools }, .. }] if tools.len() == 1));
+        loop {
+            match events.recv().await.unwrap() {
+                Event::McpDiagnostic(notice) => {
+                    assert!(notice.message.contains("mcp__local__bump"));
+                    break;
+                }
+                Event::Error(error) => panic!("{}", error.message),
+                _ => {}
+            }
+        }
+        let Event::McpToolsDiscovered(servers) = next(&mut events).await else {
+            panic!("expected the first discovery");
+        };
+        assert!(servers[0].status.tools().is_empty());
+        ingress.submit_transitional(SessionEngineCommand::ConfigUpdate(ConfigUpdate::Snapshot(Arc::new(config.clone())))).unwrap();
         assert!(online(next(&mut events).await));
         ingress.submit(SessionCommand::ResumeSession(projection.session_id)).unwrap();
         assert!(matches!(next(&mut events).await, Event::SessionResumed { source: SessionResumeSource::Current { .. }, .. }));
@@ -344,8 +382,8 @@ done
         root
     });
     let (left, right) = tokio::join!(
-        discover_servers(&config, &first),
-        discover_servers(&config, &second),
+        discover_configured(&config, &first),
+        discover_configured(&config, &second),
     );
     for (discovery, expected) in [(&left[0], "first"), (&right[0], "second")] {
         let session = discovery

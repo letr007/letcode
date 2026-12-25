@@ -343,7 +343,7 @@ fn session_setting_and_title_events_update_cli_state() {
         SessionTransportEvent::McpServerUpdated(crate::tool::mcp::McpServerCatalogEntry {
             name: "docs".into(),
             enabled: true,
-            status: crate::tool::mcp::McpServerStatus::Online { tool_count: 2 },
+            status: crate::tool::mcp::McpServerStatus::online_for_test(2),
         }),
     );
     assert!(mcp.mcp_server_changed);

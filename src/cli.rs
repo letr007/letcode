@@ -1492,6 +1492,9 @@ fn present_transport_event(
             ..
         } => {
             marker.session_resumed = true;
+            if view.session_id != session_id {
+                view.mcp_servers.clear();
+            }
             view.session_id = session_id.clone();
             if let Some(model_id) = model_id {
                 view.model_id = model_id.clone();
@@ -1520,6 +1523,7 @@ fn present_transport_event(
         }
         SessionTransportEvent::SessionStarted { session_id, .. } => {
             marker.session_started = true;
+            view.mcp_servers.clear();
             view.session_id = session_id.clone();
             if streaming {
                 renderer.line(&t.t_fmt("cli.session_started", &[("session", &session_id)]))?;
@@ -1553,9 +1557,10 @@ fn present_transport_event(
             marker.expert_models_changed = true;
         }
         SessionTransportEvent::McpToolsDiscovered(entries) => {
-            for entry in entries {
-                view.mcp_servers.insert(entry.name.clone(), entry);
-            }
+            view.mcp_servers = entries
+                .into_iter()
+                .map(|entry| (entry.name.clone(), entry))
+                .collect();
         }
         SessionTransportEvent::McpServerUpdated(entry) => {
             view.mcp_servers.insert(entry.name.clone(), entry);
@@ -2047,8 +2052,8 @@ fn mcp_line(name: &str, server: &McpServerCatalogEntry, t: &Translator) -> Strin
 fn mcp_status_label(server: &McpServerCatalogEntry, t: &Translator) -> String {
     match &server.status {
         McpServerStatus::Disabled => t.t("cli.disabled"),
-        McpServerStatus::Online { tool_count } => {
-            t.t_fmt("cli.mcp_online", &[("count", &tool_count.to_string())])
+        McpServerStatus::Online { tools } => {
+            t.t_fmt("cli.mcp_online", &[("count", &tools.len().to_string())])
         }
         McpServerStatus::Offline { message } => t.t_fmt("cli.mcp_offline", &[("message", message)]),
     }

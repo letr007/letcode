@@ -632,12 +632,14 @@ pub(super) async fn next_ready_session_operation(
     control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
     deferred_commands: &mut VecDeque<SessionEngineCommand>,
     subagents: &SubagentPool,
-    discovering_mcp: bool,
+    mcp_phase: mcp::Phase,
 ) -> Option<IdleSessionOperation> {
     loop {
         match next_idle_session_operation(control_rx, deferred_commands).await? {
-            IdleSessionOperation::Command(command @ SessionEngineCommand::ToggleMcpServer(_))
-                if discovering_mcp || subagents.is_running() =>
+            IdleSessionOperation::Command(command)
+                if mcp_phase == mcp::Phase::Updating
+                    || matches!(command, SessionEngineCommand::ToggleMcpServer(_))
+                        && (mcp_phase == mcp::Phase::Discovering || subagents.is_running()) =>
             {
                 deferred_commands.push_front(command);
             }
@@ -664,7 +666,7 @@ pub(super) async fn next_ready_session_operation(
                 }
                 SessionEngineControl::Shutdown => return None,
             },
-            () = subagents.idle(), if !discovering_mcp => {}
+            () = subagents.idle(), if mcp_phase == mcp::Phase::Ready => {}
         }
     }
 }
