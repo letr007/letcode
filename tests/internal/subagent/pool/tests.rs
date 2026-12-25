@@ -127,6 +127,7 @@ fn cancellation_finalizes_a_run_when_its_receiver_has_closed() {
         .get_mut(&run_id)
         .unwrap()
         .terminal = Some(DropTerminalContext {
+        completion: None,
         lease: None,
         child_transcript,
         parent_transcript: Some(parent_transcript),

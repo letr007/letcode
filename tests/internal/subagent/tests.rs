@@ -2371,7 +2371,7 @@ parallel_tool_calls = true
         );
         let mut invocation_input = test_governance().input;
         invocation_input.background = true;
-        let started = runtime
+        let mut started = runtime
             .start_named_governed(
                 &agent,
                 "explorer",
@@ -2389,6 +2389,19 @@ parallel_tool_calls = true
             )
             .expect("start run");
         let run_id = started.run_id().to_string();
+        let (_engine, ingress, events) = crate::session::SessionEngine::new_published(&parent_id);
+        let mut first = ingress.handle().subscribe().unwrap();
+        let mut second = ingress.handle().subscribe().unwrap();
+        let owner = parent_id.clone();
+        started.on_completion(move |summary| {
+            crate::session::engine::publish_background_completion(
+                &events,
+                &owner,
+                Some("call-1".into()),
+                summary,
+                false,
+            );
+        });
         let run_runtime = runtime.clone();
         let run = tokio::spawn(async move { run_runtime.complete_started_run(started).await });
 
@@ -2428,6 +2441,18 @@ parallel_tool_calls = true
         let data = waited.data.unwrap();
         assert_eq!(data["status"], "cancelled");
         assert_eq!(data["active"], false);
+        for subscription in [&mut first, &mut second] {
+            assert!(matches!(
+                subscription.events.try_recv().unwrap(),
+                SessionTransportEvent::BackgroundSubagentCompleted { result, .. }
+                    if result.run_id == run_id && result.status == SubagentStatus::Cancelled
+            ));
+            assert!(matches!(
+                subscription.events.try_recv().unwrap(),
+                SessionTransportEvent::ChildSessionEvent { .. }
+            ));
+            assert!(subscription.events.try_recv().is_err());
+        }
         assert_eq!(
             run.await.expect("join run").expect("run summary").status,
             SubagentStatus::Cancelled

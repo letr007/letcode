@@ -125,7 +125,6 @@ impl SessionView {
                 self.members
                     .update(child_session_id, agent_name.as_deref(), event);
             }
-            BackgroundSubagentCompleted { result, .. } => self.members.finish(result),
             TurnStarted => self.running = true,
             ManualCompactionStarted | CompactionStarted => self.compacting = true,
             CompactionCommitted { .. }

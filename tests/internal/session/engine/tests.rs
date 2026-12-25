@@ -142,6 +142,31 @@ async fn assert_background_shell_notifications(
     .expect("background shell notifications");
 }
 
+fn submit_background_completion(
+    ingress: &crate::session::SessionEngineIngress,
+    command: SessionEngineCommand,
+) {
+    let SessionEngineCommand::BackgroundSubagentCompleted {
+        parent_session_id,
+        result: Ok(summary),
+        ..
+    } = &command
+    else {
+        unreachable!()
+    };
+    let events = crate::session::runner::SessionTransportEventSender::Live(
+        ingress.handle().0.publication.clone(),
+    );
+    publish_background_completion(
+        &events,
+        parent_session_id,
+        Some("call-1".into()),
+        summary,
+        true,
+    );
+    ingress.submit_transitional(command).unwrap();
+}
+
 fn run_summary(
     run_id: &str,
     child_session_id: &str,
@@ -653,7 +678,6 @@ mod integration_tests {
         ] {
             let child = format!("child-{status:?}").to_lowercase();
             let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
-            let mut notified = std::collections::HashMap::new();
             let result = Ok(run_summary(
                 &format!("run-{child}"),
                 &child,
@@ -661,13 +685,17 @@ mod integration_tests {
                 status,
             ));
 
-            let deliverable = observe_background_subagent_completion(
-                &transcript,
-                &runtime,
-                &mut notified,
+            publish_background_completion(
                 &tx,
                 &parent_session_id,
                 call_id.map(str::to_string),
+                result.as_ref().unwrap(),
+                false,
+            );
+            let deliverable = should_deliver_subagent_completion(
+                &transcript,
+                &runtime,
+                &parent_session_id,
                 &result,
             );
             assert_eq!(deliverable, deliverable_expected, "{status:?}");
@@ -698,7 +726,6 @@ mod integration_tests {
         let runtime = SubagentPool::new();
         let transcript = parent_transcript(&temp_sessions_dir());
         let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
-        let mut notified = std::collections::HashMap::new();
         let result = Ok(run_summary(
             "run-elsewhere",
             "child-elsewhere",
@@ -706,15 +733,15 @@ mod integration_tests {
             SubagentStatus::Completed,
         ));
 
-        let deliverable = observe_background_subagent_completion(
-            &transcript,
-            &runtime,
-            &mut notified,
+        publish_background_completion(
             &tx,
             "another-session",
             Some("call-elsewhere".into()),
-            &result,
+            result.as_ref().unwrap(),
+            false,
         );
+        let deliverable =
+            should_deliver_subagent_completion(&transcript, &runtime, "another-session", &result);
 
         assert!(!deliverable);
         assert!(matches!(
@@ -3183,7 +3210,6 @@ max_output_tokens = 4096
                 generation: None,
                 launch_revision: 0,
                 parent_session_id: session_id.clone(),
-                parent_tool_call_id: Some("call-1".into()),
                 result: Ok(crate::subagent::SubagentRunSummary {
     plain_result: false,                    run_id: "run-1".into(),
                     child_session_id: "child-1".into(),
@@ -3209,7 +3235,7 @@ max_output_tokens = 4096
                 }),
             };
 
-            ingress.submit_transitional(completion()).unwrap();
+            submit_background_completion(&ingress, completion());
             tokio::time::timeout(Duration::from_secs(10), async {
                 let mut deliveries = 0;
                 loop {
@@ -3461,12 +3487,10 @@ max_output_tokens = 4096
                 )
                 .unwrap();
 
-            ingress
-                .submit_transitional(SessionEngineCommand::BackgroundSubagentCompleted {
+            submit_background_completion(&ingress, SessionEngineCommand::BackgroundSubagentCompleted {
                     generation: None,
                     launch_revision: 0,
                     parent_session_id: session_id.clone(),
-                    parent_tool_call_id: Some("call-1".into()),
                     result: Ok(crate::subagent::SubagentRunSummary {
     plain_result: false,                        run_id: "run-1".into(),
                         child_session_id: "child-1".into(),
@@ -3476,8 +3500,7 @@ max_output_tokens = 4096
                         summary: "the child finished".into(),
                         structured_result,
                     }),
-                })
-                .unwrap();
+                });
 
             let delivery = tokio::time::timeout(Duration::from_secs(10), async {
                 loop {

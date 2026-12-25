@@ -873,20 +873,19 @@ mod restoration {
                 calls: Arc::clone(&calls),
             }));
 
-            assert!(
-                recorder
-                    .append_transaction(vec![
-                        (
-                            TranscriptEvent::ToolCallCancelled {
-                                call_id: "call-1".into(),
-                                name: "shell__exec".into(),
-                            },
-                            None,
-                        ),
-                        (TranscriptEvent::TurnInterrupted { turn_id: Some(1) }, None,),
-                    ])
-                    .is_err()
-            );
+            let interruption = || {
+                vec![
+                    (
+                        TranscriptEvent::ToolCallCancelled {
+                            call_id: "call-1".into(),
+                            name: "shell__exec".into(),
+                        },
+                        None,
+                    ),
+                    (TranscriptEvent::TurnInterrupted { turn_id: Some(1) }, None),
+                ]
+            };
+            assert!(recorder.append_transaction(interruption()).is_err());
 
             assert_eq!(recorder.sequence(), before_sequence);
             assert_eq!(
@@ -898,9 +897,45 @@ mod restoration {
             let after_records = read_records(recorder.path()).expect("read records after failure");
             assert_eq!(
                 serde_json::to_value(after_records).expect("serialize records after failure"),
-                serde_json::to_value(before_records).expect("serialize records before failure")
+                serde_json::to_value(&before_records).expect("serialize records before failure")
             );
             assert_eq!(*calls.lock().unwrap(), vec!["write"]);
+
+            struct SyncError(fs::File);
+            impl JournalSink for SyncError {
+                fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+                    self.0.write_all(bytes)
+                }
+
+                fn flush(&mut self) -> io::Result<()> {
+                    self.0.flush()
+                }
+
+                fn sync_data(&mut self) -> io::Result<()> {
+                    Err(io::Error::other("injected sync failure"))
+                }
+            }
+
+            let id = recorder.session_id();
+            let mut writer = TranscriptRecorder::open_existing(&base_dir, id).unwrap();
+            let file = OpenOptions::new().append(true).open(writer.path()).unwrap();
+            writer.replace_sink_for_test(Box::new(SyncError(file)));
+            assert!(writer.append_transaction(interruption()).is_err());
+            assert_eq!(writer.sequence(), before_sequence);
+            assert_eq!(
+                writer.unfinished_tool_calls_in_active_turn().unwrap(),
+                before_tracker
+            );
+
+            let mut reopened = TranscriptRecorder::open_existing(&base_dir, id).unwrap();
+            assert_eq!(reopened.sequence(), before_sequence + 2);
+            assert_eq!(reopened.active_turn_id().unwrap(), None);
+            assert!(matches!(&reopened.records()[before_records.len()..], [
+                TranscriptRecord { event: TranscriptEvent::ToolCallCancelled { call_id, .. }, .. },
+                TranscriptRecord { event: TranscriptEvent::TurnInterrupted { turn_id: Some(1) }, .. }
+            ] if call_id == "call-1"));
+            reopened.record_session_title("continued").unwrap();
+            assert_eq!(reopened.sequence(), before_sequence + 3);
         }
 
         #[test]

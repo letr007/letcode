@@ -177,10 +177,11 @@ impl AgentRunner {
             background_control_tx,
             background_event_tx,
             None,
+            None,
         )
     }
 
-    fn with_subagent_runtime_inner(
+    pub(super) fn with_subagent_runtime_inner(
         self,
         runtime: SubagentPool,
         sessions_dir: PathBuf,
@@ -191,6 +192,7 @@ impl AgentRunner {
             tokio::sync::mpsc::UnboundedSender<super::engine::SessionEngineControl>,
         >,
         background_event_tx: Option<SessionTransportEventSender>,
+        completion_events: Option<Arc<Mutex<SessionTransportEventSender>>>,
         #[cfg(test)] background_child_started_tx: Option<
             tokio::sync::mpsc::UnboundedSender<String>,
         >,
@@ -206,6 +208,7 @@ impl AgentRunner {
                 transcript,
                 event_tx: self_.event_tx.clone(),
                 background_event_tx,
+                completion_events,
                 child_live_text: self_.child_live_text.clone(),
                 #[cfg(test)]
                 background_child_started_tx,
@@ -240,6 +243,7 @@ impl AgentRunner {
             api_key_hint,
             background_control_tx,
             background_event_tx,
+            None,
             Some(background_child_started_tx),
         )
     }

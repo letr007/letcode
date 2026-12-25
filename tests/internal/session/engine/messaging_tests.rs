@@ -137,7 +137,7 @@ tools = true
             assert!(runtime.swarm_generation(&root).unwrap() > previous_generation);
             control.send(SessionEngineControl::Command(SessionEngineCommand::SwarmMessageReady { root_session_id: root.clone(), generation: previous_generation })).unwrap();
             for result in [Ok(run_summary("recorded-child", &member.child_session_id, "explorer", SubagentStatus::Completed)), Err("late failure".into())] {
-                control.send(SessionEngineControl::Command(SessionEngineCommand::BackgroundSubagentCompleted { generation: Some(previous_generation), launch_revision: 0, parent_session_id: root.clone(), parent_tool_call_id: None, result })).unwrap();
+                control.send(SessionEngineControl::Command(SessionEngineCommand::BackgroundSubagentCompleted { generation: Some(previous_generation), launch_revision: 0, parent_session_id: root.clone(), result })).unwrap();
             }
             let records = read_records(transcript.lock().unwrap().path()).unwrap();
             runtime.enqueue_member_message(&sessions, &records, &root, message).unwrap();
@@ -155,10 +155,8 @@ tools = true
         task.await.unwrap().unwrap();
         assert!(runtime.enqueue_member_message(&sessions, &records, &root, "late").unwrap_err().to_string().contains("stopping"));
         assert!(!runtime.is_running());
-        let (notifications, _notification_rx) = SessionTransportEventSender::channel();
-        let mut deliveries = HashMap::new();
         for result in [Ok(run_summary("late-run", "late-child", "explorer", SubagentStatus::Completed)), Err("late failure".into())] {
-            assert!(!observe_background_subagent_completion(&transcript, &runtime, &mut deliveries, &notifications, &root, None, &result));
+            assert!(!should_deliver_subagent_completion(&transcript, &runtime, &root, &result));
         }
         server.await.unwrap();
     }).await.unwrap();

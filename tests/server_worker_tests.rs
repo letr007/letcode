@@ -24,6 +24,9 @@ const ALPHA_CONTENT: &str = "alpha-worker-fixture-7291\n";
 const BETA_CONTENT: &str = "beta-worker-fixture-3814\n";
 const BETA_SECOND_CONTENT: &str = "beta-second-turn-fixture-5502\n";
 const READ_CALL: &str = "read-fixture-call";
+const WRITE_PROMPT: &str = "Write the approved fixture.";
+const WRITE_CALL: &str = "write-fixture-call";
+const WRITE_PATH: &str = "approved.txt";
 const ASSISTANT_PREFIX: &str = "workspace-read-result: ";
 const BANNER_TIMEOUT: Duration = Duration::from_secs(30);
 const IO_TIMEOUT: Duration = Duration::from_secs(20);
@@ -410,6 +413,44 @@ async fn submit_prompt(
     expect_status(status, 202, "submit prompt", &body);
 }
 
+async fn request_write(
+    supervisor: &Supervisor,
+    workspace: &str,
+    session: &str,
+    instance: &str,
+) -> String {
+    let (status, body) = http(
+        supervisor.address,
+        "PATCH",
+        &format!("/w/{workspace}/v1/settings?session_id={session}&instance_id={instance}"),
+        Some(&json!({"permission_mode": "default"})),
+    )
+    .await;
+    expect_status(status, 202, "request approval for writes", &body);
+    submit_prompt(
+        supervisor,
+        workspace,
+        session,
+        instance,
+        &format!("write-{instance}"),
+        WRITE_PROMPT,
+    )
+    .await;
+    timeout(TURN_TIMEOUT, async {
+        loop {
+            let state = workspace_state(supervisor, workspace).await;
+            let pending = &state["pending_permissions"][0];
+            if let Some(id) = pending["request_id"].as_str() {
+                assert_eq!(pending["call_id"], WRITE_CALL);
+                return id.to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("waiting for write approval")
+}
+
 async fn wait_for_message(
     supervisor: &Supervisor,
     workspace: &str,
@@ -632,6 +673,12 @@ fn model_response(request: &Value) -> Result<(&'static str, &'static str, String
         message("Workspace session")
     } else if let Some(content) = tool_content(request)? {
         message(&format!("{ASSISTANT_PREFIX}{content}"))
+    } else if latest_user_text(request).contains(WRITE_PROMPT) {
+        function_call(
+            WRITE_CALL,
+            "fs__write",
+            json!({"path": WRITE_PATH, "content": "approved"}),
+        )
     } else {
         let path = if latest_user_text(request).contains(SECOND_READ_PATH) {
             SECOND_READ_PATH
@@ -726,6 +773,9 @@ fn tool_content(request: &Value) -> Result<Option<String>, String> {
         serde_json::from_str(raw).map_err(|error| format!("tool output JSON: {error}: {raw}"))?;
     if result["ok"] != true {
         return Err(format!("tool failed: {result}"));
+    }
+    if output["call_id"] == WRITE_CALL {
+        return Ok(Some(WRITE_PATH.to_owned()));
     }
     let content = result["data"]["content"]
         .as_str()
@@ -1018,6 +1068,28 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         &body,
     );
 
+    let old_approval = request_write(&supervisor, &alpha, &alpha_session, alpha_instance).await;
+    let (status, body) = http(
+        supervisor.address,
+        "POST",
+        &format!("/w/{alpha}/v1/interrupt?session_id={alpha_session}&instance_id={alpha_instance}"),
+        None,
+    )
+    .await;
+    expect_status(status, 202, "interrupt pending write", &body);
+    timeout(TURN_TIMEOUT, async {
+        loop {
+            let state = workspace_state(&supervisor, &alpha).await;
+            if state["session"]["status"] == "idle" && state["pending_permissions"] == json!([]) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("pending write cancelled");
+    assert!(!sandbox.alpha.join(WRITE_PATH).exists());
+
     let path = format!("/v1/workspaces/{alpha}/stop");
     let (status, body) = http(supervisor.address, "POST", &path, None).await;
     expect_status(status, 204, "stop alpha workspace", &body);
@@ -1122,6 +1194,28 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         alpha_session
     );
     wait_for_message(&supervisor, &alpha, &alpha_session, ALPHA_CONTENT).await;
+
+    let instance = resumed["instance_id"].as_str().unwrap();
+    let approval = request_write(&supervisor, &alpha, &alpha_session, instance).await;
+    assert_ne!(old_approval, approval);
+    for (request, expected) in [(&old_approval, 409), (&approval, 200)] {
+        let pending = workspace_state(&supervisor, &alpha).await;
+        assert_eq!(pending["pending_permissions"][0]["request_id"], approval);
+        assert!(!sandbox.alpha.join(WRITE_PATH).exists());
+        let (status, body) = http(
+            supervisor.address,
+            "POST",
+            &format!("/w/{alpha}/v1/permissions/{request}"),
+            Some(&json!({"decision": "allow_once"})),
+        )
+        .await;
+        expect_status(status, expected, request, &body);
+    }
+    wait_for_message(&supervisor, &alpha, &alpha_session, WRITE_PATH).await;
+    assert_eq!(
+        std::fs::read_to_string(sandbox.alpha.join(WRITE_PATH)).unwrap(),
+        "approved"
+    );
 
     let (status, body) = http(
         supervisor.address,

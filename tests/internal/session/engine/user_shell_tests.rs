@@ -757,7 +757,6 @@ async fn check_earlier_background_results(interrupt: bool) {
                 generation: None,
                 launch_revision,
                 parent_session_id: session_id.clone(),
-                parent_tool_call_id: None,
                 result: Ok(run_summary(
                     run,
                     "child",
@@ -772,20 +771,18 @@ async fn check_earlier_background_results(interrupt: bool) {
             harness.ingress.submit(SessionCommand::Undo).unwrap();
             harness.ingress.submit(SessionCommand::Redo).unwrap();
         }
-        harness
-            .ingress
-            .submit_transitional(completion("earlier", before))
-            .unwrap();
+        submit_background_completion(&harness.ingress, completion("earlier", before));
         let mut resumed = 0;
         let mut interrupted = false;
-        loop {
+        let mut finished = false;
+        while !finished || !(interrupted || resumed == 2) {
             match harness.events.recv().await.unwrap() {
                 SessionTransportEvent::SessionResumed { .. } => resumed += 1,
                 SessionTransportEvent::TurnFinished { outcome: TurnOutcome::Interrupted } => interrupted = true,
                 SessionTransportEvent::BackgroundSubagentCompleted { result, .. }
                     if result.run_id == "earlier" =>
                 {
-                    break;
+                    finished = true;
                 }
                 SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
                 _ => {}

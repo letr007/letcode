@@ -2106,7 +2106,6 @@ impl ServerBridge {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     let status_str = result.status.as_str().to_string();
-                    state.child_turns.finish(&result);
                     let parent_session_id = state.session.id.clone();
                     let child_session_id = result.child_session_id.clone();
                     let restore_parent = crate::redact::session_text_restorer(&parent_session_id);

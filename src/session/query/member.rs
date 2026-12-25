@@ -2,9 +2,8 @@ use anyhow::Result;
 use indexmap::IndexMap;
 
 use crate::event_store::{
-    ChildSessionSummary, SubagentRunSummary, TranscriptRecord,
-    read_child_session_records_allow_partial_tail, read_main_session_records_allow_partial_tail,
-    unix_timestamp_ms,
+    ChildSessionSummary, TranscriptRecord, read_child_session_records_allow_partial_tail,
+    read_main_session_records_allow_partial_tail, unix_timestamp_ms,
 };
 use crate::session::child_view::project_members_from_records;
 use crate::session::{SessionEvent, SessionManager, TurnOutcome};
@@ -58,12 +57,6 @@ impl SessionMembers {
         };
         entry.status = status.to_owned();
         entry
-    }
-
-    pub(crate) fn finish(&mut self, result: &SubagentRunSummary) {
-        if let Some(entry) = self.0.get_mut(&result.child_session_id) {
-            entry.status = result.status.as_str().to_owned();
-        }
     }
 
     fn merge(mut self, history: Vec<ChildSessionSummary>) -> Vec<SessionMember> {

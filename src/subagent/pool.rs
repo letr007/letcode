@@ -363,8 +363,11 @@ impl Drop for RunReservation {
     }
 }
 
+type CompletionHandler = Arc<dyn Fn(&SubagentRunSummary) + Send + Sync>;
+
 #[derive(Clone)]
 struct DropTerminalContext {
+    completion: Option<CompletionHandler>,
     lease: Option<Arc<crate::session::ChildLease>>,
     child_transcript: Arc<Mutex<TranscriptRecorder>>,
     parent_transcript: Option<Arc<Mutex<TranscriptRecorder>>>,
@@ -373,6 +376,17 @@ struct DropTerminalContext {
     child_session_id: String,
     agent_name: String,
     background: bool,
+}
+
+impl DropTerminalContext {
+    fn finish(&self, summary: &SubagentRunSummary) {
+        if let Some(lease) = &self.lease {
+            lease.finish(summary.status);
+        }
+        if let Some(completion) = &self.completion {
+            completion(summary);
+        }
+    }
 }
 
 impl std::fmt::Debug for DropTerminalContext {
@@ -416,9 +430,7 @@ impl ActiveRunGuard {
     }
 
     fn complete(&mut self, summary: SubagentRunSummary) {
-        if let Some(lease) = &self.terminal_context.lease {
-            lease.finish(summary.status);
-        }
+        self.terminal_context.finish(&summary);
         if let Ok(mut state) = self.state.lock() {
             if summary.status != SubagentStatus::Completed {
                 cancel_descendants(&mut state, &self.run_id);
@@ -561,9 +573,7 @@ fn finalize_cancelled_run(
             &context.parent_turn_id,
         );
     }
-    if let Some(lease) = &context.lease {
-        lease.finish(summary.status);
-    }
+    context.finish(&summary);
     let root = {
         let mut state = state.lock().expect("subagent pool lock poisoned");
         cancel_descendants(&mut state, run_id);
@@ -722,6 +732,7 @@ impl SubagentPool {
     ) -> Result<Option<Instant>> {
         let run_id = reservation.run_id.clone();
         let terminal = DropTerminalContext {
+            completion: None,
             lease: None,
             child_transcript: Arc::clone(child_transcript),
             parent_transcript: parent_transcript.clone(),
@@ -2005,6 +2016,7 @@ impl SubagentPool {
                 run_id.clone(),
                 finalized,
                 DropTerminalContext {
+                    completion: None,
                     lease: None,
                     child_transcript: Arc::clone(&child_transcript),
                     parent_transcript: parent_transcript.clone(),
@@ -2252,6 +2264,21 @@ pub struct StartedSubagentRun {
 }
 
 impl StartedSubagentRun {
+    pub(crate) fn on_completion(
+        &mut self,
+        handler: impl Fn(&SubagentRunSummary) + Send + Sync + 'static,
+    ) {
+        let handler: CompletionHandler = Arc::new(handler);
+        let guard = &mut self.run.guard;
+        let mut state = guard.state.lock().expect("subagent pool lock poisoned");
+        let slot = state
+            .active_by_run
+            .get_mut(&self.run_id)
+            .expect("active run");
+        slot.terminal.as_mut().expect("activated run").completion = Some(handler.clone());
+        guard.terminal_context.completion = Some(handler);
+    }
+
     pub fn run_id(&self) -> &str {
         &self.run_id
     }

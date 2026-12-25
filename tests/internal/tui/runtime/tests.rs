@@ -8640,7 +8640,6 @@ mod integration_tests {
                 generation: None,
                 launch_revision: 0,
                 parent_session_id: "parent".into(),
-                parent_tool_call_id: None,
                 result: Err("failed".into()),
             },
         );
@@ -8667,7 +8666,6 @@ mod integration_tests {
         let mut change_notice_sent = false;
         let (_dir, transcript) = test_transcript("active-turn-reject", Vec::new());
         let subagent_runtime = crate::subagent::SubagentPool::new();
-        let mut background_deliveries = std::collections::HashMap::new();
 
         for command in [
             SessionEngineCommand::NewSession,
@@ -8679,7 +8677,6 @@ mod integration_tests {
                 &session_tx,
                 &transcript,
                 &subagent_runtime,
-                &mut background_deliveries,
                 &mut change_notice_sent,
             );
 
@@ -8704,21 +8701,26 @@ mod integration_tests {
             .session_id()
             .to_string();
         let subagent_runtime = crate::subagent::SubagentPool::new();
-        let mut background_deliveries = std::collections::HashMap::new();
 
+        let result = completed_run_summary();
+        crate::session::engine::publish_background_completion(
+            &session_tx,
+            &session_id,
+            Some("call-1".into()),
+            &result,
+            false,
+        );
         crate::session::engine::handle_active_turn_command(
             SessionEngineCommand::BackgroundSubagentCompleted {
                 generation: None,
                 launch_revision: 0,
                 parent_session_id: session_id,
-                parent_tool_call_id: Some("call-1".into()),
-                result: Ok(completed_run_summary()),
+                result: Ok(result),
             },
             &mut parked_commands,
             &session_tx,
             &transcript,
             &subagent_runtime,
-            &mut background_deliveries,
             &mut change_notice_sent,
         );
 
@@ -8740,7 +8742,6 @@ mod integration_tests {
         let mut change_notice_sent = false;
         let (_dir, transcript) = test_transcript("busy-history-navigation", Vec::new());
         let subagent_runtime = crate::subagent::SubagentPool::new();
-        let mut background_deliveries = std::collections::HashMap::new();
 
         for command in [
             SessionEngineCommand::Undo,
@@ -8752,7 +8753,6 @@ mod integration_tests {
                 &session_tx,
                 &transcript,
                 &subagent_runtime,
-                &mut background_deliveries,
                 &mut change_notice_sent,
             );
         }

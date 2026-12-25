@@ -38,7 +38,6 @@ pub(crate) enum SessionEngineCommand {
         generation: Option<u64>,
         launch_revision: u64,
         parent_session_id: String,
-        parent_tool_call_id: Option<String>,
         result: Result<crate::subagent::SubagentRunSummary, String>,
     },
     BackgroundShellCompleted {
@@ -296,30 +295,17 @@ pub(crate) fn handle_active_turn_command(
     session_transport_tx: &SessionTransportEventSender,
     transcript: &Arc<StdMutex<TranscriptRecorder>>,
     subagent_runtime: &SubagentPool,
-    background_deliveries: &mut std::collections::HashMap<String, BackgroundDelivery>,
     change_notice_sent: &mut bool,
 ) {
     if let SessionEngineCommand::BackgroundSubagentCompleted {
         generation,
         parent_session_id,
-        parent_tool_call_id,
-        result,
         ..
     } = &command
     {
         if *generation != subagent_runtime.swarm_generation(parent_session_id) {
             return;
         }
-        // Only the model delivery waits for this operation to finish.
-        observe_background_subagent_completion(
-            transcript,
-            subagent_runtime,
-            background_deliveries,
-            session_transport_tx,
-            parent_session_id,
-            parent_tool_call_id.clone(),
-            result,
-        );
         enqueue_deferred_command(parked_commands, command);
         return;
     }

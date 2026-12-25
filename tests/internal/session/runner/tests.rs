@@ -155,6 +155,7 @@ fn credential_delegate(
         api_key_hint: "Set <PROVIDER>_API_KEY.".into(),
         background_control_tx: None,
         background_event_tx: None,
+        completion_events: None,
         background_child_started_tx: None,
         child_live_text: None,
     }

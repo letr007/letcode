@@ -49,6 +49,7 @@ pub(super) struct RunnerSubagentDelegate {
     pub(super) transcript: Arc<Mutex<TranscriptRecorder>>,
     pub(super) event_tx: Option<SessionTransportEventSender>,
     pub(super) background_event_tx: Option<SessionTransportEventSender>,
+    pub(super) completion_events: Option<Arc<Mutex<SessionTransportEventSender>>>,
     pub(super) child_live_text: Option<ChildLiveText>,
     #[cfg(test)]
     pub(super) background_child_started_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
@@ -250,6 +251,7 @@ impl RunnerSubagentDelegate {
                     transcript,
                     event_tx: event_tx.clone(),
                     background_event_tx: background_event_tx.clone(),
+                    completion_events: None,
                     child_live_text: live_text.clone(),
                     #[cfg(test)]
                     background_child_started_tx: None,
@@ -376,6 +378,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
         delegate.transcript = transcript;
         delegate.member_delivery = self.background_control_tx.is_some() || self.member_delivery;
         delegate.background_control_tx = None;
+        delegate.completion_events = None;
         Ok(Arc::new(delegate))
     }
 
@@ -513,7 +516,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                     ))
                 }),
             );
-            let started = match started {
+            let mut started = match started {
                 Ok(started) => started,
                 Err(error) => {
                     if let Some(capacity) =
@@ -569,6 +572,30 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                 let generation = runtime.swarm_generation(&parent_session_id);
                 let control_tx = self.background_control_tx.clone();
                 let member_delivery = self.member_delivery;
+                let task_events = if member_delivery {
+                    parent_events
+                } else {
+                    self.background_event_tx
+                        .clone()
+                        .or_else(|| self.event_tx.clone())
+                };
+                if let Some(events) = task_events.clone() {
+                    let owner = parent_session_id.clone();
+                    let managed = runtime.manages_sessions();
+                    let completion_events = self.completion_events.clone();
+                    started.on_completion(move |summary| {
+                        let sender = completion_events
+                            .as_ref()
+                            .map(|sender| sender.lock().expect("completion sender poisoned"));
+                        crate::session::engine::publish_background_completion(
+                            sender.as_deref().unwrap_or(&events),
+                            &owner,
+                            parent_tool_call_id.clone(),
+                            summary,
+                            managed,
+                        );
+                    });
+                }
                 return Ok(Box::pin(async move {
                     notify_ready();
                     let abort_runtime = runtime.clone();
@@ -578,25 +605,14 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                             .await
                             .map_err(|error| error.to_string());
                         if member_delivery {
-                            match (parent_events, result) {
-                                (Some(tx), Ok(result)) => {
-                                    let _ = tx.send(
-                                        SessionTransportEvent::BackgroundSubagentCompleted {
-                                            parent_session_id,
-                                            parent_tool_call_id,
-                                            result,
-                                        },
-                                    );
-                                }
-                                (Some(tx), Err(error)) => {
+                            if let Err(error) = result {
+                                if let Some(tx) = task_events {
                                     let _ = tx.send(SessionTransportEvent::Error(
                                         crate::session::ErrorEvent::new(error),
                                     ));
+                                } else {
+                                    tracing::error!(%error, "member delegation failed");
                                 }
-                                (None, Err(error)) => {
-                                    tracing::error!(%error, "member delegation failed")
-                                }
-                                (None, Ok(_)) => {}
                             }
                         } else if let Some(control_tx) = control_tx {
                             let _ = control_tx.send(SessionEngineControl::Command(
@@ -604,7 +620,6 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                                     generation,
                                     launch_revision,
                                     parent_session_id,
-                                    parent_tool_call_id,
                                     result,
                                 },
                             ));

@@ -352,7 +352,6 @@ fn active_turn_rejects_retry_from_history_without_parking() {
     ));
     let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
     let mut parked = VecDeque::new();
-    let mut background_deliveries = HashMap::new();
     let mut change_notice_sent = false;
 
     handle_active_turn_command(
@@ -368,7 +367,6 @@ fn active_turn_rejects_retry_from_history_without_parking() {
         &tx,
         &transcript,
         &SubagentPool::default(),
-        &mut background_deliveries,
         &mut change_notice_sent,
     );
 
@@ -402,7 +400,6 @@ fn active_turn_rename_records_the_title_without_parking() {
         .to_string();
     let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
     let mut parked = VecDeque::new();
-    let mut background_deliveries = HashMap::new();
     let mut change_notice_sent = false;
 
     handle_active_turn_command(
@@ -411,7 +408,6 @@ fn active_turn_rename_records_the_title_without_parking() {
         &tx,
         &transcript,
         &SubagentPool::default(),
-        &mut background_deliveries,
         &mut change_notice_sent,
     );
 

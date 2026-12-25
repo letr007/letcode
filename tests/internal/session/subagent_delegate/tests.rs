@@ -214,6 +214,7 @@ mod integration_tests {
             transcript: transcript.clone(),
             event_tx: None,
             background_event_tx: None,
+            completion_events: None,
             child_live_text: None,
             background_child_started_tx: None,
             route_api_key_configured: Default::default(),
