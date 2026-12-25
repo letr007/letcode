@@ -12,6 +12,8 @@ export interface ComposerDraft {
 }
 
 export interface StorageLike {
+  readonly length: number;
+  key(index: number): string | null;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
@@ -75,13 +77,29 @@ function normalizeDraft(raw: unknown): ComposerDraft | null {
   return draft;
 }
 
+function copyDraft(existing: ComposerDraft): ComposerDraft {
+  const draft = { ...existing, skills: [...existing.skills] };
+  const source = existing.historySkills;
+  if (source) draft.historySkills = { entry_id: source.entry_id, names: [...source.names] };
+  return draft;
+}
+
+function storedValue(raw: string | null): unknown {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
 export class ComposerDraftStore {
   private readonly storageKey: string;
   private readonly maxDrafts: number;
   private readonly explicitStorage?: StorageLike | null;
   private drafts = new Map<string, ComposerDraft>();
   private attachments = new Map<string, ComposerAttachment[]>();
-  private loaded = false;
+  private migrated = false;
 
   constructor(options?: {
     storage?: StorageLike | null;
@@ -97,31 +115,56 @@ export class ComposerDraftStore {
     return this.explicitStorage !== undefined ? this.explicitStorage : defaultStorage();
   }
 
-  private ensureLoaded(): void {
-    if (this.loaded) return;
-    this.loaded = true;
-    const storage = this.getStorage();
-    if (!storage) return;
-    try {
-      const raw = storage.getItem(this.storageKey);
-      if (!raw) return;
-      const parsed: unknown = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return;
-      for (const entry of parsed) {
-        if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string") {
-          continue;
-        }
-        const normalized = normalizeDraft(entry[1]);
-        if (normalized) {
-          this.drafts.set(entry[0], normalized);
+  private storedKey(key: string): string {
+    return `${this.storageKey}:${key}`;
+  }
+
+  private storedKeys(storage: StorageLike, prefix = ""): string[] {
+    const keys: string[] = [];
+    const start = this.storedKey(prefix);
+    for (let index = 0; index < storage.length; index++) {
+      const key = storage.key(index);
+      if (key?.startsWith(start)) keys.push(key);
+    }
+    return keys;
+  }
+
+  private migrate(storage: StorageLike): void {
+    if (this.migrated) return;
+    const entries = storedValue(storage.getItem(this.storageKey));
+    if (Array.isArray(entries)) {
+      for (const [index, entry] of entries.slice(-this.maxDrafts).entries()) {
+        if (!Array.isArray(entry) || typeof entry[0] !== "string") continue;
+        const key = this.storedKey(entry[0]);
+        const draft = normalizeDraft(entry[1]);
+        if (draft && storage.getItem(key) === null) {
+          storage.setItem(key, JSON.stringify({ ...draft, savedAt: index }));
         }
       }
-      this.trimLimit();
-    } catch {
+      storage.removeItem(this.storageKey);
+      this.trimStorage(storage);
+    }
+    this.migrated = true;
+  }
+
+  private trimStorage(storage: StorageLike): void {
+    if (storage.length <= this.maxDrafts) return;
+    const keys = this.storedKeys(storage);
+    if (keys.length <= this.maxDrafts) return;
+    const byAge = keys.map((key) => {
+      const value = storedValue(storage.getItem(key));
+      const savedAt = value && typeof value === "object" && "savedAt" in value ? value.savedAt : null;
+      return { key, savedAt: typeof savedAt === "number" ? savedAt : 0 };
+    });
+    byAge.sort((a, b) => a.savedAt - b.savedAt);
+    for (const { key } of byAge.slice(0, keys.length - this.maxDrafts)) {
+      storage.removeItem(key);
     }
   }
 
-  private trimLimit(): void {
+  private remember(key: string, draft: ComposerDraft): void {
+    this.drafts.delete(key);
+    this.drafts.set(key, draft);
     while (this.drafts.size > this.maxDrafts) {
       const oldest = this.drafts.keys().next().value;
       if (oldest === undefined) break;
@@ -129,34 +172,29 @@ export class ComposerDraftStore {
     }
   }
 
-  private persist(): void {
+  open(key: string | null): ComposerDraft {
+    if (!key) return { ...EMPTY_DRAFT, skills: [] };
+    let draft = this.drafts.get(key) ?? EMPTY_DRAFT;
     const storage = this.getStorage();
-    if (!storage) return;
-    try {
-      if (this.drafts.size === 0) {
-        storage.removeItem(this.storageKey);
-      } else {
-        storage.setItem(this.storageKey, JSON.stringify([...this.drafts.entries()]));
-      }
-    } catch {
+    if (storage) {
+      try {
+        this.migrate(storage);
+        const value = storedValue(storage.getItem(this.storedKey(key)));
+        draft = normalizeDraft(value) ?? EMPTY_DRAFT;
+      } catch {}
     }
+    this.remember(key, draft);
+    return copyDraft(draft);
   }
 
   get(key: string | null): ComposerDraft {
-    if (!key) return { ...EMPTY_DRAFT, skills: [] };
-    this.ensureLoaded();
-    const existing = this.drafts.get(key);
-    if (!existing) return { ...EMPTY_DRAFT, skills: [] };
-    const draft = { ...existing, skills: [...existing.skills] };
-    const source = existing.historySkills;
-    if (source) draft.historySkills = { entry_id: source.entry_id, names: [...source.names] };
-    return draft;
+    const existing = key && this.drafts.get(key);
+    return existing ? copyDraft(existing) : this.open(key);
   }
 
   patch(key: string | null, update: Partial<ComposerDraft>): void {
     if (!key) return;
-    this.ensureLoaded();
-    const current = this.drafts.get(key) ?? EMPTY_DRAFT;
+    const current = this.get(key);
     const next: ComposerDraft = {
       text: update.text ?? current.text,
       shellMode: update.shellMode ?? current.shellMode,
@@ -167,12 +205,20 @@ export class ComposerDraftStore {
       const names = source.names.filter((name) => next.skills.includes(name));
       if (names.length) next.historySkills = { entry_id: source.entry_id, names };
     }
-    this.drafts.delete(key);
-    if (next.text.length > 0 || next.shellMode || next.skills.length > 0) {
-      this.drafts.set(key, next);
-      this.trimLimit();
-    }
-    this.persist();
+    this.remember(key, next);
+    const storage = this.getStorage();
+    if (!storage) return;
+    const savedKey = this.storedKey(key);
+    try {
+      if (next.text || next.shellMode || next.skills.length) {
+        const added = storage.getItem(savedKey) === null;
+        const savedAt = performance.timeOrigin + performance.now();
+        storage.setItem(savedKey, JSON.stringify({ ...next, savedAt }));
+        if (added) this.trimStorage(storage);
+      } else {
+        storage.removeItem(savedKey);
+      }
+    } catch {}
   }
 
   getAttachments(key: string | null): ComposerAttachment[] {
@@ -193,9 +239,13 @@ export class ComposerDraftStore {
   clearSession(workspaceId: string | null | undefined, sessionId: string | null | undefined): void {
     const key = composerDraftKey(workspaceId, sessionId);
     if (!key) return;
-    this.ensureLoaded();
-    if (this.drafts.delete(key)) {
-      this.persist();
+    this.drafts.delete(key);
+    const storage = this.getStorage();
+    if (storage) {
+      try {
+        this.migrate(storage);
+        storage.removeItem(this.storedKey(key));
+      } catch {}
     }
     const items = this.attachments.get(key);
     if (items) {
@@ -219,29 +269,33 @@ export class ComposerDraftStore {
   clearWorkspace(workspaceId: string | null | undefined): void {
     const ws = workspaceId?.trim();
     if (!ws) return;
-    this.ensureLoaded();
     const prefix = `${ws}\0`;
-    let changed = false;
-    for (const key of [...this.drafts.keys()]) {
-      if (key.startsWith(prefix)) {
-        this.drafts.delete(key);
-        changed = true;
-      }
+    for (const key of this.drafts.keys()) {
+      if (key.startsWith(prefix)) this.drafts.delete(key);
     }
-    if (changed) {
-      this.persist();
+    const storage = this.getStorage();
+    if (storage) {
+      try {
+        this.migrate(storage);
+        for (const key of this.storedKeys(storage, prefix)) storage.removeItem(key);
+      } catch {}
     }
     this.clearWorkspaceAttachments(ws);
   }
 
   clearAll(): void {
-    this.loaded = true;
     this.drafts.clear();
     for (const items of this.attachments.values()) {
       revokePreviewUrls(items);
     }
     this.attachments.clear();
-    this.persist();
+    const storage = this.getStorage();
+    if (storage) {
+      try {
+        storage.removeItem(this.storageKey);
+        for (const key of this.storedKeys(storage)) storage.removeItem(key);
+      } catch {}
+    }
   }
 }
 

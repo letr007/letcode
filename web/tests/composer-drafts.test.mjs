@@ -6,6 +6,8 @@ function createMemoryStorage() {
   const map = new Map();
   return {
     map,
+    get length() { return map.size; },
+    key: (index) => [...map.keys()][index] ?? null,
     getItem: (key) => map.get(key) ?? null,
     setItem: (key, value) => {
       map.set(key, value);
@@ -91,4 +93,70 @@ test("draft store evicts oldest entries beyond maxDrafts", () => {
   assert.deepEqual(store.get(k1), { text: "one updated", shellMode: false, skills: [] });
   assert.deepEqual(store.get(k2), { text: "", shellMode: false, skills: [] });
   assert.deepEqual(store.get(k3), { text: "three", shellMode: false, skills: [] });
+});
+
+for (const [workspace, session] of [["ws", "B"], ["elsewhere", "A"]]) {
+  test(`two tabs can independently save and clear drafts for ws/A and ${workspace}/${session}`, () => {
+    const storage = createMemoryStorage();
+    const left = new ComposerDraftStore({ storage });
+    const right = new ComposerDraftStore({ storage });
+    const a = composerDraftKey("ws", "A");
+    const b = composerDraftKey(workspace, session);
+    left.get(a);
+    right.get(b);
+    left.patch(a, { text: "left", skills: ["git"] });
+    right.patch(b, { text: "right", shellMode: true });
+    const reloaded = new ComposerDraftStore({ storage });
+    assert.deepEqual(reloaded.get(a), { text: "left", skills: ["git"], shellMode: false });
+    assert.deepEqual(reloaded.get(b), { text: "right", skills: [], shellMode: true });
+    left.clearSession("ws", "A");
+    right.patch(b, { text: "updated" });
+    assert.equal(reloaded.open(a).text, "");
+    assert.equal(reloaded.open(b).text, "updated");
+    left.clearWorkspace(workspace);
+    assert.equal(reloaded.open(b).text, "");
+    assert.equal(right.get(b).text, "updated");
+  });
+}
+
+test("the last save wins when reopening a shared draft while attachments stay in their own tabs", () => {
+  const storage = createMemoryStorage();
+  const left = new ComposerDraftStore({ storage });
+  const right = new ComposerDraftStore({ storage });
+  const key = composerDraftKey("ws", "A");
+  const historySkills = { entry_id: "entry-1", names: ["review"] };
+  left.open(key);
+  right.open(key);
+  left.patch(key, { text: "first", skills: ["review"], historySkills });
+  left.setAttachments(key, [{ attachment_id: "tab-local" }]);
+  right.patch(key, { text: "second" });
+  assert.equal(left.get(key).text, "first");
+  assert.equal(right.get(key).text, "second");
+  assert.equal(new ComposerDraftStore({ storage }).get(key).text, "second");
+  left.patch(key, { text: "edited first" });
+  assert.equal(right.get(key).text, "second");
+  assert.deepEqual(right.open(key), { text: "edited first", skills: ["review"], historySkills, shellMode: false });
+  assert.deepEqual(right.getAttachments(key), []);
+  assert.deepEqual(left.getAttachments(key), [{ attachment_id: "tab-local" }]);
+  right.patch(key, { text: "", skills: [] });
+  assert.equal(left.get(key).text, "edited first");
+  assert.equal(left.open(key).text, "");
+});
+
+test("existing draft data and newly saved drafts share the retention limit across tabs", () => {
+  const storage = createMemoryStorage();
+  const a = composerDraftKey("ws1", "A");
+  const b = composerDraftKey("ws2", "B");
+  const c = composerDraftKey("ws2", "C");
+  const draft = { text: "older", skills: ["git"], historySkills: { entry_id: "entry-2", names: ["git"] }, shellMode: false };
+  storage.setItem("letcode.composerDrafts", JSON.stringify([[a, draft], [b, { ...draft, text: "newer" }]]));
+  const left = new ComposerDraftStore({ storage, maxDrafts: 2 });
+  const right = new ComposerDraftStore({ storage, maxDrafts: 2 });
+  assert.deepEqual(left.get(a), draft);
+  right.patch(a, { text: "edited" });
+  left.patch(c, { text: "new" });
+  const reloaded = new ComposerDraftStore({ storage, maxDrafts: 2 });
+  assert.deepEqual(reloaded.get(a), { ...draft, text: "edited" });
+  assert.equal(reloaded.get(b).text, "");
+  assert.equal(reloaded.get(c).text, "new");
 });

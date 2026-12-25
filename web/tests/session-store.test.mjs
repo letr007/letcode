@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { beforeEach, afterEach, test } from "node:test";
 import { createRoot } from "solid-js";
 import { timelineRows } from "../src/components/timelineRows.ts";
-import { composerDraftKey, composerDrafts } from "../src/composerDrafts.ts";
+import { ComposerDraftStore, composerDraftKey, composerDrafts } from "../src/composerDrafts.ts";
 import { hasComposerInput, historyDraftSnapshot } from "../src/components/composerEdit.ts";
 
 const saved = new Map([["letcode.activeSessionId:ws1", "A"]]);
 const windowListeners = new Map();
 const documentListeners = new Map();
 const storage = {
+  get length() { return saved.size; },
+  key: (index) => [...saved.keys()][index] ?? null,
   getItem: (key) => saved.get(key) ?? null,
   setItem: (key, value) => saved.set(key, value),
   removeItem: (key) => saved.delete(key),
@@ -1742,4 +1744,126 @@ test("list-only reconnect detects expired authentication without reopening a ses
   await until(() => app.store.authStatus === "unauthenticated");
   assert.equal(latestSource(), source);
   assert.equal(app.store.snapshot, null);
+});
+
+test("a late history page keeps messages streamed while opening the session", async () => {
+  const history = deferred();
+  override = (url) => url.pathname === "/v1/sessions/B/messages" ? history.promise : undefined;
+  const switching = app.switchSession("B");
+  await until(() => latestSource().url.searchParams.get("session_id") === "B");
+  const source = latestSource();
+  const emit = (seq, type, payload) => source.emit(type, { seq, type, payload, session_id: "B" });
+  emit(6, "user_message", { submission_id: "u", message_id: "seq-9", text: "new" });
+  emit(7, "assistant_delta", { delta: "live answer" });
+  emit(8, "assistant_persisted", { message_id: "seq-11" });
+  emit(9, "turn_finished", { outcome: "completed" });
+  history.resolve(Response.json({
+    messages: [{ id: "seq-7", role: "user", text: "earlier" }],
+    next_before: 7,
+  }));
+  await switching;
+  assert.deepEqual(app.store.messages.map((row) => row.text), ["earlier", "new", "live answer"]);
+  assert.equal(app.store.nextBefore, 7);
+});
+
+test("a slower child query does not replace newer child activity on the same connection", async () => {
+  const pending = deferred();
+  let first = true;
+  override = (url) => {
+    if (!url.pathname.endsWith("/children")) return;
+    if (first) {
+      first = false;
+      return pending.promise;
+    }
+    return Response.json({ children: [{ child_session_id: "newer" }] });
+  };
+  const old = app.refreshChildSessions();
+  latestSource().emit("child_session_activity", { seq: 101, session_id: "A", type: "child_session_activity", payload: {} });
+  await until(() => app.store.childSessions[0]?.child_session_id === "newer");
+  pending.resolve(Response.json({ children: [] }));
+  await old;
+  assert.equal(app.store.childSessions[0]?.child_session_id, "newer");
+});
+
+test("resync preserves local skill references, reopening adopts the other tab's saved draft", async () => {
+  const key = composerDraftKey("ws1", "A");
+  const otherTab = new ComposerDraftStore({ storage });
+  const selected = { entry_id: "entry-5", names: ["local"] };
+  app.setAttachedSkills(["local"], selected);
+  composerDrafts.patch(key, { text: "typing" });
+  otherTab.patch(key, { text: "other tab", skills: ["shared"] });
+  const source = latestSource();
+  source.emit("resync_required", {});
+  await until(() => latestSource() !== source);
+  assert.deepEqual(app.store.attachedSkills, ["local"]);
+  assert.equal(composerDrafts.get(key).text, "typing");
+  assert.deepEqual(composerDrafts.get(key).historySkills, selected);
+  await app.switchSession("B");
+  await app.switchSession("A");
+  assert.deepEqual(app.store.attachedSkills, ["shared"]);
+  assert.equal(composerDrafts.get(key).text, "other tab");
+  assert.equal(composerDrafts.get(key).historySkills, undefined);
+});
+
+test("a history page between provisional input and its journal id leaves a single user row", async () => {
+  const history = deferred();
+  override = (url) => url.pathname === "/v1/sessions/B/messages" ? history.promise : undefined;
+  const switching = app.switchSession("B");
+  await until(() => latestSource().url.searchParams.get("session_id") === "B");
+  const input = (seq, message_id) => latestSource().emit("user_message", {
+    seq, session_id: "B", type: "user_message", payload: { submission_id: "u", message_id, text: "input" },
+  });
+  input(6, null);
+  history.resolve(Response.json({ messages: [{ id: "seq-7", role: "user", text: "input", sequence: 7 }] }));
+  await switching;
+  input(7, "seq-7");
+  assert.deepEqual(app.store.messages.map((row) => row.id), ["seq-7"]);
+});
+
+test("a late reconnect probe keeps the newer history reload cursor", async () => {
+  const probe = deferred();
+  let first = true;
+  override = (url) => {
+    if (url.pathname.endsWith("/undo")) return new Response(null, { status: 202 });
+    if (url.pathname === "/v1/state" && first) {
+      first = false;
+      return probe.promise;
+    }
+    if (url.pathname.endsWith("/messages")) {
+      return Response.json({ messages: [{ id: "seq-9", role: "user", text: "current" }] });
+    }
+  };
+  const before = latestSource();
+  before.onerror();
+  app.reconnectNow();
+  await until(() => !first);
+  snapshots.set("A", makeSnapshot("A", 120));
+  await app.undo();
+  assert.equal(app.store.snapshot.latest_seq, 120);
+  probe.resolve(Response.json(makeSnapshot("A", 105)));
+  await until(() => latestSource() !== before);
+  assert.equal(latestSource().url.searchParams.get("after_seq"), "120");
+});
+
+test("a delayed resync cannot replace a newer navigation snapshot from the same instance", async () => {
+  const old = deferred();
+  let historyReads = 0;
+  override = (url) => {
+    if (url.pathname.endsWith("/undo")) return new Response(null, { status: 202 });
+    if (url.pathname.endsWith("/messages")) {
+      if (++historyReads === 1) return old.promise;
+      return Response.json({ messages: [{ id: "seq-9", role: "user", text: "current" }] });
+    }
+  };
+  const source = latestSource();
+  source.emit("resync_required", {});
+  await until(() => historyReads === 1);
+  snapshots.set("A", makeSnapshot("A", 120));
+  await app.undo();
+  assert.equal(app.store.snapshot.latest_seq, 120);
+  old.resolve(Response.json({ messages: [{ id: "seq-1", role: "user", text: "old" }] }));
+  await until(() => latestSource() !== source);
+  assert.equal(latestSource().url.searchParams.get("after_seq"), "120");
+  assert.equal(app.store.snapshot.latest_seq, 120);
+  assert.equal(app.store.messages[0].text, "current");
 });

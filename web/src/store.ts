@@ -127,6 +127,7 @@ const submissions = createSubmissions({
   },
 });
 let workspaceRevision = 0;
+let childListRequest = 0;
 const inFlightWorkspaceIds = new Set<string>();
 let pendingDeepLink: WorkspaceLoadOptions | null = null;
 let recovery: { generation: number; promise: Promise<void> } | null = null;
@@ -222,9 +223,12 @@ function currentDraftKey(): string | null {
   );
 }
 
-function draftSkillsFor(workspaceId: string | null, snapshot: ServerSnapshot | null): string[] {
-  const key = composerDraftKey(workspaceId ?? snapshot?.workspace_dir, snapshot?.session.id);
-  return composerDrafts.get(key).skills;
+function installSnapshot(state: AppStoreState, snapshot: ServerSnapshot): void {
+  if (state.snapshot?.session.id !== snapshot.session.id) {
+    const key = composerDraftKey(state.activeWorkspaceId ?? snapshot.workspace_dir, snapshot.session.id);
+    state.attachedSkills = composerDrafts.open(key).skills;
+  }
+  state.snapshot = snapshot;
 }
 
 function restoreCachedSession(sessionId: string): boolean {
@@ -236,8 +240,7 @@ function restoreCachedSession(sessionId: string): boolean {
   stream.reset(snapshotTarget(entry.snapshot), entry.snapshot.latest_seq);
   setStore(
     produce((s) => {
-      s.snapshot = entry.snapshot;
-      s.attachedSkills = draftSkillsFor(s.activeWorkspaceId, entry.snapshot);
+      installSnapshot(s, entry.snapshot);
       s.messages = entry.messages;
       s.nextBefore = entry.nextBefore;
       s.childSessions = entry.childSessions;
@@ -517,9 +520,10 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
               (item) => item.submission_id !== p.submission_id,
             );
           }
-          const existing = s.messages.find(
-            (message) => message.id === id || message.id === p.submission_id,
-          );
+          const provisional = s.messages.findIndex((message) => message.id === p.submission_id);
+          const recorded = id === p.submission_id ? undefined : s.messages.find((message) => message.id === id);
+          const existing = recorded ?? s.messages[provisional];
+          if (recorded && provisional >= 0) s.messages.splice(provisional, 1);
           if (existing) {
             existing.id = id;
             existing.text = p.text ?? "";
@@ -1275,8 +1279,7 @@ function handleSessionSwitched(payload: SessionSwitchedPayload): void {
     clearPendingSessionRequests();
     resetStreamText();
     setStore(produce((s) => {
-      s.snapshot = snapshot;
-      s.attachedSkills = draftSkillsFor(s.activeWorkspaceId, snapshot);
+      installSnapshot(s, snapshot);
       s.messages = messages.map(normalizeHistoryMessage);
       s.nextBefore = payload.next_before ?? null;
       s.sessionTransition = null;
@@ -1472,18 +1475,25 @@ async function reconnectSelectedStream(): Promise<void> {
     && canReconnect() && !stream.hasConnection() && recovery?.generation !== generation;
   try {
     // The state request exposes HTTP errors that EventSource does not report.
-    const snapshot = await api.fetchState(target.session_id);
+    const probe = await api.fetchState(target.session_id).then(
+      (snapshot) => ({ snapshot }),
+      (error: unknown) => ({ error }),
+    );
     if (!isCurrent()) return;
-    if (!isCurrentTarget(snapshotTarget(snapshot)) || snapshot.latest_seq < cursor) {
-      await verifyAuthAndReconnect(snapshot);
-      return;
-    }
-    openEventStream(target, cursor, true, snapshot);
-  } catch (err) {
-    if (!isCurrent()) return;
-    if (err instanceof ApiClientError && err.status === 401) {
+    const current = stream.cursorFor(target);
+    if (current === undefined) return;
+    if (current !== cursor) {
+      openEventStream(target, current, true);
+    } else if ("snapshot" in probe) {
+      const { snapshot } = probe;
+      if (!isCurrentTarget(snapshotTarget(snapshot)) || snapshot.latest_seq < cursor) {
+        await verifyAuthAndReconnect(snapshot);
+      } else {
+        openEventStream(target, cursor, true, snapshot);
+      }
+    } else if (probe.error instanceof ApiClientError && probe.error.status === 401) {
       handleUnauthorized();
-    } else if (err instanceof ApiClientError && err.status === 404) {
+    } else if (probe.error instanceof ApiClientError && probe.error.status === 404) {
       sessionEnded(target.session_id, false);
     } else {
       openEventStream(target, cursor, true, null);
@@ -1537,28 +1547,30 @@ async function activateSessionSnapshot(
         s.nextBefore = null;
         s.childSessions = [];
       }
-      s.snapshot = snapshot;
-      s.attachedSkills = draftSkillsFor(s.activeWorkspaceId, snapshot);
+      installSnapshot(s, snapshot);
       s.messageActionPending = null;
       s.retryBanner = null;
       s.compactionPreview = null;
     }),
   );
+  const cachedIds = new Set(store.messages.map((message) => message.id));
   openEventStream(snapshotTarget(snapshot), snapshot.latest_seq);
 
   try {
-    const [history, childrenResp] = await Promise.all([
-      api.fetchSessionMessages(sid),
-      api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
-    ]);
+    const [history] = await Promise.all([api.fetchSessionMessages(sid), refreshChildSessions()]);
     if (generation !== selection.generation) {
       return;
     }
     setStore(
       produce((s) => {
-        s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
+        const messages = new Map(
+          (history.messages ?? []).map((row) => [row.id, normalizeHistoryMessage(row)]),
+        );
+        for (const live of s.messages) {
+          if (!cachedIds.has(live.id)) messages.set(live.id, live);
+        }
+        s.messages = [...messages.values()];
         s.nextBefore = history.next_before ?? null;
-        s.childSessions = childrenResp.children ?? [];
       }),
     );
     cacheCurrentSession();
@@ -1583,12 +1595,18 @@ function recoverSelectedSession(view?: ServerSnapshot): Promise<void> {
       return;
     }
     const sid = snapshot.session.id;
+    const request = ++childListRequest;
     const [history, childrenResp] = await Promise.all([
       api.fetchSessionMessages(sid),
       api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
     if (!selection.isCurrent(generation)) return;
     const changedInstance = !isCurrentTarget(snapshotTarget(snapshot));
+    const installed = store.snapshot;
+    if (!changedInstance && installed && installed.latest_seq > snapshot.latest_seq) {
+      openEventStream(snapshotTarget(installed), installed.latest_seq, true);
+      return;
+    }
     selection.commit(sid, changedInstance ? selection.begin() : generation);
     resetStreamText();
     if (changedInstance) {
@@ -1601,12 +1619,11 @@ function recoverSelectedSession(view?: ServerSnapshot): Promise<void> {
           s.retryBanner = null;
           s.compactionPreview = null;
         }
-        s.snapshot = snapshot;
-        s.attachedSkills = draftSkillsFor(s.activeWorkspaceId, snapshot);
+        installSnapshot(s, snapshot);
         s.messageActionPending = null;
         s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
-        s.childSessions = childrenResp.children ?? [];
+        if (request === childListRequest) s.childSessions = childrenResp.children ?? [];
       }),
     );
     cacheCurrentSession();
@@ -1631,6 +1648,7 @@ async function reloadCurrentSessionData(): Promise<void> {
       return;
     }
     const sid = snapshot.session.id;
+    const request = ++childListRequest;
     const [history, childrenResp] = await Promise.all([
       api.fetchSessionMessages(sid),
       api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
@@ -1638,18 +1656,17 @@ async function reloadCurrentSessionData(): Promise<void> {
     if (!selection.isCurrent(generation) || !isCurrentTarget(target)) {
       return;
     }
-    const cursor = stream.cursorFor(target);
+    const cursor = stream.cursorFor(target) ?? store.snapshot?.latest_seq;
     if (cursor !== undefined && cursor > snapshot.latest_seq) return;
     resetStreamText();
     stream.advance(snapshot.latest_seq);
     setStore(
       produce((s) => {
-        s.snapshot = snapshot;
-        s.attachedSkills = draftSkillsFor(s.activeWorkspaceId, snapshot);
+        installSnapshot(s, snapshot);
         s.messageActionPending = null;
         s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
-        s.childSessions = childrenResp.children ?? [];
+        if (request === childListRequest) s.childSessions = childrenResp.children ?? [];
       }),
     );
     cacheCurrentSession();
@@ -1670,8 +1687,9 @@ export async function refreshChildSessions(): Promise<void> {
   const target = currentTarget();
   if (!target) return;
   try {
+    const request = ++childListRequest;
     const resp = await api.fetchSessionChildren(target.session_id);
-    if (selection.isCurrent(generation) && isCurrentTarget(target)) {
+    if (request === childListRequest && selection.isCurrent(generation) && isCurrentTarget(target)) {
       setStore("childSessions", resp.children ?? []);
     }
   } catch {
@@ -1902,8 +1920,7 @@ async function activateWorkspace(
 
   setStore(
     produce((s) => {
-      s.snapshot = snapshot;
-      s.attachedSkills = draftSkillsFor(s.activeWorkspaceId, snapshot);
+      installSnapshot(s, snapshot);
       s.messageActionPending = null;
       s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
       s.nextBefore = history.next_before ?? null;
