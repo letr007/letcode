@@ -513,7 +513,9 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                 }
             };
 
-            if let (Some(tx), Some(call_id)) = (&self.event_tx, &parent_tool_call_id) {
+            let parent_events = started.parent_events();
+            let task_events = parent_events.as_ref().or(self.event_tx.as_ref());
+            if let (Some(tx), Some(call_id)) = (task_events, &parent_tool_call_id) {
                 let _ = tx.send(SessionTransportEvent::SubagentRunReady {
                     parent_session_id: parent_session_id.clone(),
                     call_id: call_id.clone(),
@@ -541,6 +543,14 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                             .await
                             .map_err(|error| error.to_string());
                         if let Some(queue) = child_completions {
+                            if let (Some(tx), Ok(summary)) = (parent_events, &result) {
+                                let _ =
+                                    tx.send(SessionTransportEvent::BackgroundSubagentCompleted {
+                                        parent_session_id,
+                                        parent_tool_call_id,
+                                        result: summary.clone(),
+                                    });
+                            }
                             queue.push(result);
                         } else if let Some(control_tx) = control_tx {
                             let _ = control_tx.send(SessionEngineControl::Command(

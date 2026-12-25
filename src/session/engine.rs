@@ -264,16 +264,16 @@ impl SessionEngine {
         let directory = config.manager.directory.clone();
         let publication = Publication::new(view);
         let event_tx = SessionTransportEventSender::Live(publication.clone());
-        let subagent_runtime = SubagentPool::new();
         let ingress = SessionEngineIngress::new(
             session_id,
             config.manager.clone(),
             event_tx.clone(),
             publication.clone(),
             control_tx.clone(),
-            subagent_runtime.clone(),
+            SubagentPool::new(),
             Arc::downgrade(&transcript),
         );
+        let subagent_runtime = ingress.handle().0.subagents.clone();
         let lease = Lease(ingress.clone());
         ingress.handle().bind_writer(
             &mut *transcript
@@ -643,6 +643,9 @@ fn emit_dropped_child_terminals(
     runs: &[SubagentJob],
     background_deliveries: &mut HashMap<String, BackgroundDelivery>,
 ) {
+    if subagent_runtime.manages_sessions() {
+        return;
+    }
     for run in runs {
         // The historian runtime publishes its own terminal.
         if run.agent_name == "historian" {
@@ -3398,7 +3401,7 @@ pub(crate) fn observe_background_subagent_completion(
     }
     // A cancelled background run still needs the terminal its dropped executor never published.
     if summary.status == SubagentStatus::Cancelled {
-        if first_notification {
+        if first_notification && !subagent_runtime.manages_sessions() {
             emit_child_terminal(session_transport_tx, &summary.child_session_id);
         }
         return false;
@@ -3406,7 +3409,10 @@ pub(crate) fn observe_background_subagent_completion(
     if subagent_runtime.member_scope_stopped(&summary.child_session_id) {
         return false;
     }
-    if first_notification && summary.status == SubagentStatus::TimedOut {
+    if first_notification
+        && summary.status == SubagentStatus::TimedOut
+        && !subagent_runtime.manages_sessions()
+    {
         emit_child_terminal(session_transport_tx, &summary.child_session_id);
     }
     true

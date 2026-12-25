@@ -600,7 +600,10 @@ impl TestEventStream {
             frame.starts_with(&format!("event: {expected}\n")),
             "{frame}"
         );
-        if matches!(expected, "session_list" | "session_status_changed") {
+        if matches!(
+            expected,
+            "session_list" | "session_status_changed" | "child_session_output"
+        ) {
             assert!(!frame.lines().any(|line| line.starts_with("id:")));
         }
         let payload = frame
@@ -609,6 +612,72 @@ impl TestEventStream {
             .unwrap();
         serde_json::from_str(payload).unwrap()
     }
+}
+
+#[tokio::test]
+async fn child_outputs_are_scoped_to_the_open_drawer_and_keep_the_parent_cursor() {
+    let harness = TestHarness::start(Vec::new(), false, 5).await;
+    let parent = harness.bridge.session_manager().get("sess-test-1").unwrap();
+    let (_, _, _, mut parent_events) = harness.bridge.replay_and_subscribe(None, None);
+    let first = crate::session::register_test_child(&parent, "child-1", "run-1");
+    let second = crate::session::register_test_child(&parent, "child-2", "run-2");
+    for _ in 0..2 {
+        assert_eq!(
+            parent_events.recv().await.unwrap().event_type,
+            "child_session_activity"
+        );
+    }
+    let view = harness.bridge.snapshot();
+    let open = |child: &str| {
+        let request = harness.client().get(format!(
+            "{}/v1/events?session_id=sess-test-1&instance_id={}&after_seq={}&child_session_id={child}",
+            harness.base_url, view.instance_id, view.latest_seq,
+        )).bearer_auth(&harness.token);
+        async move {
+            let mut events = TestEventStream::new(request.send().await.unwrap());
+            events.next("session_list").await;
+            events.next("connected").await;
+            events
+        }
+    };
+    first
+        .events()
+        .send(SessionTransportEvent::AssistantDelta(
+            AssistantDeltaEvent::new("prefix"),
+        ))
+        .unwrap();
+    let (mut left, mut right) = tokio::join!(open("child-1"), open("child-2"));
+    let snapshot = left.next("child_session_output").await;
+    assert_eq!(
+        snapshot["output"]["active_turn"]["steps"][0]["assistant_text"],
+        "prefix"
+    );
+    assert_eq!(
+        right.next("child_session_output").await["output"]["active_turn"]["steps"],
+        json!([])
+    );
+    first
+        .events()
+        .send(SessionTransportEvent::AssistantDelta(
+            AssistantDeltaEvent::new("left"),
+        ))
+        .unwrap();
+    second
+        .events()
+        .send(SessionTransportEvent::ReasoningDelta(
+            crate::session::ReasoningDeltaEvent::new("r", "right"),
+        ))
+        .unwrap();
+    let left_delta = left.next("child_session_output").await;
+    assert_eq!(
+        left_delta["child_instance_id"],
+        snapshot["child_instance_id"]
+    );
+    assert_eq!(left_delta["output"]["delta"], "left");
+    let right_delta = right.next("child_session_output").await;
+    assert_eq!(right_delta["child_session_id"], "child-2");
+    assert_eq!(right_delta["output"]["delta"], "right");
+    assert_eq!(harness.bridge.snapshot().latest_seq, view.latest_seq);
 }
 
 #[tokio::test]

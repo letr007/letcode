@@ -103,7 +103,9 @@ Web Server 通过 SessionManager 订阅[工作区会话列表](session.md#会话
 
 Web Server 通过 SessionHandle [订阅会话详情](session.md#原子订阅)，按[运行实例](#会话与运行实例)分配推送序号 `seq`。只有详情事件推进该实例的补发游标。列表更新只影响对应的列表项。推送序号和 EventStore 的日志序号各自独立。
 
-Web UI 通过父会话查看子会话的任务状态、进度和待处理交互。用户打开运行中的子会话详情时，Web Server 单独订阅该子会话，通过同一条 SSE 连接推送回复文本和工具输出增量。
+父会话提供子任务状态、进度和待处理交互。用户打开子会话详情时，Web UI 在 SSE 请求中指定 `child_session_id`。Web Server 通过同一条连接发送 `child_session_output`，先交付子会话快照，再推送回复、推理和工具输出增量。
+
+每个标签页独立选择子会话。子会话再次运行时会取得新的 `child_instance_id`。子会话输出保留父会话的补发游标，重连时从新的子会话快照继续显示。
 
 ### 首次连接与重连
 

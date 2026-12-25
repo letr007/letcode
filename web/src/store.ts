@@ -15,6 +15,7 @@ import type {
   ActiveTurnStepView,
   ActiveTurnView,
   BannerState,
+  ChildOutput,
   ChildSessionView,
   ConnectionStatus,
   HistoryAttachmentView,
@@ -61,7 +62,6 @@ interface AppStoreState {
   connectionStatus: ConnectionStatus;
   sessions: SessionSummaryView[];
   childSessions: ChildSessionView[];
-  childActivityVersion: number;
   pushEnabled: boolean;
   pushSubscribed: boolean;
   pushBusy: boolean;
@@ -93,7 +93,6 @@ const [store, setStore] = createStore<AppStoreState>({
   connectionStatus: "disconnected",
   sessions: [],
   childSessions: [],
-  childActivityVersion: 0,
   pushEnabled: false,
   pushSubscribed: false,
   pushBusy: false,
@@ -1096,7 +1095,6 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
     }
 
     case "child_session_activity": {
-      setStore("childActivityVersion", (v) => v + 1);
       void refreshChildSessions();
       break;
     }
@@ -1110,7 +1108,6 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         summary: string;
         structured_result?: Record<string, unknown> | null;
       };
-      setStore("childActivityVersion", (v) => v + 1);
       void refreshChildSessions();
       if (p.agent_name === "historian") break;
       if (p.run_id && p.child_session_id) {
@@ -1630,6 +1627,12 @@ async function reloadCurrentSessionData(): Promise<void> {
       }
     }
   }
+}
+
+export function selectChildStream(id: string | undefined, receive: (output: ChildOutput) => void): boolean {
+  const target = currentTarget();
+  stream.selectChild(id && target ? { target, id, receive } : null);
+  return !!target && stream.hasConnection() && stream.cursorFor(target) !== undefined;
 }
 
 export async function refreshChildSessions(): Promise<void> {

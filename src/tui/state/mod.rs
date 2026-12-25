@@ -1494,6 +1494,7 @@ pub struct TuiState {
     pub shell_mode: bool,
     pub composer_tokens: Vec<ComposerToken>,
     composer_undo: ComposerUndoState,
+    parent_composer: Option<(ComposerSnapshot, ComposerUndoState)>,
     pub timeline: Timeline,
     context: ContextPaneState,
     child_timeline: Option<ChildTranscriptState>,
@@ -1614,6 +1615,7 @@ impl Default for TuiState {
             shell_mode: false,
             composer_tokens: Vec::new(),
             composer_undo: ComposerUndoState::default(),
+            parent_composer: None,
             background_shells: Vec::new(),
             timeline: Timeline::default(),
             context: ContextPaneState::default(),
@@ -2522,6 +2524,24 @@ impl TuiState {
         self.sync_slash_panel();
     }
 
+    fn enter_child_composer(&mut self) {
+        if !self.transcript_view.is_child() {
+            self.parent_composer = Some((
+                self.composer_snapshot(),
+                std::mem::take(&mut self.composer_undo),
+            ));
+        }
+        self.shell_mode = false;
+        self.clear_input();
+    }
+
+    fn leave_child_composer(&mut self) {
+        if let Some((snapshot, undo)) = self.parent_composer.take() {
+            self.restore_composer_snapshot(snapshot);
+            self.composer_undo = undo;
+        }
+    }
+
     fn composer_snapshot(&self) -> ComposerSnapshot {
         ComposerSnapshot {
             input_buffer: self.input_buffer.clone(),
@@ -3006,6 +3026,11 @@ impl TuiState {
         self.retry = None;
         self.transcript_view = TranscriptViewState::Parent;
         self.reset_after_session_timeline_replace(same_instance);
+        if same_instance {
+            self.leave_child_composer();
+        } else {
+            self.parent_composer = None;
+        }
         Ok(previous)
     }
 
@@ -3050,7 +3075,7 @@ impl TuiState {
             child_state.output_token_rate = cached.output_token_rate;
         }
         self.active_session = true;
-        self.clear_input();
+        self.enter_child_composer();
         self.close_dialog();
         self.reset_slash_panel();
         self.child_timeline = Some(child_state);
@@ -3097,14 +3122,6 @@ impl TuiState {
         {
             active.replace_clean_snapshot(records, context, in_progress_assistant_text.as_deref());
             self.active_session = true;
-            self.clear_input();
-            if !self
-                .dialog()
-                .is_some_and(|dialog| dialog.kind == DialogKind::ChildPicker)
-            {
-                self.close_dialog();
-            }
-            self.reset_slash_panel();
             self.transcript_view = TranscriptViewState::Child {
                 parent_session_id,
                 child_session_id,
@@ -3145,7 +3162,7 @@ impl TuiState {
         }
         self.child_timeline = Some(child_state);
         self.active_session = true;
-        self.clear_input();
+        self.enter_child_composer();
         self.close_dialog();
         self.reset_slash_panel();
         self.transcript_view = TranscriptViewState::Child {
@@ -3411,6 +3428,7 @@ impl TuiState {
     pub fn restore_parent_timeline_view(&mut self) {
         self.cache_active_child_timeline();
         self.transcript_view = TranscriptViewState::Parent;
+        self.leave_child_composer();
         self.refresh_retry_toast();
         self.close_dialog();
         self.reset_slash_panel();
@@ -3511,11 +3529,14 @@ impl TuiState {
         );
         let retry_scheduled = matches!(&event, SessionEvent::RetryScheduled(_));
         let retry_started = matches!(&event, SessionEvent::RetryStarted(_));
-        let retry_finished = retry_started
-            || matches!(
-                &event,
-                SessionEvent::Error(_) | SessionEvent::Done | SessionEvent::Interrupted
-            );
+        let terminal_event = matches!(
+            event,
+            SessionEvent::Error(_)
+                | SessionEvent::Done
+                | SessionEvent::Interrupted
+                | SessionEvent::TurnFinished { .. }
+        );
+        let retry_finished = retry_started || terminal_event;
         if retry_scheduled {
             self.retry_toast_scope = Some(RetryToastScope::Child {
                 session_id: child_session_id.to_string(),
@@ -3567,10 +3588,6 @@ impl TuiState {
             &event,
         );
 
-        let terminal_event = matches!(
-            &event,
-            SessionEvent::Error(_) | SessionEvent::Done | SessionEvent::Interrupted
-        );
         if !self.child_event_targets_loaded_child(child_session_id) {
             if let Some(summary) = self.child_session_summaries.get_mut(child_session_id) {
                 update_child_session_summary(summary, &event);
@@ -3586,10 +3603,7 @@ impl TuiState {
                 }
                 return;
             }
-            if matches!(
-                &event,
-                SessionEvent::Error(_) | SessionEvent::Done | SessionEvent::Interrupted
-            ) {
+            if terminal_event {
                 self.child_session_summaries.insert(
                     child_session_id.to_string(),
                     ChildSessionCacheSummary {
@@ -4028,7 +4042,7 @@ impl TuiState {
         }
     }
 
-    fn project_child_event_to_parent_subagent_tool(
+    pub(crate) fn project_child_event_to_parent_subagent_tool(
         &mut self,
         child_session_id: &str,
         agent_name: Option<&str>,
@@ -4301,7 +4315,10 @@ fn child_phase_for_event(event: &SessionEvent) -> AppPhase {
 
 fn update_child_session_summary(summary: &mut ChildSessionCacheSummary, event: &SessionEvent) {
     if matches!(summary.phase, AppPhase::Completed | AppPhase::Error)
-        && !matches!(event, SessionEvent::UserMessage(_))
+        && !matches!(
+            event,
+            SessionEvent::UserMessage(_) | SessionEvent::TurnStarted
+        )
     {
         return;
     }

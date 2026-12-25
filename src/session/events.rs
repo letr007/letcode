@@ -655,6 +655,13 @@ pub(super) fn send_scoped_event(
     event: SessionTransportEvent,
 ) -> Result<()> {
     let event = match child_session_id {
+        Some(_)
+            if sender
+                .as_ref()
+                .is_some_and(SessionTransportEventSender::is_child) =>
+        {
+            event
+        }
         Some(child_session_id) => wrap_child_session_transport_event(
             child_session_id.to_string(),
             agent_name.map(ToOwned::to_owned),

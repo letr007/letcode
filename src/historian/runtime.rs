@@ -45,6 +45,7 @@ pub(crate) enum HistorianOutput {
     Report {
         child_session_id: String,
         report_json: String,
+        sequence: u64,
     },
     Finished {
         child_session_id: String,
@@ -274,6 +275,7 @@ impl HistorianRuntime {
         let pool = self.pool.clone();
         let recorder = self.transcript.clone();
         let output = self.output.clone();
+        let child_events = started.child_events();
         self.emit(true, false);
         self.pool.spawn_background(async move {
             let produced = Arc::new(Mutex::new(None));
@@ -285,9 +287,10 @@ impl HistorianRuntime {
             let source_session_id = work.session_id.clone();
             let source_branch_id = work.branch_id.clone();
             let input = work.input.clone();
-            let delta_out = output.clone();
-            let report_out = output.clone();
-            let finish_out = output.clone();
+            let executor_output = child_events.map_or_else(|| output.clone(), crate::session::historian::child_output);
+            let delta_out = executor_output.clone();
+            let report_out = executor_output.clone();
+            let finish_out = executor_output;
             let result = pool.complete_started_run_with_executor(started, move |agent, _, child, _, child_session_id, _| {
                 async move {
                     let started_at = std::time::Instant::now();
@@ -352,11 +355,15 @@ impl HistorianRuntime {
                         (report_out)(HistorianOutput::Clear {
                             child_session_id: child_session_id.clone(),
                         });
-                        child.lock().map_err(|_| anyhow!("historian child transcript poisoned"))?.record_assistant_message(report_json.clone())?;
-                        (report_out)(HistorianOutput::Report {
-                            child_session_id: child_session_id.clone(),
-                            report_json,
-                        });
+                        {
+                            let mut recorder = child.lock().map_err(|_| anyhow!("historian child transcript poisoned"))?;
+                            recorder.record_assistant_message(report_json.clone())?;
+                            (report_out)(HistorianOutput::Report {
+                                child_session_id: child_session_id.clone(),
+                                report_json,
+                                sequence: recorder.sequence(),
+                            });
+                        }
                         let summary = serde_json::json!({"status":"completed","summary":format!("Prepared {} history episodes",publication.compartments.len())}).to_string();
                         *produced_child.lock().map_err(|_| anyhow!("historian result poisoned"))? = Some(Ok(publication));
                         Ok(summary)
@@ -371,7 +378,7 @@ impl HistorianRuntime {
                     outcome
                 }.boxed()
             }).await;
-            if let Ok(summary) = &result {
+            if !pool.manages_sessions() && let Ok(summary) = &result {
                 (output)(HistorianOutput::Dropped {
                     summary: summary.clone(),
                 });

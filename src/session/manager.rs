@@ -100,6 +100,7 @@ impl SessionManager {
     ) -> Result<SessionHandle, SessionClosed> {
         let mut sessions = self.sessions.lock().expect("session registry poisoned");
         ensure_active(&sessions, current)?;
+        current.0.children.close();
         current.0.interactions.close();
         drain();
         let id = view.projection.session_id.clone();
@@ -113,6 +114,7 @@ impl SessionManager {
             interactions: current.0.interactions.reopen(),
             control: current.0.control.clone(),
             subagents: current.0.subagents.clone(),
+            children: Default::default(),
         });
         sessions.remove(current.id());
         sessions.insert(endpoint.session_id.clone(), Arc::downgrade(&endpoint));
@@ -142,6 +144,7 @@ impl SessionManager {
             return Ok(false);
         }
         sessions.remove(handle.id());
+        handle.0.children.close();
         handle.0.interactions.close();
         self.directory.inactive(handle.id(), false);
         drop(sessions);

@@ -47,7 +47,9 @@ use super::auth::{
     AuthError, AuthManager, build_clear_cookie, build_session_cookie, is_secure_request,
     random_token,
 };
-use super::bridge::{ReplayResult, ServerBridge};
+use super::bridge::{ReplayResult, ServerBridge, child_active_turn};
+
+mod child;
 use super::manager::WebSessions;
 use super::protocol::{
     AgentsCatalogResponse, ApiError, AttachmentUploadResponse, ChildSessionMessagesResponse,
@@ -63,6 +65,7 @@ use super::protocol::{
     UpdateSettingsRequest, UpsertProviderRequest, VapidPublicKeyResponse,
 };
 use super::push::PushManager;
+use child::ChildStream;
 
 const MAX_STORED_ATTACHMENTS: usize = 32;
 const ATTACHMENT_TTL: Duration = Duration::from_secs(30 * 60);
@@ -648,6 +651,7 @@ async fn get_state(
 
 #[derive(Deserialize)]
 struct EventsQuery {
+    child_session_id: Option<String>,
     instance_id: Option<String>,
     after_seq: Option<u64>,
     #[serde(default)]
@@ -690,7 +694,7 @@ async fn sse_events(
                 tokio::select! {
                     biased;
                     _ = closed.wait_for(|&stopped| stopped) => {}
-                    _ = stream_session_details(&bridge, &tx, query.instance_id.as_deref(), after_seq) => {}
+                    _ = stream_session_details(&bridge, &tx, query.instance_id.as_deref(), after_seq, query.child_session_id.as_deref()) => {}
                 }
             } => {}
         }
@@ -769,6 +773,7 @@ async fn stream_session_details(
     tx: &mpsc::Sender<Result<Event, Infallible>>,
     requested: Option<&str>,
     after_seq: Option<u64>,
+    child_session_id: Option<&str>,
 ) {
     let (instance_id, latest_seq, replay, mut updates) =
         bridge.replay_and_subscribe(requested, after_seq);
@@ -808,9 +813,24 @@ async fn stream_session_details(
     if tx.send(Ok(connected)).await.is_err() {
         return;
     }
+    let mut child = child_session_id.map(|id| ChildStream::new(bridge, &instance_id, id));
+    if let Some(frame) = child.as_mut().and_then(|stream| stream.bind(bridge))
+        && tx.send(Ok(frame)).await.is_err()
+    {
+        return;
+    }
     let mut cursor = latest_seq;
     loop {
-        match updates.recv().await {
+        let update = tokio::select! {
+            update = updates.recv() => update,
+            frame = ChildStream::next(&mut child) => {
+                if tx.send(Ok(frame)).await.is_err() {
+                    return;
+                }
+                continue;
+            }
+        };
+        match update {
             Ok(event) if event.instance_id != instance_id => {
                 let _ = tx
                     .send(Ok(resync(
@@ -824,6 +844,14 @@ async fn stream_session_details(
             Ok(event) if event.seq > cursor => {
                 cursor = event.seq;
                 if tx.send(Ok(detail(&event))).await.is_err() {
+                    return;
+                }
+                if event.event_type == "child_session_activity"
+                    && let Some(stream) = child.as_mut()
+                    && stream.started(&event.payload)
+                    && let Some(frame) = stream.bind(bridge)
+                    && tx.send(Ok(frame)).await.is_err()
+                {
                     return;
                 }
             }
@@ -1335,21 +1363,21 @@ async fn get_child_session_messages(
     {
         return Err(ApiError::bad_request("invalid child_id"));
     }
-    let live_belongs = state
-        .sessions
-        .bridge_for(Some(&resolved_parent))
-        .ok()
-        .is_some_and(|bridge| {
-            bridge
-                .live_children()
-                .iter()
-                .any(|child| child.child_session_id == child_id_clean)
-        });
+    let bridge = state.sessions.bridge_for(Some(&resolved_parent)).ok();
+    let live = bridge
+        .as_ref()
+        .and_then(|bridge| bridge.subscribe_child(&child_id_clean));
+    let live_belongs = bridge.as_ref().is_some_and(|bridge| {
+        bridge
+            .live_children()
+            .iter()
+            .any(|child| child.child_session_id == child_id_clean)
+    });
     let sessions_dir = state.sessions_dir.clone();
     let parent_for_task = resolved_parent.clone();
     let child_for_task = child_id_clean.clone();
-    let messages = tokio::task::spawn_blocking(move || {
-        if !live_belongs {
+    let (messages, active_turn) = tokio::task::spawn_blocking(move || {
+        if live.is_none() && !live_belongs {
             let parent_path = sessions_dir.join(format!("{parent_for_task}.jsonl"));
             let belongs = parent_path.is_file()
                 && project_session_members(&sessions_dir, &parent_for_task)?
@@ -1362,21 +1390,18 @@ async fn get_child_session_messages(
                 )));
             }
         }
-        let mut records =
-            read_child_session_records_allow_partial_tail(&sessions_dir, &child_for_task)?;
+        let active_turn = live.as_ref().map(child_active_turn);
+        let mut records = match live {
+            Some(child) => child.records,
+            None => read_child_session_records_allow_partial_tail(&sessions_dir, &child_for_task)?,
+        };
         restore_transcript_records_for_session(&mut records, &child_for_task);
         restore_transcript_records_for_session(&mut records, &parent_for_task);
-        Ok::<_, anyhow::Error>(project_history_messages(&records))
+        Ok::<_, anyhow::Error>((project_history_messages(&records), active_turn))
     })
     .await
     .map_err(|error| ApiError::internal(format!("child messages join failed: {error}")))?
     .map_err(map_session_load_error)?;
-
-    let active_turn = state
-        .sessions
-        .bridge_for(Some(&resolved_parent))
-        .ok()
-        .and_then(|bridge| bridge.child_active_turn(&child_id_clean));
     Ok(Json(ChildSessionMessagesResponse {
         parent_session_id: resolved_parent,
         child_session_id: child_id_clean,

@@ -43,6 +43,7 @@ pub(super) struct Endpoint {
     pub interactions: Interactions,
     pub control: mpsc::UnboundedSender<SessionEngineControl>,
     pub subagents: SubagentPool,
+    pub children: super::child::ChildRegistry,
 }
 
 #[derive(Clone)]
@@ -201,20 +202,20 @@ impl SessionEngineIngress {
         transcript: std::sync::Weak<std::sync::Mutex<super::TranscriptRecorder>>,
     ) -> Self {
         let interactions = Interactions::new(manager.clone(), events);
-        let handle = manager.register(Endpoint {
-            manager: manager.clone(),
-            transcript,
-            session_id,
-            instance_id: SessionInstanceId::new(),
-            interactions,
-            publication,
-            control,
-            subagents,
+        let selected = Arc::new_cyclic(|owner| {
+            RwLock::new(manager.register(Endpoint {
+                manager: manager.clone(),
+                transcript,
+                session_id,
+                instance_id: SessionInstanceId::new(),
+                interactions,
+                publication,
+                control,
+                subagents: subagents.with_owner(super::ChildOwner(owner.clone())),
+                children: Default::default(),
+            }))
         });
-        Self {
-            manager,
-            selected: Arc::new(RwLock::new(handle)),
-        }
+        Self { manager, selected }
     }
 
     pub(crate) fn handle(&self) -> SessionHandle {

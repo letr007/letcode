@@ -52,6 +52,7 @@ pub(crate) fn historian_runtime(
         HistorianOutput::Report {
             child_session_id,
             report_json,
+            ..
         } => {
             send_child_event(
                 &output_tx,
@@ -95,6 +96,27 @@ pub(crate) fn historian_runtime(
         subagent_event_sender(event_tx),
         output,
     )
+}
+
+pub(crate) fn child_output(events: SessionTransportEventSender) -> HistorianOutputSink {
+    Arc::new(move |output| {
+        let event = match output {
+            HistorianOutput::Delta { text, .. } => {
+                SessionTransportEvent::AssistantDelta(AssistantDeltaEvent::new(text))
+            }
+            HistorianOutput::Clear { .. } => {
+                SessionTransportEvent::AssistantDone { message_id: None }
+            }
+            HistorianOutput::Report { sequence, .. } => {
+                SessionTransportEvent::AssistantPersisted { sequence }
+            }
+            HistorianOutput::Finished { .. } => SessionTransportEvent::Done,
+            HistorianOutput::Status { .. }
+            | HistorianOutput::Fallback(_)
+            | HistorianOutput::Dropped { .. } => unreachable!(),
+        };
+        let _ = events.send(event);
+    })
 }
 
 fn send_child_event(

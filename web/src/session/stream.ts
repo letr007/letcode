@@ -1,4 +1,6 @@
 import type {
+  ChildFrame,
+  ChildOutput,
   ConnectionStatus,
   ServerEventEnvelope,
   SessionListResponse,
@@ -56,7 +58,26 @@ export type SessionStreamEvent =
   | { type: "resync_required" }
   | { type: "reconnect" };
 
+interface ChildSelection {
+  target: SessionTarget;
+  id: string;
+  receive: (output: ChildOutput) => void;
+}
+
 export class SessionStream {
+  private child: ChildSelection | null = null;
+
+  selectChild(next: ChildSelection | null): void {
+    const previous = this.child;
+    this.child = next;
+    if (!this.source || !this.listener || !this.target) return;
+    const matches = (child: ChildSelection | null) =>
+      child && this.cursorFor(child.target) !== undefined ? child.id : undefined;
+    if (matches(previous) !== matches(next)) {
+      this.connect(this.target, this.seqValue, this.listener);
+    }
+  }
+
   private source: EventSource | null = null;
   private timer: number | null = null;
   private attempt = 0;
@@ -90,6 +111,8 @@ export class SessionStream {
       session_id: target.session_id,
       instance_id: target.instance_id,
     });
+    const child = this.child && this.cursorFor(this.child.target) !== undefined ? this.child : null;
+    if (child) params?.set("child_session_id", child.id);
     const es = new EventSource(scopedPath(params ? `/v1/events?${params}` : "/v1/events"), {
       withCredentials: true,
     });
@@ -171,6 +194,29 @@ export class SessionStream {
     });
 
     es.addEventListener("resync_required", resync);
+
+    if (child) {
+      let instance: string | null = null;
+      es.addEventListener("child_session_output", (ev) => {
+        if (this.source !== es) return;
+        let frame: ChildFrame;
+        try {
+          frame = JSON.parse((ev as MessageEvent<string>).data) as ChildFrame;
+        } catch {
+          this.reconnect();
+          return;
+        }
+        if (frame.session_id !== target.session_id || frame.instance_id !== target.instance_id ||
+          frame.child_session_id !== child.id) return;
+        if (frame.output.kind === "snapshot" && frame.output.messages) {
+          instance = frame.child_instance_id;
+        } else if (instance !== frame.child_instance_id) {
+          return;
+        }
+        if (frame.output.kind === "closed") instance = null;
+        this.child?.receive(frame.output);
+      });
+    }
 
     for (const eventName of SSE_ENVELOPE_EVENTS) {
       es.addEventListener(eventName, (ev) => {

@@ -228,3 +228,47 @@ test("a list-only connection never carries or advances a detail cursor", () => {
   ]);
   assert.equal(stream.cursorFor(target("s1")), undefined);
 });
+
+test("each tab follows its own child across replacement and reconnect without advancing the parent cursor", () => {
+  resetMocks();
+  const parent = target("parent");
+  const tabs = [new SessionStream(), new SessionStream()];
+  const received = [[], []];
+  function select(index, id) {
+    tabs[index].selectChild({ target: parent, id, receive: (output) => received[index].push(output) });
+    return MockEventSource.instances.at(-1);
+  }
+  function send(source, child, instance, output) {
+    source.dispatchJson("child_session_output", {
+      ...parent, child_session_id: child, child_instance_id: instance, output,
+    });
+  }
+  const snapshot = { kind: "snapshot", messages: [], active_turn: { steps: [] } };
+  const delta = { kind: "assistant_delta", delta: "answer" };
+  for (const stream of tabs) stream.connect(parent, 17, () => {});
+  const left = select(0, "a");
+  const right = select(1, "b");
+  assert.match(left.url, /after_seq=17.*child_session_id=a/);
+  assert.match(right.url, /after_seq=17.*child_session_id=b/);
+  send(left, "a", "old", snapshot);
+  send(right, "b", "other", snapshot);
+  send(left, "a", "new", snapshot);
+  send(left, "a", "old", delta);
+  send(right, "a", "new", delta);
+  send(left, "a", "new", delta);
+  assert.deepEqual(received[0], [snapshot, snapshot, delta]);
+  assert.deepEqual(received[1], [snapshot]);
+  assert.equal(tabs[0].cursorFor(parent), 17);
+
+  tabs[0].connect(parent, 17, () => {});
+  const resumed = MockEventSource.instances.at(-1);
+  assert.match(resumed.url, /after_seq=17.*child_session_id=a/);
+  send(left, "a", "new", delta);
+  send(resumed, "a", "new", snapshot);
+  tabs[0].selectChild(null);
+  assert.ok(resumed.closed);
+  assert.doesNotMatch(MockEventSource.instances.at(-1).url, /child_session_id/);
+  send(resumed, "a", "new", delta);
+  assert.deepEqual(received[0], [snapshot, snapshot, delta, snapshot]);
+  assert.equal(right.closed, false);
+});

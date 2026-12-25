@@ -6,11 +6,11 @@ import { animatePanelSwitch, prefersReducedMotion, useNavIndicator } from "./use
 import * as api from "../api";
 import { t } from "../i18n";
 import { processMode } from "../preferences";
-import { refreshChildSessions, store } from "../store";
-import type { ChildSessionView, HistoryMessageView } from "../types";
+import { refreshChildSessions, selectChildStream, store } from "../store";
+import type { ActiveTurnView, ChildOutput, ChildSessionView, HistoryMessageView } from "../types";
 import { AgentActivityCard } from "./AgentActivityCard";
 import { agentActivityKind } from "./agentActivity";
-import { childTimeline, type ChildTimeline } from "./childTimeline";
+import { appendChildDelta, childTimeline, type ChildTimeline } from "./childTimeline";
 import { LiveActivityRoll } from "./LiveActivityRoll";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { MessageReasoning } from "./MessageReasoning";
@@ -194,6 +194,9 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
   const filteredHistory = createMemo(() => filterHistoryRows(content.messages, processMode()));
   const filteredActive = createMemo(() => filterActiveSteps(content.steps, processMode()));
   const hasContent = () => content.messages.length > 0 || content.steps.length > 0;
+  let messages: HistoryMessageView[] = [];
+  let active: ActiveTurnView | null = null;
+  let following = false;
   let selectionVersion = 0;
   let requestVersion = 0;
   let appliedVersion = 0;
@@ -265,6 +268,16 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
 
   onCleanup(() => panelAnimation?.cancel());
 
+  function display() {
+    setContent(reconcile(childTimeline(messages, active)));
+    setError(null);
+    if (selectedRunning() && pinnedToBottom() && contentRef) {
+      requestAnimationFrame(() => {
+        if (contentRef && pinnedToBottom()) contentRef.scrollTop = contentRef.scrollHeight;
+      });
+    }
+  }
+
   async function loadChild(childId: string, silent = false) {
     const selection = selectionVersion;
     const request = ++requestVersion;
@@ -275,15 +288,9 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
       const resp = await api.fetchChildSessionMessages(sessionId, childId);
       if (!current()) return;
       appliedVersion = request;
-      setContent(reconcile(childTimeline(resp.messages ?? [], resp.active_turn ?? null)));
-      setError(null);
-      if (selectedRunning() && pinnedToBottom() && contentRef) {
-        requestAnimationFrame(() => {
-          if (contentRef && pinnedToBottom()) {
-            contentRef.scrollTop = contentRef.scrollHeight;
-          }
-        });
-      }
+      messages = resp.messages ?? [];
+      if (!following) active = resp.active_turn ?? null;
+      display();
     } catch (err) {
       if (!silent && current()) {
         setError(err instanceof Error ? err.message : t("store.unexpectedError"));
@@ -292,6 +299,32 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
       if (selection === selectionVersion && props.open) setLoading(false);
     }
   }
+
+  function receive(output: ChildOutput) {
+    const id = selectedChildId();
+    if (!props.open || !id) return;
+    if (output.kind === "closed") {
+      following = false;
+      appliedVersion = ++requestVersion;
+      active = null;
+      void loadChild(id);
+      return;
+    } else if (output.kind === "snapshot") {
+      following = true;
+      if (output.messages) {
+        appliedVersion = ++requestVersion;
+        messages = output.messages;
+        setLoading(false);
+      }
+      active = output.active_turn;
+      if (output.refresh) void loadChild(id, true);
+    } else if (active) {
+      appendChildDelta(active, output);
+    }
+    display();
+  }
+
+  onCleanup(() => selectChildStream(undefined, receive));
 
   createEffect(() => {
     if (!props.open) {
@@ -316,27 +349,18 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
     [() => props.open, parentInstanceId, selectedChildId],
     ([open, , childId]) => {
       selectionVersion += 1;
+      following = false;
+      active = null;
+      messages = [];
+      const connected = selectChildStream(open ? childId : undefined, receive);
       if (!open) return;
       setContent({ messages: [], steps: [] });
       setError(null);
       setLoading(false);
       setPinnedToBottom(true);
       if (contentRef) contentRef.scrollTop = 0;
-      if (childId) void loadChild(childId, false);
-    },
-  ));
-
-  createEffect(on(() => store.childActivityVersion, () => {
-    const childId = selectedChild()?.child_session_id;
-    if (props.open && childId) void loadChild(childId, true);
-  }, { defer: true }));
-
-  createEffect(on(
-    [() => props.open, selectedChildId, selectedRunning],
-    ([open, childId, running]) => {
-      if (!open || !childId || !running) return;
-      const timer = window.setInterval(() => void loadChild(childId, true), 1500);
-      onCleanup(() => window.clearInterval(timer));
+      if (childId && connected) setLoading(true);
+      else if (childId) void loadChild(childId);
     },
   ));
 

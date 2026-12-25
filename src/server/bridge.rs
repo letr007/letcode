@@ -66,7 +66,10 @@ fn prompt_composition_views(
 }
 const MAX_SEEN_SUBMISSIONS: usize = 512;
 use crate::session::output::OutputWindow;
+
+mod child;
 use crate::tool::ToolOutputStream;
+pub(super) use child::{child_active_turn, restore_child_text};
 
 #[derive(Debug, Clone)]
 pub(crate) struct ServerInitialState {
@@ -114,7 +117,6 @@ fn interaction_error(error: InteractionError) -> ApiError {
 struct ChildLiveState {
     agent_name: String,
     status: String,
-    active_turn: Option<ActiveTurnView>,
     updated_at_ms: u64,
 }
 
@@ -571,13 +573,8 @@ impl ServerBridge {
         Ok(())
     }
 
-    pub(crate) fn child_active_turn(&self, child_session_id: &str) -> Option<ActiveTurnView> {
-        self.state
-            .read()
-            .expect("bridge state lock poisoned")
-            .child_turns
-            .get(child_session_id)
-            .and_then(|entry| entry.active_turn.clone())
+    pub(super) fn subscribe_child(&self, id: &str) -> Option<crate::session::ChildSubscription> {
+        self.ingress.handle().subscribe_child(id)
     }
 
     pub(crate) fn live_children(&self) -> Vec<ChildSessionView> {
@@ -2176,11 +2173,6 @@ impl ServerBridge {
             } => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
-                    let parent_session_id = state.session.id.clone();
-                    let restore = |text: &str| {
-                        let first = crate::redact::restore_session_text(&child_session_id, text);
-                        crate::redact::restore_session_text(&parent_session_id, &first)
-                    };
                     let entry = state
                         .child_turns
                         .entry(child_session_id.clone())
@@ -2189,159 +2181,46 @@ impl ServerBridge {
                                 .clone()
                                 .unwrap_or_else(|| "subagent".to_string()),
                             status: "running".to_string(),
-                            active_turn: None,
                             updated_at_ms: now_unix_ms(),
                         });
                     if let Some(name) = agent_name.as_ref().filter(|n| !n.trim().is_empty()) {
                         entry.agent_name = name.clone();
                     }
                     entry.updated_at_ms = now_unix_ms();
-                    let mut notify = false;
-                    match event {
+                    let started = matches!(event, SessionEvent::TurnStarted);
+                    let notify = match event {
                         SessionEvent::TurnStarted => {
-                            entry.status = "running".to_string();
-                            entry.active_turn = Some(ActiveTurnView::default());
-                            notify = true;
+                            entry.status = "running".into();
+                            true
                         }
-                        SessionEvent::AssistantDelta(ev) => {
-                            let active = entry
-                                .active_turn
-                                .get_or_insert_with(ActiveTurnView::default);
-                            push_assistant_delta(active, ev.message_id.as_deref(), &ev.delta, None);
-                        }
-                        SessionEvent::ReasoningDelta(ev) => {
-                            let active = entry
-                                .active_turn
-                                .get_or_insert_with(ActiveTurnView::default);
-                            let item_id = (!ev.item_id.is_empty()).then_some(ev.item_id.as_str());
-                            push_reasoning_delta(active, item_id, &ev.delta, None);
-                        }
-                        SessionEvent::ReasoningDone(ev) => {
-                            let active = entry
-                                .active_turn
-                                .get_or_insert_with(ActiveTurnView::default);
-                            let item_id = (!ev.item_id.is_empty()).then_some(ev.item_id.as_str());
-                            finish_reasoning(active, item_id, &restore(&ev.text), None);
-                            notify = true;
-                        }
-                        SessionEvent::UserMessage(_) => {
-                            notify = true;
-                        }
-                        SessionEvent::AssistantDone { message_id } => {
-                            if let Some(active) = entry.active_turn.as_mut()
-                                && let Some(id) = message_id
-                                && let Some(step) = active.steps.last_mut()
-                            {
-                                step.message_id = Some(id);
-                            }
-                            notify = true;
-                        }
-                        SessionEvent::ToolPending(ev) => {
-                            let active = entry
-                                .active_turn
-                                .get_or_insert_with(ActiveTurnView::default);
-                            if find_active_tool_mut(active, &ev.call_id).is_none() {
-                                let step = current_step_for_tool_mut(active, None);
-                                step.tools.push(ActiveToolView {
-                                    call_id: ev.call_id,
-                                    name: ev.name.clone(),
-                                    summary: ev.name,
-                                    arguments: None,
-                                    status: "pending".to_string(),
-                                    output: OutputWindow::default(),
-                                });
-                            }
-                        }
-                        SessionEvent::ToolStarted(ev) => {
-                            let summary = restore(&ev.summary);
-                            let arguments = ev.arguments.as_deref().map(restore);
-                            let active = entry
-                                .active_turn
-                                .get_or_insert_with(ActiveTurnView::default);
-                            if let Some(tool) = find_active_tool_mut(active, &ev.call_id) {
-                                tool.name = ev.name;
-                                tool.summary = summary;
-                                tool.arguments = arguments;
-                                tool.status = "running".to_string();
-                            } else {
-                                let step = current_step_for_tool_mut(active, None);
-                                step.tools.push(ActiveToolView {
-                                    call_id: ev.call_id,
-                                    name: ev.name,
-                                    summary,
-                                    arguments,
-                                    status: "running".to_string(),
-                                    output: OutputWindow::default(),
-                                });
-                            }
-                            notify = true;
-                        }
-                        SessionEvent::ToolOutputDelta(ev) => {
-                            let chunk = restore(&ev.chunk);
-                            if let Some(active) = entry.active_turn.as_mut()
-                                && let Some(tool) = find_active_tool_mut(active, &ev.call_id)
-                            {
-                                tool.output.push(ev.stream, &chunk);
-                            }
-                        }
-                        SessionEvent::ToolFinished(ev) => {
-                            let outcome = match ev.outcome {
-                                ToolOutcome::Success => "success",
-                                ToolOutcome::Failure => "failure",
-                            };
-                            let summary = restore(&ev.summary);
-                            let output = ev.output.as_deref().map(restore);
-                            if let Some(active) = entry.active_turn.as_mut()
-                                && let Some(tool) = find_active_tool_mut(active, &ev.call_id)
-                            {
-                                tool.summary = summary;
-                                tool.status = outcome.to_string();
-                                if let Some(output) = output
-                                    && tool.output.is_empty()
-                                {
-                                    tool.output.push(ToolOutputStream::Stdout, &output);
-                                }
-                            }
-                            notify = true;
-                        }
-                        SessionEvent::ToolCancelled(ev) => {
-                            if let Some(active) = entry.active_turn.as_mut()
-                                && let Some(tool) = find_active_tool_mut(active, &ev.call_id)
-                            {
-                                tool.status = "cancelled".to_string();
-                            }
-                            notify = true;
-                        }
+                        SessionEvent::ToolStarted(_)
+                        | SessionEvent::ToolFinished(_)
+                        | SessionEvent::ToolCancelled(_) => true,
                         SessionEvent::TurnFinished { outcome } => {
                             entry.status = match outcome {
                                 TurnOutcome::Completed => "completed",
                                 TurnOutcome::Failed => "failed",
-                                TurnOutcome::Interrupted => "cancelled",
-                                TurnOutcome::Aborted => "cancelled",
+                                TurnOutcome::Interrupted | TurnOutcome::Aborted => "cancelled",
                             }
-                            .to_string();
-                            entry.active_turn = None;
-                            notify = true;
+                            .into();
+                            true
                         }
                         SessionEvent::Interrupted => {
-                            entry.status = "cancelled".to_string();
-                            entry.active_turn = None;
-                            notify = true;
+                            entry.status = "cancelled".into();
+                            true
                         }
                         SessionEvent::Error(_) => {
-                            entry.status = "failed".to_string();
-                            entry.active_turn = None;
-                            notify = true;
+                            entry.status = "failed".into();
+                            true
                         }
                         SessionEvent::Done => {
                             if entry.status == "running" {
-                                entry.status = "completed".to_string();
+                                entry.status = "completed".into();
                             }
-                            entry.active_turn = None;
-                            notify = true;
+                            true
                         }
-                        _ => {}
-                    }
+                        _ => false,
+                    };
                     let status = entry.status.clone();
                     let name = entry.agent_name.clone();
                     notify.then(|| {
@@ -2352,6 +2231,7 @@ impl ServerBridge {
                                 "agent_name": name,
                                 "parent_tool_call_id": parent_tool_call_id,
                                 "status": status,
+                                "started": started,
                             }),
                         )
                     })
@@ -2370,7 +2250,6 @@ impl ServerBridge {
                     let status_str = result.status.as_str().to_string();
                     if let Some(entry) = state.child_turns.get_mut(&result.child_session_id) {
                         entry.status = status_str.clone();
-                        entry.active_turn = None;
                     }
                     let parent_session_id = state.session.id.clone();
                     let child_session_id = result.child_session_id.clone();

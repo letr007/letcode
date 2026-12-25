@@ -37,6 +37,7 @@ type BoxExecFuture = Pin<Box<dyn Future<Output = Result<String>> + Send>>;
 
 #[derive(Clone)]
 pub struct SubagentPool {
+    owner: Option<crate::session::ChildOwner>,
     /// Active and completed runs keyed by stable run id.
     state: Arc<Mutex<SubagentPoolState>>,
     /// Wakes waiters whenever the active or completed run set changes.
@@ -337,6 +338,7 @@ impl Drop for RunReservation {
 
 #[derive(Clone)]
 struct DropTerminalContext {
+    lease: Option<Arc<crate::session::ChildLease>>,
     child_transcript: Arc<Mutex<TranscriptRecorder>>,
     parent_transcript: Option<Arc<Mutex<TranscriptRecorder>>>,
     parent_session_id: String,
@@ -387,6 +389,9 @@ impl ActiveRunGuard {
     }
 
     fn complete(&mut self, summary: SubagentRunSummary) {
+        if let Some(lease) = &self.terminal_context.lease {
+            lease.finish(summary.status);
+        }
         if let Ok(mut state) = self.state.lock() {
             if summary.status != SubagentStatus::Completed {
                 cancel_descendants(&mut state, &self.run_id);
@@ -526,6 +531,9 @@ fn finalize_cancelled_run(
             &context.parent_turn_id,
         );
     }
+    if let Some(lease) = &context.lease {
+        lease.finish(summary.status);
+    }
     if let Ok(mut state) = state.lock() {
         cancel_descendants(&mut state, run_id);
         if let Some(root) = state
@@ -555,8 +563,18 @@ impl Default for SubagentPool {
 }
 
 impl SubagentPool {
+    pub(crate) fn with_owner(mut self, owner: crate::session::ChildOwner) -> Self {
+        self.owner = Some(owner);
+        self
+    }
+
+    pub(crate) fn manages_sessions(&self) -> bool {
+        self.owner.is_some()
+    }
+
     pub fn new() -> Self {
         Self {
+            owner: None,
             state: Arc::new(Mutex::new(SubagentPoolState::default())),
             changed: Arc::new(tokio::sync::Notify::new()),
             next_ordinal: Arc::new(Mutex::new(1)),
@@ -623,6 +641,7 @@ impl SubagentPool {
     ) -> Result<Option<Instant>> {
         let run_id = reservation.run_id.clone();
         let terminal = DropTerminalContext {
+            lease: None,
             child_transcript: Arc::clone(child_transcript),
             parent_transcript: parent_transcript.clone(),
             parent_session_id: child.parent_session_id.clone(),
@@ -1896,13 +1915,14 @@ impl SubagentPool {
             governance.input.background,
         )?;
 
-        Ok(StartedRun {
+        let mut started = StartedRun {
             guard: ActiveRunGuard::new(
                 Arc::clone(&self.state),
                 Arc::clone(&self.changed),
                 run_id.clone(),
                 finalized,
                 DropTerminalContext {
+                    lease: None,
                     child_transcript: Arc::clone(&child_transcript),
                     parent_transcript: parent_transcript.clone(),
                     parent_session_id: parent_session_id.clone(),
@@ -1927,7 +1947,41 @@ impl SubagentPool {
             child_transcript,
             child_agent,
             cancel_rx,
-        })
+        };
+        if let Some(owner) = &self.owner {
+            let call_id = started
+                .event_sender
+                .as_ref()
+                .filter(|_| !message_resume)
+                .and_then(|sender| sender.parent_tool_call_id.clone());
+            let lease = Arc::new(owner.activate(
+                &started.run_id,
+                &started.parent_session_id,
+                &started.child_session_id,
+                &started.agent_name,
+                &started.child_agent,
+                &started.child_transcript,
+                call_id.clone(),
+            )?);
+            if started.event_sender.is_some() {
+                started.event_sender = Some(
+                    crate::session::runner::subagent_event_sender((
+                        lease.events(),
+                        None,
+                        lease.interactions(),
+                    ))
+                    .with_parent_tool_call_id(call_id),
+                );
+            }
+            let mut state = self.state.lock().expect("subagent pool lock poisoned");
+            let slot = state
+                .active_by_run
+                .get_mut(&started.run_id)
+                .expect("active run");
+            slot.terminal.as_mut().expect("activated run").lease = Some(Arc::clone(&lease));
+            started.guard.terminal_context.lease = Some(lease);
+        }
+        Ok(started)
     }
 }
 
@@ -2119,6 +2173,28 @@ impl StartedSubagentRun {
         &self.run_id
     }
 
+    pub(crate) fn parent_events(
+        &self,
+    ) -> Option<crate::session::runner::SessionTransportEventSender> {
+        self.run
+            .guard
+            .terminal_context
+            .lease
+            .as_ref()?
+            .parent_events()
+    }
+
+    pub(crate) fn child_events(
+        &self,
+    ) -> Option<crate::session::runner::SessionTransportEventSender> {
+        self.run
+            .guard
+            .terminal_context
+            .lease
+            .as_ref()
+            .map(|lease| lease.events())
+    }
+
     pub fn receipt(&self) -> &ChildSessionSummary {
         &self.receipt
     }
@@ -2213,7 +2289,16 @@ where
         };
         tokio::select! {
         biased;
-        _ = &mut cancel_rx => build_runtime_summary(
+        _ = async {
+            if let Some(lease) = &guard.terminal_context.lease {
+                tokio::select! {
+                    _ = &mut cancel_rx => {}
+                    _ = lease.stopped() => {}
+                }
+            } else {
+                let _ = (&mut cancel_rx).await;
+            }
+        } => build_runtime_summary(
             &run_id,
             &child_session_id,
             &agent_name,
@@ -2354,7 +2439,6 @@ where
             .get(&run_id)
             .and_then(|slot| slot.swarm_root.clone())
     });
-    guard.complete(summary.clone());
     if summary.status != SubagentStatus::Completed {
         emit_status(
             &event_sender,
@@ -2367,6 +2451,7 @@ where
             ),
         );
     }
+    guard.complete(summary.clone());
     drop(guard);
     drop(child_transcript);
     if let Some(root) = message_root {

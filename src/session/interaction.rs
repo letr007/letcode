@@ -171,15 +171,12 @@ fn respond(
     id: InteractionId,
     reply: Reply,
 ) -> Result<(), InteractionError> {
-    let pending = {
-        let mut pending = pending.lock().expect("interaction registry poisoned");
-        let Entry::Occupied(entry) = pending.entry(id) else {
-            return Err(InteractionError::Closed);
-        };
-        entry.get().validate(&reply)?;
-        entry.remove()
+    let mut pending = pending.lock().expect("interaction registry poisoned");
+    let Entry::Occupied(entry) = pending.entry(id) else {
+        return Err(InteractionError::Closed);
     };
-    pending.finish(id, reply)
+    entry.get().validate(&reply)?;
+    entry.remove().finish(id, reply)
 }
 
 struct Wait<'a> {

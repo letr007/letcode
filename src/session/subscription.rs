@@ -88,7 +88,7 @@ impl SessionView {
         }
     }
 
-    fn apply(&mut self, event: &SessionTransportEvent) {
+    pub(crate) fn apply(&mut self, event: &SessionTransportEvent) {
         use SessionTransportEvent::*;
         self.output.apply(event);
         self.tasks.apply(event, &self.projection.session_id);
@@ -195,6 +195,7 @@ pub(super) struct Published {
     subscribers: Vec<Subscriber>,
     closed: bool,
     directory: Option<Directory>,
+    relay: Option<super::child::ChildRelay>,
 }
 
 #[derive(Clone)]
@@ -309,7 +310,18 @@ impl Publication {
             subscribers: Vec::new(),
             closed: false,
             directory: None,
+            relay: None,
         })))
+    }
+
+    pub(super) fn child(view: SessionView, relay: super::child::ChildRelay) -> Self {
+        let publication = Self::new(view);
+        publication
+            .0
+            .lock()
+            .expect("session publication poisoned")
+            .relay = Some(relay);
+        publication
     }
 
     pub(super) fn attach(&self, directory: Directory) {
@@ -384,6 +396,15 @@ impl Publication {
             .stop_status(kind, id)
     }
 
+    pub(super) fn child_progress(&self, event: SessionTransportEvent) {
+        let mut state = self.0.lock().expect("session publication poisoned");
+        if state.closed {
+            return;
+        }
+        state.view.apply(&event);
+        state.broadcast(event);
+    }
+
     pub(super) fn publish(
         &self,
         event: SessionTransportEvent,
@@ -393,6 +414,12 @@ impl Publication {
         if state.closed {
             return Err(SessionClosed);
         }
+        let child_finished =
+            state.relay.is_some() && matches!(&event, SessionTransportEvent::TurnFinished { .. });
+        let event = match &state.relay {
+            Some(relay) => relay.forward(event),
+            None => event,
+        };
         state.view.apply(&event);
         update(&mut state.view);
         let remove_prompt = match &event {
@@ -408,6 +435,10 @@ impl Publication {
             _ => None,
         };
         state.broadcast(event);
+        if child_finished {
+            state.closed = true;
+            state.subscribers.clear();
+        }
         if let Some(id) = remove_prompt {
             state
                 .remove(|item| matches!(item, SessionQueueItem::Prompt(prompt) if prompt.id == id));
@@ -423,6 +454,10 @@ pub(crate) enum SessionTransportEventSender {
 }
 
 impl SessionTransportEventSender {
+    pub(super) fn is_child(&self) -> bool {
+        matches!(self, Self::Live(publication) if publication.0.lock().expect("session publication poisoned").relay.is_some())
+    }
+
     pub(crate) fn channel() -> (Self, Receiver) {
         let (tx, rx) = mpsc::unbounded_channel();
         (Self::Direct(tx), rx)

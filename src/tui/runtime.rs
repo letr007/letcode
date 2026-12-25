@@ -55,6 +55,7 @@ mod assistant;
 use branch_poller::BranchPoller;
 #[path = "runtime/branch_poller.rs"]
 mod branch_poller;
+mod child;
 #[path = "runtime/model_catalog.rs"]
 mod model_catalog;
 pub(crate) use model_catalog::{AvailableExpert, AvailableModel};
@@ -192,6 +193,7 @@ pub struct TuiRuntime {
     state: TuiState,
     session_transport_rx: mpsc::UnboundedReceiver<SessionTransportEvent>,
     manager: SessionManager,
+    child_subscription: Option<crate::session::ChildSubscription>,
     interactions: Interactions,
     interrupt_confirmation_pending: bool,
     submitted_prompts: Vec<String>,
@@ -253,6 +255,7 @@ impl TuiRuntime {
             state,
             session_transport_rx,
             manager,
+            child_subscription: None,
             interactions: Interactions::default(),
             interrupt_confirmation_pending: false,
             submitted_prompts: Vec::new(),
@@ -583,7 +586,9 @@ impl TuiRuntime {
         while let Some(event) = batch.pop_front() {
             self.enqueue_deferred_session_event(event);
         }
+        self.drain_child_events(&mut budget);
         if stream_closed {
+            self.child_subscription = None;
             self.session_transport_stream_closed = true;
             self.flush_session_events();
         }
@@ -1412,6 +1417,7 @@ impl TuiRuntime {
                     );
                     return;
                 }
+                self.child_subscription = None;
                 self.state.session_id = Some(session_id.clone());
                 self.session_title = session_title_from_records(records);
                 // Transcript records do not contain queued submissions; republish
@@ -1445,20 +1451,34 @@ impl TuiRuntime {
                 runtime_context,
                 in_progress_assistant_text,
             } => {
-                if let Err(error) = self
-                    .state
-                    .try_replace_child_timeline_from_records_with_runtime_context(
-                        records,
-                        parent_session_id.clone(),
-                        child_session_id.clone(),
-                        agent_name.clone(),
+                let result = self
+                    .bind_child(
+                        parent_session_id,
+                        child_session_id,
                         *index,
                         *total,
                         *pool_ordinal,
-                        runtime_context.clone(),
-                        in_progress_assistant_text.clone(),
                     )
-                {
+                    .and_then(|live| {
+                        if live {
+                            return Ok(());
+                        }
+                        self.state
+                            .try_replace_child_timeline_from_records_with_runtime_context(
+                                records,
+                                parent_session_id.clone(),
+                                child_session_id.clone(),
+                                agent_name.clone(),
+                                *index,
+                                *total,
+                                *pool_ordinal,
+                                runtime_context.clone(),
+                                in_progress_assistant_text.clone(),
+                            )?;
+                        self.child_subscription = None;
+                        Ok(())
+                    });
+                if let Err(error) = result {
                     self.state.show_toast(
                         self.state.t_fmt(
                             "runtime.context_projection_failed",
@@ -1537,6 +1557,39 @@ impl TuiRuntime {
                 parent_tool_call_id,
                 event,
             } => {
+                if matches!(event, SessionEvent::TurnStarted)
+                    && let Some(view) = self.state.child_view_metadata()
+                    && view.child_session_id == *child_session_id
+                    && let Err(error) = self.bind_child(
+                        &view.parent_session_id,
+                        child_session_id,
+                        view.index,
+                        view.total,
+                        view.pool_ordinal,
+                    )
+                {
+                    self.state.show_toast(
+                        self.state.t_fmt(
+                            "runtime.context_projection_failed",
+                            &[("error", &error.to_string())],
+                        ),
+                        ToastKind::Error,
+                    );
+                }
+                if self
+                    .child_subscription
+                    .as_ref()
+                    .is_some_and(|child| child.child_session_id == *child_session_id)
+                    && child::is_detail(event)
+                {
+                    self.state.project_child_event_to_parent_subagent_tool(
+                        child_session_id,
+                        agent_name.as_deref(),
+                        parent_tool_call_id.as_deref(),
+                        event,
+                    );
+                    return;
+                }
                 let mut event = event.clone();
                 self.state
                     .merge_child_prompt_composition(child_session_id, &mut event);
@@ -1569,6 +1622,7 @@ impl TuiRuntime {
 // ── 输入、命令分派与主题 ────────────────────────
 impl TuiRuntime {
     fn clear_replaced_session_state(&mut self) {
+        self.child_subscription = None;
         self.state.background_shells.clear();
         self.output_rate_samples.clear();
         self.state.clear_all_output_token_rates();

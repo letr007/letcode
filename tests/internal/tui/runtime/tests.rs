@@ -6142,6 +6142,70 @@ fn child_view_snapshot_growth_preserves_unpersisted_live_delta() {
 }
 
 #[test]
+fn live_child_view_tracks_reactivation_and_restores_the_parent_draft() {
+    let (_engine, ingress, _) = SessionEngine::new_published("parent");
+    let parent = ingress.handle();
+    let mut runtime = runtime();
+    runtime.manager = ingress.manager().clone();
+    runtime.session_transport_rx = parent.subscribe().unwrap().events;
+    runtime.state_mut().set_input("draft");
+    assert!(runtime.state_mut().add_composer_skill("rust-audit".into()));
+    let draft = runtime.state().composer_content();
+    let cursor = runtime.state().input_cursor;
+    let first = crate::session::register_test_child(&parent, "child", "run-one");
+    first
+        .events()
+        .send(SessionTransportEvent::AssistantDelta(
+            AssistantDeltaEvent::new("start"),
+        ))
+        .unwrap();
+    runtime.apply_session_transport_event(SessionTransportEvent::ChildSessionViewed {
+        parent_session_id: "parent".into(),
+        child_session_id: "child".into(),
+        agent_name: "explorer".into(),
+        index: 0,
+        total: 1,
+        pool_ordinal: 1,
+        in_progress_assistant_text: None,
+        records: vec![],
+        runtime_context: event_context("child", 0),
+    });
+    first
+        .events()
+        .send(SessionTransportEvent::AssistantDelta(
+            AssistantDeltaEvent::new(" end"),
+        ))
+        .unwrap();
+    runtime.try_drain_session_events();
+    assert!(
+        matches!(runtime.state().active_timeline().items(), [TimelineItem::Assistant(message)] if message.text == "start end")
+    );
+    first.finish(crate::subagent::SubagentStatus::Completed);
+    let second = crate::session::register_test_child(&parent, "child", "run-two");
+    second
+        .events()
+        .send(SessionTransportEvent::AssistantDelta(
+            AssistantDeltaEvent::new("new"),
+        ))
+        .unwrap();
+    runtime.try_drain_session_events();
+    assert!(
+        matches!(runtime.state().active_timeline().items(), [TimelineItem::Assistant(message)] if message.text == "new")
+    );
+    runtime.apply_session_transport_event(SessionTransportEvent::ParentSessionViewed {
+        session_id: "parent".into(),
+        branch_id: ROOT_CONTEXT_BRANCH_ID.into(),
+        records: vec![],
+        model_id: None,
+        token_usage: None,
+        runtime_context: event_context("parent", 0),
+    });
+    assert_eq!(runtime.state().composer_content(), draft);
+    assert_eq!(runtime.state().input_cursor, cursor);
+    assert!(runtime.child_subscription.is_none());
+}
+
+#[test]
 fn child_view_projection_includes_records_and_in_progress_assistant_text() {
     let mut runtime = runtime();
     runtime.apply_session_transport_event(SessionTransportEvent::ChildSessionViewed {

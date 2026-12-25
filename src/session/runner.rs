@@ -37,15 +37,15 @@ pub(crate) use events::{
 use events::{
     emit_context_projection_update, emit_context_projection_updates, permission_request_event,
     permission_resolution_event, record_transcript, retry_lifecycle_event, send_optional_event,
-    send_scoped_event, tool_finished_event, tool_started_event, wrap_child_session_transport_event,
+    send_scoped_event, tool_finished_event, tool_started_event,
 };
 
 use subagent_delegate::RunnerSubagentDelegate;
 
 use crate::session::{
     AssistantDeltaEvent, ErrorEvent, NoticeEvent, NoticeId, ProcessIssueEvent, ReasoningDeltaEvent,
-    ReasoningDoneEvent, RuntimeContextDisposition, SessionEvent, TodoSnapshotEvent,
-    TokenUsageEvent, ToolCancelledEvent, ToolOutputDeltaEvent, ToolPendingEvent, UserMessageEvent,
+    ReasoningDoneEvent, RuntimeContextDisposition, TodoSnapshotEvent, TokenUsageEvent,
+    ToolCancelledEvent, ToolOutputDeltaEvent, ToolPendingEvent, UserMessageEvent,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -378,14 +378,26 @@ impl AgentRunner {
             .await
     }
 
-    fn start_turn(&self, agent: &mut Agent, trigger: TranscriptEvent) -> Result<Option<u64>> {
-        let mut sequence = None;
+    fn start_turn(
+        &self,
+        agent: &mut Agent,
+        trigger: TranscriptEvent,
+        mut user: Option<UserMessageEvent>,
+    ) -> Result<Option<UserMessageEvent>> {
         let mut checkout = None;
         agent
             .begin_turn(|start| {
                 self.record(|recorder| {
                     let before = recorder.records().len();
-                    sequence = Some(persist_turn_start(recorder, trigger, start)?);
+                    let sequence = persist_turn_start(recorder, trigger, start)?;
+                    if let Some(event) = &mut user {
+                        event.message_id = Some(format!("seq-{sequence}"));
+                    }
+                    if let Some(sender) = self.event_tx.as_ref().filter(|sender| sender.is_child())
+                        && let Some(event) = user.take()
+                    {
+                        let _ = sender.send(SessionTransportEvent::UserMessage(event));
+                    }
                     checkout = crate::projection::latest_checkout(&recorder.records()[before..])
                         .map(|(id, sequence)| (id.to_owned(), sequence));
                     Ok(())
@@ -398,7 +410,7 @@ impl AgentRunner {
         if self.child_session_id.is_none() {
             self.emit(SessionTransportEvent::TurnStarted)?;
         }
-        Ok(sequence)
+        Ok(user)
     }
 
     pub(crate) fn start_background_turn(
@@ -439,6 +451,7 @@ impl AgentRunner {
                 text: text.clone(),
                 source,
             },
+            None,
         )?;
         agent
             .append_prepared_history_item(
@@ -511,11 +524,12 @@ impl AgentRunner {
         let pending_title = self
             .pending_session_title(agent)
             .or_else(|error| self.finish_with_error(error))?;
-        let recorded_user_sequence = self.start_turn(
+        let user_event = self.start_turn(
             agent,
             TranscriptEvent::UserMessage {
                 content: prompt_content.clone(),
             },
+            Some(UserMessageEvent::from_submission(prompt.clone())),
         )?;
         emit_context_projection_updates(
             &self.event_tx,
@@ -525,9 +539,9 @@ impl AgentRunner {
             self.parent_tool_call_id.as_deref(),
         )
         .or_else(|error| self.finish_with_error(error))?;
-        let mut user_event = UserMessageEvent::from_submission(prompt.clone());
-        user_event.message_id = recorded_user_sequence.map(|sequence| format!("seq-{sequence}"));
-        self.emit(SessionTransportEvent::UserMessage(user_event))?;
+        if let Some(event) = user_event {
+            self.emit(SessionTransportEvent::UserMessage(event))?;
+        }
         if let Err(error) = self.prepare_turn_runtime(agent).await {
             if self.transcript.is_some()
                 && let Err(reload) = agent.reload_runtime_snapshot_from_provider()
@@ -704,18 +718,30 @@ impl AgentRunner {
                                     &event,
                                 );
                             }
+                            let mut detail = None;
                             let journal_effect = match transcript.as_ref() {
-                                None => JournalEffect {
-                                    persisted: false,
-                                    context_projection: ContextProjection::None,
-                                    compaction_terminal: false,
+                                None => {
+                                    detail = committed_detail(None, &event);
+                                    JournalEffect {
+                                        persisted: false,
+                                        context_projection: ContextProjection::None,
+                                        compaction_terminal: false,
+                                    }
                                 },
                                 Some(transcript) => match transcript
                                     .lock()
                                     .map_err(|_| anyhow!("transcript recorder poisoned"))
                                     .and_then(|mut recorder| {
-                                        let root_sender = sender.as_ref().filter(|_| child_session_id.is_none());
-                                        persist_runner_event(&mut recorder, &event, root_sender)
+                                        let child = sender.as_ref().filter(|sender| child_session_id.is_some() && sender.is_child());
+                                        let publisher = if child_session_id.is_some() { child } else { sender.as_ref() };
+                                        let effect = persist_runner_event(&mut recorder, &event, publisher)?;
+                                        detail = committed_detail(Some(recorder.session_id()), &event);
+                                        if let Some(child) = child
+                                            && let Some(event) = detail.take()
+                                        {
+                                            let _ = child.send(event);
+                                        }
+                                        Ok(effect)
                                     })
                                 {
                                     Ok(effect) => effect,
@@ -734,7 +760,6 @@ impl AgentRunner {
                                 let mut state = tool_batch_state.lock().await;
                                 state.reconcile(&event, journal_effect)
                             };
-                            let event = restore_for_display(&transcript, event);
                             match event {
                                 AgentEvent::ContextCompactionStarted { .. } => send_scoped_event(
                                     &sender,
@@ -863,22 +888,13 @@ impl AgentRunner {
                                         )),
                                     )?;
                                 }
-                                AgentEvent::ReasoningDone { item_id, text } => {
+                                AgentEvent::ReasoningDone { .. } => {
                                     emit_context_projection_updates(
                                         &sender,
                                         &transcript,
                                         child_session_id.as_deref(),
                                         agent_name.as_deref(),
                                         parent_tool_call_id.as_deref(),
-                                    )?;
-                                    send_scoped_event(
-                                        &sender,
-                                        child_session_id.as_deref(),
-                                        agent_name.as_deref(),
-                                        parent_tool_call_id.as_deref(),
-                                        SessionTransportEvent::ReasoningDone(ReasoningDoneEvent::new(
-                                            item_id, text,
-                                        )),
                                     )?;
                                 }
                                 AgentEvent::ModelStreamIssue {
@@ -918,20 +934,9 @@ impl AgentRunner {
                                         )),
                                     )?;
                                 }
-                                AgentEvent::ToolCallStarted {
-                                    call_id,
-                                    name,
-                                    args,
-                                } => {
-                                    let started = tool_started_event(call_id, name, args);
-                                    send_scoped_event(
-                                        &sender,
-                                        child_session_id.as_deref(),
-                                        agent_name.as_deref(),
-                                        parent_tool_call_id.as_deref(),
-                                        SessionTransportEvent::ToolStarted(started),
-                                    )?;
-                                }
+                                AgentEvent::ToolCallStarted { .. }
+                                | AgentEvent::ToolCallFinished { .. }
+                                | AgentEvent::ToolCallCancelled { .. } => {}
                                 AgentEvent::ToolOutputDelta {
                                     call_id,
                                     stream,
@@ -947,24 +952,6 @@ impl AgentRunner {
                                         )),
                                     )?;
                                 }
-                                AgentEvent::ToolCallFinished {
-                                    call_id,
-                                    name,
-                                    ok,
-                                    output,
-                                } => {
-                                    let finished =
-                                        tool_finished_event(call_id, name, ok, output.clone());
-                                    send_scoped_event(
-                                        &sender,
-                                        child_session_id.as_deref(),
-                                        agent_name.as_deref(),
-                                        parent_tool_call_id.as_deref(),
-                                        SessionTransportEvent::ToolFinished(finished),
-                                    )?;
-                                    // The durable terminal event is authoritative; the completed
-                                    // batch owns the single projection flush.
-                                }
                                 AgentEvent::ToolCallBatchFinished => {
                                     let ToolBatchReconciliationAction::FinishBatch(disposition) =
                                         reconciliation_action
@@ -979,7 +966,7 @@ impl AgentRunner {
                                         parent_tool_call_id.as_deref(),
                                         disposition,
                                     )?;
-                                    if child_session_id.is_none() {
+                                    if child_session_id.is_none() || sender.as_ref().is_some_and(SessionTransportEventSender::is_child) {
                                         send_scoped_event(
                                             &sender,
                                             child_session_id.as_deref(),
@@ -999,17 +986,6 @@ impl AgentRunner {
                                     )?;
                                 }
                                 AgentEvent::ValidationAdvisory(_) => {}
-                                AgentEvent::ToolCallCancelled { call_id, name } => {
-                                    send_scoped_event(
-                                        &sender,
-                                        child_session_id.as_deref(),
-                                        agent_name.as_deref(),
-                                        parent_tool_call_id.as_deref(),
-                                        SessionTransportEvent::ToolCancelled(ToolCancelledEvent::new(
-                                            call_id, name,
-                                        )),
-                                    )?;
-                                }
                                 AgentEvent::ToolExecutionSummary(_) => {}
                                 AgentEvent::HistoryPublished { .. } => {}
                                 AgentEvent::HistoryApplied { blocking, .. } => {
@@ -1040,7 +1016,9 @@ impl AgentRunner {
                                 }
                                 AgentEvent::TurnFinalized(_) => {}
                             }
-
+                            if let Some(detail) = detail {
+                                send_scoped_event(&sender, child_session_id.as_deref(), agent_name.as_deref(), parent_tool_call_id.as_deref(), detail)?;
+                            }
                             Ok(())
                         }
                     }
@@ -1102,17 +1080,12 @@ impl AgentRunner {
                                 permission_origin.as_deref(),
                                 parent_tool_call_id.as_deref(),
                             )?;
-                            send_optional_event(
+                            send_scoped_event(
                                 &sender,
-                                match child_session_id.clone() {
-                                    Some(child_session_id) => SessionTransportEvent::ChildSessionEvent {
-                                        child_session_id,
-                                        agent_name: permission_origin.clone(),
-                                        parent_tool_call_id: parent_tool_call_id.clone(),
-                                        event: SessionEvent::PermissionResolved(resolution),
-                                    },
-                                    None => SessionTransportEvent::PermissionResolved(resolution),
-                                },
+                                child_session_id.as_deref(),
+                                permission_origin.as_deref(),
+                                parent_tool_call_id.as_deref(),
+                                SessionTransportEvent::PermissionResolved(resolution),
                             )?;
 
                             Ok(match response {
@@ -1252,15 +1225,8 @@ impl AgentRunner {
                 recorder.session_id(),
                 &message.text,
             ));
-            Ok(())
+            self.emit(SessionTransportEvent::UserMessage(event))
         })?;
-        send_scoped_event(
-            &self.event_tx,
-            self.child_session_id.as_deref(),
-            self.permission_origin.as_deref(),
-            self.parent_tool_call_id.as_deref(),
-            SessionTransportEvent::UserMessage(event),
-        )?;
         emit_context_projection_updates(
             &self.event_tx,
             &self.transcript,
@@ -1271,20 +1237,18 @@ impl AgentRunner {
     }
 
     fn emit(&self, event: SessionTransportEvent) -> Result<()> {
-        let event = if let Some(child_session_id) = &self.child_session_id {
-            if let Some(live_text) = &self.child_live_text {
-                clear_live_text_at_child_terminal(live_text, child_session_id, &event);
-            }
-            wrap_child_session_transport_event(
-                child_session_id.clone(),
-                self.permission_origin.clone(),
-                self.parent_tool_call_id.clone(),
-                event,
-            )
-        } else {
-            event
-        };
-        send_optional_event(&self.event_tx, event)
+        if let Some(child_session_id) = &self.child_session_id
+            && let Some(live_text) = &self.child_live_text
+        {
+            clear_live_text_at_child_terminal(live_text, child_session_id, &event);
+        }
+        send_scoped_event(
+            &self.event_tx,
+            self.child_session_id.as_deref(),
+            self.permission_origin.as_deref(),
+            self.parent_tool_call_id.as_deref(),
+            event,
+        )
     }
 
     fn record<F>(&self, f: F) -> Result<()>
@@ -1332,10 +1296,10 @@ where {
 fn persist_runner_event(
     recorder: &mut TranscriptRecorder,
     event: &AgentEvent,
-    root_sender: Option<&SessionTransportEventSender>,
+    publisher: Option<&SessionTransportEventSender>,
 ) -> Result<JournalEffect> {
     let effect = persist_agent_event(recorder, event)?;
-    if let Some(sender) = root_sender
+    if let Some(sender) = publisher
         && matches!(
             event,
             AgentEvent::AssistantMessage { .. } | AgentEvent::AssistantToolCallBatch { .. }
@@ -1508,41 +1472,62 @@ fn build_subagent_event_sender(
     )
 }
 
-fn restore_for_display(
-    transcript: &Option<Arc<std::sync::Mutex<TranscriptRecorder>>>,
-    mut event: AgentEvent,
-) -> AgentEvent {
-    let Some(transcript) = transcript else {
-        return event;
+fn committed_detail(session_id: Option<&str>, event: &AgentEvent) -> Option<SessionTransportEvent> {
+    let values = || {
+        let id = session_id?;
+        let redactor = crate::redact::installed()?;
+        crate::redact::session_restore_map(&redactor, Some(id))
     };
-    let Some(redactor) = crate::redact::installed() else {
-        return event;
-    };
-    let Ok(recorder) = transcript.lock() else {
-        return event;
-    };
-    let Some(values) = crate::redact::session_restore_map(&redactor, Some(recorder.session_id()))
-    else {
-        return event;
-    };
-    match &mut event {
-        AgentEvent::ReasoningDone { text, .. } => {
-            *text = crate::redact::restore_text(&values, text);
+    Some(match event {
+        AgentEvent::ReasoningDone { item_id, text } => {
+            let text = values().map_or_else(
+                || text.clone(),
+                |values| crate::redact::restore_text(&values, text),
+            );
+            SessionTransportEvent::ReasoningDone(ReasoningDoneEvent::new(item_id, text))
         }
-        AgentEvent::ToolCallStarted { args, .. } => {
-            crate::redact::restore_value(&values, args);
-        }
-        AgentEvent::ToolCallFinished { output, .. } => {
-            if let Some(data) = output.data.as_mut() {
-                crate::redact::restore_value(&values, data);
+        AgentEvent::ToolCallStarted {
+            call_id,
+            name,
+            args,
+        } => {
+            let mut args = args.clone();
+            if let Some(values) = values() {
+                crate::redact::restore_value(&values, &mut args);
             }
-            if let Some(error) = output.error.as_mut() {
-                error.message = crate::redact::restore_text(&values, &error.message);
-            }
+            SessionTransportEvent::ToolStarted(tool_started_event(
+                call_id.clone(),
+                name.clone(),
+                args,
+            ))
         }
-        _ => {}
-    }
-    event
+        AgentEvent::ToolCallFinished {
+            call_id,
+            name,
+            ok,
+            output,
+        } => {
+            let mut output = output.clone();
+            if let Some(values) = values() {
+                if let Some(data) = output.data.as_mut() {
+                    crate::redact::restore_value(&values, data);
+                }
+                if let Some(error) = output.error.as_mut() {
+                    error.message = crate::redact::restore_text(&values, &error.message);
+                }
+            }
+            SessionTransportEvent::ToolFinished(tool_finished_event(
+                call_id.clone(),
+                name.clone(),
+                *ok,
+                output,
+            ))
+        }
+        AgentEvent::ToolCallCancelled { call_id, name } => {
+            SessionTransportEvent::ToolCancelled(ToolCancelledEvent::new(call_id, name))
+        }
+        _ => return None,
+    })
 }
 
 async fn mask_session_title(

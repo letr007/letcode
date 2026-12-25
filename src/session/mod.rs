@@ -29,6 +29,7 @@
 pub(crate) mod archive;
 pub(crate) mod authorization;
 pub mod auto_review;
+mod child;
 pub mod child_view;
 pub mod command;
 pub mod context_scope;
@@ -63,6 +64,9 @@ pub(crate) mod tasks;
 mod service_tier_fixture;
 
 #[cfg(test)]
+pub(crate) use child::register_test_child;
+pub(crate) use child::{ChildLease, ChildOwner, ChildSubscription};
+#[cfg(test)]
 pub(crate) use child_view::project_parent_session_view;
 pub(crate) use command::ActiveTurnCommandDisposition;
 pub use command::SessionCommand;
@@ -79,9 +83,11 @@ pub use event::{
     ToolCancelledEvent, ToolFinishedEvent, ToolOutcome, ToolOutputDeltaEvent, ToolPendingEvent,
     ToolStartedEvent, TurnOutcome, UserMessageEvent,
 };
+pub(crate) use handle::SessionInstanceId;
 #[cfg(test)]
 pub(crate) use recorder::ActiveContextExperiment;
 pub(crate) use recorder::{ContextScopeState, TranscriptRecorder, sync_recorder_branch};
+pub(crate) use subscription::SessionView;
 
 pub(crate) use interaction::{InteractionError, InteractionId, InteractionOutcome};
 pub use lifecycle::{prepare_new_session_package, resolve_session_prefix};

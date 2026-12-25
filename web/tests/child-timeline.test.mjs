@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { childTimeline } from "../src/components/childTimeline.ts";
+import { appendChildDelta, childTimeline } from "../src/components/childTimeline.ts";
 import { compactReasoningRows } from "../src/components/reasoning.ts";
 
 const tool = (call_id, status = "success") => ({ call_id, name: "fs__read", status });
@@ -43,4 +43,18 @@ test("child reasoning uses the same compact rows for history and active steps", 
   assert.deepEqual(active.rows, [timeline.steps[0]]);
   assert.deepEqual([...active.titles.values()], ["Following up"]);
   assert.equal(timeline.steps[1].reasoning_done, false);
+});
+
+test("a pending history call shows its live child output until the result is committed", () => {
+  const active = { steps: [step([{ ...tool("read", "running"), output: "first" }])] };
+  appendChildDelta(active, { kind: "tool_output_delta", call_id: "read", chunk: " second" });
+  appendChildDelta(active, { kind: "reasoning_delta", item_id: "r", delta: "plan" });
+  appendChildDelta(active, { kind: "assistant_delta", delta: "done" });
+  const pending = childTimeline([message("m", [tool("read", "pending")])], active);
+  assert.equal(pending.messages[0].tools[0].output, "first second");
+  assert.equal(pending.steps.length, 1);
+  assert.equal(pending.steps[0].reasoning, "plan");
+  assert.equal(pending.steps[0].assistant_text, "done");
+  const completed = childTimeline([message("m", [{ ...tool("read"), output: "saved" }])], active);
+  assert.equal(completed.messages[0].tools[0].output, "saved");
 });

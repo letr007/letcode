@@ -32,7 +32,7 @@ pub struct SubagentEventSender {
     emit_status: EmitFn,
     emit_error: EmitFn,
     run_prompt: PromptFn,
-    parent_tool_call_id: Option<String>,
+    pub(super) parent_tool_call_id: Option<String>,
 }
 
 impl SubagentEventSender {

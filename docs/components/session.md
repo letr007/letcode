@@ -430,6 +430,7 @@ SessionManager 从 EventStore 的[会话索引](storage.md#会话发现索引)�
 - `src/session/queue.rs` 定义输入、设置变更和配置更新在队列中的表示。
 - `src/session/output.rs` 保留生成中的回复和推理，为每次工具调用和每条用户 Shell 命令维护输出窗口。
 - `src/session/engine.rs` 处理会话命令和执行事件。
+- `src/session/child.rs` 按主会话登记子会话实例，向直接父会话和主会话报告进度与交互请求。
 - `src/session/interaction.rs` 管理审批和问答，校验并交付答复，通知各端结束等待。
 - `src/session/engine/config_reload.rs` 处理配置热重载、指纹比对与路由重装逻辑。
 - `src/session/tasks.rs` 按所属会话跟踪后台 Shell 和子代理的运行、停止和完成状态。

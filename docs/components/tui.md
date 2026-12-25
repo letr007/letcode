@@ -113,6 +113,7 @@ TUI 内置英文和简体中文。
 - `src/tui/terminal.rs` 管理终端初始化、原始输入模式和终端恢复。
 - `src/tui/runtime.rs` 处理事件、输入动作、弹窗和视图切换。
 - `src/tui/runtime/queue.rs` 显示排队输入和待生效的设置。
+- `src/tui/runtime/child.rs` 切换子会话的只读视图，接收当前子会话的实时输出。
 - `src/tui/runtime/interaction.rs` 管理审批和问答的展示顺序。
 - `src/tui/runtime/history_tree_dialog.rs` 展示历史树条目和节点详情。
 - `src/tui/timeline.rs` 管理时间线条目和事件投影。

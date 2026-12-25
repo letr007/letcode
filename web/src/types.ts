@@ -150,6 +150,19 @@ export interface ChildSessionsResponse {
   children: ChildSessionView[];
 }
 
+export type ChildOutput =
+  | { kind: "snapshot"; active_turn: ActiveTurnView; messages?: HistoryMessageView[]; refresh?: boolean }
+  | { kind: "assistant_delta"; message_id?: string | null; delta: string }
+  | { kind: "reasoning_delta"; item_id: string; delta: string }
+  | { kind: "tool_output_delta"; call_id: string; chunk: string }
+  | { kind: "closed" };
+
+export interface ChildFrame extends SessionTarget {
+  child_session_id: string;
+  child_instance_id: string | null;
+  output: ChildOutput;
+}
+
 export interface ChildSessionMessagesResponse {
   parent_session_id: string;
   child_session_id: string;
