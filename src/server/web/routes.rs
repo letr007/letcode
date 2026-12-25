@@ -461,6 +461,7 @@ async fn ensure_session_id_in_workspace(
     state: &AppState,
     session_id: &str,
 ) -> Result<(), ApiError> {
+    let session_id = session_id.trim();
     if session_id == "current" {
         return Ok(());
     }

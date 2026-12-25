@@ -671,6 +671,7 @@ async fn child_outputs_are_scoped_to_the_open_drawer_and_keep_the_parent_cursor(
 async fn sse_coalescing_order_replay_and_resync() {
     let mut harness = TestHarness::start(Vec::new(), false, 5).await;
     let client = harness.client();
+    let (_, cursor, _, mut updates) = harness.bridge.replay_and_subscribe(None, None);
 
     harness
         .event_tx
@@ -715,8 +716,17 @@ async fn sse_coalescing_order_replay_and_resync() {
         })
         .unwrap();
 
-    // Wait briefly for the bridge loop to process all events
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    tokio::time::timeout(Duration::from_secs(2), async move {
+        for seq in cursor + 1.. {
+            let event = updates.recv().await.unwrap();
+            assert_eq!(event.seq, seq);
+            if event.event_type == "turn_finished" {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
 
     // Replay from seq 1 (after turn_started) using Last-Event-ID
     let resp = client
@@ -4905,16 +4915,15 @@ async fn worker_router_is_workspace_scoped_and_rejects_global_redact() {
         .unwrap();
     assert_eq!(config.status(), StatusCode::NOT_FOUND);
 
-    let foreign = TranscriptRecord {
-        session_id: "foreign".into(),
-        sequence: 1,
-        timestamp_ms: 1,
-        context_branch_id: None,
-        event: TranscriptEvent::SessionWorkspace {
-            root: "/other/workspace".into(),
+    let foreign = workspace_record("foreign", &tmp.path().join("other"));
+    let message = TranscriptRecord {
+        sequence: 2,
+        event: TranscriptEvent::UserMessage {
+            content: UserMessageContent::from("other workspace"),
         },
+        ..foreign.clone()
     };
-    let foreign_lines = [foreign]
+    let foreign_lines = [foreign, message]
         .iter()
         .map(|record| serde_json::to_string(record).unwrap())
         .collect::<Vec<_>>()
@@ -4925,21 +4934,15 @@ async fn worker_router_is_workspace_scoped_and_rejects_global_redact() {
     )
     .unwrap();
 
-    let messages = client
-        .get(format!("http://{addr}/v1/sessions/foreign/messages"))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(messages.status(), StatusCode::NOT_FOUND);
-
-    let encoded = client
-        .get(format!("http://{addr}/v1/sessions/fore%69gn/messages"))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(encoded.status(), StatusCode::NOT_FOUND);
+    for id in ["foreign", "fore%69gn", "%20foreign%20", "%20fore%20"] {
+        let messages = client
+            .get(format!("http://{addr}/v1/sessions/{id}/messages"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(messages.status(), StatusCode::NOT_FOUND, "{id}");
+    }
 
     task.abort();
 }
