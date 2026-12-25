@@ -742,7 +742,6 @@ impl ServerBridge {
         submission_id: String,
         content: UserMessageContent,
     ) -> Result<(), ApiError> {
-        self.ensure_idle()?;
         let target_entry_id = target_entry_id.trim().to_string();
         if target_entry_id.is_empty() {
             return Err(ApiError::bad_request("target_entry_id must not be empty"));
@@ -761,11 +760,15 @@ impl ServerBridge {
             .map_err(|error| ApiError::conflict(error.to_string()))
     }
 
-    pub(crate) fn cancel_queued_prompt(&self, submission_id: String) -> Result<(), ApiError> {
+    pub(crate) async fn cancel_queued_prompt(&self, submission_id: String) -> Result<(), ApiError> {
         if submission_id.trim().is_empty() {
             return Err(ApiError::bad_request("submission_id must not be empty"));
         }
-        self.submit_command(SessionCommand::CancelQueuedPrompt(submission_id))
+        self.ingress
+            .handle()
+            .withdraw_prompt(submission_id)
+            .await
+            .map_err(|error| ApiError::conflict(error.to_string()))
     }
 
     pub(crate) fn shells(&self) -> Vec<ShellView> {
@@ -928,33 +931,25 @@ impl ServerBridge {
         }
     }
 
-    pub(crate) fn ensure_idle(&self) -> Result<(), ApiError> {
-        let status = self
-            .state
-            .read()
-            .expect("bridge state lock poisoned")
-            .session
-            .status;
-        if status != SessionRunStatus::Idle {
-            return Err(ApiError::conflict(
-                "operation is not available while a turn or compaction is running",
-            ));
-        }
-        Ok(())
+    async fn submit_idle(&self, command: SessionCommand) -> Result<(), ApiError> {
+        self.ingress
+            .handle()
+            .submit_confirmed(command)
+            .await
+            .map_err(|error| ApiError::conflict(error.to_string()))
     }
 
-    pub(crate) fn new_session(&self) -> Result<(), ApiError> {
-        self.ensure_idle()?;
-        self.submit_command(SessionCommand::NewSession)
+    pub(crate) async fn new_session(&self) -> Result<(), ApiError> {
+        self.submit_idle(SessionCommand::NewSession).await
     }
 
-    pub(crate) fn resume_session(&self, session_id: String) -> Result<(), ApiError> {
-        self.ensure_idle()?;
+    pub(crate) async fn resume_session(&self, session_id: String) -> Result<(), ApiError> {
         let session_id = session_id.trim().to_string();
         if session_id.is_empty() {
             return Err(ApiError::bad_request("session_id must not be empty"));
         }
-        self.submit_command(SessionCommand::ResumeSession(session_id))
+        self.submit_idle(SessionCommand::ResumeSession(session_id))
+            .await
     }
 
     pub(crate) fn rename_session(&self, session_id: &str, title: String) -> Result<(), ApiError> {
@@ -971,12 +966,11 @@ impl ServerBridge {
         self.submit_command(SessionCommand::RenameSession(title))
     }
 
-    pub(crate) fn navigate_history(
+    pub(crate) async fn navigate_history(
         &self,
         session_id: &str,
         target_entry_id: String,
     ) -> Result<(), ApiError> {
-        self.ensure_idle()?;
         let target_entry_id = target_entry_id.trim().to_string();
         if target_entry_id.is_empty() {
             return Err(ApiError::bad_request("target_entry_id must not be empty"));
@@ -985,7 +979,8 @@ impl ServerBridge {
         if session_id != "current" && session_id != current {
             return Err(ApiError::conflict("the active session has changed"));
         }
-        self.submit_command(SessionCommand::NavigateHistory { target_entry_id })
+        self.submit_idle(SessionCommand::NavigateHistory { target_entry_id })
+            .await
     }
 
     pub(crate) async fn select_history_entry(
@@ -993,26 +988,22 @@ impl ServerBridge {
         session_id: String,
         entry_id: String,
     ) -> Result<Option<UserMessageContent>, ApiError> {
-        self.ensure_idle()?;
         self.ingress
             .select_history_entry(session_id, entry_id)
             .await
             .map_err(|error| ApiError::conflict(error.to_string()))
     }
 
-    pub(crate) fn undo(&self) -> Result<(), ApiError> {
-        self.ensure_idle()?;
-        self.submit_command(SessionCommand::Undo)
+    pub(crate) async fn undo(&self) -> Result<(), ApiError> {
+        self.submit_idle(SessionCommand::Undo).await
     }
 
-    pub(crate) fn redo(&self) -> Result<(), ApiError> {
-        self.ensure_idle()?;
-        self.submit_command(SessionCommand::Redo)
+    pub(crate) async fn redo(&self) -> Result<(), ApiError> {
+        self.submit_idle(SessionCommand::Redo).await
     }
 
-    pub(crate) fn compact(&self) -> Result<(), ApiError> {
-        self.ensure_idle()?;
-        self.submit_command(SessionCommand::Compact)
+    pub(crate) async fn compact(&self) -> Result<(), ApiError> {
+        self.submit_idle(SessionCommand::Compact).await
     }
 
     pub(crate) fn update_settings(

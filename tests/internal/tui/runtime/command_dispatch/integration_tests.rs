@@ -221,7 +221,7 @@ fn input_waiting_for_a_setting_can_be_cancelled_before_a_turn_starts() {
         engine.try_recv_control().unwrap();
     }
     assert!(
-        matches!(engine.try_recv_control(), Ok(SessionEngineControl::Command(crate::session::engine::SessionEngineCommand::CancelQueuedPrompt(cancelled))) if cancelled == id)
+        matches!(engine.try_recv_control(), Ok(SessionEngineControl::Command(crate::session::engine::SessionEngineCommand::CancelQueuedPrompt(cancelled))) if cancelled.submission_id == id && cancelled.reply.is_none())
     );
     published
         .send(SessionTransportEvent::PromptCancelled { submission_id: id })

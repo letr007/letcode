@@ -4256,6 +4256,10 @@ max_output_tokens = 4096
                     }
                 }
                 if cancel_active {
+                    let busy = ingress.handle().submit_confirmed(SessionCommand::Compact).await.unwrap_err();
+                    assert_eq!(busy.to_string(), "Turn still running");
+                    let error = ingress.handle().withdraw_prompt("target".into()).await.unwrap_err();
+                    assert_eq!(error.to_string(), "Prompt 'target' is no longer queued");
                     ingress.submit(SessionCommand::CancelQueuedPrompt("target".into())).unwrap();
                     loop {
                         match events.recv().await.unwrap() {
@@ -4366,7 +4370,7 @@ max_output_tokens = 4096
                 to: peer_address.clone(),
                 message: "peer input".into(),
             }));
-            ingress.submit(SessionCommand::CancelQueuedPrompt("prompt-2".into())).unwrap();
+            ingress.handle().withdraw_prompt("prompt-2".into()).await.unwrap();
             let queued = |id: &str| SessionEngineCommand::Prompt(
                 crate::user_content::UserMessageSubmission::new(id, crate::user_content::UserMessageContent::from(id)),
             );

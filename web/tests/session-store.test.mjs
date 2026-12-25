@@ -908,11 +908,16 @@ test("a queued skill dispatched during withdrawal stays in the timeline", async 
   const pending = app.cancelPrompt(queued.submission_id, () => { restored = true; });
   emit(102, "user_message", queued);
   emit(103, "user_message", { ...queued, message_id: "seq-8" });
-  deletion.resolve(new Response(null, { status: 202 }));
-  await pending;
+  deletion.resolve(Response.json({
+    error: { code: "conflict", message: "Prompt 'running' is no longer queued" },
+  }, { status: 409 }));
+  assert.equal(await pending, false);
+  assert.equal(app.store.errorBanner?.code, "conflict");
+  assert.equal(latestSource(), source);
   assert.equal(restored, false);
   assert.equal(app.store.messages.length, 1);
   const message = app.store.messages[0];
+  assert.equal(message.id, "seq-8");
   assert.deepEqual(message.selected_skills, ["review"]);
   assert.ok(hasComposerInput("", message.attachments, message.selected_skills));
 });

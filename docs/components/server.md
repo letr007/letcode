@@ -69,6 +69,10 @@ Web UI 通过 `POST /v1/sessions` 新建会话。请求体可包含五项[初始
 
 指定会话没有活动实例时，读取该实例的视图、订阅其事件和提交命令都返回 `404 Not Found`。同一会话已换成新实例时，针对旧实例的命令返回 `409 Conflict`。例如，迟到的中断请求只对原实例有效，新实例的回合继续运行。
 
+调用 `DELETE /v1/prompts/{submission_id}` 时，Session 按处理请求时的队列撤回消息。撤回成功后，Web Server 返回 `202 Accepted`。消息已离开队列时返回 `409 Conflict`，当前回合继续运行。
+
+Session 在回合执行或手动整理期间拒绝历史导航、从历史重发消息和再次整理。Web Server 返回 `409 Conflict`。
+
 客户端通过 `POST /v1/sessions/{id}/close?instance_id=…` [关闭实例](session.md#关闭会话)。服务端停止接受该实例的命令，结束详情订阅，返回 `204 No Content`。实例在后台清理资源。客户端紧接着请求删除会话时，服务端等清理完成后再删除历史。
 
 ## 重复提交

@@ -8,6 +8,10 @@ use super::*;
 /// [`SessionCommand`] through [`SessionEngineIngress`] instead.
 #[derive(Debug)]
 pub(crate) enum SessionEngineCommand {
+    IdleRequest {
+        command: SessionCommand,
+        reply: tokio::sync::oneshot::Sender<Result<()>>,
+    },
     ConfigUpdate(crate::configuration::ConfigUpdate),
     Prompt(crate::user_content::UserMessageSubmission),
     RunShell {
@@ -27,7 +31,7 @@ pub(crate) enum SessionEngineCommand {
         prompt: crate::user_content::UserMessageSubmission,
         reply: Option<tokio::sync::oneshot::Sender<Result<()>>>,
     },
-    CancelQueuedPrompt(String),
+    CancelQueuedPrompt(PromptWithdrawal),
     CancelPrompt(String),
     PeerMessage(Arc<crate::peer::PeerMessage>),
     BackgroundSubagentCompleted {
@@ -92,6 +96,12 @@ impl SessionEngineCommand {
         command: SessionCommand,
         reply: Option<tokio::sync::oneshot::Sender<Result<()>>>,
     ) -> Self {
+        if command.active_turn_disposition() == crate::session::ActiveTurnCommandDisposition::Reject
+            && !matches!(command, SessionCommand::SubmitPromptFromHistory { .. })
+            && let Some(reply) = reply
+        {
+            return Self::IdleRequest { command, reply };
+        }
         match command {
             SessionCommand::SubmitPrompt(prompt) => Self::Prompt(prompt),
             SessionCommand::RunShell { id, command } => Self::RunShell { id, command, reply },
@@ -104,7 +114,12 @@ impl SessionEngineCommand {
                 prompt,
                 reply,
             },
-            SessionCommand::CancelQueuedPrompt(id) => Self::CancelQueuedPrompt(id),
+            SessionCommand::CancelQueuedPrompt(submission_id) => {
+                Self::CancelQueuedPrompt(PromptWithdrawal {
+                    submission_id,
+                    reply,
+                })
+            }
             SessionCommand::Compact => Self::Compact,
             SessionCommand::ShowHistoryTree => Self::ShowHistoryTree,
             SessionCommand::Undo => Self::Undo,
@@ -161,6 +176,7 @@ pub(crate) fn session_engine_command_as_session_command(
     command: &SessionEngineCommand,
 ) -> Option<crate::session::SessionCommand> {
     match command {
+        SessionEngineCommand::IdleRequest { command, .. } => Some(command.clone()),
         SessionEngineCommand::ShowHistoryTree => {
             Some(crate::session::SessionCommand::ShowHistoryTree)
         }
@@ -234,8 +250,8 @@ pub(crate) fn session_engine_command_as_session_command(
         SessionEngineCommand::ToggleMcpServer(server_name) => Some(
             crate::session::SessionCommand::ToggleMcpServer(server_name.clone()),
         ),
-        SessionEngineCommand::CancelQueuedPrompt(id) => Some(
-            crate::session::SessionCommand::CancelQueuedPrompt(id.clone()),
+        SessionEngineCommand::CancelQueuedPrompt(request) => Some(
+            crate::session::SessionCommand::CancelQueuedPrompt(request.submission_id.clone()),
         ),
         SessionEngineCommand::Prompt(_)
         | SessionEngineCommand::SubmitPromptFromHistory { .. }
@@ -331,48 +347,7 @@ pub(crate) fn handle_active_turn_command(
         return;
     }
 
-    if let SessionEngineCommand::SubmitPromptFromHistory {
-        reply: Some(reply), ..
-    } = command
-    {
-        let _ = reply.send(Err(anyhow!(
-            "history navigation is unavailable while a turn is active"
-        )));
-        return;
-    }
-    if let SessionEngineCommand::SelectHistoryEntry {
-        reply: Some((_, reply)),
-        ..
-    } = command
-    {
-        let _ = reply.send(Err(anyhow!(
-            "history navigation is unavailable while a turn is active"
-        )));
-        return;
-    }
-    match &command {
-        SessionEngineCommand::Undo | SessionEngineCommand::Redo => {
-            let _ = session_transport_tx.send(SessionTransportEvent::Notice(
-                NoticeEvent::info("history navigation is unavailable while a turn is active")
-                    .with_message_id(NoticeId::HistoryNavigationUnavailable),
-            ));
-            return;
-        }
-        SessionEngineCommand::ShowHistoryTree
-        | SessionEngineCommand::NavigateHistory { .. }
-        | SessionEngineCommand::SelectHistoryEntry { .. }
-        | SessionEngineCommand::SubmitPromptFromHistory { .. } => {
-            let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
-                "history navigation is unavailable while a turn is active",
-            )));
-            return;
-        }
-        _ => {}
-    }
-
-    let disposition = session_engine_command_as_session_command(&command)
-        .map(|command| command.active_turn_disposition())
-        .unwrap_or(crate::session::ActiveTurnCommandDisposition::Defer);
+    let disposition = active_disposition(&command);
     match disposition {
         crate::session::ActiveTurnCommandDisposition::Defer => {
             park_active_turn_command(
@@ -383,17 +358,85 @@ pub(crate) fn handle_active_turn_command(
             );
         }
         crate::session::ActiveTurnCommandDisposition::Reject => {
-            if matches!(command, SessionEngineCommand::Compact) {
-                let _ = session_transport_tx.send(SessionTransportEvent::ManualCompactionStarted);
-            }
-            let _ = session_transport_tx.send(SessionTransportEvent::Notice(
-                NoticeEvent::info("Turn still running").with_message_id(NoticeId::TurnRunning),
-            ));
+            reject_busy(command, session_transport_tx, false)
         }
         crate::session::ActiveTurnCommandDisposition::QueuePrompt
         | crate::session::ActiveTurnCommandDisposition::Immediate
         | crate::session::ActiveTurnCommandDisposition::Interrupt => {
             unreachable!("active turn command is handled before the deferred fallback")
+        }
+    }
+}
+
+fn active_disposition(
+    command: &SessionEngineCommand,
+) -> crate::session::ActiveTurnCommandDisposition {
+    use crate::session::ActiveTurnCommandDisposition;
+    if matches!(
+        command,
+        SessionEngineCommand::SubmitPromptFromHistory { .. }
+    ) {
+        return ActiveTurnCommandDisposition::Reject;
+    }
+    session_engine_command_as_session_command(command)
+        .map(|command| command.active_turn_disposition())
+        .unwrap_or(ActiveTurnCommandDisposition::Defer)
+}
+
+pub(super) fn reject_busy(
+    command: SessionEngineCommand,
+    events: &SessionTransportEventSender,
+    compacting: bool,
+) {
+    let history = if compacting {
+        "history navigation is unavailable during manual compaction"
+    } else {
+        "history navigation is unavailable while a turn is active"
+    };
+    let busy = if compacting {
+        "Manual compaction is still running"
+    } else {
+        "Turn still running"
+    };
+    match command {
+        SessionEngineCommand::IdleRequest { reply, .. } => {
+            let _ = reply.send(Err(anyhow!(busy)));
+        }
+        SessionEngineCommand::SubmitPromptFromHistory {
+            reply: Some(reply), ..
+        } => {
+            let _ = reply.send(Err(anyhow!(history)));
+        }
+        SessionEngineCommand::SelectHistoryEntry {
+            reply: Some((_, reply)),
+            ..
+        } => {
+            let _ = reply.send(Err(anyhow!(history)));
+        }
+        SessionEngineCommand::Undo | SessionEngineCommand::Redo => {
+            let notice = NoticeEvent::info(history);
+            let _ = events.send(SessionTransportEvent::Notice(if compacting {
+                notice
+            } else {
+                notice.with_message_id(NoticeId::HistoryNavigationUnavailable)
+            }));
+        }
+        SessionEngineCommand::ShowHistoryTree
+        | SessionEngineCommand::NavigateHistory { .. }
+        | SessionEngineCommand::SelectHistoryEntry { .. }
+        | SessionEngineCommand::SubmitPromptFromHistory { .. } => {
+            let _ = events.send(SessionTransportEvent::Error(ErrorEvent::new(history)));
+        }
+        _ => {
+            if matches!(command, SessionEngineCommand::Compact) {
+                let _ = events.send(SessionTransportEvent::ManualCompactionStarted);
+            }
+            let notice = NoticeEvent::info(busy);
+            let _ = events.send(SessionTransportEvent::Notice(if compacting {
+                notice
+            } else {
+                notice.with_message_id(NoticeId::TurnRunning)
+            }));
         }
     }
 }
@@ -411,7 +454,8 @@ pub(crate) enum ManualCompactionOperation<T> {
     Interrupted,
     Shutdown,
     Completed(T),
-    Withdrawal(SessionTransportEvent),
+    Rejected(SessionEngineCommand),
+    Withdrawal(PromptWithdrawal, bool),
     /// Serviced while the compaction future stays pinned: reading a transcript
     /// does not touch the agent, so manual compaction no longer has to finish
     /// before the child view can be opened.
@@ -457,30 +501,48 @@ fn cancel_prompt_before(
     true
 }
 
-pub(super) fn withdrawal_event(submission_id: String, removed: bool) -> SessionTransportEvent {
-    if removed {
-        SessionTransportEvent::PromptCancelled { submission_id }
-    } else {
-        SessionTransportEvent::Notice(NoticeEvent::new(
-            format!("Prompt '{submission_id}' is no longer queued"),
-            NoticeKind::RecoverableError,
-        ))
+#[derive(Debug)]
+pub(crate) struct PromptWithdrawal {
+    pub(crate) submission_id: String,
+    pub(crate) reply: Option<tokio::sync::oneshot::Sender<Result<()>>>,
+}
+
+impl PromptWithdrawal {
+    pub(super) fn complete(self, removed: bool, events: &SessionTransportEventSender) {
+        let Self {
+            submission_id,
+            reply,
+        } = self;
+        if removed {
+            let result = events.send(SessionTransportEvent::PromptCancelled { submission_id });
+            if let Some(reply) = reply {
+                let _ = reply.send(result.map_err(Into::into));
+            }
+            return;
+        }
+        let message = format!("Prompt '{submission_id}' is no longer queued");
+        if let Some(reply) = reply {
+            let _ = reply.send(Err(anyhow!(message)));
+        } else {
+            let _ = events.send(SessionTransportEvent::Notice(NoticeEvent::new(
+                message,
+                NoticeKind::RecoverableError,
+            )));
+        }
     }
 }
 
 fn take_queued_withdrawal(
     commands: &mut VecDeque<SessionEngineCommand>,
-) -> Option<SessionTransportEvent> {
-    let (index, id) = commands
+) -> Option<(PromptWithdrawal, bool)> {
+    let index = commands
         .iter()
-        .enumerate()
-        .find_map(|(index, command)| match command {
-            SessionEngineCommand::CancelQueuedPrompt(id) => Some((index, id.clone())),
-            _ => None,
-        })?;
-    commands.remove(index);
-    let removed = cancel_prompt_before(commands, &id, index);
-    Some(withdrawal_event(id, removed))
+        .position(|command| matches!(command, SessionEngineCommand::CancelQueuedPrompt(_)))?;
+    let SessionEngineCommand::CancelQueuedPrompt(request) = commands.remove(index)? else {
+        unreachable!("selected a withdrawal")
+    };
+    let removed = cancel_prompt_before(commands, &request.submission_id, index);
+    Some((request, removed))
 }
 
 pub(super) fn discard_queued_peer_messages(commands: &mut VecDeque<SessionEngineCommand>) {
@@ -559,7 +621,7 @@ fn drain_queued_session_controls(
 #[derive(Debug)]
 pub(crate) enum IdleSessionOperation {
     Command(SessionEngineCommand),
-    Withdrawal(SessionTransportEvent),
+    Withdrawal(PromptWithdrawal, bool),
     Interrupt,
 }
 
@@ -634,9 +696,9 @@ pub(crate) async fn next_idle_session_operation(
     if !matches!(
         deferred_commands.front(),
         Some(SessionEngineCommand::CancelPrompt(_))
-    ) && let Some(event) = take_queued_withdrawal(deferred_commands)
+    ) && let Some((request, removed)) = take_queued_withdrawal(deferred_commands)
     {
-        return Some(IdleSessionOperation::Withdrawal(event));
+        return Some(IdleSessionOperation::Withdrawal(request, removed));
     }
     deferred_commands
         .pop_front()
@@ -807,8 +869,13 @@ where
         if let Some(navigation) = drained.navigation {
             return ManualCompactionOperation::Navigation(navigation);
         }
-        if let Some(event) = take_queued_withdrawal(deferred_commands) {
-            return ManualCompactionOperation::Withdrawal(event);
+        if let Some((request, removed)) = take_queued_withdrawal(deferred_commands) {
+            return ManualCompactionOperation::Withdrawal(request, removed);
+        }
+        if let Some(index) = deferred_commands.iter().position(|command| {
+            active_disposition(command) == crate::session::ActiveTurnCommandDisposition::Reject
+        }) {
+            return ManualCompactionOperation::Rejected(deferred_commands.remove(index).unwrap());
         }
 
         tokio::select! {

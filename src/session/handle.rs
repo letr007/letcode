@@ -149,12 +149,17 @@ impl SessionHandle {
         .await
     }
 
+    pub(crate) async fn withdraw_prompt(&self, submission_id: String) -> anyhow::Result<()> {
+        self.submit_confirmed(SessionCommand::CancelQueuedPrompt(submission_id))
+            .await
+    }
+
     pub(crate) async fn start_shell(&self, id: String, command: String) -> anyhow::Result<()> {
         self.submit_confirmed(SessionCommand::RunShell { id, command })
             .await
     }
 
-    async fn submit_confirmed(&self, command: SessionCommand) -> anyhow::Result<()> {
+    pub(crate) async fn submit_confirmed(&self, command: SessionCommand) -> anyhow::Result<()> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.send(SessionEngineControl::Command(
             SessionEngineCommand::with_receipt(command, Some(tx)),

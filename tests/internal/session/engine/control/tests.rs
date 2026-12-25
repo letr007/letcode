@@ -25,12 +25,16 @@ async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
         drained.navigation,
         Some(ManualCompactionNavigation::ViewChild { .. })
     ));
+    let (reply, received) = tokio::sync::oneshot::channel();
     for command in [
         SessionEngineCommand::Prompt(crate::user_content::UserMessageSubmission::new(
             "queued",
             "question".into(),
         )),
-        SessionEngineCommand::CancelQueuedPrompt("queued".into()),
+        SessionEngineCommand::with_receipt(
+            SessionCommand::CancelQueuedPrompt("queued".into()),
+            Some(reply),
+        ),
     ] {
         control_tx
             .send(SessionEngineControl::Command(command))
@@ -38,11 +42,53 @@ async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
     }
     let operation = std::future::ready(());
     tokio::pin!(operation);
-    assert!(matches!(
-        select_manual_compaction_operation(&mut control_rx, &mut deferred_commands, operation.as_mut()).await,
-        ManualCompactionOperation::Withdrawal(SessionTransportEvent::PromptCancelled { submission_id })
-            if submission_id == "queued"
-    ));
+    let ManualCompactionOperation::Withdrawal(request, removed) =
+        select_manual_compaction_operation(
+            &mut control_rx,
+            &mut deferred_commands,
+            operation.as_mut(),
+        )
+        .await
+    else {
+        panic!("expected withdrawal")
+    };
+    let (events, mut output) = SessionTransportEventSender::channel();
+    request.complete(removed, &events);
+    received.await.unwrap().unwrap();
+    assert!(
+        matches!(output.try_recv(), Ok(SessionTransportEvent::PromptCancelled { submission_id }) if submission_id == "queued")
+    );
+    for command in [
+        SessionCommand::Undo,
+        SessionCommand::Compact,
+        SessionCommand::NewSession,
+        SessionCommand::SubmitPromptFromHistory {
+            target_entry_id: "entry-1".into(),
+            prompt: crate::user_content::UserMessageSubmission::new("retry", "question".into()),
+        },
+    ] {
+        let (reply, response) = tokio::sync::oneshot::channel();
+        deferred_commands.push_back(SessionEngineCommand::with_receipt(command, Some(reply)));
+        let ManualCompactionOperation::Rejected(command) = select_manual_compaction_operation(
+            &mut control_rx,
+            &mut deferred_commands,
+            operation.as_mut(),
+        )
+        .await
+        else {
+            panic!("busy commands should not wait for compaction to complete")
+        };
+        reject_busy(command, &events, true);
+        assert!(
+            response
+                .await
+                .unwrap()
+                .unwrap_err()
+                .to_string()
+                .contains("compaction")
+        );
+    }
+    assert!(output.try_recv().is_err());
     assert!(matches!(
         deferred_commands.pop_front(),
         Some(SessionEngineCommand::SetModel(model)) if model == "next"
@@ -177,14 +223,15 @@ async fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
     let mut deferred = VecDeque::from([peer_message("fourth"), prompt("fifth")]);
     enqueue_deferred_command(
         &mut deferred,
-        SessionEngineCommand::CancelQueuedPrompt("cancel".into()),
+        SessionEngineCommand::from_session_command(SessionCommand::CancelQueuedPrompt(
+            "cancel".into(),
+        )),
     );
     flush_parked_commands(&mut deferred, &mut parked);
     let (tx, mut rx) = mpsc::unbounded_channel();
     assert!(matches!(
         next_idle_session_operation(&mut rx, &mut deferred).await,
-        Some(IdleSessionOperation::Withdrawal(SessionTransportEvent::PromptCancelled { submission_id }))
-            if submission_id == "cancel"
+        Some(IdleSessionOperation::Withdrawal(request, true)) if request.submission_id == "cancel"
     ));
     let labels: Vec<_> = deferred
         .into_iter()
@@ -202,8 +249,12 @@ async fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
     let mut deferred = VecDeque::new();
     for command in [
         prompt("first"),
-        SessionEngineCommand::CancelQueuedPrompt("first".into()),
-        SessionEngineCommand::CancelQueuedPrompt("first".into()),
+        SessionEngineCommand::from_session_command(SessionCommand::CancelQueuedPrompt(
+            "first".into(),
+        )),
+        SessionEngineCommand::from_session_command(SessionCommand::CancelQueuedPrompt(
+            "first".into(),
+        )),
         prompt("second"),
     ] {
         tx.send(SessionEngineControl::Command(command)).unwrap();
@@ -213,16 +264,21 @@ async fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
         next_idle_session_operation(&mut rx, &mut deferred).await,
         Some(IdleSessionOperation::Interrupt)
     ));
-    assert!(matches!(
-        next_idle_session_operation(&mut rx, &mut deferred).await,
-        Some(IdleSessionOperation::Withdrawal(SessionTransportEvent::PromptCancelled { submission_id }))
-            if submission_id == "first"
-    ));
-    assert!(matches!(
-        next_idle_session_operation(&mut rx, &mut deferred).await,
-        Some(IdleSessionOperation::Withdrawal(SessionTransportEvent::Notice(notice)))
-            if notice.kind == NoticeKind::RecoverableError
-    ));
+    let (events, mut output) = SessionTransportEventSender::channel();
+    for _ in 0..2 {
+        let Some(IdleSessionOperation::Withdrawal(request, removed)) =
+            next_idle_session_operation(&mut rx, &mut deferred).await
+        else {
+            panic!("expected withdrawal")
+        };
+        request.complete(removed, &events);
+    }
+    assert!(
+        matches!(output.try_recv(), Ok(SessionTransportEvent::PromptCancelled { submission_id }) if submission_id == "first")
+    );
+    assert!(
+        matches!(output.try_recv(), Ok(SessionTransportEvent::Notice(notice)) if notice.kind == NoticeKind::RecoverableError)
+    );
     assert!(matches!(
         next_idle_session_operation(&mut rx, &mut deferred).await,
         Some(IdleSessionOperation::Command(SessionEngineCommand::Prompt(prompt)))

@@ -1605,6 +1605,51 @@ async fn prompt_submission_projects_idle_immediately_and_queues_while_running() 
 }
 
 #[tokio::test]
+async fn prompt_withdrawal_waits_for_the_sessions_decision() {
+    let mut h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let url = h.instance_url("/v1/prompts/queued?session_id=sess-test-1");
+    for removed in [true, false] {
+        let response = client.delete(&url).bearer_auth(&h.token).send();
+        let decide = async {
+            let SessionEngineControl::Command(SessionEngineCommand::CancelQueuedPrompt(request)) =
+                h.engine.recv_control().await.unwrap()
+            else {
+                panic!("expected withdrawal")
+            };
+            assert_eq!(request.submission_id, "queued");
+            let answer = if removed {
+                h.event_tx
+                    .send(SessionTransportEvent::PromptCancelled {
+                        submission_id: request.submission_id,
+                    })
+                    .unwrap();
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("Prompt 'queued' is no longer queued"))
+            };
+            request.reply.unwrap().send(answer).unwrap();
+        };
+        let (response, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(response, decide)
+        })
+        .await
+        .unwrap();
+        let response = response.unwrap();
+        if removed {
+            assert_eq!(response.status(), StatusCode::ACCEPTED);
+        } else {
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let body = response.json::<Value>().await.unwrap();
+            assert_eq!(
+                body["error"]["message"],
+                "Prompt 'queued' is no longer queued"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn pending_settings_keep_their_order_around_a_queued_prompt_in_the_snapshot() {
     let harness = TestHarness::start(Vec::new(), false, 5).await;
     let bridge = &harness.bridge;
@@ -2465,16 +2510,43 @@ async fn history_tree_preserves_branches_and_messages_follow_checkout() {
         texts,
         ["First prompt", "First answer", "Alternate continuation"]
     );
-    let response = client
-        .post(h.instance_url("/v1/sessions/sess-test-1/navigate"))
-        .bearer_auth(&h.token)
-        .json(&json!({"target_entry_id":"entry-2"}))
-        .send()
+    for busy in [true, false] {
+        let response = client
+            .post(h.instance_url("/v1/sessions/sess-test-1/navigate"))
+            .bearer_auth(&h.token)
+            .json(&json!({"target_entry_id":"entry-2"}))
+            .send();
+        let decide = async {
+            let SessionEngineControl::Command(SessionEngineCommand::IdleRequest { command, reply }) =
+                h.engine.recv_control().await.unwrap()
+            else {
+                panic!("expected history navigation")
+            };
+            assert!(
+                matches!(command, crate::session::SessionCommand::NavigateHistory { target_entry_id } if target_entry_id == "entry-2")
+            );
+            reply
+                .send(if busy {
+                    Err(anyhow::anyhow!("Turn still running"))
+                } else {
+                    Ok(())
+                })
+                .unwrap();
+        };
+        let (response, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(response, decide)
+        })
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
-    assert!(matches!(h.engine.recv_control().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::NavigateHistory { target_entry_id }) if target_entry_id == "entry-2"));
+        assert_eq!(
+            response.unwrap().status(),
+            if busy {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::ACCEPTED
+            }
+        );
+    }
     let response = client
         .post(h.instance_url("/v1/sessions/other-session/navigate"))
         .bearer_auth(&h.token)

@@ -183,7 +183,7 @@ impl WebSessions {
         settings: SessionInitialSettings,
     ) -> Result<Option<SessionActivatedResponse>, ApiError> {
         let Some(factory) = self.factory.clone() else {
-            self.bridge_for(None)?.new_session()?;
+            self.bridge_for(None)?.new_session().await?;
             return Ok(None);
         };
         let spawned = tokio::task::spawn_blocking(move || factory(SessionLaunch::Create(settings)))
@@ -211,7 +211,7 @@ impl WebSessions {
             return Err(ApiError::bad_request("session_id must not be empty"));
         }
         let Some(factory) = self.factory.clone() else {
-            self.bridge_for(None)?.resume_session(session_id)?;
+            self.bridge_for(None)?.resume_session(session_id).await?;
             return Ok(None);
         };
 

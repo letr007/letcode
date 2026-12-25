@@ -879,8 +879,11 @@ where
             )
             .await
             {
-                ManualCompactionOperation::Withdrawal(event) => {
-                    let _ = session_transport_tx.send(event);
+                ManualCompactionOperation::Rejected(command) => {
+                    reject_busy(command, session_transport_tx, true);
+                }
+                ManualCompactionOperation::Withdrawal(request, removed) => {
+                    request.complete(removed, session_transport_tx);
                 }
                 // Navigation only reads the transcript, so it is serviced without
                 // disturbing the pinned compaction future or the agent borrow.
@@ -917,7 +920,9 @@ where
 
     let shutdown = matches!(compaction_result, ManualCompactionOperation::Shutdown);
     let outcome = match compaction_result {
-        ManualCompactionOperation::Navigation(_) | ManualCompactionOperation::Withdrawal(_) => {
+        ManualCompactionOperation::Navigation(_)
+        | ManualCompactionOperation::Withdrawal(..)
+        | ManualCompactionOperation::Rejected(_) => {
             unreachable!("immediate commands are serviced while compaction stays pinned")
         }
         ManualCompactionOperation::Interrupted | ManualCompactionOperation::Shutdown => {
@@ -1496,11 +1501,15 @@ async fn run_engine_loop(
                     break;
                 }
                 let command = match idle_operation {
-                    IdleSessionOperation::Withdrawal(event) => {
-                        let _ = session_transport_tx.send(event);
+                    IdleSessionOperation::Withdrawal(request, removed) => {
+                        request.complete(removed, &session_transport_tx);
                         continue;
                     }
                     IdleSessionOperation::Interrupt => continue,
+                    IdleSessionOperation::Command(SessionEngineCommand::IdleRequest { command, reply }) => {
+                        let _ = reply.send(Ok(()));
+                        SessionEngineCommand::from_session_command(command)
+                    }
                     IdleSessionOperation::Command(command) => command,
                 };
                 let _applying = session_transport_tx.begin_idle(&command);
@@ -2088,8 +2097,8 @@ async fn run_engine_loop(
                             )),
                         )
                     }
-                    SessionEngineCommand::CancelQueuedPrompt(id) => {
-                        let _ = session_transport_tx.send(withdrawal_event(id, false));
+                    SessionEngineCommand::CancelQueuedPrompt(request) => {
+                        request.complete(false, &session_transport_tx);
                         continue;
                     }
                     SessionEngineCommand::CancelPrompt(id) => {
@@ -2113,7 +2122,8 @@ async fn run_engine_loop(
                     SessionEngineCommand::BackgroundShellCompleted { .. } => {
                         unreachable!("background shell completion was handled above")
                     }
-                    SessionEngineCommand::ConfigUpdate(_)
+                    SessionEngineCommand::IdleRequest { .. }
+                    | SessionEngineCommand::ConfigUpdate(_)
                     | SessionEngineCommand::ShowHistoryTree
                     | SessionEngineCommand::Undo
                     | SessionEngineCommand::Redo
@@ -2818,9 +2828,9 @@ async fn run_engine_loop(
                                     | SessionEngineCommand::PeerMessage(_))) => {
                                     parked_commands.push_back(command);
                                 }
-                                Some(SessionEngineCommand::CancelQueuedPrompt(id)) => {
-                                    let removed = cancel_queued_prompt(&mut parked_commands, &id);
-                                    let _ = session_transport_tx.send(withdrawal_event(id, removed));
+                                Some(SessionEngineCommand::CancelQueuedPrompt(request)) => {
+                                    let removed = cancel_queued_prompt(&mut parked_commands, &request.submission_id);
+                                    request.complete(removed, &session_transport_tx);
                                 }
                                 Some(SessionEngineCommand::ViewChild {
                                     navigation,

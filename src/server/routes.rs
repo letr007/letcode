@@ -998,7 +998,7 @@ async fn cancel_prompt(
     let bridge = state
         .sessions
         .command_bridge(query.session_id.as_deref(), query.instance_id.as_deref())?;
-    bridge.cancel_queued_prompt(submission_id)?;
+    bridge.cancel_queued_prompt(submission_id).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -1640,7 +1640,9 @@ async fn navigate_history(
     let bridge = state
         .sessions
         .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
-    bridge.navigate_history(&session_id, payload.target_entry_id)?;
+    bridge
+        .navigate_history(&session_id, payload.target_entry_id)
+        .await?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -1652,7 +1654,7 @@ async fn undo_turn(
     let bridge = state
         .sessions
         .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
-    bridge.undo()?;
+    bridge.undo().await?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -1664,7 +1666,7 @@ async fn redo_turn(
     let bridge = state
         .sessions
         .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
-    bridge.redo()?;
+    bridge.redo().await?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -1676,7 +1678,7 @@ async fn compact_session(
     let bridge = state
         .sessions
         .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
-    bridge.compact()?;
+    bridge.compact().await?;
     Ok(StatusCode::ACCEPTED)
 }
 
