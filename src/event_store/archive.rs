@@ -1,18 +1,3 @@
-//! Age-based archiving of idle session transcripts.
-//!
-//! A session family — the parent transcript, every descendant transcript under
-//! `children/`, and their retained artifacts — is archived as one unit: all
-//! members are locked for the whole operation, compressed into temporary names
-//! first, and only committed once every member succeeded. A failure therefore
-//! leaves the family untouched and is retried on a later pass.
-//!
-//! Restore runs synchronously before a resume: members that are live again are
-//! skipped and the rest are decompressed into a staging directory, parsed, and
-//! only then committed, so the archive files are removed only after every
-//! restored member is back in place. Landing nothing when a member cannot be
-//! restored keeps the call retryable, which is what lets a later resume finish a
-//! family whose earlier restore stopped halfway.
-
 use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -1142,5 +1127,5 @@ fn now_ms() -> u128 {
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/session/archive/integration_tests.rs"]
+#[path = "../../tests/internal/event_store/archive/integration_tests.rs"]
 mod integration_tests;

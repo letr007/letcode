@@ -99,6 +99,6 @@ Guidance 按记忆文件加跨进程独占写锁。多个会话或进程通过 [
 - `src/event_store/writer.rs` 追加日志、提交事务并管理跨进程写锁。
 - `src/event_store/journal.rs` 读取日志并校验封套版本、记录序号和事务结构。
 - `src/event_store/session_index.rs` 维护 `sessions-index.json` 磁盘缓存与增量扫描。
-- `src/tool/fold_artifact.rs`：处理大工具输出的内容哈希计算与文件折叠转存。
+- `src/tool/fold_artifact.rs` 计算工具输出的内容哈希，将折叠后的完整输出转存到文件。
 - `src/guidance/memory.rs` 管理用户级和项目级记忆文件。`src/tool/memory.rs` 提供记忆读写工具。
-- `src/session/archive.rs`：实现闲置会话的后台归档压缩与恢复解压。
+- `src/event_store/archive.rs` 负责闲置会话的归档、恢复和删除。

@@ -124,7 +124,6 @@ async fn main() -> Result<()> {
     redact::install(&config.config_dir, &config.global.sessions_dir);
 
     let workspace = Arc::new(Workspace::open(env::current_dir()?)?);
-    let workspace_dir = workspace.root().to_owned();
     let guidance = Arc::new(Guidance::load(
         workspace,
         &config.config_dir,
@@ -180,7 +179,6 @@ async fn main() -> Result<()> {
                     engine,
                     projection,
                     &config,
-                    config.global.sessions_dir.clone(),
                     initial_reasoning,
                     skill_registry.cards(),
                 )
@@ -195,11 +193,7 @@ async fn main() -> Result<()> {
             tui::run_tui(
                 engine,
                 projection,
-                config.global.sessions_dir.clone(),
-                config.config_dir.clone(),
-                config.config_path.clone(),
-                workspace_dir,
-                config.active_provider.clone(),
+                &config,
                 models
                     .iter()
                     .map(AvailableModel::from_catalog_entry)

@@ -210,7 +210,6 @@ fn runtime_with_experts(available_experts: Vec<AvailableExpert>) -> TuiRuntime {
             ],
         )],
         available_experts,
-        std::env::temp_dir(),
         base,
     )
 }
@@ -4031,7 +4030,6 @@ fn session_resumed_event_restores_recorded_model() {
         ],
         Vec::new(),
         std::env::temp_dir(),
-        std::env::temp_dir(),
     );
 
     runtime.apply_session_transport_event(SessionTransportEvent::SessionResumed {
@@ -4546,7 +4544,6 @@ fn draining_session_transport_events_is_bounded_so_input_can_make_progress() {
         vec![AvailableModel::new("gpt-5.5", "GPT-5.5")],
         Vec::new(),
         std::env::temp_dir(),
-        std::env::temp_dir(),
     );
     for index in 0..300 {
         tx.send(SessionTransportEvent::UserMessage(UserMessageEvent::new(
@@ -4828,7 +4825,6 @@ fn deferred_transport_events_are_bounded_per_drain() {
         Vec::new(),
         Vec::new(),
         std::env::temp_dir(),
-        std::env::temp_dir(),
     );
     runtime.session_turn_active = true;
     runtime.state_mut().phase = AppPhase::Running;
@@ -4885,7 +4881,6 @@ fn high_rate_incremental_backlog_preserves_done_and_tool_order() {
         rx,
         vec![AvailableModel::new("m1", "M1")],
         Vec::new(),
-        std::env::temp_dir(),
         std::env::temp_dir(),
     );
     runtime.session_turn_active = true;
@@ -5720,7 +5715,6 @@ fn child_delta_flush_before_parent_view_preserves_child_projection() {
         Vec::new(),
         Vec::new(),
         std::env::temp_dir(),
-        std::env::temp_dir(),
     );
 
     tx.send(SessionTransportEvent::ChildSessionViewed {
@@ -5786,7 +5780,6 @@ fn child_interrupt_does_not_drop_parent_tool_terminal_state_after_parent_view() 
         rx,
         Vec::new(),
         Vec::new(),
-        std::env::temp_dir(),
         std::env::temp_dir(),
     );
 
@@ -6213,7 +6206,6 @@ fn child_view_snapshot_growth_preserves_unpersisted_live_delta() {
         Vec::new(),
         Vec::new(),
         std::env::temp_dir(),
-        std::env::temp_dir(),
     );
 
     tx.send(SessionTransportEvent::ChildSessionViewed {
@@ -6476,7 +6468,6 @@ fn closed_session_transport_event_stream_terminalizes_running_state() {
         vec![AvailableModel::new("m1", "M1")],
         Vec::new(),
         std::env::temp_dir(),
-        std::env::temp_dir(),
     );
     runtime.session_turn_active = true;
     runtime.state_mut().phase = AppPhase::Running;
@@ -6501,7 +6492,6 @@ fn closed_session_transport_event_stream_reports_idle_engine_failure() {
         event_rx,
         vec![AvailableModel::new("m1", "M1")],
         Vec::new(),
-        std::env::temp_dir(),
         std::env::temp_dir(),
     );
     runtime.apply_session_transport_event(SessionTransportEvent::ChildSessionEvent {
@@ -6543,7 +6533,6 @@ fn closed_session_transport_event_stream_reports_pending_idle_resume() {
         event_rx,
         vec![AvailableModel::new("m1", "M1")],
         Vec::new(),
-        std::env::temp_dir(),
         std::env::temp_dir(),
     );
     runtime.session_resume_pending = true;
@@ -9596,7 +9585,6 @@ service_tier = true
             rx,
             Vec::new(),
             Vec::new(),
-            std::env::temp_dir(),
             runtime.preferences_dir.clone(),
         );
 
@@ -9729,7 +9717,6 @@ service_tier = true
             vec![AvailableModel::new("gpt-5.5", "GPT-5.5")],
             Vec::new(),
             std::env::temp_dir(),
-            std::env::temp_dir(),
         );
         runtime.session_turn_active = true;
         runtime.state_mut().phase = AppPhase::Running;
@@ -9753,7 +9740,6 @@ service_tier = true
             rx,
             vec![AvailableModel::new("gpt-5.5", "GPT-5.5")],
             Vec::new(),
-            std::env::temp_dir(),
             std::env::temp_dir(),
         );
         runtime.session_turn_active = true;
@@ -9788,7 +9774,6 @@ service_tier = true
             rx,
             vec![AvailableModel::new("gpt-5.5", "GPT-5.5")],
             Vec::new(),
-            std::env::temp_dir(),
             std::env::temp_dir(),
         );
         runtime.session_turn_active = true;
@@ -9922,7 +9907,6 @@ service_tier = true
             rx,
             vec![AvailableModel::new("gpt-5.5", "GPT-5.5")],
             Vec::new(),
-            sessions_dir.clone(),
             std::env::temp_dir(),
         );
         runtime.state_mut().replace_child_timeline_from_records(
@@ -10573,7 +10557,6 @@ service_tier = true
             vec![AvailableModel::new("m1", "M1")],
             Vec::new(),
             std::env::temp_dir(),
-            std::env::temp_dir(),
         );
         runtime.session_turn_active = true;
         runtime.state_mut().phase = AppPhase::Error;
@@ -10923,7 +10906,6 @@ fn model_changed_preserves_context_usage_without_zeroing_and_session_transitions
             AvailableModel::with_context_window("custom/unconfigured", "Unconfigured", None),
         ],
         Vec::new(),
-        std::env::temp_dir(),
         std::env::temp_dir(),
     );
 

@@ -144,13 +144,22 @@ fn idle_family_archives_and_restores_byte_identical() {
     age(&parent_path, 8);
     age(&child_path, 8);
 
-    let report = pass(dir.path());
-
+    let manager = crate::session::SessionManager::new(
+        std::sync::Arc::new(crate::workspace::Workspace::open(dir.path()).unwrap()),
+        dir.path().to_path_buf(),
+    );
+    let mut list = manager.subscribe_list().unwrap();
+    let report = manager
+        .archive_idle(SessionArchiveConfig::default())
+        .unwrap();
+    assert!(matches!(
+        list.changes.try_recv(),
+        Ok(crate::session::SessionListUpdate::Refresh)
+    ));
     assert_eq!(report.archived_sessions, vec![parent_id.clone()]);
     assert_eq!(report.archived_transcripts, 2);
     assert!(report.original_bytes > report.archived_bytes);
-    let members =
-        crate::session::child_view::project_session_members(dir.path(), &parent_id).unwrap();
+    let members = manager.members(&parent_id).unwrap();
     assert_eq!(members.len(), 1);
     assert_eq!(members[0].child_session_id, child_id);
     let child =

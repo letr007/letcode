@@ -1,7 +1,7 @@
-use super::archive::{merged_session_summaries, session_is_archived};
 use super::subscription::SessionView;
 use super::{SessionManager, SessionTransportEvent};
 use crate::event_store::SessionSummary;
+use crate::event_store::archive::{merged_session_summaries, session_is_archived};
 use anyhow::Result;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -153,6 +153,21 @@ impl SessionView {
 }
 
 impl SessionManager {
+    pub(crate) fn archive_idle(
+        &self,
+        config: crate::configuration::SessionArchiveConfig,
+    ) -> Result<crate::event_store::archive::ArchiveRunReport> {
+        let report = crate::event_store::archive::run_archive_pass(
+            self.sessions_dir(),
+            config,
+            crate::event_store::archive::ArchiveBudget::default(),
+        )?;
+        if !report.archived_sessions.is_empty() {
+            self.directory.refresh();
+        }
+        Ok(report)
+    }
+
     pub(crate) fn list(&self, scope: SessionScope) -> Result<Vec<SessionListItem>> {
         Ok(self.list_snapshot(scope)?.items)
     }

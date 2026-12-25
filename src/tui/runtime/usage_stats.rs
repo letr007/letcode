@@ -10,7 +10,7 @@ impl TuiRuntime {
         }
         let (tx, rx) = mpsc::unbounded_channel();
         self.usage_stats_rx = Some(rx);
-        let sessions_dir = self.sessions_dir.clone();
+        let sessions_dir = self.manager.sessions_dir().to_owned();
         let workspace = self.workspace_key.clone();
         std::thread::spawn(move || {
             let _ = tx.send(load_usage_report(&sessions_dir, workspace));

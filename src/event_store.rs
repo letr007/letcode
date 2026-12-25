@@ -1,3 +1,4 @@
+pub(crate) mod archive;
 pub(crate) mod archive_index;
 mod catalog;
 mod files;

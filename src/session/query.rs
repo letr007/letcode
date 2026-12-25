@@ -1,7 +1,7 @@
 use super::SessionManager;
-use super::archive::delete_session_family;
 use super::handle::Endpoint;
 use super::lifecycle::session_file_id;
+use crate::event_store::archive::delete_session_family;
 use crate::event_store::{TranscriptRecord, read_session_history};
 use anyhow::{Result, anyhow, ensure};
 

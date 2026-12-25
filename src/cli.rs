@@ -29,7 +29,7 @@ use anyhow::{Result, anyhow, bail};
 use indexmap::IndexMap;
 use serde_json::json;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -181,7 +181,6 @@ pub async fn run_repl(
     mut engine: SessionEngine,
     projection: SessionEngineProjection,
     config: &AppConfig,
-    sessions_dir: PathBuf,
     initial_reasoning: Option<ModelReasoningEffort>,
     skill_cards: Vec<SkillCard>,
 ) -> Result<()> {
@@ -191,7 +190,6 @@ pub async fn run_repl(
         engine.take_event_egress().into_receiver(),
         projection,
         config,
-        sessions_dir,
         initial_reasoning,
         skill_cards,
     )
@@ -205,7 +203,6 @@ async fn interactive_loop(
     mut events: mpsc::UnboundedReceiver<SessionTransportEvent>,
     projection: SessionEngineProjection,
     config: &AppConfig,
-    sessions_dir: PathBuf,
     initial_reasoning: Option<ModelReasoningEffort>,
     skill_cards: Vec<SkillCard>,
 ) -> Result<()> {
@@ -859,7 +856,10 @@ async fn interactive_loop(
                     "{}",
                     t.t_fmt(
                         "cli.config_sessions",
-                        &[("path", &sessions_dir.display().to_string())]
+                        &[(
+                            "path",
+                            &ingress.manager().sessions_dir().display().to_string()
+                        )]
                     )
                 );
                 println!(

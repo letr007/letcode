@@ -78,8 +78,6 @@ pub(crate) struct AppState {
     pub push: Arc<PushManager>,
     pub attachments: Arc<AttachmentStore>,
     pub config_path: PathBuf,
-    pub sessions_dir: PathBuf,
-    pub workspace_dir: PathBuf,
     #[cfg(test)]
     pub web_enabled: bool,
 }
@@ -466,7 +464,13 @@ async fn ensure_session_id_in_workspace(
     if session_id == "current" {
         return Ok(());
     }
-    let expected = crate::event_store::workspace_root(&state.workspace_dir);
+    let expected = state
+        .sessions
+        .manager
+        .workspace()
+        .root()
+        .to_string_lossy()
+        .into_owned();
     if let Some(workspace) = state.sessions.loaded_workspace(session_id) {
         if crate::event_store::workspace_root(&workspace) != expected {
             return Err(ApiError::not_found("session not found in this workspace"));
@@ -634,7 +638,7 @@ async fn get_state(
     State(state): State<AppState>,
     Query(query): Query<SessionQuery>,
 ) -> Result<Json<super::protocol::ServerSnapshot>, ApiError> {
-    let workspace_dir = state.workspace_dir.clone();
+    let workspace_dir = state.sessions.manager.workspace().root().to_path_buf();
     let branch = tokio::task::spawn_blocking(move || {
         super::bridge::read_workspace_git_branch(&workspace_dir)
     })
@@ -1130,8 +1134,14 @@ async fn get_usage_report(
             "utc_offset_minutes must be within ±14 hours",
         ));
     }
-    let sessions_dir = state.sessions_dir.clone();
-    let workspace = crate::event_store::workspace_root(&state.workspace_dir);
+    let sessions_dir = state.sessions.manager.sessions_dir().to_owned();
+    let workspace = state
+        .sessions
+        .manager
+        .workspace()
+        .root()
+        .to_string_lossy()
+        .into_owned();
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

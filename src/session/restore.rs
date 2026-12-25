@@ -60,7 +60,7 @@ fn load_and_open_for_resume_with(
         // The family may have moved into the archive before the open, or an
         // archive pass may still hold its lock before the archive files are
         // visible; resolving here waits that pass out and restores the family.
-        super::archive::restore_session_family_for_resume(sessions_dir, session_id)?;
+        crate::event_store::archive::restore_session_family_for_resume(sessions_dir, session_id)?;
     }
 
     bail!("failed to open session {session_id} for resume")
@@ -142,7 +142,7 @@ pub fn prepare_resume_package(
     // A resume of an archived session restores its whole family first, so the
     // rest of this path only ever sees live transcripts.
     if let Some(stats) =
-        super::archive::restore_session_family_for_resume(sessions_dir, &session_id)?
+        crate::event_store::archive::restore_session_family_for_resume(sessions_dir, &session_id)?
     {
         tracing::debug!(
             session_id = %session_id,

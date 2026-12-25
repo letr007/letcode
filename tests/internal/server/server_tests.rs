@@ -188,8 +188,6 @@ impl TestHarness {
             push,
             attachments: Arc::new(AttachmentStore::default()),
             config_path: tmp.path().join("letcode.toml"),
-            sessions_dir,
-            workspace_dir,
             web_enabled: false,
         };
         let router = build_router(state);
@@ -1349,8 +1347,6 @@ async fn embedded_web_serves_index_and_spa_fallback() {
         push,
         attachments: Arc::new(AttachmentStore::default()),
         config_path: tmp.path().join("letcode.toml"),
-        sessions_dir,
-        workspace_dir,
         web_enabled: true,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1558,8 +1554,6 @@ async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
         push,
         attachments: Arc::new(AttachmentStore::default()),
         config_path: tmp.path().join("letcode.toml"),
-        sessions_dir,
-        workspace_dir,
         web_enabled: false,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4202,8 +4196,6 @@ async fn multi_session_concurrency_and_cross_session_routing() {
         push,
         attachments: Arc::new(AttachmentStore::default()),
         config_path: tmp.path().join("letcode.toml"),
-        sessions_dir: sessions_dir.clone(),
-        workspace_dir,
         web_enabled: false,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4579,8 +4571,6 @@ async fn session_list_includes_all_active_drafts() {
         push,
         attachments: Arc::new(AttachmentStore::default()),
         config_path: tmp.path().join("letcode.toml"),
-        sessions_dir,
-        workspace_dir,
         web_enabled: false,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4878,8 +4868,6 @@ async fn worker_router_is_workspace_scoped_and_rejects_global_redact() {
         push,
         attachments: Arc::new(AttachmentStore::default()),
         config_path: tmp.path().join("letcode.toml"),
-        sessions_dir: sessions_dir.clone(),
-        workspace_dir,
         web_enabled: false,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -5844,8 +5832,6 @@ async fn session_list_stays_available_after_closing_or_deleting_the_last_instanc
         push,
         attachments: Arc::new(AttachmentStore::default()),
         config_path: tmp.path().join("letcode.toml"),
-        sessions_dir,
-        workspace_dir,
         web_enabled: false,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

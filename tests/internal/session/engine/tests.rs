@@ -1438,7 +1438,8 @@ base_url = "http://{address}"
                 "closed session must release its recorder"
             );
             assert_eq!(
-                crate::session::archive::delete_session_family(&sessions_dir, &session_id).unwrap(),
+                crate::event_store::archive::delete_session_family(&sessions_dir, &session_id)
+                    .unwrap(),
                 1
             );
             release_tx.send(true).unwrap();

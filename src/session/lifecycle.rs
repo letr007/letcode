@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Result, anyhow};
 
 use crate::agent::{Agent, PreparedPrimaryRoute};
+use crate::event_store::archive::merged_session_summaries;
 use crate::event_store::{
     ROOT_CONTEXT_BRANCH_ID, read_records, remove_empty_session_file, resolve_session_id,
 };
@@ -12,7 +13,6 @@ use crate::guidance::memory::MemorySnapshot;
 use crate::projection::{RuntimeRestoreSnapshot, SessionContextCursor};
 use crate::runtime_context::{RuntimeActiveContext, RuntimeSnapshot};
 use crate::session::TranscriptRecorder;
-use crate::session::archive::merged_session_summaries;
 use crate::session::context_scope::{apply_prepared_context_scope, prepare_context_scope};
 use crate::session::restore::project_runtime_restore_snapshot_with_children;
 

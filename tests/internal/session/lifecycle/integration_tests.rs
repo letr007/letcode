@@ -2,8 +2,8 @@ use super::*;
 use std::fs;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::event_store::archive::{ArchiveBudget, SessionArchiveConfig, run_archive_pass};
 use crate::event_store::{archive_index, child_sessions_dir};
-use crate::session::archive::{ArchiveBudget, SessionArchiveConfig, run_archive_pass};
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 

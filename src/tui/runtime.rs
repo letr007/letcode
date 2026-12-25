@@ -12,10 +12,10 @@ use crate::command::{
     ThemeCommand, TranscriptScrollbarMode, parse_command,
 };
 use crate::event_store::SessionSummary;
+use crate::event_store::archive::ArchiveRunReport;
 use crate::guidance::skills::SkillCard;
 use crate::permission::PermissionMode;
 use crate::request_builder::ModelReasoningEffort;
-use crate::session::archive::{self, ArchiveBudget, ArchiveRunReport};
 use crate::tool::mcp;
 use crate::user_content::{UserAttachment, UserMessageSubmission};
 
@@ -258,7 +258,6 @@ pub struct TuiRuntime {
     available_models: Vec<AvailableModel>,
     available_experts: Vec<AvailableExpert>,
     branch_poller: BranchPoller,
-    sessions_dir: PathBuf,
     workspace_key: Option<String>,
     session_summaries: Vec<SessionSummary>,
     preferences_dir: PathBuf,
@@ -281,7 +280,6 @@ impl TuiRuntime {
         session_transport_rx: mpsc::UnboundedReceiver<SessionTransportEvent>,
         available_models: Vec<AvailableModel>,
         available_experts: Vec<AvailableExpert>,
-        sessions_dir: PathBuf,
         preferences_dir: PathBuf,
     ) -> Self {
         let displayed_instance = state
@@ -318,7 +316,6 @@ impl TuiRuntime {
             available_models,
             available_experts,
             branch_poller: BranchPoller::new(),
-            sessions_dir,
             workspace_key: None,
             session_summaries: Vec::new(),
             preferences_dir,
@@ -355,31 +352,12 @@ impl TuiRuntime {
         });
     }
 
-    /// Archive idle session families once, off the frame loop. The pass is
-    /// silent while it succeeds, and never runs from one-shot or JSON CLI modes
-    /// because those never enter the TUI.
-    fn start_session_archive_pass(&mut self) {
+    fn start_session_archive_pass(&mut self, config: crate::configuration::SessionArchiveConfig) {
         let (tx, rx) = mpsc::unbounded_channel();
         self.archive_pass_rx = Some(rx);
-        let sessions_dir = self.sessions_dir.clone();
+        let manager = self.manager.clone();
         std::thread::spawn(move || {
-            // The pass reads the settings from the same config file the process
-            // started from, without holding a live AppConfig in the TUI.
-            let config = match crate::configuration::AppConfig::load() {
-                Ok(config) => config.global.session_archive,
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        "skipping the session archive pass; the config is unreadable"
-                    );
-                    return;
-                }
-            };
-            let _ = tx.send(archive::run_archive_pass(
-                &sessions_dir,
-                config,
-                ArchiveBudget::default(),
-            ));
+            let _ = tx.send(manager.archive_idle(config));
         });
     }
 
@@ -4475,16 +4453,13 @@ fn install_panic_log(dir: &Path) {
 pub async fn run_tui(
     mut engine: SessionEngine,
     projection: crate::session::SessionEngineProjection,
-    sessions_dir: PathBuf,
-    preferences_dir: PathBuf,
-    config_path: PathBuf,
-    workspace_dir: PathBuf,
-    provider_label: String,
+    config: &crate::configuration::AppConfig,
     available_models: Vec<AvailableModel>,
     available_experts: Vec<AvailableExpert>,
     skill_cards: Vec<SkillCard>,
     resume_session_id: Option<String>,
 ) -> Result<()> {
+    let preferences_dir = config.config_dir.clone();
     install_panic_log(&preferences_dir);
     let mut state = TuiState::new(
         projection.model_id,
@@ -4503,7 +4478,7 @@ pub async fn run_tui(
     apply_preferences_theme(&mut state, &preferences_dir, &preferences.theme);
     state.set_fake_client(projection.fake_client);
     state.fake_installation_id = preferences.fake_installation_id;
-    state.set_provider_label(provider_label);
+    state.set_provider_label(config.active_provider.clone());
     state.set_fast_mode_tier(
         projection
             .fast_mode_tier
@@ -4534,13 +4509,12 @@ pub async fn run_tui(
             session_transport_rx,
             available_models,
             available_experts,
-            sessions_dir,
             preferences_dir,
         );
-        runtime.set_config_path(config_path);
-        runtime.set_workspace_dir(workspace_dir);
+        runtime.set_config_path(config.config_path.clone());
+        runtime.set_workspace_dir(ingress.manager().workspace().root().to_owned());
         runtime.start_update_check();
-        runtime.start_session_archive_pass();
+        runtime.start_session_archive_pass(config.global.session_archive);
         runtime.session_title = projection.session_title;
         let mut terminal = OwnedTerminal::new()?;
         // 必须在输入读取开始前：探针窗口里读到的按键无法归还事件流。

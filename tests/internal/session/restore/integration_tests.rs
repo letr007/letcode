@@ -1195,13 +1195,13 @@ fn resume_restores_an_archived_session_before_loading_it() {
 
     // A zero-day window makes every transcript idle, so the pass archives
     // without waiting for an aged file.
-    let report = crate::session::archive::run_archive_pass(
+    let report = crate::event_store::archive::run_archive_pass(
         &sessions_dir,
-        crate::session::archive::SessionArchiveConfig {
+        crate::event_store::archive::SessionArchiveConfig {
             enabled: true,
             older_than_days: 0,
         },
-        crate::session::archive::ArchiveBudget::default(),
+        crate::event_store::archive::ArchiveBudget::default(),
     )
     .expect("archive pass runs");
     assert_eq!(report.archived_sessions, vec![session_id.clone()]);
@@ -1247,10 +1247,10 @@ fn resume_recovers_when_a_background_archive_moves_the_session() {
             .unwrap();
         file.set_times(std::fs::FileTimes::new().set_modified(modified))
             .unwrap();
-        crate::session::archive::run_archive_pass(
+        crate::event_store::archive::run_archive_pass(
             &sessions_dir,
-            crate::session::archive::SessionArchiveConfig::default(),
-            crate::session::archive::ArchiveBudget::default(),
+            crate::event_store::archive::SessionArchiveConfig::default(),
+            crate::event_store::archive::ArchiveBudget::default(),
         )
         .expect("archive pass runs");
     })

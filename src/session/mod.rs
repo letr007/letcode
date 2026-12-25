@@ -1,32 +1,3 @@
-//! Session backend boundary for all frontends (TUI, line CLI, future GUI).
-//!
-//! ## Split intent
-//!
-//! - **Backend (`session`)**: turn execution, tools, permissions, subagents,
-//!   transcript/session lifecycle. Frontends submit commands and observe
-//!   results/events; they do not own agent internals.
-//! - **Frontend (`tui`, CLI, GUI)**: presentation, input, layout, and local
-//!   view-model state. Frontends may full-redraw; they should not re-implement
-//!   session policy.
-//!
-//! ## Current surface
-//!
-//! The session boundary exposes frontend-neutral inbound commands
-//! ([`SessionCommand`]) and outbound events ([`SessionEvent`]). Its engine egress
-//! additionally carries [`SessionTransportEvent`] for session-local interaction
-//! handles and raw restore projections that do not belong in `SessionEvent`.
-//!
-//! Turn execution is shared: every frontend goes through
-//! [`SessionEngine`] → [`AgentRunner`]. Frontends only submit [`SessionCommand`]
-//! and present [`SessionTransportEvent`]s.
-//!
-//! ```text
-//!   TUI ──┐
-//!         ├──SessionCommand──► SessionEngine ──► AgentRunner ─► agent/tools/transcript
-//!   CLI ──┘
-//! ```
-
-pub(crate) mod archive;
 pub(crate) mod authorization;
 pub mod auto_review;
 mod child;

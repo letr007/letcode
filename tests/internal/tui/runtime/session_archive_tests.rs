@@ -1,5 +1,5 @@
 use super::TuiRuntime;
-use crate::session::archive::ArchiveRunReport;
+use crate::event_store::archive::ArchiveRunReport;
 use crate::tui::TuiState;
 use crate::tui::state::ToastKind;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,7 +23,6 @@ fn runtime() -> TuiRuntime {
         rx,
         Vec::new(),
         Vec::new(),
-        temp_dir("sessions"),
         temp_dir("preferences"),
     )
 }

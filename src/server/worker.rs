@@ -131,8 +131,6 @@ pub(crate) async fn run(fast_preferences: fn(&Path) -> (Option<String>, bool)) -
         push,
         attachments: Arc::new(AttachmentStore::default()),
         config_path: config.config_path.clone(),
-        sessions_dir: config.global.sessions_dir.clone(),
-        workspace_dir: workspace,
         #[cfg(test)]
         web_enabled: false,
     });

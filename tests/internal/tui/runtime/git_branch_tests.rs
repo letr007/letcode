@@ -22,7 +22,6 @@ fn runtime() -> TuiRuntime {
         rx,
         Vec::new(),
         Vec::new(),
-        temp_dir("sessions"),
         temp_dir("preferences"),
     )
 }
