@@ -37,6 +37,7 @@ async fn dropping_parallel_join_future_aborts_the_tool_task() {
         args: serde_json::json!({}),
         permission_class: crate::tool::ToolPermissionClass::Read,
         task: Some(task),
+        record: None,
     };
     started.notified().await;
 

@@ -31,6 +31,13 @@ pub(crate) trait AgentIterationDriver: ModelAttemptObserver {
         0
     }
 
+    async fn interrupt_iteration(
+        &mut self,
+        partial: &ModelAttemptSnapshot,
+    ) -> Result<(), ModelFailure> {
+        self.abort_iteration(partial).await
+    }
+
     async fn abort_iteration(
         &mut self,
         _partial: &ModelAttemptSnapshot,
@@ -57,10 +64,6 @@ pub(crate) trait AgentIterationDriver: ModelAttemptObserver {
 
     async fn execute_tools(&mut self, tools: &[ModelToolCall]) -> Result<(), ModelFailure>;
 
-    fn has_member_message(&self) -> Result<bool, ModelFailure> {
-        Ok(false)
-    }
-
     async fn recover_iteration(
         &mut self,
         partial: &ModelAttemptSnapshot,
@@ -69,26 +72,18 @@ pub(crate) trait AgentIterationDriver: ModelAttemptObserver {
 
     async fn commit_recovery(&mut self, continuation: String) -> Result<(), ModelFailure>;
 
-    async fn refresh_continuations(&mut self) -> Result<(), ModelFailure>;
+    fn apply_delivered_results(
+        &mut self,
+        results: &[crate::event_store::SubagentRunSummary],
+    ) -> Result<(), ModelFailure>;
 
     async fn finish_handoff(&mut self) -> Result<(), ModelFailure>;
 
-    async fn after_assistant_persisted(
-        &mut self,
-        _terminal: TerminalStatus,
-        _allow_background: bool,
-    ) -> Result<AgentContinuation, ModelFailure> {
-        Ok(AgentContinuation::Finalize)
+    async fn report_terminal(&mut self, _terminal: TerminalStatus) -> Result<(), ModelFailure> {
+        Ok(())
     }
 
     async fn finalize(&mut self) -> Result<(), ModelFailure>;
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AgentContinuation {
-    Continue,
-    Handoff,
-    Finalize,
 }
 
 pub(super) fn failure_with_cleanup(failure: ModelFailure, cleanup: ModelFailure) -> ModelFailure {
@@ -110,7 +105,6 @@ pub(crate) enum AgentIterationOutcome {
     ResponseCompleted(TerminalStatus),
     ToolBatchCompleted {
         tool_calls: usize,
-        handoff: bool,
     },
     StreamInterrupted {
         tool_calls: usize,
@@ -192,10 +186,7 @@ pub(crate) async fn run_iteration(
                 .await
                 .into());
         }
-        return Ok(AgentIterationOutcome::ToolBatchCompleted {
-            tool_calls,
-            handoff: driver.has_member_message()?,
-        });
+        return Ok(AgentIterationOutcome::ToolBatchCompleted { tool_calls });
     }
     Ok(AgentIterationOutcome::ResponseCompleted(result.terminal))
 }

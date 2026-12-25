@@ -1,6 +1,7 @@
 use super::*;
 use crate::model::{ContentPart, MessageRole, ModelRequestInput, ProtocolRegistry, RuntimeConfig};
 use crate::permission::PermissionApproval;
+use std::collections::VecDeque;
 
 fn recovery_route() -> std::sync::Arc<crate::model::ResolvedModelRoute> {
     let catalog = RuntimeConfig::from_toml(
@@ -531,9 +532,11 @@ async fn each_iteration_records_its_early_read_once_when_the_call_id_is_reused()
     let mut attempts = Vec::new();
     let mut batches = 0;
     let mut approvals = Vec::new();
+    let updates = Mutex::default();
     let turn = crate::session::scheduler::run_turn(
         &mut agent,
         "read two lines".into(),
+        &updates,
         None,
         |_| std::future::ready(Ok(())),
         |event| {

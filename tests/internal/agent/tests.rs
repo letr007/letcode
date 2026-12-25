@@ -2802,6 +2802,7 @@ mod integration_tests {
         let mut approvals = Vec::new();
         agent
             .execute_tool_calls_and_record(
+                &mut Vec::new(),
                 None,
                 &calls,
                 &mut |_| async { Ok(()) },
@@ -2915,6 +2916,7 @@ mod integration_tests {
 
         let result = agent
             .execute_tool_calls_and_record(
+                &mut Vec::new(),
                 None,
                 &calls,
                 &mut |event| {
@@ -2984,6 +2986,7 @@ mod integration_tests {
 
         let result = agent
             .execute_tool_calls_and_record(
+                &mut Vec::new(),
                 None,
                 &calls,
                 &mut |event| {
@@ -3039,6 +3042,7 @@ mod integration_tests {
 
         agent
             .execute_tool_calls_and_record(
+                &mut Vec::new(),
                 None,
                 &calls,
                 &mut |_| async { Ok(()) },
@@ -3080,6 +3084,7 @@ mod integration_tests {
 
         agent
             .execute_tool_calls_and_record(
+                &mut Vec::new(),
                 None,
                 &calls,
                 &mut |_| async { Ok(()) },
@@ -3113,6 +3118,7 @@ mod integration_tests {
 
         agent
             .execute_tool_calls_and_record(
+                &mut Vec::new(),
                 None,
                 &calls,
                 &mut |_| async { Ok(()) },
@@ -3214,6 +3220,7 @@ mod integration_tests {
 
         agent
             .execute_tool_calls_and_record(
+                &mut Vec::new(),
                 None,
                 &calls,
                 &mut |_| async { Ok(()) },
@@ -3255,6 +3262,7 @@ mod integration_tests {
         tokio::time::timeout(
             std::time::Duration::from_secs(3),
             agent.execute_tool_calls_and_record(
+                &mut Vec::new(),
                 None,
                 &calls,
                 &mut |event| {
@@ -3321,6 +3329,7 @@ mod integration_tests {
 
         agent
             .execute_tool_calls_and_record(
+                &mut Vec::new(),
                 None,
                 &calls,
                 &mut |_| async { Ok(()) },
@@ -3374,6 +3383,7 @@ mod integration_tests {
             .expect("append tool calls");
         agent
             .execute_tool_calls_and_record(
+                &mut Vec::new(),
                 None,
                 &calls,
                 &mut |_| async { Ok(()) },
@@ -5063,6 +5073,7 @@ mod integration_tests {
         let mut human_approvals = 0usize;
         agent
             .execute_tool_calls_and_record(
+                &mut Vec::new(),
                 None,
                 std::slice::from_ref(&call),
                 &mut |_| std::future::ready(Ok(())),

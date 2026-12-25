@@ -1,4 +1,4 @@
-use super::iteration::{AgentContinuation, AgentIterationDriver, failure_with_cleanup};
+use super::iteration::{AgentIterationDriver, failure_with_cleanup};
 use super::model_request::{model_request_from_prompt_plan, observe_prepared_model_request};
 use super::*;
 use crate::model::runtime::{
@@ -345,28 +345,12 @@ where
         Ok(())
     }
 
-    async fn finalize_and_record_async_tool(
-        &mut self,
-        call: &HistoryToolCall,
-        mut record: ToolExecutionRecord,
-    ) -> Result<ToolCallRecordOutcome>
-    where
-        F: FnMut(&str) -> Dfut,
-        E: FnMut(AgentEvent) -> Efut,
-        A: FnMut(PermissionRequest) -> Afut,
-        Dfut: Future<Output = Result<()>>,
-        Efut: Future<Output = Result<()>>,
-        Afut: Future<Output = Result<PermissionApproval>>,
-    {
-        let finished =
-            tool_execution::finalize_parallel_tool_call(self.agent, &mut record, self.on_event)
-                .await;
-        let outcome = self
-            .agent
-            .record_tool_call_result(call, record, self.on_event)
-            .await?;
-        finished?;
-        Ok(outcome)
+    async fn commit_parallel(&mut self, index: usize) -> Result<ToolCallRecordOutcome> {
+        let result = self.pending_async_tools[index]
+            .commit(self.agent, self.on_event)
+            .await;
+        self.pending_async_tools.remove(index);
+        result
     }
 
     async fn drain_pending_async_tools(&mut self) -> std::result::Result<(), ModelFailure>
@@ -400,16 +384,9 @@ where
     {
         let mut first_error = None;
         while !self.pending_async_tools.is_empty() {
-            let task = self.pending_async_tools.remove(0);
-            let call = task.call().clone();
-            let result = async {
-                let batch_record = task.join().await?;
-                self.finalize_and_record_async_tool(&call, batch_record)
-                    .await
-                    .map_err(|error| anyhow!(error))
-            }
-            .await;
-            self.reconciled_async_tool_ids.insert(call.call_id.clone());
+            let call_id = self.pending_async_tools[0].call_id().to_owned();
+            let result = self.commit_parallel(0).await;
+            self.reconciled_async_tool_ids.insert(call_id);
             if self.count_recovered_tool_calls {
                 self.recovered_tool_calls = self.recovered_tool_calls.saturating_add(1);
             }
@@ -699,6 +676,7 @@ where
                 }
             }
         };
+        self.attempt_started_at = None;
         (self.on_event)(AgentEvent::LlmRequestTelemetry(telemetry)).await
     }
 
@@ -985,6 +963,28 @@ where
         self.reject_tool_batch_impl(partial, failure).await
     }
 
+    async fn interrupt_iteration(
+        &mut self,
+        partial: &ModelAttemptSnapshot,
+    ) -> std::result::Result<(), ModelFailure> {
+        for task in &self.pending_async_tools {
+            task.cancel();
+        }
+        if self.attempt_started_at.take().is_some()
+            && let Some(prepared) = &self.prepared
+        {
+            let mut telemetry = self.attempt_telemetry(prepared);
+            telemetry.phase = LlmRequestTelemetryPhase::Interrupted;
+            (self.on_event)(AgentEvent::LlmRequestTelemetry(telemetry))
+                .await
+                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
+        }
+        let executed = self.async_call_ids();
+        self.persist_partial_assistant_filtered(&partial.assistant, Some(&executed))
+            .await?;
+        self.reconcile_pending_async_tools().await
+    }
+
     async fn abort_iteration(
         &mut self,
         partial: &ModelAttemptSnapshot,
@@ -1056,6 +1056,7 @@ where
                 .await
                 .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
             }
+            self.attempt_started_at = None;
             let completed = self.attempt_telemetry(prepared);
             (self.on_event)(AgentEvent::LlmRequestTelemetry(completed))
                 .await
@@ -1110,6 +1111,7 @@ where
                     .map(|(_, prepared)| prepared);
                 self.agent
                     .execute_tool_calls_and_record(
+                        &mut self.pending_async_tools,
                         deferred,
                         &calls[start..index],
                         self.on_event,
@@ -1119,14 +1121,9 @@ where
                     .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
                 continue;
             };
-            let pending = self.pending_async_tools.remove(pending_index);
             let call = &calls[index];
-            let batch_record = pending
-                .join()
-                .await
-                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
             let outcome = self
-                .finalize_and_record_async_tool(call, batch_record)
+                .commit_parallel(pending_index)
                 .await
                 .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
             if outcome == ToolCallRecordOutcome::Cancelled {
@@ -1152,11 +1149,13 @@ where
             .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))
     }
 
-    async fn refresh_continuations(&mut self) -> std::result::Result<(), ModelFailure> {
+    fn apply_delivered_results(
+        &mut self,
+        results: &[crate::event_store::SubagentRunSummary],
+    ) -> std::result::Result<(), ModelFailure> {
         self.agent
-            .drain_turn_continuations()
-            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
-        Ok(())
+            .apply_delivered_results(results)
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))
     }
 
     async fn recover_iteration(
@@ -1226,17 +1225,10 @@ where
         Ok(())
     }
 
-    fn has_member_message(&self) -> std::result::Result<bool, ModelFailure> {
-        self.agent
-            .has_member_message()
-            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))
-    }
-
-    async fn after_assistant_persisted(
+    async fn report_terminal(
         &mut self,
         terminal: TerminalStatus,
-        allow_background: bool,
-    ) -> std::result::Result<AgentContinuation, ModelFailure> {
+    ) -> std::result::Result<(), ModelFailure> {
         if terminal == TerminalStatus::Length {
             (self.on_event)(AgentEvent::ModelStreamIssue {
                 kind: ModelStreamIssueKind::LengthLimit,
@@ -1247,18 +1239,7 @@ where
             .await
             .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         }
-        if self.has_member_message()? {
-            return Ok(AgentContinuation::Handoff);
-        }
-        if allow_background
-            && self
-                .agent
-                .drain_turn_continuations()
-                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?
-        {
-            return Ok(AgentContinuation::Continue);
-        }
-        Ok(AgentContinuation::Finalize)
+        Ok(())
     }
 
     async fn finalize(&mut self) -> std::result::Result<(), ModelFailure> {

@@ -56,6 +56,7 @@ pub(super) struct ParallelToolCall {
     args: Value,
     permission_class: crate::tool::ToolPermissionClass,
     task: Option<tokio::task::JoinHandle<ToolExecutionRecord>>,
+    record: Option<ToolExecutionRecord>,
 }
 
 impl ParallelToolCall {
@@ -63,27 +64,25 @@ impl ParallelToolCall {
         &self.call.call_id
     }
 
-    pub(super) fn call(&self) -> &HistoryToolCall {
-        &self.call
+    pub(super) fn cancel(&self) {
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 
-    pub(super) async fn join(mut self) -> Result<ToolExecutionRecord> {
-        let result = self
-            .task
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("parallel tool task already joined"))?
-            .await;
-        // Keep the handle in `self.task` until the await completes. If this join
-        // future is dropped, `Drop for ParallelToolCall` can still abort it.
-        let _ = self.task.take();
-        match result {
-            Ok(record) => Ok(record),
+    async fn collect(&mut self) {
+        let Some(task) = &mut self.task else { return };
+        let result = task.await;
+        self.task = None;
+        self.record = match result {
+            Ok(record) => Some(record),
+            Err(error) if error.is_cancelled() => None,
             Err(error) => {
                 let output = ToolResult::err(
                     &self.call.name,
                     format!("parallel tool task failed: {error}"),
                 );
-                Ok(ToolExecutionRecord::new(
+                Some(ToolExecutionRecord::new(
                     &self.call,
                     Some(self.args.clone()),
                     self.permission_class,
@@ -92,7 +91,37 @@ impl ParallelToolCall {
                     output,
                 ))
             }
-        }
+        };
+    }
+
+    pub(super) async fn join(mut self) -> Result<ToolExecutionRecord> {
+        self.collect().await;
+        self.record
+            .take()
+            .ok_or_else(|| anyhow!("parallel tool task cancelled"))
+    }
+
+    pub(super) async fn commit<E, Efut>(
+        &mut self,
+        agent: &mut Agent,
+        on_event: &mut E,
+    ) -> Result<ToolCallRecordOutcome>
+    where
+        E: FnMut(AgentEvent) -> Efut,
+        Efut: Future<Output = Result<()>>,
+    {
+        self.collect().await;
+        let Some(record) = self.record.as_mut() else {
+            return Ok(ToolCallRecordOutcome::Cancelled);
+        };
+        finalize_parallel_tool_call(agent, record, on_event).await?;
+        agent
+            .record_tool_call_result(
+                &self.call,
+                self.record.take().expect("collected tool result"),
+                on_event,
+            )
+            .await
     }
 }
 
@@ -266,14 +295,13 @@ fn spawn_prepared_parallel_tool_call(
         args,
         permission_class,
         task: Some(task),
+        record: None,
     }
 }
 
 impl Drop for ParallelToolCall {
     fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
+        self.cancel();
     }
 }
 
@@ -309,8 +337,9 @@ where
 pub(super) async fn execute_parallel_tool_call_batch<E, Efut>(
     agent: &mut Agent,
     prepared: Vec<PreparedParallelToolCall>,
+    pending: &mut Vec<ParallelToolCall>,
     on_event: &mut E,
-) -> Result<Vec<ToolExecutionRecord>>
+) -> Result<()>
 where
     E: FnMut(AgentEvent) -> Efut,
     Efut: Future<Output = Result<()>>,
@@ -362,14 +391,14 @@ where
         ));
     }
 
-    let tasks = prepared
-        .into_iter()
-        .map(|prepared| spawn_prepared_parallel_tool_call(agent, prepared))
-        .collect::<Vec<_>>();
-    join_all(tasks.into_iter().map(ParallelToolCall::join))
-        .await
-        .into_iter()
-        .collect()
+    let start = pending.len();
+    pending.extend(
+        prepared
+            .into_iter()
+            .map(|item| spawn_prepared_parallel_tool_call(agent, item)),
+    );
+    join_all(pending[start..].iter_mut().map(ParallelToolCall::collect)).await;
+    Ok(())
 }
 
 pub(super) async fn cancel_parallel_calls_best_effort<E, Efut>(

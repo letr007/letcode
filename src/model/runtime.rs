@@ -601,7 +601,13 @@ impl ModelRuntime {
             let mut observer = TextOneshotObserver {
                 on_delta: &mut on_delta,
             };
-            let response = self.execute_prepared_attempt(&request, &mut observer).await;
+            let response = self
+                .execute_prepared_attempt(
+                    &request,
+                    &mut observer,
+                    &mut AttemptAccumulator::default(),
+                )
+                .await;
             usage.push(match &response {
                 Ok(result) => result.snapshot.usage,
                 Err(ModelAttemptError::Model(failure)) => failure.partial.usage,
@@ -691,13 +697,15 @@ impl ModelRuntime {
                 partial: Box::new(ModelAttemptSnapshot::default()),
             }
         })?;
-        self.execute_prepared_attempt(&request, observer).await
+        self.execute_prepared_attempt(&request, observer, &mut AttemptAccumulator::default())
+            .await
     }
 
     async fn execute_prepared_attempt<E: Send>(
         &self,
         request: &ModelPreparedRequest<'_>,
         observer: &mut dyn ModelEventObserver<E>,
+        accumulator: &mut AttemptAccumulator,
     ) -> Result<ModelAttemptResult, ModelAttemptError<E>> {
         let route = request.route;
         let owned_secrets = route_error_secrets(route);
@@ -734,7 +742,7 @@ impl ModelRuntime {
             response_mode
         };
         let mut decoder = route.binding.new_decoder(response_mode);
-        let mut accumulator = AttemptAccumulator {
+        *accumulator = AttemptAccumulator {
             restore: request.restore.clone(),
             ..Default::default()
         };
@@ -746,25 +754,31 @@ impl ModelRuntime {
                     // chunked body, so the decoder may already hold the whole response.
                     return match decoder.finish() {
                         Ok(events) => {
-                            observe_events(observer, &mut accumulator, events).await?;
-                            accumulator.finish().map_err(Into::into)
+                            observe_events(observer, accumulator, events).await?;
+                            std::mem::take(accumulator).finish().map_err(Into::into)
                         }
-                        Err(_) => fail_attempt(observer, accumulator, failure).await,
+                        Err(_) => {
+                            fail_attempt(observer, std::mem::take(accumulator), failure).await
+                        }
                     };
                 }
             };
             let events = match decoder.push(&chunk) {
                 Ok(events) => events,
-                Err(failure) => return fail_attempt(observer, accumulator, failure).await,
+                Err(failure) => {
+                    return fail_attempt(observer, std::mem::take(accumulator), failure).await;
+                }
             };
-            observe_events(observer, &mut accumulator, events).await?;
+            observe_events(observer, accumulator, events).await?;
         }
         let events = match decoder.finish() {
             Ok(events) => events,
-            Err(failure) => return fail_attempt(observer, accumulator, failure).await,
+            Err(failure) => {
+                return fail_attempt(observer, std::mem::take(accumulator), failure).await;
+            }
         };
-        observe_events(observer, &mut accumulator, events).await?;
-        accumulator.finish().map_err(Into::into)
+        observe_events(observer, accumulator, events).await?;
+        std::mem::take(accumulator).finish().map_err(Into::into)
     }
 }
 
@@ -1362,7 +1376,7 @@ impl ModelTurnContext<'_> {
             let mut observer = DriverObserver { driver };
             let result = self
                 .runtime
-                .execute_prepared_attempt(request, &mut observer)
+                .execute_prepared_attempt(request, &mut observer, &mut self.attempt)
                 .await;
             let outcome = match &result {
                 Ok(result) => AttemptOutcome::Completed {

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::process::Command;
@@ -615,30 +615,6 @@ const MAX_SKILL_CARDS_IN_PRELUDE: usize = 64;
 
 pub(crate) type RuntimeSnapshotProvider = Arc<dyn Fn() -> Result<RuntimeSnapshot> + Send + Sync>;
 
-#[derive(Debug, Default)]
-pub(crate) struct TurnContinuationQueue {
-    pending: VecDeque<PendingTurnContinuation>,
-}
-
-impl TurnContinuationQueue {
-    pub(crate) fn push(&mut self, continuation: PendingTurnContinuation) {
-        self.pending.push_back(continuation);
-    }
-
-    pub(crate) fn drain_ready(&mut self) -> Vec<PendingTurnContinuation> {
-        self.pending.drain(..).collect()
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PendingTurnContinuation {
-    pub result: Option<crate::event_store::SubagentRunSummary>,
-    pub resume: bool,
-}
-
-pub(crate) type TurnContinuationProvider =
-    Arc<dyn Fn() -> Result<Vec<PendingTurnContinuation>> + Send + Sync>;
-
 pub struct Agent {
     model: String,
     subagents_policy: crate::configuration::SubagentsConfig,
@@ -680,7 +656,6 @@ pub struct Agent {
     max_tool_calls: Option<usize>,
     context_scope_state: Arc<std::sync::Mutex<ContextScopeState>>,
     runtime_snapshot_provider: Option<RuntimeSnapshotProvider>,
-    turn_continuation_provider: Option<TurnContinuationProvider>,
     member_wakeup: bool,
     logical_request_observations: LogicalRequestObservationTracker,
     provider_usage_anchor: Option<ProviderUsageAnchor>,
@@ -939,7 +914,6 @@ impl AgentFactory {
             ),
             context_scope_state: Arc::new(std::sync::Mutex::new(ContextScopeState::default())),
             runtime_snapshot_provider: None,
-            turn_continuation_provider: None,
             member_wakeup: false,
             logical_request_observations: LogicalRequestObservationTracker::default(),
             provider_usage_anchor: None,
@@ -1511,7 +1485,6 @@ impl Agent {
             max_tool_calls,
             context_scope_state: Arc::new(std::sync::Mutex::new(ContextScopeState::default())),
             runtime_snapshot_provider: None,
-            turn_continuation_provider: None,
             member_wakeup: false,
             logical_request_observations: LogicalRequestObservationTracker::default(),
             provider_usage_anchor: None,
@@ -2104,12 +2077,8 @@ impl Agent {
         Ok(())
     }
 
-    pub(crate) fn has_member_message(&self) -> Result<bool> {
-        self.subagent_delegate
-            .as_ref()
-            .map(|delegate| delegate.has_user_message())
-            .transpose()
-            .map(|value| value.unwrap_or(false))
+    pub(crate) fn subagent_delegate(&self) -> Option<Arc<dyn SubagentDelegate>> {
+        self.subagent_delegate.clone()
     }
 
     pub(crate) fn take_member_message(&self) -> Result<Option<String>> {
@@ -2566,52 +2535,15 @@ impl Agent {
         self.invalidate_request_projection();
     }
 
-    pub(crate) fn turn_continuation_provider_guard(
+    pub(crate) fn apply_delivered_results(
         &mut self,
-        provider: TurnContinuationProvider,
-    ) -> TurnContinuationProviderGuard<'_> {
-        TurnContinuationProviderGuard::install(self, Some(provider))
-    }
-
-    pub(crate) fn drain_turn_continuations(&mut self) -> Result<bool> {
-        let mut messages = self
-            .turn_continuation_provider
-            .as_ref()
-            .map(|provider| provider())
-            .transpose()?
-            .unwrap_or_default();
-        if let Some(delegate) = &self.subagent_delegate {
-            messages.extend(
-                delegate
-                    .take_completed(self.redactor())?
-                    .into_iter()
-                    .map(|result| PendingTurnContinuation {
-                        result: Some(result),
-                        resume: true,
-                    }),
-            );
-        }
-        self.apply_turn_continuations(messages)
-    }
-
-    pub(crate) fn apply_turn_continuations(
-        &mut self,
-        messages: Vec<PendingTurnContinuation>,
-    ) -> Result<bool> {
-        if messages.is_empty() {
-            return Ok(false);
-        }
+        results: &[crate::event_store::SubagentRunSummary],
+    ) -> Result<()> {
         self.reload_runtime_snapshot_from_provider()?;
-        self.apply_turn_continuation_effects(&messages);
-        Ok(messages.iter().any(|message| message.resume))
-    }
-
-    fn apply_turn_continuation_effects(&mut self, messages: &[PendingTurnContinuation]) {
-        for message in messages {
-            if let Some(result) = &message.result {
-                self.record_background_subagent_effects(result);
-            }
+        for result in results {
+            self.record_background_subagent_effects(result);
         }
+        Ok(())
     }
 
     // The Agent retains no checkpoint candidate or production control state.
@@ -2996,7 +2928,6 @@ impl Agent {
             max_tool_calls: Some(0),
             context_scope_state: Arc::new(std::sync::Mutex::new(ContextScopeState::default())),
             runtime_snapshot_provider: None,
-            turn_continuation_provider: None,
             member_wakeup: false,
             logical_request_observations: LogicalRequestObservationTracker::default(),
             provider_usage_anchor: None,
@@ -3242,6 +3173,7 @@ impl Agent {
     /// Subagents retain separate batching rules when model parallel calls are enabled.
     async fn execute_tool_calls_and_record<E, A, Efut, Afut>(
         &mut self,
+        pending: &mut Vec<tool_execution::ParallelToolCall>,
         mut deferred: Option<ToolPreparation>,
         calls: &[HistoryToolCall],
         on_event: &mut E,
@@ -3270,21 +3202,14 @@ impl Agent {
                 }
                 if group.len() > 1 {
                     let end = index + group.len();
-                    let records =
-                        tool_execution::execute_parallel_tool_call_batch(self, group, on_event)
-                            .await?;
-                    for (offset, mut record) in records.into_iter().enumerate() {
-                        let call = &calls[index + offset];
-                        let result = async {
-                            tool_execution::finalize_parallel_tool_call(
-                                self,
-                                &mut record,
-                                on_event,
-                            )
-                            .await?;
-                            self.record_tool_call_result(call, record, on_event).await
-                        }
-                        .await;
+                    let start = pending.len();
+                    tool_execution::execute_parallel_tool_call_batch(
+                        self, group, pending, on_event,
+                    )
+                    .await?;
+                    for (offset, call) in calls[index..end].iter().enumerate() {
+                        let result = pending[start].commit(self, on_event).await;
+                        pending.remove(start);
                         let error = match result {
                             Ok(ToolCallRecordOutcome::Completed) => continue,
                             Ok(ToolCallRecordOutcome::Cancelled) => {
@@ -3292,6 +3217,7 @@ impl Agent {
                             }
                             Err(error) => error,
                         };
+                        pending.truncate(start);
                         tool_execution::cancel_parallel_calls_best_effort(
                             calls[index + offset + 1..end]
                                 .iter()
@@ -3816,29 +3742,6 @@ impl Agent {
             .counters
             .child_failed_validation_effects
             .saturating_add(failed_validation_effects);
-    }
-}
-
-pub(crate) struct TurnContinuationProviderGuard<'a> {
-    agent: &'a mut Agent,
-    previous: Option<TurnContinuationProvider>,
-}
-
-impl<'a> TurnContinuationProviderGuard<'a> {
-    fn install(agent: &'a mut Agent, replacement: Option<TurnContinuationProvider>) -> Self {
-        let previous = agent.turn_continuation_provider.take();
-        agent.turn_continuation_provider = replacement;
-        Self { agent, previous }
-    }
-
-    pub(crate) fn agent(&mut self) -> &mut Agent {
-        self.agent
-    }
-}
-
-impl Drop for TurnContinuationProviderGuard<'_> {
-    fn drop(&mut self) {
-        self.agent.turn_continuation_provider = self.previous.take();
     }
 }
 

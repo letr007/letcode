@@ -31,6 +31,9 @@ struct StubHarness {
 enum FirstResponse {
     Text,
     ToolCall,
+    Parallel {
+        streaming: bool,
+    },
     Held {
         body: Option<String>,
         arrived: Arc<tokio::sync::Notify>,
@@ -44,6 +47,7 @@ async fn serve_recorded_responses(
     first_response: FirstResponse,
 ) {
     let mut served = 0usize;
+    let mut open_responses = Vec::new();
     while let Ok((mut stream, _)) = listener.accept().await {
         let mut request = Vec::new();
         let mut chunk = [0u8; 4096];
@@ -80,6 +84,40 @@ async fn serve_recorded_responses(
             match &first_response {
                 FirstResponse::Text => Some(stub_text_sse()),
                 FirstResponse::ToolCall => Some(stub_tool_call_sse()),
+                FirstResponse::Parallel { streaming } => {
+                    let mut events =
+                        vec![json!({"type":"response.output_text.delta","delta":"checking"})];
+                    for id in ["a", "b"] {
+                        let item = json!({
+                            "type": "function_call", "id": format!("item-{id}"),
+                            "call_id": id, "name": "test__parallel",
+                            "arguments": json!({"hold": id == "a"}).to_string()
+                        });
+                        events.push(json!({"type":"response.output_item.added","item":{"type":"function_call","id":item["id"],"call_id":id,"name":"test__parallel"}}));
+                        events.push(json!({"type":"response.function_call_arguments.done","item_id":item["id"],"arguments":item["arguments"]}));
+                        events.push(json!({"type":"response.output_item.done","item":item}));
+                    }
+                    if !*streaming {
+                        events.push(
+                            json!({"type":"response.completed","response":{"status":"completed"}}),
+                        );
+                    }
+                    let body = events
+                        .iter()
+                        .map(|event| format!("data: {event}\n\n"))
+                        .collect::<String>();
+                    if *streaming {
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n",
+                            body.len()
+                        );
+                        stream.write_all(response.as_bytes()).await.unwrap();
+                        open_responses.push(stream);
+                        served += 1;
+                        continue;
+                    }
+                    Some(body)
+                }
                 FirstResponse::Held {
                     body,
                     arrived,
@@ -118,13 +156,13 @@ async fn harness(
     first_response: FirstResponse,
     hold: Option<Arc<tokio::sync::Notify>>,
 ) -> StubHarness {
-    configured_harness(first_response, hold, |_| {}).await
+    configured_harness(first_response, hold, |_, _| {}).await
 }
 
 async fn configured_harness(
     first_response: FirstResponse,
     hold: Option<Arc<tokio::sync::Notify>>,
-    configure: impl FnOnce(&mut SessionEngineConfig),
+    configure: impl FnOnce(&mut SessionEngineConfig, &mut Agent),
 ) -> StubHarness {
     let directory = tempfile::tempdir().expect("temp directory");
     let workspace = directory.path().join("workspace");
@@ -134,6 +172,12 @@ async fn configured_harness(
         .expect("stub listener");
     let address: SocketAddr = listener.local_addr().expect("stub address");
     let requests = Arc::new(StdMutex::new(Vec::new()));
+    let parallel = matches!(first_response, FirstResponse::Parallel { .. });
+    let async_tools = if matches!(first_response, FirstResponse::Parallel { streaming: true }) {
+        r#"["test__parallel"]"#
+    } else {
+        "[]"
+    };
     let stub = tokio::spawn(serve_recorded_responses(
         listener,
         Arc::clone(&requests),
@@ -165,9 +209,12 @@ base_url = "http://{address}"
 [providers.test.models.model]
 context_window = 128000
 effective_input_limit_tokens = 64000
+protocol_settings.responses.async_tools = {async_tools}
 [providers.test.models.model.capabilities]
 tools = true
+parallel_tool_calls = {parallel}
 [providers.test.models.model.generation]
+parallel_tool_calls = {parallel}
 max_output_tokens = 4096
 "#,
             toml_path(&sessions_dir)
@@ -219,7 +266,7 @@ max_output_tokens = 4096
 
     let mut settings =
         crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
-    configure(&mut settings);
+    configure(&mut settings, &mut agent);
     let (mut engine, _) = SessionEngine::start(
         agent,
         Arc::clone(&transcript),
@@ -243,12 +290,162 @@ max_output_tokens = 4096
     }
 }
 
+struct ParallelRead {
+    waiting: tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>,
+    finished: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl ToolHandler for ParallelRead {
+    fn name(&self) -> &str {
+        "test__parallel"
+    }
+
+    fn description(&self) -> &str {
+        "Read a value or hold the request open."
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        json!({"type":"object","properties":{"hold":{"type":"boolean"}},"required":["hold"],"additionalProperties":false})
+    }
+
+    fn permission_class(&self) -> crate::tool::ToolPermissionClass {
+        crate::tool::ToolPermissionClass::Read
+    }
+
+    fn parallelism(&self) -> crate::tool::ToolParallelism {
+        crate::tool::ToolParallelism::Parallel
+    }
+
+    async fn execute(&self, args: serde_json::Value) -> Result<serde_json::Value> {
+        if args["hold"] == true {
+            let (release, wait) = tokio::sync::oneshot::channel();
+            self.waiting.send(release).unwrap();
+            wait.await?;
+        }
+        let value = json!({"value": "ready"});
+        self.finished.notify_one();
+        Ok(value)
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn interrupt_commits_completed_parallel_results_before_cancelling_pending_calls() {
+    for streaming in [false, true] {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (waiting, mut held) = tokio::sync::mpsc::unbounded_channel();
+            let finished = Arc::new(tokio::sync::Notify::new());
+            let mut h =
+                configured_harness(FirstResponse::Parallel { streaming }, None, |_, agent| {
+                    agent.set_tool_timeout_secs(None);
+                    agent
+                        .try_register_tool(ParallelRead {
+                            waiting,
+                            finished: finished.clone(),
+                        })
+                        .unwrap();
+                })
+                .await;
+            let before = h.transcript.lock().unwrap().records().len();
+            h.ingress
+                .submit(SessionCommand::SubmitPrompt(UserMessageSubmission::from(
+                    "read both",
+                )))
+                .unwrap();
+
+            let mut pending = None;
+            let mut ready = false;
+            while pending.is_none() || !ready {
+                tokio::select! {
+                    started = held.recv(), if pending.is_none() => pending = Some(started.unwrap()),
+                    () = finished.notified(), if !ready => ready = true,
+                    event = h.events.recv() => match event.unwrap() {
+                        SessionTransportEvent::Error(event) => panic!("{}", observed_error(&event)),
+                        SessionTransportEvent::TurnFinished { outcome } => panic!("unexpected turn end: {outcome:?}"),
+                        SessionTransportEvent::PermissionRequested{event,..}=>panic!("unexpected approval {event:?}"),
+                        _ => {}
+                    }
+                }
+            }
+            let mut pending = pending.unwrap();
+            assert!(!pending.is_closed());
+            h.ingress.request_interrupt().unwrap();
+            loop {
+                match h.events.recv().await.unwrap() {
+                    SessionTransportEvent::TurnFinished { outcome } => {
+                        assert_eq!(outcome, TurnOutcome::Interrupted);
+                        break;
+                    }
+                    SessionTransportEvent::Error(error) => panic!("{}", error.message),
+                    _ => {}
+                }
+            }
+            pending.closed().await;
+            h.ingress.shutdown().unwrap();
+            h.engine.join().await.unwrap();
+            h.stub.abort();
+            assert_eq!(h.requests.lock().unwrap().len(), 1);
+
+            let path = h.transcript.lock().unwrap().path().to_owned();
+            let records = read_records(&path).unwrap();
+            let phases: Vec<_> = records[before..].iter().filter_map(|record| match &record.event {
+                TranscriptEvent::LlmRequestTelemetry { phase, .. } => Some(phase.as_str()),
+                _ => None,
+            }).collect();
+            assert_eq!(phases, ["prepared", if streaming { "interrupted" } else { "completed" }]);
+            let events = records[before..]
+                .iter()
+                .map(|record| &record.event)
+                .filter(|event| {
+                    matches!(
+                        event,
+                        TranscriptEvent::AssistantTurn(_)
+                            | TranscriptEvent::ToolCallFinished { .. }
+                            | TranscriptEvent::ToolCallCancelled { .. }
+                            | TranscriptEvent::TurnInterrupted { .. }
+                            | TranscriptEvent::TurnFinalized(_)
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                matches!(events.as_slice(), [
+                TranscriptEvent::AssistantTurn(turn),
+                TranscriptEvent::ToolCallFinished { call_id: done, ok: true, output, .. },
+                TranscriptEvent::ToolCallCancelled { call_id: cancelled, .. },
+                TranscriptEvent::TurnInterrupted { turn_id: Some(1) }
+            ] if turn.text().as_deref() == Some("checking")
+                && turn.calls().map(|call| call.call_id.as_str()).eq(["a", "b"])
+                && done == "b" && output.data.as_ref() == Some(&json!({"value": "ready"}))
+                && cancelled == "a"),
+                "streaming={streaming}: {events:?}"
+            );
+
+            let rows = fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .map(|row| serde_json::from_str::<serde_json::Value>(row).unwrap())
+                .collect::<Vec<_>>();
+            let terminal = rows
+                .windows(3)
+                .find(|rows| rows[0]["kind"] == "tool_call_cancelled")
+                .unwrap();
+            assert_eq!(terminal[1]["kind"], "turn_interrupted");
+            assert_eq!(terminal[2]["journal_entry"], "transaction_commit");
+            assert_eq!(terminal[2]["transaction_count"], 2);
+            assert_eq!(terminal[0]["transaction_id"], terminal[2]["transaction_id"]);
+            assert_eq!(terminal[1]["transaction_id"], terminal[2]["transaction_id"]);
+        })
+        .await
+        .unwrap_or_else(|_| panic!("interrupt timed out, streaming={streaming}"));
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn enabling_a_slow_mcp_server_keeps_withdrawal_shell_and_close_available() {
     use crate::session::SessionTransportEvent as Event;
     tokio::time::timeout(Duration::from_secs(8), async {
-        let mut h = configured_harness(FirstResponse::Text, None, |settings| {
+        let mut h = configured_harness(FirstResponse::Text, None, |settings, _| {
             let path = &settings.mcp_config_path;
             let mut text = fs::read_to_string(path).unwrap();
             text.push_str(
@@ -321,8 +518,10 @@ done
 "#;
     tokio::time::timeout(Duration::from_secs(15), async {
         let release = Arc::new(tokio::sync::Notify::new());
-        let mut h =
-            configured_harness(FirstResponse::ToolCall, Some(release.clone()), |settings| {
+        let mut h = configured_harness(
+            FirstResponse::ToolCall,
+            Some(release.clone()),
+            |settings, _| {
                 settings.submit_while_running = SubmitWhileRunning::Queue;
                 for name in ["slow", "fast"] {
                     settings.mcp_config.insert(
@@ -343,8 +542,9 @@ done
                         },
                     );
                 }
-            })
-            .await;
+            },
+        )
+        .await;
         let prompt = |id: &str| {
             SessionCommand::SubmitPrompt(UserMessageSubmission::new(
                 id,

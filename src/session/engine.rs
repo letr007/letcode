@@ -22,7 +22,7 @@ use crate::configuration::{
 use crate::runtime_context::RuntimeActiveContext;
 use crate::session::journal::persist_agent_event;
 use crate::session::runner::{ModelCatalogEntry, ModelCatalogReasoning, ModelCatalogUpdatedEvent};
-use crate::session::scheduler::{Boundary, BoundaryRequest, Next, TurnBoundaries};
+use crate::session::scheduler::{BoundaryRequest, TurnBoundaries, TurnUpdates};
 use crate::session::{
     AgentRunner, ErrorEvent, ErrorId, NoticeEvent, NoticeId, NoticeKind, RuntimeContextDisposition,
     RuntimeContextUpdatedEvent, SessionCommand, SessionEvent, SessionTransportEvent,
@@ -81,7 +81,7 @@ pub struct SessionEngineConfig {
     pub(crate) follow_selection: bool,
     pub sessions_dir: PathBuf,
     pub startup_notices: Vec<String>,
-    pub submit_while_running: crate::configuration::SubmitWhileRunning,
+    pub submit_while_running: SubmitWhileRunning,
     /// Routes keyed by their provider-qualified display name (`provider/model`).
     pub model_routes: indexmap::IndexMap<String, ModelRoute>,
     /// Whether each route has a non-empty credential configured.
@@ -2505,10 +2505,9 @@ async fn run_engine_loop(
                     continue;
                 }
 
-                let turn_continuation_queue = Arc::new(StdMutex::new(
-                    crate::agent::TurnContinuationQueue::default(),
-                ));
+                let turn_updates = StdMutex::new(TurnUpdates::default());
                 let (boundaries, mut boundary_rx) = TurnBoundaries::channel(!pending_completions.is_empty());
+                let interruptible = boundaries.clone();
                 let (runner_event_tx, mut runner_event_rx) = SessionTransportEventSender::channel();
                 let completion_events = Arc::new(StdMutex::new(runner_event_tx.clone()));
                 let runner = AgentRunner::with_transcript(
@@ -2555,7 +2554,7 @@ async fn run_engine_loop(
                                     }
                                     Box::pin(runner.run_background_continuation(
                                         &mut agent,
-                                        Arc::clone(&turn_continuation_queue),
+                                        &turn_updates,
                                         Some(boundaries),
                                     ))
                                 }
@@ -2565,7 +2564,7 @@ async fn run_engine_loop(
                             Box::pin(runner.run_prompt_with_continuations(
                                 &mut agent,
                                 prompt,
-                                Arc::clone(&turn_continuation_queue),
+                                &turn_updates,
                                 Some(boundaries),
                             ))
                         };
@@ -2654,6 +2653,13 @@ async fn run_engine_loop(
                                     subagent_runtime.close_swarm_sessions();
                                     model_shells.cancel_all();
                                 }
+                                if interruptible.interrupt()
+                                    && let Err(error) = run.as_mut().await
+                                {
+                                    let _ = session_transport_tx.send(SessionTransportEvent::Error(
+                                        ErrorEvent::new(format!("failed to finish interrupted tools: {error:#}")),
+                                    ));
+                                }
                                 break;
                             }
                             ActiveSessionOperation::RunnerEvent(SessionTransportEvent::Done) => {}
@@ -2661,24 +2667,16 @@ async fn run_engine_loop(
                                 let _ = session_transport_tx.send(event);
                             }
                             ActiveSessionOperation::Completed(TurnStep::Boundary(request)) => {
-                                let inserting = request.kind != Boundary::FirstRequest
-                                    && config.submit_while_running == SubmitWhileRunning::Insert
-                                    && parked_commands.iter().any(|command| matches!(
-                                        command,
-                                        SessionEngineCommand::Prompt(_) | SessionEngineCommand::PeerMessage(_)
-                                    ));
-                                let decision = if inserting {
-                                    Ok(Next::SwitchInput)
-                                } else if request.can_continue && request.kind != Boundary::Recovery {
+                                let input_waiting = parked_commands.iter().any(|command| matches!(
+                                    command,
+                                    SessionEngineCommand::Prompt(_) | SessionEngineCommand::PeerMessage(_)
+                                ));
+                                request.respond(config.submit_while_running, input_waiting, || {
                                     deliver_completions(
                                         &mut pending_completions, &model_shells, &transcript, &subagent_runtime,
-                                        &mut background_deliveries, turn_redactor.as_deref(),
-                                        &turn_continuation_queue,
-                                    ).map(|()| Next::Continue)
-                                } else {
-                                    Ok(Next::Continue)
-                                };
-                                let _ = request.reply.send(decision);
+                                        &mut background_deliveries, turn_redactor.as_deref(), &turn_updates,
+                                    )
+                                });
                             }
                             ActiveSessionOperation::Completed(TurnStep::Finished(result)) => {
                                 turn_failure = result.err().map(|error| error.to_string());
@@ -2702,8 +2700,8 @@ async fn run_engine_loop(
                                         if let Err(error) = user_shells.finish(&id).await {
                                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
                                         }
-                                        match turn_continuation_queue.lock() {
-                                            Ok(mut queue) => queue.push(crate::agent::PendingTurnContinuation { result: None, resume: false }),
+                                        match turn_updates.lock() {
+                                            Ok(mut updates) => updates.user_shell = true,
                                             Err(_) => {
                                                 let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new("turn continuation queue poisoned")));
                                             }
@@ -2944,12 +2942,13 @@ async fn run_engine_loop(
                         );
                     }
                 }
-                let context_refresh = turn_continuation_queue
-                    .lock()
+                let context_refresh = turn_updates.into_inner()
                     .map_err(|_| anyhow!("turn continuation queue poisoned"))
-                    .and_then(|mut queue| {
-                        let updates = queue.drain_ready().into_iter().filter(|message| !message.resume).collect();
-                        agent.apply_turn_continuations(updates).map(|_| ())
+                    .and_then(|updates| {
+                        if updates.user_shell {
+                            agent.reload_runtime_snapshot_from_provider()?;
+                        }
+                        Ok(())
                     });
                 if let Err(error) = context_refresh {
                     let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!("failed to refresh user shell context after turn: {error}"))));
@@ -3066,7 +3065,7 @@ fn deliver_completions(
     subagents: &SubagentPool,
     deliveries: &mut HashMap<String, BackgroundDelivery>,
     redactor: Option<&crate::redact::Redactor>,
-    queue: &StdMutex<crate::agent::TurnContinuationQueue>,
+    updates: &StdMutex<TurnUpdates>,
 ) -> Result<()> {
     while let Some(completion) = next_completion(pending, model_shells, subagents, deliveries) {
         let (mut text, source) = completion.message();
@@ -3092,13 +3091,10 @@ fn deliver_completions(
             BackgroundCompletion::Subagent(result) => result.ok(),
             BackgroundCompletion::Shell(_) => None,
         };
-        queue
+        updates
             .lock()
             .map_err(|_| anyhow!("turn continuation queue poisoned"))?
-            .push(crate::agent::PendingTurnContinuation {
-                result,
-                resume: true,
-            });
+            .deliver(result);
     }
     Ok(())
 }

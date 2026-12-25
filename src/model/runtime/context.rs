@@ -1,14 +1,16 @@
 use super::super::fixture::FakeRequestContext;
 use super::{
-    FakeRequestDecorator, ModelAttemptError, ModelAttemptObserver, ModelAttemptResult,
-    ModelFailure, ModelPreparedRequest, ModelRequestInput, ModelRuntime, PreparedRequestInspection,
-    ResolvedModelRoute, TurnLocalResponsesTransport,
+    AttemptAccumulator, FakeRequestDecorator, ModelAttemptError, ModelAttemptObserver,
+    ModelAttemptResult, ModelAttemptSnapshot, ModelFailure, ModelPreparedRequest,
+    ModelRequestInput, ModelRuntime, PreparedRequestInspection, ResolvedModelRoute,
+    TurnLocalResponsesTransport,
 };
 use std::sync::Arc;
 
 pub(crate) struct ModelTurnContext<'route> {
     pub(super) route: &'route ResolvedModelRoute,
     pub(super) runtime: ModelRuntime,
+    pub(super) attempt: AttemptAccumulator,
     decorator: Option<FakeRequestDecorator>,
     responses: Option<ResponsesContext>,
 }
@@ -58,6 +60,7 @@ impl<'route> ModelTurnContext<'route> {
         Self {
             route,
             runtime,
+            attempt: AttemptAccumulator::default(),
             decorator,
             responses,
         }
@@ -68,6 +71,7 @@ impl<'route> ModelTurnContext<'route> {
         Self {
             route,
             runtime,
+            attempt: AttemptAccumulator::default(),
             decorator: None,
             responses: None,
         }
@@ -86,6 +90,14 @@ impl<'route> ModelTurnContext<'route> {
             self.decorator.as_ref(),
             restore,
         )
+    }
+
+    pub(crate) fn interrupt(&mut self) -> Result<ModelAttemptSnapshot, ModelFailure> {
+        let mut attempt = std::mem::take(&mut self.attempt);
+        for event in attempt.flush_restore(None) {
+            attempt.consume_observed(event)?;
+        }
+        Ok(attempt.snapshot())
     }
 
     pub(crate) async fn execute(

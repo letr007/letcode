@@ -1,17 +1,17 @@
-use crate::agent::iteration::{
-    AgentContinuation, AgentIterationDriver, AgentIterationOutcome, run_iteration,
-};
-use crate::agent::{Agent, AgentEvent, AgentTurnContext, AgentTurnDriver};
-use crate::event_store::TurnStartedEvent;
+use crate::agent::iteration::{AgentIterationDriver, AgentIterationOutcome, run_iteration};
+use crate::agent::{Agent, AgentEvent, AgentTurnContext, AgentTurnDriver, SubagentDelegate};
+use crate::configuration::SubmitWhileRunning;
+use crate::event_store::{SubagentRunSummary, TurnStartedEvent};
 use crate::model::runtime::ModelTurnContext;
 use crate::model::{FailureKind, FailurePhase, ModelFailure, ResolvedModelRoute};
 use crate::permission::{PermissionApproval, PermissionRequest};
 use crate::user_content::UserMessageContent;
 
-use tokio::sync::{mpsc, oneshot};
+use std::sync::{Arc, Mutex};
+use tokio::sync::{mpsc, oneshot, watch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Boundary {
+enum Boundary {
     FirstRequest,
     ToolBatch,
     Response,
@@ -19,24 +19,72 @@ pub(super) enum Boundary {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Next {
+enum Next {
     Continue,
     SwitchInput,
 }
 
 pub(super) struct BoundaryRequest {
-    pub kind: Boundary,
-    pub can_continue: bool,
-    pub reply: oneshot::Sender<anyhow::Result<Next>>,
+    kind: Boundary,
+    can_continue: bool,
+    reply: oneshot::Sender<anyhow::Result<Next>>,
+}
+
+impl BoundaryRequest {
+    pub(super) fn respond(
+        self,
+        mode: SubmitWhileRunning,
+        input_waiting: bool,
+        deliver: impl FnOnce() -> anyhow::Result<()>,
+    ) {
+        let next = if self.kind != Boundary::FirstRequest
+            && mode == SubmitWhileRunning::Insert
+            && input_waiting
+        {
+            Ok(Next::SwitchInput)
+        } else if self.can_continue && self.kind != Boundary::Recovery {
+            deliver().map(|()| Next::Continue)
+        } else {
+            Ok(Next::Continue)
+        };
+        let _ = self.reply.send(next);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct TurnUpdates {
+    pub(super) user_shell: bool,
+    background: bool,
+    results: Vec<SubagentRunSummary>,
+}
+
+impl TurnUpdates {
+    pub(crate) fn deliver(&mut self, result: Option<SubagentRunSummary>) {
+        self.background = true;
+        self.results.extend(result);
+    }
+
+    fn changed(&self) -> bool {
+        self.user_shell || self.background
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct TurnBoundaries {
     requests: mpsc::UnboundedSender<BoundaryRequest>,
     initial_delivery: bool,
+    cancel: watch::Sender<bool>,
 }
 
 impl TurnBoundaries {
+    pub(super) fn interrupt(&self) -> bool {
+        self.cancel.send(true).is_ok()
+    }
+
+    pub(super) fn interrupted(&self) -> bool {
+        *self.cancel.borrow()
+    }
+
     pub(super) fn channel(
         initial_delivery: bool,
     ) -> (Self, mpsc::UnboundedReceiver<BoundaryRequest>) {
@@ -45,13 +93,17 @@ impl TurnBoundaries {
             Self {
                 requests,
                 initial_delivery,
+                cancel: watch::channel(false).0,
             },
             receiver,
         )
     }
 }
 
-pub(crate) struct Scheduler {
+pub(crate) struct Scheduler<'a> {
+    updates: &'a Mutex<TurnUpdates>,
+    members: Option<Arc<dyn SubagentDelegate>>,
+    redactor: Option<Arc<crate::redact::Redactor>>,
     boundaries: Option<TurnBoundaries>,
     max_iterations: usize,
     max_tool_calls: Option<usize>,
@@ -68,6 +120,7 @@ pub(crate) struct TurnProgress {
 pub(crate) async fn run_turn<F, E, A, Dfut, Efut, Afut>(
     agent: &mut Agent,
     mut user_content: UserMessageContent,
+    updates: &Mutex<TurnUpdates>,
     boundaries: Option<TurnBoundaries>,
     mut on_delta: F,
     mut on_event: E,
@@ -86,15 +139,21 @@ where
         let route = agent.resolved_model_route().cloned().ok_or_else(|| {
             anyhow::anyhow!("normal agent turns require an installed resolved model route")
         })?;
-        let scheduler = Scheduler::new(
+        let mut scheduler = Scheduler::new(
             &route,
             agent.max_iterations_limit().unwrap_or(usize::MAX),
             agent.max_tool_calls_limit(),
-        )
-        .with_boundaries(boundaries.clone());
+            updates,
+        );
+        scheduler.boundaries = boundaries.clone();
+        scheduler.members = agent.subagent_delegate();
+        scheduler.redactor = agent.redactor();
         let turn = AgentTurnContext::begin(agent, user_content)?;
         if agent.starts_from_member_wakeup() {
-            agent.drain_turn_continuations()?;
+            let updates = scheduler.take_updates()?;
+            if updates.changed() {
+                agent.apply_delivered_results(&updates.results)?;
+            }
         }
         let context = ModelTurnContext::new(&route, agent.fake_context_for(&route.protocol_id));
         let mut driver = AgentTurnDriver::new(
@@ -106,6 +165,9 @@ where
         )?;
         scheduler.run(context, turn, &mut driver).await?;
         let reply = driver.into_reply();
+        if boundaries.as_ref().is_some_and(TurnBoundaries::interrupted) {
+            return Ok(reply);
+        }
         let Some(message) = agent.take_member_message()? else {
             return Ok(reply);
         };
@@ -117,11 +179,12 @@ where
     }
 }
 
-impl Scheduler {
+impl<'a> Scheduler<'a> {
     pub(crate) fn new(
         route: &ResolvedModelRoute,
         max_iterations: usize,
         max_tool_calls: Option<usize>,
+        updates: &'a Mutex<TurnUpdates>,
     ) -> Self {
         let max_recovery_attempts = route
             .retry
@@ -129,6 +192,9 @@ impl Scheduler {
             .filter(|retry| retry.enabled)
             .map_or(0, |retry| retry.max_recovery_attempts);
         Self {
+            updates,
+            members: None,
+            redactor: None,
             boundaries: None,
             max_iterations,
             max_tool_calls,
@@ -136,9 +202,34 @@ impl Scheduler {
         }
     }
 
-    pub(crate) fn with_boundaries(mut self, boundaries: Option<TurnBoundaries>) -> Self {
-        self.boundaries = boundaries;
-        self
+    fn member_waiting(&self) -> Result<bool, ModelFailure> {
+        match &self.members {
+            Some(delegate) => delegate.has_user_message().map_err(finish_failure),
+            None => Ok(false),
+        }
+    }
+
+    fn take_updates(&self) -> anyhow::Result<TurnUpdates> {
+        let mut updates = std::mem::take(
+            &mut *self
+                .updates
+                .lock()
+                .map_err(|_| anyhow::anyhow!("turn continuation queue poisoned"))?,
+        );
+        if let Some(delegate) = &self.members {
+            for result in delegate.take_completed(self.redactor.clone())? {
+                updates.deliver(Some(result));
+            }
+        }
+        Ok(updates)
+    }
+
+    fn apply_updates(&self, driver: &mut dyn AgentIterationDriver) -> Result<bool, ModelFailure> {
+        let updates = self.take_updates().map_err(finish_failure)?;
+        if updates.changed() {
+            driver.apply_delivered_results(&updates.results)?;
+        }
+        Ok(updates.background)
     }
 
     async fn decide(&self, kind: Boundary, can_continue: bool) -> anyhow::Result<Next> {
@@ -179,41 +270,54 @@ impl Scheduler {
                     .is_some_and(|boundaries| boundaries.initial_delivery)
             {
                 self.decide(Boundary::FirstRequest, true).await?;
-                driver.refresh_continuations().await?;
+                self.apply_updates(driver)?;
             }
             let remaining_tools = self
                 .max_tool_calls
                 .map(|limit| limit.saturating_sub(progress.tool_calls));
             let can_continue = progress.iterations + 1 < self.max_iterations;
-            let outcome = run_iteration(
+            let iteration = run_iteration(
                 &mut context,
                 &mut turn,
                 driver,
                 progress.iterations,
                 remaining_tools,
                 can_continue && progress.recovery_attempts < self.max_recovery_attempts,
-            )
-            .await?;
+            );
+            let outcome = if let Some(boundaries) = &self.boundaries {
+                let mut cancel = boundaries.cancel.subscribe();
+                tokio::select! {
+                    biased;
+                    _ = cancel.changed() => None,
+                    result = iteration => Some(result?),
+                }
+            } else {
+                Some(iteration.await?)
+            };
+            let Some(outcome) = outcome else {
+                driver.interrupt_iteration(&context.interrupt()?).await?;
+                return Ok(progress);
+            };
             progress.iterations += 1;
             match outcome {
                 AgentIterationOutcome::ResponseCompleted(terminal) => {
                     let next = self.decide(Boundary::Response, can_continue).await?;
-                    match driver
-                        .after_assistant_persisted(terminal, can_continue && next == Next::Continue)
-                        .await?
+                    driver.report_terminal(terminal).await?;
+                    if self.member_waiting()? {
+                        driver.finish_handoff().await?;
+                    } else if can_continue
+                        && next == Next::Continue
+                        && self.apply_updates(driver)?
                     {
-                        AgentContinuation::Continue => continue,
-                        AgentContinuation::Handoff => driver.finish_handoff().await?,
-                        AgentContinuation::Finalize => driver.finalize().await?,
+                        continue;
+                    } else {
+                        driver.finalize().await?;
                     }
                     return Ok(progress);
                 }
-                AgentIterationOutcome::ToolBatchCompleted {
-                    tool_calls,
-                    handoff,
-                } => {
+                AgentIterationOutcome::ToolBatchCompleted { tool_calls } => {
                     progress.tool_calls = progress.tool_calls.saturating_add(tool_calls);
-                    if handoff
+                    if self.member_waiting()?
                         || self.decide(Boundary::ToolBatch, can_continue).await?
                             == Next::SwitchInput
                     {
@@ -221,7 +325,7 @@ impl Scheduler {
                         return Ok(progress);
                     }
                     if can_continue {
-                        driver.refresh_continuations().await?;
+                        self.apply_updates(driver)?;
                     }
                 }
                 AgentIterationOutcome::StreamInterrupted {
@@ -234,10 +338,14 @@ impl Scheduler {
                         return Ok(progress);
                     }
                     driver.commit_recovery(continuation).await?;
-                    driver.refresh_continuations().await?;
+                    self.apply_updates(driver)?;
                     progress.recovery_attempts += 1;
                 }
             }
         }
     }
+}
+
+fn finish_failure(error: anyhow::Error) -> ModelFailure {
+    ModelFailure::new(FailurePhase::Finish, FailureKind::Internal).with_detail(error.to_string())
 }

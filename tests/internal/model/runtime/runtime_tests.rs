@@ -1,10 +1,8 @@
 use super::*;
 use crate::agent::AgentTurnContext;
-use crate::agent::iteration::{
-    AgentContinuation, AgentIterationDriver, AgentIterationOutcome, run_iteration,
-};
+use crate::agent::iteration::{AgentIterationDriver, AgentIterationOutcome, run_iteration};
 use crate::model::{ProtocolRegistry, RuntimeConfig, TransportResponse};
-use crate::session::scheduler::Scheduler;
+use crate::session::scheduler::{Scheduler, TurnUpdates};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
@@ -484,7 +482,6 @@ struct TestDriver {
     attempts_finished: Vec<(usize, usize, AttemptOutcome)>,
     retries: Vec<(usize, usize, usize, Duration)>,
     commits: Vec<usize>,
-    continuation_decisions: VecDeque<AgentContinuation>,
     finalized: usize,
 }
 
@@ -596,19 +593,11 @@ impl AgentIterationDriver for TestDriver {
         Ok(())
     }
 
-    async fn refresh_continuations(&mut self) -> Result<(), ModelFailure> {
-        Ok(())
-    }
-
-    async fn after_assistant_persisted(
+    fn apply_delivered_results(
         &mut self,
-        _terminal: TerminalStatus,
-        _allow_background: bool,
-    ) -> Result<AgentContinuation, ModelFailure> {
-        Ok(self
-            .continuation_decisions
-            .pop_front()
-            .unwrap_or(AgentContinuation::Finalize))
+        _results: &[crate::event_store::SubagentRunSummary],
+    ) -> Result<(), ModelFailure> {
+        Ok(())
     }
 
     async fn finalize(&mut self) -> Result<(), ModelFailure> {
@@ -1457,7 +1446,7 @@ tools = true
             requests: VecDeque::from([ModelRequestInput::new("model", Vec::new())]),
             ..TestDriver::default()
         };
-        let result = Scheduler::new(&route, 2, Some(0))
+        let result = Scheduler::new(&route, 2, Some(0), &Mutex::default())
             .run(
                 ModelTurnContext::with_runtime(&route, runtime),
                 AgentTurnContext::default(),
@@ -1497,7 +1486,7 @@ tools = true
             requests: VecDeque::from([ModelRequestInput::new("model", Vec::new())]),
             ..TestDriver::default()
         };
-        let error = Scheduler::new(&route, 2, Some(0))
+        let error = Scheduler::new(&route, 2, Some(0), &Mutex::default())
             .run(
                 ModelTurnContext::with_runtime(&route, runtime),
                 AgentTurnContext::default(),
@@ -1529,7 +1518,7 @@ tools = true
                 fail_after: Some(delivered),
                 ..TestDriver::default()
             };
-            let error = Scheduler::new(&route, 2, None)
+            let error = Scheduler::new(&route, 2, None, &Mutex::default())
                 .run(
                     ModelTurnContext::with_runtime(&route, ModelRuntime::new(transport)),
                     AgentTurnContext::default(),
@@ -1591,7 +1580,7 @@ tools = true
             ]),
             ..TestDriver::default()
         };
-        let result = Scheduler::new(&route, 3, Some(0))
+        let result = Scheduler::new(&route, 3, Some(0), &Mutex::default())
             .run(
                 ModelTurnContext::with_runtime(&route, runtime),
                 AgentTurnContext::default(),
@@ -1631,13 +1620,11 @@ tools = true
                 ModelRequestInput::new("model", Vec::new()),
                 ModelRequestInput::new("model", Vec::new()),
             ]),
-            continuation_decisions: VecDeque::from([
-                AgentContinuation::Continue,
-                AgentContinuation::Finalize,
-            ]),
             ..TestDriver::default()
         };
-        let result = Scheduler::new(&route, 3, Some(0))
+        let mut updates = TurnUpdates::default();
+        updates.deliver(None);
+        let result = Scheduler::new(&route, 3, Some(0), &Mutex::new(updates))
             .run(
                 ModelTurnContext::with_runtime(&route, runtime),
                 AgentTurnContext::default(),
@@ -1674,7 +1661,7 @@ tools = true
             (ModelTurnContext::with_runtime(&route, runtime), driver)
         };
         let (context, mut driver) = fixture();
-        let error = Scheduler::new(&route, 2, Some(0))
+        let error = Scheduler::new(&route, 2, Some(0), &Mutex::default())
             .run(context, AgentTurnContext::default(), &mut driver)
             .await
             .unwrap_err();
@@ -1702,10 +1689,7 @@ tools = true
         .unwrap();
         assert!(matches!(
             outcome,
-            AgentIterationOutcome::ToolBatchCompleted {
-                tool_calls: 1,
-                handoff: false,
-            }
+            AgentIterationOutcome::ToolBatchCompleted { tool_calls: 1 }
         ));
         assert_eq!(driver.commits, [0]);
         assert_eq!(driver.tool_batches[0][0].id, "call-1");

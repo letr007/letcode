@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use super::interaction::Interactions;
+use super::scheduler::TurnUpdates;
 use anyhow::{Result, anyhow};
 use tracing::warn;
 
@@ -406,7 +407,7 @@ impl AgentRunner {
                     .ok_or_else(|| anyhow!("member wake has no pending work"))?;
                 super::engine::BackgroundCompletion::Subagent(Ok(result)).start(self, agent)?;
                 return self
-                    .run_background_continuation(agent, Arc::default(), None)
+                    .run_background_continuation(agent, &Mutex::default(), None)
                     .await;
             }
         } else {
@@ -424,8 +425,7 @@ impl AgentRunner {
         agent: &mut Agent,
         prompt: UserMessageSubmission,
     ) -> Result<String> {
-        let queue = Arc::new(Mutex::new(crate::agent::TurnContinuationQueue::default()));
-        self.run_prompt_with_continuations(agent, prompt, queue, None)
+        self.run_prompt_with_continuations(agent, prompt, &Mutex::default(), None)
             .await
     }
 
@@ -514,26 +514,21 @@ impl AgentRunner {
     pub(crate) async fn run_background_continuation(
         &self,
         agent: &mut Agent,
-        turn_continuation_queue: Arc<Mutex<crate::agent::TurnContinuationQueue>>,
+        updates: &Mutex<TurnUpdates>,
         boundaries: Option<super::scheduler::TurnBoundaries>,
     ) -> Result<String> {
         self.prepare_turn_runtime(agent)
             .await
             .or_else(|error| self.finish_with_error(error))?;
-        self.run_started_turn(
-            agent,
-            UserMessageContent::default(),
-            turn_continuation_queue,
-            boundaries,
-        )
-        .await
+        self.run_started_turn(agent, UserMessageContent::default(), updates, boundaries)
+            .await
     }
 
     pub(crate) async fn run_prompt_with_continuations(
         &self,
         agent: &mut Agent,
         mut prompt: UserMessageSubmission,
-        turn_continuation_queue: Arc<Mutex<crate::agent::TurnContinuationQueue>>,
+        updates: &Mutex<TurnUpdates>,
         boundaries: Option<super::scheduler::TurnBoundaries>,
     ) -> Result<String> {
         resolve_input_skills(
@@ -671,7 +666,7 @@ impl AgentRunner {
             });
         }
 
-        self.run_started_turn(agent, prompt_content, turn_continuation_queue, boundaries)
+        self.run_started_turn(agent, prompt_content, updates, boundaries)
             .await
     }
 
@@ -695,16 +690,9 @@ impl AgentRunner {
         &self,
         agent: &mut Agent,
         prompt_content: UserMessageContent,
-        turn_continuation_queue: Arc<Mutex<crate::agent::TurnContinuationQueue>>,
+        updates: &Mutex<TurnUpdates>,
         boundaries: Option<super::scheduler::TurnBoundaries>,
     ) -> Result<String> {
-        let mut continuation_guard = agent.turn_continuation_provider_guard(Arc::new(move || {
-            let mut queue = turn_continuation_queue
-                .lock()
-                .map_err(|_| anyhow!("turn continuation queue poisoned"))?;
-            Ok(queue.drain_ready())
-        }));
-        let agent = continuation_guard.agent();
         let event_mode = self.event_mode;
         let sender = self.event_tx.clone();
         let child_session_id = self.child_session_id.clone();
@@ -743,7 +731,8 @@ impl AgentRunner {
             super::scheduler::run_turn(
                 handlers.agent(),
                 prompt_content,
-                boundaries,
+                updates,
+                boundaries.clone(),
                 move |delta| {
                     let sender = sender.clone();
                     let child_session_id = child_session_id.clone();
@@ -1176,6 +1165,12 @@ impl AgentRunner {
             )
             .await
         };
+        if boundaries
+            .as_ref()
+            .is_some_and(super::scheduler::TurnBoundaries::interrupted)
+        {
+            return response;
+        }
         match response {
             Ok(message) => {
                 emit_context_projection_updates(
