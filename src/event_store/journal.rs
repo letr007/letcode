@@ -2,7 +2,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 use super::record::{TranscriptEvent, TranscriptRecord, normalize_transcript_event_for_v2};
@@ -196,7 +196,7 @@ pub(super) fn read_for_append(
             repair = Some(TailRepair::Truncate(content.len() as u64));
         }
         ensure!(
-            repair_partial_tail || !parsed.entries.is_empty(),
+            repair_partial_tail || !parsed.records.is_empty(),
             "transcript {} contains no resumable journal records",
             path.display()
         );
@@ -206,11 +206,7 @@ pub(super) fn read_for_append(
             path.display()
         );
     }
-    let mut records: Vec<_> = parsed
-        .entries
-        .into_iter()
-        .map(|entry| entry.record)
-        .collect();
+    let mut records = parsed.records;
     if has_v1 {
         for record in &mut records {
             record.event = normalize_transcript_event_for_v2(record.event.clone())?;
@@ -234,16 +230,11 @@ pub fn parse_records_content(
     content: &str,
     allow_partial_tail: bool,
 ) -> Result<Vec<TranscriptRecord>> {
-    let parsed = parse_journal_content(path, content, allow_partial_tail, |_| Ok(()))?;
-    Ok(parsed
-        .entries
-        .into_iter()
-        .map(|entry| entry.record)
-        .collect())
+    Ok(parse_journal_content(path, content, allow_partial_tail, |_| Ok(()))?.records)
 }
 
 struct JournalContent {
-    entries: Vec<JournalEntry>,
+    records: Vec<TranscriptRecord>,
     uncommitted_offset: Option<usize>,
 }
 
@@ -251,21 +242,51 @@ fn parse_journal_content(
     path: &Path,
     content: &str,
     allow_partial_tail: bool,
-    mut check_record: impl FnMut(&JournalEntry) -> Result<()>,
+    check_record: impl FnMut(&JournalEntry) -> Result<()>,
 ) -> Result<JournalContent> {
     let mut records = Vec::new();
+    let uncommitted_offset = scan_journal(
+        path,
+        content.as_bytes(),
+        allow_partial_tail,
+        check_record,
+        |record| records.push(record),
+    )?;
+    Ok(JournalContent {
+        records,
+        uncommitted_offset,
+    })
+}
+
+pub(super) fn scan_journal(
+    path: &Path,
+    mut reader: impl BufRead,
+    allow_partial_tail: bool,
+    mut check_record: impl FnMut(&JournalEntry) -> Result<()>,
+    mut emit: impl FnMut(TranscriptRecord),
+) -> Result<Option<usize>> {
+    let mut cursor = JournalCursor::default();
     let mut pending_transaction: Option<PendingTransaction> = None;
     let mut offset = 0;
-    for (index, line) in content.split_inclusive('\n').enumerate() {
+    let mut line = String::new();
+    for number in 1usize.. {
+        line.clear();
+        let bytes = reader
+            .read_line(&mut line)
+            .with_context(|| format!("failed to read transcript {}", path.display()))?;
+        if bytes == 0 {
+            break;
+        }
         let line_start = offset;
-        offset += line.len();
+        offset += bytes;
         if line.trim().is_empty() {
             continue;
         }
 
-        match parse_journal_line(line) {
+        match parse_journal_line(&line) {
             Ok(ParsedJournalLine::Record(entry)) => {
                 check_record(&entry)?;
+                cursor.validate(&entry)?;
                 let transaction = transaction_fields(&entry.envelope)?;
                 match transaction {
                     Some((transaction_id, transaction_index, transaction_count)) => {
@@ -280,7 +301,7 @@ fn parse_journal_content(
                                 transaction_count,
                                 base_revision: envelope.base_revision,
                                 schema_version: envelope.schema_version,
-                                start: records.len(),
+                                records: Vec::new(),
                                 offset: line_start,
                             });
                         ensure!(
@@ -296,22 +317,23 @@ fn parse_journal_content(
                             "transcript transaction schema version changes mid-transaction"
                         );
                         ensure!(
-                            transaction_index == records.len() - pending.start,
+                            transaction_index == pending.records.len(),
                             "transcript transaction records are not contiguous"
                         );
                         ensure!(
                             transaction_index < transaction_count,
                             "transcript transaction index exceeds its count"
                         );
+                        pending.records.push(entry.record);
                     }
                     None => {
                         ensure!(
                             pending_transaction.is_none(),
                             "transcript transaction is missing its commit marker before another record"
                         );
+                        emit(entry.record);
                     }
                 }
-                records.push(entry);
             }
             Ok(ParsedJournalLine::Commit(commit)) => {
                 let pending = pending_transaction
@@ -333,18 +355,18 @@ fn parse_journal_content(
                 );
                 ensure!(
                     commit.transaction_count == pending.transaction_count
-                        && records.len() - pending.start == pending.transaction_count,
+                        && pending.records.len() == pending.transaction_count,
                     "transcript transaction commit count does not match records"
                 );
                 ensure!(
                     commit.base_revision == pending.base_revision,
                     "transcript transaction commit base revision does not match records"
                 );
-                let last_payload_revision = records
+                let last_payload_revision = pending
+                    .records
                     .last()
-                    .and_then(|entry| entry.envelope.as_ref())
                     .ok_or_else(|| anyhow!("transcript transaction commit has no payload records"))?
-                    .resulting_revision;
+                    .sequence;
                 ensure!(
                     commit.resulting_revision == last_payload_revision,
                     "transcript transaction commit resulting revision does not match payload records"
@@ -356,11 +378,14 @@ fn parse_journal_content(
                             .checked_add(commit.transaction_count as u64),
                     "transcript transaction commit revision does not match count"
                 );
+                for record in pending.records {
+                    emit(record);
+                }
             }
             Err(error) if allow_partial_tail && !line.ends_with('\n') => {
                 tracing::debug!(
                     transcript = %path.display(),
-                    line = index + 1,
+                    line = number,
                     error = %error,
                     "ignored incomplete transcript tail while reading live transcript"
                 );
@@ -369,22 +394,14 @@ fn parse_journal_content(
             Err(error) => {
                 return Err(anyhow!(
                     "failed to parse line {} from transcript {}: {error:#}",
-                    index + 1,
+                    number,
                     path.display()
                 ));
             }
         }
     }
 
-    validate_journal_entries(&records)?;
-    let uncommitted_offset = pending_transaction.map(|pending| {
-        records.truncate(pending.start);
-        pending.offset
-    });
-    Ok(JournalContent {
-        entries: records,
-        uncommitted_offset,
-    })
+    Ok(pending_transaction.map(|pending| pending.offset))
 }
 
 #[cfg(test)]
@@ -414,7 +431,7 @@ struct PendingTransaction {
     transaction_count: usize,
     base_revision: u64,
     schema_version: u32,
-    start: usize,
+    records: Vec<TranscriptRecord>,
     offset: usize,
 }
 
@@ -596,41 +613,37 @@ pub fn transaction_fields(
     }
 }
 
-pub fn validate_journal_entries(entries: &[JournalEntry]) -> Result<()> {
-    let mut session_id = None;
-    let mut previous_sequence = None;
-    let mut previous_revision = None;
-    let mut saw_envelope = false;
-    let mut event_ids = std::collections::BTreeSet::new();
+#[derive(Default)]
+struct JournalCursor {
+    session_id: Option<String>,
+    previous_sequence: Option<u64>,
+    saw_envelope: bool,
+}
 
-    for entry in entries {
-        if let Some(expected) = &session_id {
+impl JournalCursor {
+    fn validate(&mut self, entry: &JournalEntry) -> Result<()> {
+        if let Some(expected) = &self.session_id {
             ensure!(
                 entry.record.session_id == *expected,
                 "transcript contains records from multiple sessions"
             );
         } else {
-            session_id = Some(entry.record.session_id.clone());
+            self.session_id = Some(entry.record.session_id.clone());
         }
-        if let Some(previous) = previous_sequence {
+        if let Some(previous) = self.previous_sequence {
             ensure!(
                 entry.record.sequence > previous,
                 "transcript sequence must be strictly increasing"
             );
         }
-        previous_sequence = Some(entry.record.sequence);
 
         match &entry.envelope {
             Some(envelope) => {
-                saw_envelope = true;
+                self.saw_envelope = true;
                 ensure!(
                     envelope.event_id
                         == format!("{}:{}", entry.record.session_id, entry.record.sequence),
                     "transcript journal event_id does not match record identity"
-                );
-                ensure!(
-                    event_ids.insert(envelope.event_id.as_str()),
-                    "transcript journal event_id must be unique"
                 );
                 ensure!(
                     envelope.scope == journal_scope_for(&entry.record),
@@ -644,23 +657,22 @@ pub fn validate_journal_entries(entries: &[JournalEntry]) -> Result<()> {
                     envelope.resulting_revision == entry.record.sequence,
                     "transcript journal resulting_revision must equal sequence"
                 );
-                let expected_base = previous_revision.unwrap_or(0);
+                let expected_base = self.previous_sequence.unwrap_or(0);
                 ensure!(
                     envelope.base_revision == expected_base,
                     "transcript journal base_revision is not continuous"
                 );
-                previous_revision = Some(envelope.resulting_revision);
             }
             None => {
                 ensure!(
-                    !saw_envelope,
+                    !self.saw_envelope,
                     "legacy transcript record cannot follow journal envelopes"
                 );
-                previous_revision = Some(entry.record.sequence);
             }
         }
+        self.previous_sequence = Some(entry.record.sequence);
+        Ok(())
     }
-    Ok(())
 }
 
 pub fn journal_scope_for(record: &TranscriptRecord) -> JournalScope {

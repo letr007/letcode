@@ -188,9 +188,7 @@ impl UsageAcc {
 
 fn scan_transcript(file: &TranscriptFile, size: u64, mtime_ms: u128) -> Result<TranscriptUsage> {
     let mut acc = UsageAcc::default();
-    for record in file.records()? {
-        acc.fold(record);
-    }
+    file.for_each_record(|record| acc.fold(record))?;
     Ok(acc.finish(size, mtime_ms))
 }
 

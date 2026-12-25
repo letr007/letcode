@@ -1,11 +1,13 @@
 use std::collections::HashSet;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
 use super::archive_index::{CHILDREN_DIR, TRANSCRIPT_SUFFIX, archive_dir};
-use super::{TranscriptRecord, child_sessions_dir, read_records_allow_partial_tail};
+use super::journal::scan_journal;
+use super::{TranscriptRecord, child_sessions_dir};
 
 pub(crate) struct TranscriptFile {
     pub key: String,
@@ -73,11 +75,17 @@ impl TranscriptFile {
         super::session_index::file_stamp(&self.path)
     }
 
-    pub(crate) fn records(&self) -> Result<Vec<TranscriptRecord>> {
+    pub(crate) fn for_each_record(&self, emit: impl FnMut(TranscriptRecord)) -> Result<()> {
+        let input = fs::File::open(&self.path)
+            .with_context(|| format!("failed to read transcript {}", self.path.display()))?;
+        let scan = |reader: &mut dyn BufRead| {
+            scan_journal(&self.path, reader, !self.compressed, |_| Ok(()), emit).map(|_| ())
+        };
         if self.compressed {
-            super::read::read_archive(&self.path)
+            let decoder = zstd::stream::read::Decoder::new(input)?;
+            scan(&mut BufReader::new(decoder))
         } else {
-            read_records_allow_partial_tail(&self.path)
+            scan(&mut BufReader::new(input))
         }
     }
 }

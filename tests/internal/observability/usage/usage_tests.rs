@@ -173,6 +173,68 @@ fn child_usage_counts_toward_the_parent_workspace() {
 }
 
 #[test]
+fn usage_counts_only_committed_turns_and_reports_a_corrupt_commit() {
+    use crate::event_store::archive_index;
+    let source = tempfile::tempdir().unwrap();
+    let mut writer = TranscriptRecorder::create(source.path()).unwrap();
+    record_request(&mut writer, Some(usage(17, 2, 4)));
+    writer
+        .append_transaction(vec![
+            (
+                TranscriptEvent::UserMessage {
+                    content: "hello".into(),
+                },
+                None,
+            ),
+            (
+                TranscriptEvent::TurnStarted(TurnStartedEvent { turn_id: 1 }),
+                None,
+            ),
+        ])
+        .unwrap();
+    let journal = fs::read_to_string(writer.path())
+        .unwrap()
+        .lines()
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    let (pending, commit) = journal.rsplit_once("\r\n").unwrap();
+    let mut invalid: serde_json::Value = serde_json::from_str(commit).unwrap();
+    invalid["transaction_count"] = 1.into();
+
+    let stats = |content: &str, archived: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        if archived {
+            archive_index::ensure_archive_subdirs(root).unwrap();
+            let archive = archive_index::transcript_path(root, writer.session_id());
+            fs::write(archive, zstd::encode_all(content.as_bytes(), 1).unwrap()).unwrap();
+        } else {
+            fs::write(root.join(writer.path().file_name().unwrap()), content).unwrap();
+        }
+        usage_stats(
+            root,
+            &UsageStatsQuery {
+                since_ms: None,
+                until_ms: crate::event_store::unix_timestamp_ms() + HOUR_MS,
+                utc_offset_minutes: 0,
+                workspace: None,
+            },
+        )
+    };
+
+    for archived in [false, true] {
+        let before = stats(pending, archived).unwrap();
+        assert_eq!((before.total.requests, before.turns), (1, 0));
+        let after = stats(&journal, archived).unwrap();
+        assert_eq!((after.total.requests, after.turns), (1, 1));
+        assert!(stats(&format!("{pending}\r\n{invalid}\r\n"), archived).is_err());
+    }
+    let partial = format!("{journal}\r\n{{");
+    assert_eq!(stats(&partial, false).unwrap().turns, 1);
+    assert!(stats(&partial, true).is_err());
+}
+
+#[test]
 fn reported_usage_survives_retry_interruption_and_archive_changes() {
     use crate::event_store::archive_index;
     let dir = tempfile::tempdir().unwrap();
