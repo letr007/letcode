@@ -3,12 +3,10 @@ use futures_util::future::join_all;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde_json::Value;
 use std::future::Future;
-use std::sync::Mutex;
 use std::time::Duration;
-use tracing::Instrument;
+use tokio::time::Instant;
 
 use super::*;
-use crate::langfuse_trace;
 
 use crate::permission::{PermissionResource, ToolPermissionClass};
 use crate::session::authorization::{SessionAuthorizationDenial, SessionAuthorizationRequest};
@@ -26,32 +24,19 @@ where
     Efut: Future<Output = Result<()>>,
     Afut: Future<Output = Result<PermissionApproval>>,
 {
-    let span = langfuse_trace::tool_span(
-        agent.turn.turn_id,
-        &call.name,
-        &call.call_id,
-        call.arguments_json.len(),
-    );
-    let result = async {
-        let record = match serde_json::from_str::<Value>(&call.arguments_json) {
-            Ok(args) => execute_with_arguments(agent, call, args, on_event, approve).await?,
-            Err(err) => invalid_json_record(agent, call, err, on_event).await?,
-        };
+    let record = match serde_json::from_str::<Value>(&call.arguments_json) {
+        Ok(args) => execute_with_arguments(agent, call, args, on_event, approve).await?,
+        Err(err) => invalid_json_record(agent, call, err, on_event).await?,
+    };
 
-        agent.record_tool_effects(&record);
-        Agent::emit_audit_event(
-            on_event,
-            AgentEvent::ToolExecutionSummary(agent.tool_execution_summary_event(&record)),
-            "tool_execution_summary",
-        )
-        .await;
-        Ok(record)
-    }
-    .instrument(span.clone())
+    agent.record_tool_effects(&record);
+    Agent::emit_audit_event(
+        on_event,
+        AgentEvent::ToolExecutionSummary(agent.tool_execution_summary_event(&record)),
+        "tool_execution_summary",
+    )
     .await;
-    langfuse_trace::finish_tool_span(&span, &result);
-    drop(span);
-    result
+    Ok(record)
 }
 
 pub(super) struct PreparedParallelToolCall {
@@ -66,8 +51,7 @@ pub(super) struct ParallelToolCall {
     call: HistoryToolCall,
     args: Value,
     permission_class: crate::permission::ToolPermissionClass,
-    turn_id: u64,
-    task: Option<tokio::task::JoinHandle<ParallelBatchRecord>>,
+    task: Option<tokio::task::JoinHandle<ToolExecutionRecord>>,
 }
 
 impl ParallelToolCall {
@@ -79,7 +63,7 @@ impl ParallelToolCall {
         &self.call
     }
 
-    pub(super) async fn join(mut self) -> Result<ParallelBatchRecord> {
+    pub(super) async fn join(mut self) -> Result<ToolExecutionRecord> {
         let result = self
             .task
             .as_mut()
@@ -95,22 +79,14 @@ impl ParallelToolCall {
                     &self.call.name,
                     format!("parallel tool task failed: {error}"),
                 );
-                Ok(ParallelBatchRecord {
-                    record: ToolExecutionRecord::new(
-                        &self.call,
-                        Some(self.args.clone()),
-                        self.permission_class,
-                        ToolExecutionStatus::Executed,
-                        None,
-                        output,
-                    ),
-                    completion: ToolSpanCompletion::new(langfuse_trace::tool_span(
-                        self.turn_id,
-                        &self.call.name,
-                        &self.call.call_id,
-                        self.call.arguments_json.len(),
-                    )),
-                })
+                Ok(ToolExecutionRecord::new(
+                    &self.call,
+                    Some(self.args.clone()),
+                    self.permission_class,
+                    ToolExecutionStatus::Executed,
+                    None,
+                    output,
+                ))
             }
         }
     }
@@ -228,68 +204,56 @@ fn spawn_prepared_parallel_tool_call(
 ) -> ParallelToolCall {
     let tools = agent.tools.clone();
     let timeout_secs = agent.tool_timeout_secs;
-    let turn_id = agent.turn.turn_id;
     let call = prepared.call.clone();
     let task_args = prepared.args;
     let args = task_args.clone();
     let permission_class = prepared.permission_class;
     let context = prepared.context;
     let task_call = call.clone();
-    let completion = ToolSpanCompletion::new(langfuse_trace::tool_span(
-        turn_id,
-        &call.name,
-        &call.call_id,
-        call.arguments_json.len(),
-    ));
-    let span = completion.span();
-    let task = tokio::spawn(
-        async move {
-            let tool_timeout = non_shell_tool_timeout_secs(timeout_secs, &task_call.name);
-            let output = if let Some(timeout_secs) = tool_timeout {
-                match tokio::time::timeout(
-                    Duration::from_secs(timeout_secs),
-                    tools.call_with_context(&task_call.name, task_args.clone(), context),
-                )
-                .await
-                {
-                    Ok(output) => output,
-                    Err(_) => timed_out_tool_result(&task_call.name, timeout_secs),
-                }
-            } else {
-                tools
-                    .call_with_context(&task_call.name, task_args.clone(), context)
-                    .await
-            };
-            let status = if output
-                .data
-                .as_ref()
-                .and_then(|data| data.get("status"))
-                .and_then(Value::as_str)
-                == Some("timed_out")
+    let task = tokio::spawn(async move {
+        let tool_timeout = non_shell_tool_timeout_secs(timeout_secs, &task_call.name);
+        let started = Instant::now();
+        let output = if let Some(timeout_secs) = tool_timeout {
+            match tokio::time::timeout(
+                Duration::from_secs(timeout_secs),
+                tools.call_with_context(&task_call.name, task_args.clone(), context),
+            )
+            .await
             {
-                ToolExecutionStatus::TimedOut
-            } else {
-                ToolExecutionStatus::Executed
-            };
-            ParallelBatchRecord {
-                record: ToolExecutionRecord::new(
-                    &task_call,
-                    Some(task_args),
-                    permission_class,
-                    status,
-                    None,
-                    output,
-                ),
-                completion,
+                Ok(output) => output,
+                Err(_) => timed_out_tool_result(&task_call.name, timeout_secs),
             }
-        }
-        .instrument(span),
-    );
+        } else {
+            tools
+                .call_with_context(&task_call.name, task_args.clone(), context)
+                .await
+        };
+        let duration = started.elapsed();
+        let status = if output
+            .data
+            .as_ref()
+            .and_then(|data| data.get("status"))
+            .and_then(Value::as_str)
+            == Some("timed_out")
+        {
+            ToolExecutionStatus::TimedOut
+        } else {
+            ToolExecutionStatus::Executed
+        };
+        ToolExecutionRecord::new(
+            &task_call,
+            Some(task_args),
+            permission_class,
+            status,
+            None,
+            output,
+        )
+        .with_duration(duration)
+    });
     ParallelToolCall {
         call,
         args,
         permission_class,
-        turn_id,
         task: Some(task),
     }
 }
@@ -331,7 +295,7 @@ pub(super) async fn execute_parallel_tool_call_batch<E, Efut>(
     agent: &mut Agent,
     calls: &[HistoryToolCall],
     on_event: &mut E,
-) -> Result<Vec<ParallelBatchRecord>>
+) -> Result<Vec<ToolExecutionRecord>>
 where
     E: FnMut(AgentEvent) -> Efut,
     Efut: Future<Output = Result<()>>,
@@ -448,106 +412,6 @@ enum SubagentPreflight {
     Rejected(ToolExecutionRecord),
 }
 
-struct ToolSpanCompletion {
-    span: Mutex<Option<tracing::Span>>,
-}
-
-impl ToolSpanCompletion {
-    fn new(span: tracing::Span) -> Self {
-        Self {
-            span: Mutex::new(Some(span)),
-        }
-    }
-
-    fn span(&self) -> tracing::Span {
-        self.span
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_ref()
-            .expect("unfinished subagent span is present")
-            .clone()
-    }
-
-    fn finish(&self, result: Result<ToolExecutionRecord>) {
-        let span = self
-            .span
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take();
-        if let Some(span) = span {
-            langfuse_trace::finish_tool_span(&span, &result);
-        }
-    }
-
-    fn finish_error(&self, message: &'static str) {
-        self.finish(Err(anyhow::anyhow!(message)));
-    }
-}
-
-impl Drop for ToolSpanCompletion {
-    fn drop(&mut self) {
-        let span = self
-            .span
-            .get_mut()
-            .unwrap_or_else(|error| error.into_inner())
-            .take();
-        if let Some(span) = span {
-            langfuse_trace::finish_tool_span(
-                &span,
-                &Err(anyhow::anyhow!(
-                    "subagent batch span dropped before reconciliation completed"
-                )),
-            );
-        }
-    }
-}
-
-pub(super) struct ParallelBatchRecord {
-    pub(super) record: ToolExecutionRecord,
-    completion: ToolSpanCompletion,
-}
-
-impl ParallelBatchRecord {
-    pub(super) fn span(&self) -> tracing::Span {
-        self.completion.span()
-    }
-
-    pub(super) fn finish(&self, reconciliation: &Result<()>) {
-        match reconciliation {
-            Ok(()) => self.completion.finish(Ok(self.record.clone())),
-            Err(_) => self
-                .completion
-                .finish_error("parallel tool batch reconciliation failed"),
-        }
-    }
-}
-
-pub(super) struct SubagentBatchRecord {
-    pub(super) record: ToolExecutionRecord,
-    completion: ToolSpanCompletion,
-}
-
-impl SubagentBatchRecord {
-    pub(super) fn span(&self) -> tracing::Span {
-        self.completion.span()
-    }
-
-    pub(super) fn finish(&self, reconciliation: &Result<()>) {
-        match reconciliation {
-            Ok(()) => self.completion.finish(Ok(self.record.clone())),
-            Err(_) => self
-                .completion
-                .finish_error("subagent batch reconciliation failed"),
-        }
-    }
-}
-
-fn finish_subagent_batch_spans_error(preflight: &[(ToolSpanCompletion, SubagentPreflight)]) {
-    for (completion, _) in preflight {
-        completion.finish_error("subagent batch execution failed");
-    }
-}
-
 pub(super) async fn execute_subagent_tool_call_batch<E, A, Efut, Afut>(
     agent: &mut Agent,
     calls: &[HistoryToolCall],
@@ -562,83 +426,53 @@ where
 {
     let mut preflight = Vec::with_capacity(calls.len());
     for call in calls {
-        let completion = ToolSpanCompletion::new(langfuse_trace::tool_span(
-            agent.turn.turn_id,
-            &call.name,
-            &call.call_id,
-            call.arguments_json.len(),
-        ));
-        let entry = match preflight_subagent_tool_call(agent, call, approve).await {
-            Ok(entry) => entry,
-            Err(error) => {
-                preflight.push((
-                    completion,
-                    SubagentPreflight::Rejected(ToolExecutionRecord::new(
-                        call,
-                        None,
-                        permission_class_for_tool_call(&agent.tools, &call.name),
-                        ToolExecutionStatus::Rejected,
-                        None,
-                        ToolResult::err(&call.name, error.to_string()),
-                    )),
-                ));
-                finish_subagent_batch_spans_error(&preflight);
-                return Err(error);
-            }
-        };
-        preflight.push((completion, entry));
+        preflight.push(preflight_subagent_tool_call(agent, call, approve).await?);
     }
 
-    // Do not expose an admitted call as started until every call in this
-    // concurrent group has completed preflight successfully.
-    for ((_, entry), call) in preflight.iter().zip(calls) {
+    for (entry, call) in preflight.iter().zip(calls) {
         if let SubagentPreflight::Admitted(args) = entry {
             let mut masked_args = args.clone();
             agent.mask_value_at_creation(&mut masked_args).await?;
-            if let Err(error) = on_event(AgentEvent::ToolCallStarted {
+            on_event(AgentEvent::ToolCallStarted {
                 call_id: call.call_id.clone(),
                 name: call.name.clone(),
                 args: masked_args,
             })
-            .await
-            {
-                finish_subagent_batch_spans_error(&preflight);
-                return Err(error);
-            }
+            .await?;
         }
     }
 
     let mut pending = FuturesUnordered::new();
-    for (index, ((completion, entry), call)) in preflight.into_iter().zip(calls).enumerate() {
-        let span = completion.span();
+    for (index, (entry, call)) in preflight.into_iter().zip(calls).enumerate() {
         let execution = match &entry {
-            SubagentPreflight::Admitted(args) => Some(span.in_scope(|| {
-                agent.start_subagent_tool_for_call(&call.name, args, Some(call.call_id.clone()))
-            })),
+            SubagentPreflight::Admitted(args) => Some((
+                Instant::now(),
+                agent.start_subagent_tool_for_call(&call.name, args, Some(call.call_id.clone())),
+            )),
             SubagentPreflight::Rejected(_) => None,
         };
         let call = call.clone();
         let permission_class = permission_class_for_tool_call(&agent.tools, &call.name);
-        pending.push(
-            async move {
-                let record = match entry {
-                    SubagentPreflight::Admitted(args) => {
-                        let output = execution.expect("admitted execution is present").await;
-                        ToolExecutionRecord::new(
-                            &call,
-                            Some(args),
-                            permission_class,
-                            ToolExecutionStatus::Executed,
-                            None,
-                            output,
-                        )
-                    }
-                    SubagentPreflight::Rejected(record) => record,
-                };
-                (index, SubagentBatchRecord { record, completion })
-            }
-            .instrument(span),
-        );
+        pending.push(async move {
+            let record = match entry {
+                SubagentPreflight::Admitted(args) => {
+                    let (started, execution) = execution.expect("admitted execution is present");
+                    let output = execution.await;
+                    let duration = started.elapsed();
+                    ToolExecutionRecord::new(
+                        &call,
+                        Some(args),
+                        permission_class,
+                        ToolExecutionStatus::Executed,
+                        None,
+                        output,
+                    )
+                    .with_duration(duration)
+                }
+                SubagentPreflight::Rejected(record) => record,
+            };
+            (index, record)
+        });
     }
 
     let mut unfinished = calls
@@ -646,28 +480,22 @@ where
         .map(|call| (call.call_id.clone(), call.name.clone()))
         .collect::<Vec<_>>();
     let mut cancellation = None;
-    while let Some((index, mut batch_record)) = pending.next().await {
+    while let Some((index, mut record)) = pending.next().await {
         let call = &calls[index];
         unfinished.retain(|(call_id, _)| call_id != &call.call_id);
-        let span = batch_record.span();
         let result = async {
-            finalize_subagent_tool_call(agent, call, &mut batch_record.record, on_event).await?;
-            agent
-                .record_tool_call_result(call, batch_record.record.clone(), on_event)
-                .await
+            finalize_subagent_tool_call(agent, call, &mut record, on_event).await?;
+            agent.record_tool_call_result(call, record, on_event).await
         }
-        .instrument(span)
         .await;
         match result {
-            Ok(ToolCallRecordOutcome::Completed) => batch_record.finish(&Ok(())),
+            Ok(ToolCallRecordOutcome::Completed) => {}
             Ok(ToolCallRecordOutcome::Cancelled) => {
-                batch_record.finish(&Ok(()));
                 if cancellation.is_none() {
                     cancellation = Some(anyhow!("{} cancelled", call.name));
                 }
             }
             Err(error) => {
-                batch_record.finish(&Err(anyhow!("subagent reconciliation failed")));
                 drop(pending);
                 cancel_parallel_calls_best_effort(unfinished, on_event).await;
                 return Err(error);
@@ -987,11 +815,13 @@ where
         })
         .await?;
 
-        let output =
+        let (output, duration) =
             if is_subagent_tool_name(&call.name) || is_subagent_control_tool_name(&call.name) {
-                agent
+                let started = Instant::now();
+                let output = agent
                     .execute_subagent_tool_for_call(&call.name, &args, Some(call.call_id.clone()))
-                    .await
+                    .await;
+                (output, started.elapsed())
             } else {
                 let mut context = match agent
                     .tool_execution_context_for(&call.name, external_workspace_access.is_some())
@@ -1019,6 +849,7 @@ where
                 }
                 let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel();
                 let timeout_secs = non_shell_tool_timeout_secs(agent.tool_timeout_secs, &call.name);
+                let started = Instant::now();
                 let output = {
                     let emit_tx = delta_tx.clone();
                     drop(delta_tx);
@@ -1067,6 +898,7 @@ where
                         Ok(output)
                     }
                 };
+                let duration = started.elapsed();
                 let output = match output {
                     Ok(output) => output,
                     Err(timeout_secs) => {
@@ -1090,7 +922,8 @@ where
                             ToolExecutionStatus::TimedOut,
                             None,
                             timed_out_tool_result(&call.name, timeout_secs),
-                        );
+                        )
+                        .with_duration(duration);
                         emit_finished(agent, on_event, call, &mut record).await?;
                         return Ok(record);
                     }
@@ -1103,7 +936,7 @@ where
                     })
                     .await?;
                 }
-                output
+                (output, duration)
             };
 
         if output.ok {
@@ -1119,7 +952,8 @@ where
             ToolExecutionStatus::Executed,
             None,
             output,
-        );
+        )
+        .with_duration(duration);
         emit_finished(agent, on_event, call, &mut record).await?;
         Ok(record)
     }

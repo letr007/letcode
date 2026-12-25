@@ -29,6 +29,8 @@ Observability 按[迭代标识](session.md#标识范围)关联同一逻辑请求
 
 Token 用量按[服务商返回的数据](model-runtime.md#响应组装与交付)记录。同一次传输尝试中多次上报的累计用量只计一次。失败、断流或取消时，保留已收到的用量，缺失的部分标为未知。
 
+报告中的请求数按已结束的传输尝试统计。服务商提供输入用量但缺少缓存明细时，报告将这部分输入列为缓存状态未知。
+
 实际费用以服务商账单为准。只有服务商明确列为收费的 Token 才计入计费用量。若只有请求状态或响应中的 Token 数，该次尝试是否收费仍属未知。服务商只提供汇总账单时，费用只能按账单提供的范围统计。
 
 历史统计依据已提交事件的类型和内容计数。实时统计与历史统计合并时，依据 `EventId` 识别同一条已提交事件。各组件在本地日志中记录失败阶段、原因和相关的会话、迭代或调用标识。
@@ -51,9 +53,12 @@ Agent 管理请求计划和预算，Model 管理传输尝试，Tool 管理执行
 
 ## 当前源码入口
 
-- `src/main.rs` 配置本地运行日志。
+- `src/observability/log.rs` 配置本地运行日志。
+- `src/observability/tool.rs` 定义工具执行记录，按调用标识记录工具状态和耗时。
+- `src/observability/cache.rs` 根据请求预算和服务商返回的缓存命中量生成缓存报告。
 - `src/agent/events.rs` 定义迭代期间的用量、重试和工具调用事件。
 - `src/request_builder.rs` 生成无 Prompt 文本的逻辑请求观测 `LogicalRequestObservation`。
 - `src/agent/protocol_stream.rs` 在普通回合中组装并派发 `LlmRequestTelemetry`。
 - `src/session/runner.rs` 将遥测事件转换为日志条目与传输层事件。
-- `src/event_store/usage_stats.rs` 汇总活动日志和归档日志的用量。
+- `src/event_store/catalog.rs` 列举主会话和子会话的活动日志与归档日志。
+- `src/observability/usage.rs` 更新用量索引，按时间和工作区汇总用量。

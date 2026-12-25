@@ -83,6 +83,7 @@ hint_contents = "Esc close · Tab read · ↑↓ chapter · Enter read"
 hint_compact = "Esc close · Tab switch"
 
 [usage]
+unknown_cache = "Cache status unknown for {count} input tokens"
 title = "Usage"
 range_year = "past year"
 tokens = "Tokens"

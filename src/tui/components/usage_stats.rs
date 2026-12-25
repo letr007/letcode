@@ -11,7 +11,7 @@ use ratatui::{
 use super::{
     composer::mix_color, picker, semantic_spans::truncate_display_width, sidebar::compact_count,
 };
-use crate::event_store::usage_stats::{REPORT_WEEKS, UsageReport, UsageStats};
+use crate::observability::usage::{REPORT_WEEKS, UsageReport, UsageStats};
 use crate::tui::{
     measure::display_width,
     state::{SessionPickerScope, TuiState},
@@ -348,13 +348,20 @@ fn render_heatmap(
         Paragraph::new(Line::from(legend)).style(theme.elevated_style()),
         Rect::new(legend_x, legend_y, legend_width, 1),
     );
-    if stats.total.unreported_requests > 0 {
+    let missing = [
+        ("usage.unreported", stats.total.unreported_requests),
+        (
+            "usage.unknown_cache",
+            stats.total.unknown_cache_input_tokens,
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, count)| *count > 0)
+    .map(|(key, count)| state.t_fmt(key, &[("count", &grouped(count))]))
+    .collect::<Vec<_>>();
+    if !missing.is_empty() {
         frame.render_widget(
-            Paragraph::new(state.t_fmt(
-                "usage.unreported",
-                &[("count", &grouped(stats.total.unreported_requests))],
-            ))
-            .style(picker::muted_style(theme)),
+            Paragraph::new(missing.join(" · ")).style(picker::muted_style(theme)),
             Rect::new(grid_x, legend_y, legend_x.saturating_sub(grid_x + 1), 1),
         );
     }

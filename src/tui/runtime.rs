@@ -146,31 +146,6 @@ impl SessionEventBudget {
 /// Compatibility alias: session commands are owned by the backend boundary.
 pub type RuntimeCommand = crate::session::SessionCommand;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StartupToast {
-    message: String,
-    kind: ToastKind,
-}
-
-impl StartupToast {
-    pub fn error(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            kind: ToastKind::Error,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-
-    #[cfg(test)]
-    pub fn kind(&self) -> ToastKind {
-        self.kind
-    }
-}
-
 fn child_navigation_anchor(state: &TuiState) -> Option<String> {
     state
         .child_view_metadata()
@@ -239,9 +214,8 @@ pub struct TuiRuntime {
     /// One-shot background archive pass started at TUI startup. Its report only
     /// reaches the UI for sessions that exhausted their archive attempts.
     archive_pass_rx: Option<mpsc::UnboundedReceiver<anyhow::Result<ArchiveRunReport>>>,
-    usage_stats_rx: Option<
-        mpsc::UnboundedReceiver<anyhow::Result<crate::event_store::usage_stats::UsageReport>>,
-    >,
+    usage_stats_rx:
+        Option<mpsc::UnboundedReceiver<anyhow::Result<crate::observability::usage::UsageReport>>>,
     current_turn_output_tokens: u64,
     output_rate_samples: Vec<OutputRateSample>,
     history_selection: Option<usize>,
@@ -4315,7 +4289,6 @@ pub async fn run_tui(
     provider_label: String,
     available_models: Vec<AvailableModel>,
     available_experts: Vec<AvailableExpert>,
-    startup_toast: Option<StartupToast>,
     skill_cards: Vec<SkillCard>,
     resume_session_id: Option<String>,
 ) -> Result<()> {
@@ -4357,9 +4330,6 @@ pub async fn run_tui(
     if !projection.api_key_configured {
         let message = state.t("runtime.missing_api_key");
         state.show_toast(message, ToastKind::Info);
-    }
-    if let Some(toast) = startup_toast {
-        state.show_toast(toast.message, toast.kind);
     }
     let ingress = engine.take_ingress();
     let session_transport_rx = engine.take_event_egress().into_receiver();

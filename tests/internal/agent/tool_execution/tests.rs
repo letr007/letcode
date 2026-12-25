@@ -5,27 +5,6 @@ use std::sync::{
 };
 use tokio::sync::Notify;
 
-fn test_parallel_batch_record(call: &HistoryToolCall) -> ParallelBatchRecord {
-    ParallelBatchRecord {
-        record: ToolExecutionRecord {
-            history_output: None,
-            call_id: call.call_id.clone(),
-            tool_name: call.name.clone(),
-            permission_class: crate::permission::ToolPermissionClass::Read,
-            status: ToolExecutionStatus::Executed,
-            rejection: None,
-            output: ToolResult::ok(&call.name, serde_json::json!({})),
-            effects: ToolEffects {
-                kind: ToolEffectKind::Read,
-                primary_path: None,
-                edited_paths: Vec::new(),
-                command: None,
-            },
-        },
-        completion: ToolSpanCompletion::new(tracing::Span::none()),
-    }
-}
-
 #[tokio::test]
 async fn dropping_parallel_join_future_aborts_the_tool_task() {
     let started = Arc::new(Notify::new());
@@ -44,13 +23,19 @@ async fn dropping_parallel_join_future_aborts_the_tool_task() {
         task_started.notify_one();
         task_release.notified().await;
         task_completed.store(true, Ordering::Release);
-        test_parallel_batch_record(&task_call)
+        ToolExecutionRecord::new(
+            &task_call,
+            None,
+            crate::permission::ToolPermissionClass::Read,
+            ToolExecutionStatus::Executed,
+            None,
+            ToolResult::ok(&task_call.name, serde_json::json!({})),
+        )
     });
     let parallel = ParallelToolCall {
         call,
         args: serde_json::json!({}),
         permission_class: crate::permission::ToolPermissionClass::Read,
-        turn_id: 0,
         task: Some(task),
     };
     started.notified().await;

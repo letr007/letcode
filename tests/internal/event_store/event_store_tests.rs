@@ -993,6 +993,8 @@ mod restoration {
                     timestamp_ms: 8,
                     context_branch_id: None,
                     event: TranscriptEvent::ToolExecutionSummary(ToolExecutionSummaryEvent {
+                        duration_ms: None,
+                        args_json_bytes: None,
                         turn_id: 1,
                         call_id: "call-1".into(),
                         name: "fs__write".into(),
@@ -1165,6 +1167,8 @@ mod restoration {
             recorder.set_current_context_branch_id(Some("branch-1".into()));
             recorder
                 .record_tool_execution_summary(ToolExecutionSummaryEvent {
+                    duration_ms: None,
+                    args_json_bytes: None,
                     turn_id: 1,
                     call_id: "call-write".into(),
                     name: "fs__write".into(),
@@ -2502,6 +2506,8 @@ fn restore_max_turn_id_uses_all_turn_audit_events() {
             timestamp_ms: 1,
             context_branch_id: None,
             event: TranscriptEvent::ToolExecutionSummary(ToolExecutionSummaryEvent {
+                duration_ms: None,
+                args_json_bytes: None,
                 turn_id: 5,
                 call_id: "call-1".into(),
                 name: "shell__exec".into(),

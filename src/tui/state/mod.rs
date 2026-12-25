@@ -703,7 +703,7 @@ impl ChildTranscriptState {
 pub struct DialogState {
     pub kind: DialogKind,
     pub help: Option<HelpState>,
-    pub usage_stats: Option<Box<crate::event_store::usage_stats::UsageReport>>,
+    pub usage_stats: Option<Box<crate::observability::usage::UsageReport>>,
     pub title: String,
     pub description: Option<String>,
     pub items: Vec<DialogItem>,

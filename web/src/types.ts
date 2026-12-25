@@ -298,6 +298,7 @@ export interface TokenUsage {
   unreported_requests: number;
   input_tokens: number;
   cached_input_tokens: number;
+  unknown_cache_input_tokens: number;
   cache_write_tokens: number;
   output_tokens: number;
 }

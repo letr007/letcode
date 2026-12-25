@@ -63,7 +63,7 @@ pub use presentation::{PresentationPolicy, ToolPresentation};
 #[allow(unused_imports)]
 pub use render::render;
 #[allow(unused_imports)]
-pub use runtime::{RuntimeCommand, RuntimeDrawer, StartupToast, TuiRuntime, run_tui};
+pub use runtime::{RuntimeCommand, RuntimeDrawer, TuiRuntime, run_tui};
 #[allow(unused_imports)]
 pub use state::{AppPhase, RetryNoticeState, SelectionAnchor, TextSelection, TuiState};
 #[allow(unused_imports)]

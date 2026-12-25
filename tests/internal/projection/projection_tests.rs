@@ -681,6 +681,8 @@ fn max_turn_id_is_global_across_restored_leaf_cuts() {
         record_at(
             2,
             TranscriptEvent::ToolExecutionSummary(ToolExecutionSummaryEvent {
+                duration_ms: None,
+                args_json_bytes: None,
                 turn_id: 1,
                 call_id: "call-1".into(),
                 name: "shell__exec".into(),
@@ -2507,6 +2509,8 @@ fn checkpoint_permission_and_execution_facts_rebind_to_finished_output() {
     let write = record_at(
         7,
         TranscriptEvent::ToolExecutionSummary(ToolExecutionSummaryEvent {
+            duration_ms: None,
+            args_json_bytes: None,
             turn_id: 1,
             call_id: "call-1".into(),
             name: "shell".into(),

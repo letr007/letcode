@@ -175,6 +175,10 @@ pub struct ToolExecutionSummaryEvent {
     pub turn_id: u64,
     pub call_id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_json_bytes: Option<u64>,
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rejection: Option<String>,

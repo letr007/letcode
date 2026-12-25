@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tracing::{Instrument, debug, warn};
+use tracing::{debug, warn};
 
 use crate::configuration::{
     ApiProtocol, CompactionConfig, ModelRoute, ProviderConfig, RetryConfig,
@@ -92,7 +92,7 @@ pub use events::{
 #[cfg(test)]
 use compaction::default_preserve_recent_budget;
 
-pub(crate) use crate::langfuse_trace::{
+pub(crate) use crate::observability::{
     ToolEffects, ToolExecutionRecord, ToolExecutionRejection, ToolExecutionStatus,
 };
 pub(crate) use crate::permission::ToolEffectKind;
@@ -3423,81 +3423,34 @@ impl Agent {
                             on_event,
                         )
                         .await?;
-                        let mut records = records.into_iter().enumerate();
-                        while let Some((offset, mut batch_record)) = records.next() {
+                        for (offset, mut record) in records.into_iter().enumerate() {
                             let call = &calls[index + offset];
-                            let span = batch_record.span();
                             let result = async {
                                 tool_execution::finalize_parallel_tool_call(
                                     self,
-                                    &mut batch_record.record,
+                                    &mut record,
                                     on_event,
                                 )
                                 .await?;
-                                self.record_tool_call_result(
-                                    call,
-                                    batch_record.record.clone(),
-                                    on_event,
-                                )
-                                .await
+                                self.record_tool_call_result(call, record, on_event).await
                             }
-                            .instrument(span)
                             .await;
-                            match result {
-                                Ok(ToolCallRecordOutcome::Completed) => {
-                                    batch_record.finish(&Ok(()))
-                                }
+                            let error = match result {
+                                Ok(ToolCallRecordOutcome::Completed) => continue,
                                 Ok(ToolCallRecordOutcome::Cancelled) => {
-                                    batch_record.finish(&Ok(()));
-                                    let remaining = records
-                                        .map(|(remaining_offset, remaining)| {
-                                            (&calls[index + remaining_offset], remaining)
-                                        })
-                                        .collect::<Vec<_>>();
-                                    tool_execution::cancel_parallel_calls_best_effort(
-                                        remaining
-                                            .iter()
-                                            .map(|(call, _)| {
-                                                (call.call_id.clone(), call.name.clone())
-                                            })
-                                            .collect(),
-                                        on_event,
-                                    )
-                                    .await;
-                                    for (_, remaining) in remaining {
-                                        remaining.finish(&Err(anyhow!(
-                                            "parallel tool batch reconciliation aborted"
-                                        )));
-                                    }
-                                    return Err(anyhow!("{} cancelled", call.name));
+                                    anyhow!("{} cancelled", call.name)
                                 }
-                                Err(error) => {
-                                    batch_record.finish(&Err(anyhow!(
-                                        "parallel tool batch reconciliation failed"
-                                    )));
-                                    let remaining = records
-                                        .map(|(remaining_offset, remaining)| {
-                                            (&calls[index + remaining_offset], remaining)
-                                        })
-                                        .collect::<Vec<_>>();
-                                    tool_execution::cancel_parallel_calls_best_effort(
-                                        remaining
-                                            .iter()
-                                            .map(|(call, _)| {
-                                                (call.call_id.clone(), call.name.clone())
-                                            })
-                                            .collect(),
-                                        on_event,
-                                    )
-                                    .await;
-                                    for (_, remaining) in remaining {
-                                        remaining.finish(&Err(anyhow!(
-                                            "parallel tool batch reconciliation aborted"
-                                        )));
-                                    }
-                                    return Err(error);
-                                }
-                            }
+                                Err(error) => error,
+                            };
+                            tool_execution::cancel_parallel_calls_best_effort(
+                                calls[index + offset + 1..end]
+                                    .iter()
+                                    .map(|call| (call.call_id.clone(), call.name.clone()))
+                                    .collect(),
+                                on_event,
+                            )
+                            .await;
+                            return Err(error);
                         }
                         index = end;
                         continue;
@@ -3832,10 +3785,13 @@ impl Agent {
         &self,
         record: &ToolExecutionRecord,
     ) -> ToolExecutionSummaryEvent {
+        record.log(self.turn.turn_id);
         ToolExecutionSummaryEvent {
             turn_id: self.turn.turn_id,
             call_id: record.call_id.clone(),
             name: record.tool_name.clone(),
+            duration_ms: record.duration.map(|elapsed| elapsed.as_millis() as u64),
+            args_json_bytes: Some(record.args_json_bytes as u64),
             status: record.status.as_str().to_string(),
             rejection: record
                 .rejection
@@ -3925,6 +3881,8 @@ impl Agent {
             history_output: None,
             call_id: format!("background-{}", result.run_id),
             tool_name: parent_tool.clone(),
+            args_json_bytes: 0,
+            duration: None,
             permission_class: crate::permission::ToolPermissionClass::Preview,
             status: ToolExecutionStatus::Executed,
             rejection: None,
@@ -4244,6 +4202,8 @@ impl ToolExecutionRecord {
         Self {
             call_id: call.call_id.clone(),
             tool_name: call.name.clone(),
+            args_json_bytes: call.arguments_json.len(),
+            duration: None,
             permission_class,
             status,
             rejection,
@@ -4779,29 +4739,6 @@ fn is_cancelled_subagent_record(record: &ToolExecutionRecord) -> bool {
             .and_then(|data| data.get("status"))
             .and_then(Value::as_str)
             == Some("cancelled")
-}
-
-impl ToolExecutionStatus {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Executed => "executed",
-            Self::Rejected => "rejected",
-            Self::TimedOut => "timed_out",
-        }
-    }
-}
-
-impl ToolExecutionRejection {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::InvalidJsonArguments => "invalid_json_arguments",
-            Self::ToolScopeDenied => "tool_scope_denied",
-            Self::DelegationScopeDenied => "delegation_scope_denied",
-            Self::ReturnedToRequester => "returned_to_requester",
-            Self::PermissionDeniedByPolicy => "permission_denied_by_policy",
-            Self::PermissionDeniedByUser => "permission_denied_by_user",
-        }
-    }
 }
 
 impl ToolEffectKind {

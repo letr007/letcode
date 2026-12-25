@@ -1103,7 +1103,7 @@ struct UsageReportQuery {
 async fn get_usage_report(
     State(state): State<AppState>,
     Query(query): Query<UsageReportQuery>,
-) -> Result<Json<crate::event_store::usage_stats::UsageReport>, ApiError> {
+) -> Result<Json<crate::observability::usage::UsageReport>, ApiError> {
     if !(-14 * 60..=14 * 60).contains(&query.utc_offset_minutes) {
         return Err(ApiError::bad_request(
             "utc_offset_minutes must be within ±14 hours",
@@ -1116,7 +1116,7 @@ async fn get_usage_report(
         .unwrap_or_default()
         .as_millis();
     let report = tokio::task::spawn_blocking(move || {
-        crate::event_store::usage_stats::usage_report(
+        crate::observability::usage::usage_report(
             &sessions_dir,
             Some(workspace),
             query.utc_offset_minutes,

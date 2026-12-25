@@ -779,6 +779,8 @@ mod integration_tests {
             transcript_record(
                 6,
                 TranscriptEvent::ToolExecutionSummary(ToolExecutionSummaryEvent {
+                    duration_ms: None,
+                    args_json_bytes: None,
                     turn_id: 1,
                     call_id: "call-write".into(),
                     name: "fs__write".into(),

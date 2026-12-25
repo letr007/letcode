@@ -246,6 +246,8 @@ fn file_write_fact_requires_active_context_node() {
         record_at(
             2,
             TranscriptEvent::ToolExecutionSummary(ToolExecutionSummaryEvent {
+                duration_ms: None,
+                args_json_bytes: None,
                 turn_id: 1,
                 call_id: "call-write".into(),
                 name: "fs__write".into(),

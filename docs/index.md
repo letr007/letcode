@@ -31,7 +31,7 @@
 | Configuration | `src/configuration.rs`、`src/configuration/` |
 | Workspace | `src/workspace.rs`、`src/workspace/paths.rs` |
 | Guidance | `src/guidance.rs`、`src/guidance/` |
-| Session | `src/session/engine.rs`、`src/session/runner.rs` |
+| Session | `src/session/manager.rs`、`src/session/engine.rs`、`src/session/scheduler.rs` |
 | Agent | `src/agent.rs`、`src/agent/protocol_stream.rs` |
 | Model | `src/model.rs`、`src/model/` |
 | 模型请求 | `src/request_builder.rs`、`src/request_builder/prompt_plan.rs` |
@@ -40,7 +40,7 @@
 | 存储与持久化 | `src/event_store/writer.rs`、`src/tool/fold_artifact.rs` |
 | 历史与记忆 | `src/context_history.rs`、`src/guidance/memory.rs`、`src/tool/memory.rs` |
 | 工具系统 | `src/tool.rs`、`src/tool/registry.rs` |
-| 权限系统 | `src/permission.rs` |
+| 权限系统 | `src/session/authorization.rs`、`src/permission.rs` |
 | 技能系统 | `src/guidance/skills.rs` |
 | 子代理 | `src/subagent.rs`、`src/subagent/pool.rs` |
 | ACP 协议 | `src/acp/` |
@@ -48,4 +48,4 @@
 | 客户端仿真 | `src/fake.rs` |
 | TUI 界面 | `src/tui/runtime.rs`、`src/tui/timeline.rs` |
 | 二进制更新 | `src/updater.rs` |
-| Observability | `src/event_store/usage_stats.rs`、`src/agent/events.rs`、`src/session/runner.rs` |
+| Observability | `src/observability.rs`、`src/observability/` |

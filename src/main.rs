@@ -24,8 +24,8 @@ mod fake;
 mod fast_mode;
 mod guidance;
 mod historian;
-mod langfuse_trace;
 pub(crate) mod model;
+mod observability;
 mod peer;
 mod permission;
 mod projection;
@@ -54,30 +54,16 @@ use delegation::supported_agent_names;
 use guidance::Guidance;
 #[cfg(test)]
 use indexmap::IndexMap;
-use opentelemetry::KeyValue;
-use opentelemetry::trace::TracerProvider as _;
-use opentelemetry_langfuse::ExporterBuilder;
-use opentelemetry_sdk::Resource;
-use opentelemetry_sdk::runtime::Tokio;
-use opentelemetry_sdk::trace::{
-    SdkTracerProvider, span_processor_with_async_runtime::BatchSpanProcessor,
-};
 #[cfg(test)]
 use session::{
     TranscriptRecorder, configure_agent_runtime_snapshot_provider, install_expert_route_factory,
     session_engine_config,
 };
 use std::env;
-use std::fs::{self, OpenOptions};
-use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tracing_subscriber::{
-    EnvFilter, filter,
-    layer::{Layer, SubscriberExt},
-    util::SubscriberInitExt,
-};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 use tui::runtime::{AvailableExpert, AvailableModel};
 use workspace::Workspace;
 
@@ -134,7 +120,7 @@ async fn main() -> Result<()> {
     let configuration = configuration::Configuration::watch(config)?;
     let snapshot = configuration.snapshot();
     let config = Arc::clone(&snapshot.config);
-    let _tracing_guards = init_tracing(&config.global.log_file);
+    observability::init_tracing(&config.global.log_file);
     redact::install(&config.config_dir, &config.global.sessions_dir);
 
     let workspace = Arc::new(Workspace::open(env::current_dir()?)?);
@@ -234,7 +220,6 @@ async fn main() -> Result<()> {
                             .collect(),
                     })
                     .collect(),
-                langfuse_startup_toast(&_tracing_guards.langfuse_status),
                 skill_registry.cards(),
                 resume_session_id,
             )
@@ -271,7 +256,7 @@ async fn run_server(cli: &server::ServerCliOptions, config_path: PathBuf) -> Res
             None,
         )
     };
-    let _tracing_guards = init_tracing(&log_file);
+    observability::init_tracing(&log_file);
     let settings = server::ResolvedServerSettings::resolve(cli, &server_config)?;
     let installation_id = match installation_id {
         Some(id) => id,
@@ -663,87 +648,6 @@ Flags:
   -h, --help              Print this help
 ";
 
-fn init_tracing(log_path: &Path) -> TracingGuards {
-    let log_file = match open_log_file(log_path) {
-        Ok(log_file) => log_file,
-        Err(err) => {
-            eprintln!(
-                "warning: failed to open log file {}: {}; tracing output will not be persisted",
-                log_path.display(),
-                err
-            );
-            return TracingGuards::default();
-        }
-    };
-
-    let env_filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("letcode=info"));
-    let (langfuse_provider, langfuse_status) = init_langfuse_provider();
-    let langfuse_layer = langfuse_provider.as_ref().map(|provider| {
-        let tracer = provider.tracer("letcode-langfuse");
-        tracing_opentelemetry::layer()
-            .with_tracer(tracer)
-            .with_filter(filter::filter_fn(|metadata| {
-                metadata.target() == langfuse_trace::TARGET
-            }))
-    });
-
-    let fmt_layer = tracing_subscriber::fmt::layer()
-        .with_writer(Mutex::new(log_file))
-        .with_target(false)
-        .with_ansi(false)
-        .compact()
-        .with_filter(env_filter);
-
-    tracing_subscriber::registry()
-        .with(fmt_layer)
-        .with(langfuse_layer)
-        .init();
-
-    TracingGuards {
-        _langfuse: langfuse_provider.map(|provider| LangfuseTracingGuard { provider }),
-        langfuse_status,
-    }
-}
-
-fn init_langfuse_provider() -> (Option<SdkTracerProvider>, LangfuseTracingStatus) {
-    match langfuse_env_status() {
-        LangfuseEnvStatus::Disabled => return (None, LangfuseTracingStatus::Disabled),
-        LangfuseEnvStatus::MissingConfig(missing) => {
-            return (None, LangfuseTracingStatus::MissingConfig(missing));
-        }
-        LangfuseEnvStatus::Ready => {}
-    }
-
-    let exporter = match ExporterBuilder::from_env()
-        .map(|builder| builder.with_timeout(Duration::from_secs(30)))
-        .and_then(|builder| builder.build())
-    {
-        Ok(exporter) => exporter,
-        Err(err) => {
-            eprintln!("warning: Langfuse tracing is enabled but could not initialize: {err}");
-            return (None, LangfuseTracingStatus::InitializationFailed);
-        }
-    };
-
-    (
-        Some(
-            SdkTracerProvider::builder()
-                .with_resource(
-                    Resource::builder()
-                        .with_attributes([
-                            KeyValue::new("service.name", "letcode"),
-                            KeyValue::new("service.version", env!("CARGO_PKG_VERSION")),
-                        ])
-                        .build(),
-                )
-                .with_span_processor(BatchSpanProcessor::builder(exporter, Tokio).build())
-                .build(),
-        ),
-        LangfuseTracingStatus::Enabled,
-    )
-}
-
 pub(crate) fn env_flag_enabled(name: &str) -> bool {
     env::var(name)
         .map(|value| {
@@ -753,117 +657,4 @@ pub(crate) fn env_flag_enabled(name: &str) -> bool {
             )
         })
         .unwrap_or(false)
-}
-
-fn langfuse_env_enabled() -> bool {
-    env_flag_enabled("LETCODE_LANGFUSE_ENABLED")
-}
-
-fn langfuse_env_status() -> LangfuseEnvStatus {
-    if !langfuse_env_enabled() {
-        return LangfuseEnvStatus::Disabled;
-    }
-
-    let missing = [
-        "LANGFUSE_PUBLIC_KEY",
-        "LANGFUSE_SECRET_KEY",
-        "LANGFUSE_HOST",
-    ]
-    .into_iter()
-    .filter(|name| env_var_missing(name))
-    .collect::<Vec<_>>();
-
-    if missing.is_empty() {
-        LangfuseEnvStatus::Ready
-    } else {
-        LangfuseEnvStatus::MissingConfig(missing)
-    }
-}
-
-fn env_var_missing(name: &str) -> bool {
-    env::var(name)
-        .map(|value| value.trim().is_empty())
-        .unwrap_or(true)
-}
-
-fn inspect_langfuse_tracing_status() -> LangfuseTracingStatus {
-    match langfuse_env_status() {
-        LangfuseEnvStatus::Disabled => LangfuseTracingStatus::Disabled,
-        LangfuseEnvStatus::MissingConfig(missing) => LangfuseTracingStatus::MissingConfig(missing),
-        LangfuseEnvStatus::Ready => LangfuseTracingStatus::InitializationFailed,
-    }
-}
-
-fn langfuse_startup_toast(status: &LangfuseTracingStatus) -> Option<tui::StartupToast> {
-    match status {
-        LangfuseTracingStatus::Disabled | LangfuseTracingStatus::Enabled => None,
-        LangfuseTracingStatus::MissingConfig(missing) => Some(tui::StartupToast::error(format!(
-            "Langfuse missing: {}",
-            missing
-                .iter()
-                .map(|name| short_langfuse_env_label(name))
-                .collect::<Vec<_>>()
-                .join("/")
-        ))),
-        LangfuseTracingStatus::InitializationFailed => {
-            Some(tui::StartupToast::error("Langfuse init failed; check logs"))
-        }
-    }
-}
-
-fn short_langfuse_env_label(name: &str) -> &'static str {
-    match name {
-        "LANGFUSE_PUBLIC_KEY" => "public",
-        "LANGFUSE_SECRET_KEY" => "secret",
-        "LANGFUSE_HOST" => "host",
-        _ => "config",
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum LangfuseEnvStatus {
-    Disabled,
-    MissingConfig(Vec<&'static str>),
-    Ready,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum LangfuseTracingStatus {
-    Disabled,
-    Enabled,
-    MissingConfig(Vec<&'static str>),
-    InitializationFailed,
-}
-
-struct TracingGuards {
-    _langfuse: Option<LangfuseTracingGuard>,
-    langfuse_status: LangfuseTracingStatus,
-}
-
-impl Default for TracingGuards {
-    fn default() -> Self {
-        Self {
-            _langfuse: None,
-            langfuse_status: inspect_langfuse_tracing_status(),
-        }
-    }
-}
-
-struct LangfuseTracingGuard {
-    provider: SdkTracerProvider,
-}
-
-impl Drop for LangfuseTracingGuard {
-    fn drop(&mut self) {
-        if let Err(err) = self.provider.shutdown() {
-            eprintln!("warning: failed to flush Langfuse traces: {err}");
-        }
-    }
-}
-
-fn open_log_file(log_path: &Path) -> io::Result<std::fs::File> {
-    if let Some(parent) = log_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    OpenOptions::new().create(true).append(true).open(log_path)
 }

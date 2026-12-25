@@ -99,7 +99,7 @@ fn save_index(base_dir: &Path, index: &SessionsIndexFile) -> Result<()> {
     write_sidecar(base_dir, INDEX_FILE, &serde_json::to_vec_pretty(index)?)
 }
 
-pub(super) fn write_sidecar(base_dir: &Path, file_name: &str, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_sidecar(base_dir: &Path, file_name: &str, bytes: &[u8]) -> Result<()> {
     fs::create_dir_all(base_dir)?;
     let path = base_dir.join(file_name);
     let prefix = format!(".{file_name}.");

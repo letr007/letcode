@@ -338,7 +338,7 @@ where
     async fn finalize_and_record_async_tool(
         &mut self,
         call: &HistoryToolCall,
-        batch_record: tool_execution::ParallelBatchRecord,
+        mut record: ToolExecutionRecord,
     ) -> Result<ToolCallRecordOutcome>
     where
         F: FnMut(&str) -> Dfut,
@@ -348,26 +348,14 @@ where
         Efut: Future<Output = Result<()>>,
         Afut: Future<Output = Result<PermissionApproval>>,
     {
-        let mut record = batch_record.record.clone();
-        let mut first_error = None;
-        if let Err(error) =
+        let finished =
             tool_execution::finalize_parallel_tool_call(self.agent, &mut record, self.on_event)
-                .await
-        {
-            first_error = Some(error);
-        }
+                .await;
         let outcome = self
             .agent
             .record_tool_call_result(call, record, self.on_event)
-            .await;
-        match (&first_error, &outcome) {
-            (None, Ok(_)) => batch_record.finish(&Ok(())),
-            _ => batch_record.finish(&Err(anyhow!("parallel tool batch reconciliation failed"))),
-        }
-        let outcome = outcome?;
-        if let Some(error) = first_error {
-            return Err(error);
-        }
+            .await?;
+        finished?;
         Ok(outcome)
     }
 

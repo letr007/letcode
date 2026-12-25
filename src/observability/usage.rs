@@ -6,32 +6,28 @@
 //! one fixed UTC offset, so days across a DST change shift by the DST delta.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::Path;
 
-use anyhow::{Context, Result};
-use serde::de::IgnoredAny;
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use super::archive_index::{CHILDREN_DIR, TRANSCRIPT_SUFFIX, archive_dir};
-use super::child_sessions_dir;
-use super::session_index::{file_stamp, write_sidecar};
+use crate::event_store::{
+    TranscriptEvent, TranscriptFile, TranscriptRecord, transcript_files, write_sidecar,
+};
 
 const INDEX_FILE: &str = "usage-stats-index.json";
-const INDEX_VERSION: u32 = 1;
+const INDEX_VERSION: u32 = 2;
 const HOUR_MS: u128 = 3_600_000;
 const DAY_MS: i128 = 86_400_000;
 
-/// Provider-reported usage of completed model requests. `input_tokens`
-/// includes cache reads and writes; adapters normalize every protocol to it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenUsage {
     pub requests: u64,
-    /// Completed requests whose provider reported no usage.
     pub unreported_requests: u64,
     pub input_tokens: u64,
     pub cached_input_tokens: u64,
+    pub unknown_cache_input_tokens: u64,
     pub cache_write_tokens: u64,
     pub output_tokens: u64,
 }
@@ -50,6 +46,9 @@ impl TokenUsage {
         self.cached_input_tokens = self
             .cached_input_tokens
             .saturating_add(other.cached_input_tokens);
+        self.unknown_cache_input_tokens = self
+            .unknown_cache_input_tokens
+            .saturating_add(other.unknown_cache_input_tokens);
         self.cache_write_tokens = self
             .cache_write_tokens
             .saturating_add(other.cache_write_tokens);
@@ -110,76 +109,48 @@ struct UsageAcc {
     tools: BTreeMap<(u64, String), (u64, u64)>,
 }
 
-#[derive(Deserialize)]
-struct LineHeader {
-    journal_entry: Option<IgnoredAny>,
-    transaction_id: Option<IgnoredAny>,
-    timestamp_ms: Option<u128>,
-    kind: Option<String>,
-}
-
-const USAGE_KINDS: [&str; 5] = [
-    "session_workspace",
-    "subagent_started",
-    "turn_started",
-    "tool_call_finished",
-    "llm_request_telemetry",
-];
-
-/// Event fields of the kinds in `USAGE_KINDS`; events are flattened into the
-/// journal line, so these sit beside `kind`.
-#[derive(Deserialize)]
-struct UsageEvent {
-    root: Option<String>,
-    child_session_id: Option<String>,
-    name: Option<String>,
-    ok: Option<bool>,
-    phase: Option<String>,
-    model: Option<String>,
-    provider_input_tokens: Option<u64>,
-    provider_output_tokens: Option<u64>,
-    provider_cached_tokens: Option<u64>,
-    cache_write_tokens: Option<u64>,
-}
-
-struct UsageLine {
-    hour: u64,
-    kind: String,
-    event: UsageEvent,
-}
-
 impl UsageAcc {
-    fn fold(&mut self, UsageLine { hour, kind, event }: UsageLine) {
-        match kind.as_str() {
-            "session_workspace" => self.workspace = event.root,
-            "subagent_started" => self.children.extend(event.child_session_id),
-            "turn_started" => *self.turns.entry(hour).or_default() += 1,
-            "tool_call_finished" => {
-                let (calls, failed) = self
-                    .tools
-                    .entry((hour, event.name.unwrap_or_default()))
-                    .or_default();
+    fn fold(&mut self, record: TranscriptRecord) {
+        let hour = (record.timestamp_ms / HOUR_MS) as u64;
+        match record.event {
+            TranscriptEvent::SessionWorkspace { root } => self.workspace = Some(root),
+            TranscriptEvent::SubagentStarted {
+                child_session_id, ..
+            } => {
+                self.children.insert(child_session_id);
+            }
+            TranscriptEvent::TurnStarted(_) => *self.turns.entry(hour).or_default() += 1,
+            TranscriptEvent::ToolCallFinished { name, ok, .. } => {
+                let (calls, failed) = self.tools.entry((hour, name)).or_default();
                 *calls += 1;
-                if event.ok == Some(false) {
+                if !ok {
                     *failed += 1;
                 }
             }
-            "llm_request_telemetry" if event.phase.as_deref() == Some("completed") => {
-                let usage = self
-                    .models
-                    .entry((hour, event.model.unwrap_or_default()))
-                    .or_default();
-                usage.requests += 1;
-                match (event.provider_input_tokens, event.provider_output_tokens) {
-                    (Some(input), Some(output)) => usage.add(&TokenUsage {
-                        input_tokens: input,
-                        cached_input_tokens: event.provider_cached_tokens.unwrap_or(0),
-                        cache_write_tokens: event.cache_write_tokens.unwrap_or(0),
-                        output_tokens: output,
-                        ..TokenUsage::default()
-                    }),
-                    _ => usage.unreported_requests += 1,
-                }
+            TranscriptEvent::LlmRequestTelemetry {
+                phase,
+                model,
+                provider_input_tokens,
+                provider_output_tokens,
+                provider_cached_tokens,
+                cache_write_tokens,
+                ..
+            } if matches!(phase.as_str(), "completed" | "failed" | "interrupted") => {
+                let usage = self.models.entry((hour, model)).or_default();
+                let reported = provider_input_tokens.is_some() || provider_output_tokens.is_some();
+                usage.add(&TokenUsage {
+                    requests: 1,
+                    unreported_requests: u64::from(!reported),
+                    input_tokens: provider_input_tokens.unwrap_or_default(),
+                    cached_input_tokens: provider_cached_tokens.unwrap_or_default(),
+                    unknown_cache_input_tokens: if provider_cached_tokens.is_none() {
+                        provider_input_tokens.unwrap_or_default()
+                    } else {
+                        0
+                    },
+                    cache_write_tokens: cache_write_tokens.unwrap_or_default(),
+                    output_tokens: provider_output_tokens.unwrap_or_default(),
+                });
             }
             _ => {}
         }
@@ -215,115 +186,12 @@ impl UsageAcc {
     }
 }
 
-struct TranscriptFile {
-    key: String,
-    session_id: String,
-    child: bool,
-    compressed: bool,
-    path: PathBuf,
-}
-
-/// Live transcripts first, so an archived copy of a live session is skipped.
-fn transcript_files(base_dir: &Path) -> Result<Vec<TranscriptFile>> {
-    let archive = archive_dir(base_dir);
-    let sources = [
-        (base_dir.to_path_buf(), "", false, false),
-        (child_sessions_dir(base_dir), "children/", true, false),
-        (archive.clone(), "archive/", false, true),
-        (archive.join(CHILDREN_DIR), "archive/children/", true, true),
-    ];
-    let mut live = HashSet::new();
-    let mut files = Vec::new();
-    for (dir, prefix, child, compressed) in sources {
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("failed to read directory {}", dir.display()));
-            }
-        };
-        let suffix = if compressed {
-            TRANSCRIPT_SUFFIX
-        } else {
-            ".jsonl"
-        };
-        for entry in entries {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            let Some(session_id) = name.strip_suffix(suffix) else {
-                continue;
-            };
-            if compressed {
-                if live.contains(&(child, session_id.to_string())) {
-                    continue;
-                }
-            } else {
-                live.insert((child, session_id.to_string()));
-            }
-            files.push(TranscriptFile {
-                key: format!("{prefix}{name}"),
-                session_id: session_id.to_string(),
-                child,
-                compressed,
-                path: entry.path(),
-            });
-        }
-    }
-    Ok(files)
-}
-
 fn scan_transcript(file: &TranscriptFile, size: u64, mtime_ms: u128) -> Result<TranscriptUsage> {
-    let input = File::open(&file.path)
-        .with_context(|| format!("failed to read transcript {}", file.path.display()))?;
     let mut acc = UsageAcc::default();
-    if file.compressed {
-        let decoder = zstd::stream::read::Decoder::new(BufReader::new(input))?;
-        fold_committed_lines(BufReader::new(decoder), &file.path, &mut acc)?;
-    } else {
-        fold_committed_lines(BufReader::new(input), &file.path, &mut acc)?;
+    for record in file.records()? {
+        acc.fold(record);
     }
     Ok(acc.finish(size, mtime_ms))
-}
-
-/// Mirrors the listing scan: transactional records count once their commit
-/// line arrives, and an incomplete transaction tail is skipped.
-fn fold_committed_lines(reader: impl BufRead, path: &Path, acc: &mut UsageAcc) -> Result<()> {
-    let mut pending: Option<Vec<UsageLine>> = None;
-    for line in reader.lines() {
-        let line = line.with_context(|| format!("failed to read transcript {}", path.display()))?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let parse_error = || format!("failed to parse transcript {}", path.display());
-        let header: LineHeader = serde_json::from_str(&line).with_context(parse_error)?;
-        if header.journal_entry.is_some() {
-            for pending_line in pending.take().into_iter().flatten() {
-                acc.fold(pending_line);
-            }
-            continue;
-        }
-        let usage_line = match header.kind {
-            Some(kind) if USAGE_KINDS.contains(&kind.as_str()) => Some(UsageLine {
-                hour: (header.timestamp_ms.unwrap_or(0) / HOUR_MS) as u64,
-                kind,
-                event: serde_json::from_str(&line).with_context(parse_error)?,
-            }),
-            _ => None,
-        };
-        if header.transaction_id.is_some() {
-            pending.get_or_insert_with(Vec::new).extend(usage_line);
-        } else {
-            pending = None;
-            if let Some(usage_line) = usage_line {
-                acc.fold(usage_line);
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Scans stale transcripts on all cores. `stable` is false when a transcript
@@ -348,7 +216,7 @@ fn scan_in_parallel(
                         .into_iter()
                         .map(|(file, size, mtime_ms)| {
                             let usage = scan_transcript(&file, size, mtime_ms)?;
-                            let stable = file_stamp(&file.path)? == (size, mtime_ms);
+                            let stable = file.stamp()? == (size, mtime_ms);
                             Ok((file, usage, stable))
                         })
                         .collect::<Result<Vec<_>>>()
@@ -382,7 +250,7 @@ fn load_usage(base_dir: &Path) -> Result<Vec<(TranscriptFile, TranscriptUsage)>>
     let mut stale = Vec::new();
 
     for file in transcript_files(base_dir)? {
-        let (size, mtime_ms) = file_stamp(&file.path)?;
+        let (size, mtime_ms) = file.stamp()?;
         match cached.remove(&file.key) {
             Some(usage) if usage.size == size && usage.mtime_ms == mtime_ms => {
                 loaded.push((file, usage));
@@ -409,10 +277,9 @@ fn load_usage(base_dir: &Path) -> Result<Vec<(TranscriptFile, TranscriptUsage)>>
                 .map(|(file, usage)| (file.key.clone(), usage.clone()))
                 .collect(),
         };
-        // The index is a cache; the stats below never depend on it being saved.
-        let _ = serde_json::to_vec(&index)
-            .map_err(anyhow::Error::from)
-            .and_then(|bytes| write_sidecar(base_dir, INDEX_FILE, &bytes));
+        if let Err(error) = write_sidecar(base_dir, INDEX_FILE, &serde_json::to_vec(&index)?) {
+            tracing::warn!(%error, "failed to save usage index");
+        }
     }
     Ok(loaded)
 }
@@ -495,18 +362,17 @@ pub fn usage_report(
         utc_offset_minutes,
         workspace: None,
     };
-    let all = usage_stats(base_dir, &query)?;
-    let workspace = workspace
-        .map(|workspace| {
-            usage_stats(
-                base_dir,
-                &UsageStatsQuery {
-                    workspace: Some(workspace),
-                    ..query
-                },
-            )
-        })
-        .transpose()?;
+    let entries = load_usage(base_dir)?;
+    let all = aggregate(&entries, &query);
+    let workspace = workspace.map(|workspace| {
+        aggregate(
+            &entries,
+            &UsageStatsQuery {
+                workspace: Some(workspace),
+                ..query
+            },
+        )
+    });
     Ok(UsageReport {
         all,
         workspace,
@@ -514,7 +380,8 @@ pub fn usage_report(
     })
 }
 
-pub fn usage_stats(base_dir: &Path, query: &UsageStatsQuery) -> Result<UsageStats> {
+#[cfg(test)]
+fn usage_stats(base_dir: &Path, query: &UsageStatsQuery) -> Result<UsageStats> {
     if !base_dir.exists() {
         return Ok(UsageStats::default());
     }
@@ -690,5 +557,5 @@ fn streaks(days: &[DailyUsage], today: i64) -> (u64, u64) {
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/event_store/usage_stats/usage_stats_tests.rs"]
+#[path = "../../tests/internal/observability/usage/usage_tests.rs"]
 mod tests;

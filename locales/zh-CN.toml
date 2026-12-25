@@ -83,6 +83,7 @@ hint_contents = "Esc 关闭 · Tab 正文 · ↑↓ 章节 · Enter 阅读"
 hint_compact = "Esc 关闭 · Tab 切换"
 
 [usage]
+unknown_cache = "{count} 个输入 Token 的缓存状态未知"
 title = "用量统计"
 range_year = "近一年"
 tokens = "Token"

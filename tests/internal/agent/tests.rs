@@ -1481,6 +1481,8 @@ fn test_tool_call(name: &str, arguments_json: &str) -> HistoryToolCall {
 
 fn test_execution_record(tool_name: &str, output: ToolResult) -> ToolExecutionRecord {
     ToolExecutionRecord {
+        args_json_bytes: 0,
+        duration: None,
         history_output: None,
         call_id: format!("call-{tool_name}"),
         tool_name: tool_name.into(),
@@ -2666,7 +2668,7 @@ mod integration_tests {
         assert_claude_client_profile(&head, &body);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn async_parallel_tool_is_spawned_before_join_and_waits_for_release() {
         let mut agent = test_agent();
         agent.set_model_catalog(HashMap::from([(
@@ -2702,12 +2704,19 @@ mod integration_tests {
             [AgentEvent::ToolCallStarted { .. }]
         ));
 
+        let execution = std::time::Duration::from_millis(25);
+        tokio::time::advance(execution).await;
         release.notify_one();
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         let record = task
             .join()
             .await
             .expect("parallel task should return a record");
-        assert!(record.record.output.ok);
+        assert!(record.output.ok);
+        assert_eq!(record.duration, Some(execution));
+        let summary = agent.tool_execution_summary_event(&record);
+        assert_eq!(summary.duration_ms, Some(25));
+        assert_eq!(summary.args_json_bytes, Some(record.args_json_bytes as u64));
     }
 
     #[tokio::test]
@@ -3543,6 +3552,8 @@ mod integration_tests {
             }
         });
         let wait_record = ToolExecutionRecord {
+            args_json_bytes: 0,
+            duration: None,
             history_output: None,
             call_id: "wait-dedupe-1".into(),
             tool_name: tool_names::TOOL_AGENT_WAIT.into(),

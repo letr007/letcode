@@ -75,7 +75,7 @@ pub(crate) async fn run(fast_preferences: fn(&Path) -> (Option<String>, bool)) -
     let config = crate::configuration::AppConfig::load_from_path(&bootstrap.config_path)?;
     let configuration = crate::configuration::Configuration::watch(config)?;
     let config = configuration.snapshot().config;
-    let _tracing = crate::init_tracing(&config.global.log_file);
+    crate::observability::init_tracing(&config.global.log_file);
     let root = Arc::new(crate::workspace::Workspace::open(std::env::current_dir()?)?);
     let workspace = root.root().to_owned();
     crate::redact::install(&config.config_dir, &config.global.sessions_dir);

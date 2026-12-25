@@ -3,7 +3,7 @@ use crate::agent::{
     LlmRequestTelemetry, LlmRequestTelemetryPhase, ProviderUsageCompleteness, TokenUsageEstimate,
 };
 use crate::configuration::ApiProtocol;
-use crate::event_store::TurnStartedEvent;
+use crate::event_store::{TurnStartedEvent, child_sessions_dir};
 use crate::session::TranscriptRecorder;
 use std::sync::Arc;
 
@@ -63,8 +63,8 @@ fn telemetry(
         } else {
             ProviderUsageCompleteness::UsageMissing
         },
+        cache_write_tokens: usage.as_ref().map(|_| 5),
         usage,
-        cache_write_tokens: Some(5),
         provider_response_id: None,
         error_class: None,
     }
@@ -90,7 +90,7 @@ fn record_request(recorder: &mut TranscriptRecorder, usage: Option<TokenUsageEst
 #[test]
 fn standalone_request_telemetry_flushes_each_record() {
     let calls = Arc::default();
-    let sink = crate::event_store::tests::sync_failing_sink(Arc::clone(&calls));
+    let sink = crate::event_store::sync_failing_sink(Arc::clone(&calls));
     let mut recorder = TranscriptRecorder::with_sink_for_test(sink);
     record_request(&mut recorder, None);
     assert_eq!(*calls.lock().unwrap(), ["write", "flush", "write", "flush"]);
@@ -149,6 +149,7 @@ fn child_usage_counts_toward_the_parent_workspace() {
             unreported_requests: 1,
             input_tokens: 150,
             cached_input_tokens: 40,
+            unknown_cache_input_tokens: 0,
             cache_write_tokens: 10,
             output_tokens: 15,
         }
@@ -169,4 +170,65 @@ fn child_usage_counts_toward_the_parent_workspace() {
     .unwrap();
     assert_eq!(all.total.input_tokens, 157);
     assert_eq!(all.sessions, 2);
+}
+
+#[test]
+fn reported_usage_survives_retry_interruption_and_archive_changes() {
+    use crate::event_store::archive_index;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut writer = TranscriptRecorder::create(root).unwrap();
+    writer.record_session_workspace("/work").unwrap();
+    let mut failed = telemetry(LlmRequestTelemetryPhase::Failed, Some(usage(11, 0, 3)));
+    failed.usage_completeness = ProviderUsageCompleteness::CacheDetailsMissing;
+    writer.record_llm_request_telemetry(failed).unwrap();
+    let report = || {
+        usage_report(
+            root,
+            Some("/work".into()),
+            0,
+            crate::event_store::unix_timestamp_ms(),
+        )
+        .unwrap()
+    };
+    let initial = report();
+    assert_eq!(initial.all.total.requests, 1);
+    assert_eq!(initial.all.total.unknown_cache_input_tokens, 11);
+
+    let mut interrupted = telemetry(LlmRequestTelemetryPhase::Interrupted, Some(usage(15, 9, 2)));
+    interrupted.attempt = 2;
+    writer.record_llm_request_telemetry(interrupted).unwrap();
+    let mut recovered = telemetry(LlmRequestTelemetryPhase::Completed, Some(usage(19, 13, 7)));
+    recovered.logical_request_id = "turn-1-iteration-2".into();
+    recovered.iteration = 2;
+    writer.record_llm_request_telemetry(recovered).unwrap();
+
+    let live = writer.path().to_owned();
+    let archive = archive_index::transcript_path(root, writer.session_id());
+    drop(writer);
+    let total = report().all.total;
+    assert_eq!(total.requests, 3);
+    assert_eq!(total.input_tokens, 45);
+    assert_eq!(total.output_tokens, 12);
+    assert_eq!(total.cached_input_tokens, 22);
+    assert_eq!(total.unknown_cache_input_tokens, 11);
+
+    archive_index::ensure_archive_subdirs(root).unwrap();
+    fs::write(
+        &archive,
+        zstd::encode_all(fs::File::open(&live).unwrap(), 1).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(report().all.total, total);
+    fs::remove_file(&live).unwrap();
+    assert_eq!(report().workspace.unwrap().total, total);
+    fs::write(
+        &live,
+        zstd::decode_all(fs::File::open(&archive).unwrap()).unwrap(),
+    )
+    .unwrap();
+    fs::remove_file(archive).unwrap();
+    assert_eq!(report().all.total, total);
+    fs::remove_file(live).unwrap();
+    assert_eq!(report().all.total, TokenUsage::default());
 }

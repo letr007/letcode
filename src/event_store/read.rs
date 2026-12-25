@@ -22,16 +22,18 @@ pub(crate) fn read_session_history(base: &Path, id: &str) -> Result<Vec<Transcri
         return read_records(child);
     }
     let archive = super::archive_index::transcript_path(base, id);
-    let (path, archived) = if archive.try_exists()? {
-        (main, archive)
-    } else {
-        (child, super::archive_index::child_transcript_path(base, id))
-    };
-    let input =
-        fs::File::open(&archived).with_context(|| format!("failed to read session {id}"))?;
+    if archive.try_exists()? {
+        return read_archive(&archive);
+    }
+    read_archive(&super::archive_index::child_transcript_path(base, id))
+}
+
+pub(super) fn read_archive(path: &Path) -> Result<Vec<TranscriptRecord>> {
+    let input = fs::File::open(path)
+        .with_context(|| format!("failed to read transcript {}", path.display()))?;
     let mut data = String::new();
     zstd::stream::read::Decoder::new(input)?.read_to_string(&mut data)?;
-    super::parse_records_content(&path, &data, false)
+    super::parse_records_content(path, &data, false)
 }
 
 /// Whether any record satisfies `predicate`, stopping at the first match.

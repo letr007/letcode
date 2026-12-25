@@ -1,7 +1,7 @@
 use super::*;
 use crate::configuration::ProviderConfig;
 use serde_json::json;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 

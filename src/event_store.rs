@@ -1,14 +1,15 @@
 pub(crate) mod archive_index;
+mod catalog;
 mod files;
 mod journal;
 mod read;
 mod record;
 mod session_index;
 mod summary;
-pub(crate) mod usage_stats;
 mod writer;
 
 pub use crate::runtime_context::{HistoryArchive, HistoryPublication};
+pub(crate) use catalog::{TranscriptFile, transcript_files};
 #[cfg(test)]
 pub(crate) use files::read_child_session_records;
 pub(crate) use files::{
@@ -36,6 +37,7 @@ pub use record::{
 pub(crate) use record::{
     record_is_session_content, record_is_session_title, record_is_user_message,
 };
+pub(crate) use session_index::write_sidecar;
 pub(crate) use summary::summarize_session_reader;
 pub use summary::{
     ChildSessionSummary, SessionSummary, list_sessions, resolve_session_id,
