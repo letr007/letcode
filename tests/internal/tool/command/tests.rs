@@ -116,6 +116,15 @@ mod integration_tests {
             .await
             .expect("completed task remains readable");
         assert_eq!(terminal, output);
+        let path = std::path::Path::new(output["output_path"].as_str().unwrap());
+        assert!(std::fs::read_to_string(path).unwrap().contains("hi"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        tasks.shutdown().await;
+        assert!(!path.exists());
     }
 
     #[tokio::test]

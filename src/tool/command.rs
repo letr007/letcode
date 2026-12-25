@@ -275,11 +275,6 @@ async fn run_workspace_shell_command(
     Ok(data)
 }
 
-struct ProcessExit {
-    status: Option<std::process::ExitStatus>,
-    killed: Option<String>,
-}
-
 // Dropping the guard aborts the driver, which terminates the process group.
 struct ForegroundGuard {
     handle: Option<tokio::task::JoinHandle<()>>,
@@ -385,7 +380,7 @@ async fn run_shell(
                 emit(stream, chunk)?;
             }
             result = &mut done_rx => {
-                let exit = result.ok();
+                let exit = result.context("shell driver stopped before reporting its result")??;
                 drain_delta(&mut delta_rx, &mut stdout_acc, &mut stderr_acc);
                 return Ok(exited_result(command, shell, exit, &stdout_acc, &stderr_acc));
             }
@@ -397,7 +392,7 @@ async fn run_shell(
                             return Ok(background_result(&task_id, command, shell, &sink));
                         }
                         ShellPromotion::AlreadyCompleted => {
-                            let exit = done_rx.await.ok();
+                            let exit = done_rx.await.context("shell driver stopped before reporting its result")??;
                             drain_delta(&mut delta_rx, &mut stdout_acc, &mut stderr_acc);
                             return Ok(exited_result(
                                 command,
@@ -437,7 +432,7 @@ async fn drive_process(
     stderr: tokio::process::ChildStderr,
     sink: Arc<Mutex<OutputSink>>,
     delta_tx: mpsc::UnboundedSender<(ToolOutputStream, String)>,
-    done_tx: oneshot::Sender<ProcessExit>,
+    done_tx: oneshot::Sender<Result<std::process::ExitStatus>>,
     cancel_rx: oneshot::Receiver<()>,
     started: Instant,
 ) {
@@ -454,27 +449,28 @@ async fn drive_process(
         delta_tx,
     );
     let completed = tokio::select! {
-        (status, (), ()) = async { tokio::join!(child.wait(), stdout, stderr) } => Some(status),
-        _ = cancel_rx => None,
+        result = async {
+            let status = async { child.wait().await.context("failed to wait for shell process") };
+            tokio::try_join!(status, stdout, stderr)
+        } => result.map(|(status, (), ())| status),
+        _ = cancel_rx => Err(anyhow!("cancelled")),
     };
     let exit = match completed {
-        Some(Ok(status)) => ProcessExit {
-            status: Some(status),
-            killed: None,
-        },
-        Some(Err(_)) => ProcessExit {
-            status: None,
-            killed: Some("wait_failed".into()),
-        },
-        None => ProcessExit {
-            status: child.terminate_and_wait().await.ok(),
-            killed: Some("cancelled".into()),
+        Ok(status) => {
+            child.disarm();
+            Ok(status)
+        }
+        Err(error) => match child.terminate_and_wait().await {
+            Ok(_) => {
+                child.disarm();
+                Err(error)
+            }
+            Err(stop) => Err(error.context(format!("failed to stop shell: {stop:#}"))),
         },
     };
-    child.disarm();
 
     let (preview, total, path) = {
-        let mut guard = lock_sink(&sink);
+        let guard = lock_sink(&sink);
         (
             guard.tail(TERMINAL_PREVIEW_BYTES),
             guard.total_bytes(),
@@ -483,8 +479,8 @@ async fn drive_process(
     };
     drop(sink);
     execution.finish(ShellTerminal {
-        code: exit.status.and_then(|status| status.code()),
-        killed: exit.killed.clone(),
+        code: exit.as_ref().ok().and_then(|status| status.code()),
+        killed: exit.as_ref().err().map(|error| format!("{error:#}")),
         duration_ms: started.elapsed().as_millis() as u64,
         output_bytes: total,
         output_path: path,
@@ -522,7 +518,7 @@ fn background_result(
     sink: &Arc<Mutex<OutputSink>>,
 ) -> ToolResult {
     let (path, preview, total) = {
-        let mut guard = lock_sink(sink);
+        let guard = lock_sink(sink);
         (
             guard.output_path(),
             guard.tail(FOLD_PREVIEW_CHARS),
@@ -547,17 +543,16 @@ fn background_result(
 fn exited_result(
     command: &str,
     shell: &str,
-    exit: Option<ProcessExit>,
+    status: std::process::ExitStatus,
     stdout: &StreamAccumulator,
     stderr: &StreamAccumulator,
 ) -> ToolResult {
-    let status = exit.as_ref().and_then(|exit| exit.status);
     let mut data = json!({
         "command": command,
         "shell": shell,
         "state": "exited",
-        "status": status.and_then(|status| status.code()),
-        "success": status.is_some_and(|status| status.success()),
+        "status": status.code(),
+        "success": status.success(),
     });
     let fields = data.as_object_mut().expect("command output object");
     add_stream_fields(fields, "stdout", &stdout.output);
@@ -617,32 +612,34 @@ async fn read_command_stream<R>(
     mut reader: R,
     sink: Arc<Mutex<OutputSink>>,
     tx: mpsc::UnboundedSender<(ToolOutputStream, String)>,
-) where
+) -> Result<()>
+where
     R: AsyncRead + Unpin + Send + 'static,
 {
     let mut buffer = [0u8; 8192];
     let mut pending: Vec<u8> = Vec::with_capacity(4);
     loop {
-        match reader.read(&mut buffer).await {
-            Ok(0) => break,
-            Ok(read) => {
-                lock_sink(&sink).push(&buffer[..read]);
-                pending.extend_from_slice(&buffer[..read]);
-                let chunk = drain_utf8_prefix(&mut pending);
-                if !chunk.is_empty() {
-                    let _ = tx.send((stream, chunk));
-                }
-            }
-            Err(error) => {
-                warn!(stream = stream.as_str(), error = %error, "failed to read command output stream");
-                break;
-            }
+        let read = reader
+            .read(&mut buffer)
+            .await
+            .with_context(|| format!("failed to read command {}", stream.as_str()))?;
+        if read == 0 {
+            break;
+        }
+        lock_sink(&sink)
+            .push(&buffer[..read])
+            .with_context(|| format!("failed to capture command {}", stream.as_str()))?;
+        pending.extend_from_slice(&buffer[..read]);
+        let chunk = drain_utf8_prefix(&mut pending);
+        if !chunk.is_empty() {
+            let _ = tx.send((stream, chunk));
         }
     }
     if !pending.is_empty() {
         let tail = String::from_utf8_lossy(&pending).into_owned();
         let _ = tx.send((stream, tail));
     }
+    Ok(())
 }
 
 fn chunk_result(task_id: &str, chunk: &ShellOutputChunk) -> Value {
