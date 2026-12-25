@@ -1,5 +1,4 @@
 use super::*;
-use crate::permission::ToolPermissionClass;
 use crate::tool::ToolRegistry;
 
 #[test]

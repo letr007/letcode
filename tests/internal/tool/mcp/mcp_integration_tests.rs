@@ -72,7 +72,7 @@ async fn mcp_read_only_hint_controls_scope_and_permission_class() {
         );
     }
 
-    let read_only = registry.scoped(crate::permission::ToolScope::ReadOnlyExplorer);
+    let read_only = registry.scoped(crate::tool::ToolScope::ReadOnlyExplorer);
     let names = read_only
         .specs()
         .into_iter()

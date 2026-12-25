@@ -1,6 +1,6 @@
 use super::{ToolExecutionContext, ToolHandler, ToolParallelism, ToolRegistry};
 use crate::context_history::HistoryCursor;
-use crate::permission::ToolPermissionClass;
+use crate::tool::ToolPermissionClass;
 use anyhow::{Result, bail, ensure};
 use async_trait::async_trait;
 use serde_json::{Value, json};

@@ -98,7 +98,9 @@ flowchart TD
 ## 源码索引
 
 - `src/session/authorization.rs` 根据调用信息、权限模式和会话授权作出判定，发起人工审批或自动审查。
-- `src/permission.rs` 定义审批请求、授权资源和工具类别。
+- `src/permission.rs` 定义审批请求和授权资源。
+- `src/tool/classification.rs` 定义工具类别、作用域和操作类型。
+- `src/tool/prepare.rs` 解析调用参数，确定授权目标和执行时使用的文件或补丁。
 - `src/session/runner.rs` 处理运行时工具拦截、异步审批等待与交互事件分发。
 - `src/tool/command.rs` 与 `src/tool/fs.rs` 负责权限类别与路径边界核验。
 - `src/subagent/pool.rs` 管理子代理独占路径锁与操作权限范围。

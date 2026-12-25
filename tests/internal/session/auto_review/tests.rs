@@ -51,7 +51,7 @@ fn permission_request() -> PermissionRequest {
         call_id: Some("call-review".into()),
         tool: "shell__exec".into(),
         args: serde_json::json!({"command": "pwd"}),
-        class: crate::permission::ToolPermissionClass::Command,
+        class: crate::tool::ToolPermissionClass::Command,
         summary: "Run a read-only command".into(),
         preview: Some("pwd".into()),
         can_allow_always: false,

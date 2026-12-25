@@ -166,7 +166,7 @@ fn permission_request_event_carries_subagent_origin() {
         call_id: Some("call-8".into()),
         tool: "shell__exec".into(),
         args: json!({"command": "cargo test"}),
-        class: crate::permission::ToolPermissionClass::Command,
+        class: crate::tool::ToolPermissionClass::Command,
         summary: "shell__exec cargo test".into(),
         preview: None,
         can_allow_always: false,

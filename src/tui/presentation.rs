@@ -60,7 +60,7 @@ fn tool_presentation_impl(
     status: ToolPresentationStatus,
     is_quiet_success: bool,
 ) -> ToolPresentation {
-    use crate::permission::ToolPermissionClass;
+    use crate::tool::ToolPermissionClass;
 
     // A completed user question is part of the conversation's durable decision trail.
     // It must remain visible even when a generic low-risk tool result would be quiet.
@@ -72,7 +72,7 @@ fn tool_presentation_impl(
         return ToolPresentation::CompactCard;
     }
 
-    let class = crate::permission::classify_tool(tool_name);
+    let class = crate::tool::classify_tool(tool_name);
 
     if is_subagent_tool_name(tool_name)
         || matches!(

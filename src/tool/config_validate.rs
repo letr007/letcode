@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::args::optional_string;
 use super::{ToolHandler, ToolParallelism, ToolRegistry};
 use crate::configuration::{self, validate_config_file};
-use crate::permission::ToolPermissionClass;
+use crate::tool::ToolPermissionClass;
 use crate::tool_names;
 
 pub(super) fn register(registry: &mut ToolRegistry) {

@@ -14,8 +14,8 @@ use tokio::time::{Duration, timeout};
 use crate::configuration::{
     McpLocalServerConfig, McpRemoteServerConfig, McpServerConfig, McpTransportConfig,
 };
-use crate::permission::ToolPermissionClass;
 use crate::tool::ToolHandler;
+use crate::tool::ToolPermissionClass;
 use crate::tool::process_tree::ManagedChild;
 
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";

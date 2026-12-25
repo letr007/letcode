@@ -1,10 +1,10 @@
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use crate::tool::ToolPermissionClass;
+
 pub(crate) mod review;
-mod tool_class;
 pub(crate) use review::{
     AutoReviewOutcome, AutoReviewResolution, ParsedReview, ResolutionSink, ReviewOutput,
     StickyAutoReviewer, build_review_prompt, one_line, parse_review_output, prepare_review_prompt,
@@ -12,7 +12,6 @@ pub(crate) use review::{
 };
 #[cfg(test)]
 pub(crate) use review::{expert_review_prompt, parse_reviewer_output};
-pub(crate) use tool_class::{ToolEffectKind, tool_class};
 
 pub use crate::configuration::PermissionMode;
 
@@ -54,71 +53,6 @@ pub enum PermissionApproval {
 impl PermissionApproval {
     pub fn allowed(self) -> bool {
         !matches!(self, Self::Deny)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolPermissionClass {
-    Read,
-    Preview,
-    Write,
-    Command,
-    Unknown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolScope {
-    #[default]
-    FullAccess,
-    ReadOnlyExplorer,
-}
-
-impl ToolScope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::FullAccess => "full_access",
-            Self::ReadOnlyExplorer => "read_only_explorer",
-        }
-    }
-
-    pub fn allows_tool(self, tool: &str) -> bool {
-        match self {
-            Self::FullAccess => true,
-            Self::ReadOnlyExplorer => is_read_only_explorer_tool(tool),
-        }
-    }
-
-    pub fn rejection_message(self, tool: &str) -> String {
-        format!("tool '{tool}' is not allowed in {} scope", self.as_str())
-    }
-}
-
-fn is_read_only_explorer_tool(tool: &str) -> bool {
-    tool_class(tool).is_some_and(|class| class.explorer_allowed)
-}
-
-impl std::fmt::Display for ToolScope {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl ToolPermissionClass {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Preview => "preview",
-            Self::Write => "write",
-            Self::Command => "command",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
-impl std::fmt::Display for ToolPermissionClass {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 
@@ -188,10 +122,4 @@ pub(crate) fn path_preview(path: &Path) -> String {
 
     #[cfg(not(unix))]
     path.display().to_string()
-}
-
-pub fn classify_tool(tool: &str) -> ToolPermissionClass {
-    tool_class(tool)
-        .map(|class| class.permission)
-        .unwrap_or(ToolPermissionClass::Unknown)
 }

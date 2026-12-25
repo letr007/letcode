@@ -7,14 +7,14 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::*;
-
-use crate::permission::{PermissionResource, ToolPermissionClass};
 use crate::session::authorization::{SessionAuthorizationDenial, SessionAuthorizationRequest};
-use crate::tool::ExternalWorkspaceAccess;
+use crate::tool::ToolPermissionClass;
+use crate::tool::{PreparedToolCall, ToolPreparation, ToolPreparationError, VirtualTool};
 
 pub(super) async fn execute_tool_call<E, A, Efut, Afut>(
     agent: &mut Agent,
     call: &HistoryToolCall,
+    prepared: ToolPreparation,
     on_event: &mut E,
     approve: &mut A,
 ) -> Result<ToolExecutionRecord>
@@ -24,9 +24,14 @@ where
     Efut: Future<Output = Result<()>>,
     Afut: Future<Output = Result<PermissionApproval>>,
 {
-    let record = match serde_json::from_str::<Value>(&call.arguments_json) {
-        Ok(args) => execute_with_arguments(agent, call, args, on_event, approve).await?,
-        Err(err) => invalid_json_record(agent, call, err, on_event).await?,
+    let record = match authorize(agent, call, prepared, approve).await? {
+        Preflight::Admitted(prepared) => {
+            execute_authorized(agent, call, prepared, on_event).await?
+        }
+        Preflight::Rejected(mut record) => {
+            emit_finished(agent, on_event, call, &mut record).await?;
+            record
+        }
     };
 
     agent.record_tool_effects(&record);
@@ -41,8 +46,7 @@ where
 
 pub(super) struct PreparedParallelToolCall {
     call: HistoryToolCall,
-    args: Value,
-    permission_class: crate::permission::ToolPermissionClass,
+    pub(super) operation: PreparedToolCall,
     context: ToolExecutionContext,
     permission_generation: u64,
 }
@@ -50,7 +54,7 @@ pub(super) struct PreparedParallelToolCall {
 pub(super) struct ParallelToolCall {
     call: HistoryToolCall,
     args: Value,
-    permission_class: crate::permission::ToolPermissionClass,
+    permission_class: crate::tool::ToolPermissionClass,
     task: Option<tokio::task::JoinHandle<ToolExecutionRecord>>,
 }
 
@@ -92,78 +96,71 @@ impl ParallelToolCall {
     }
 }
 
-pub(super) fn direct_request<'a>(
-    agent: &Agent,
-    call: &'a HistoryToolCall,
-    args: &'a Value,
-    class: ToolPermissionClass,
-) -> SessionAuthorizationRequest<'a> {
-    let resource =
-        crate::tool::permission_resource_for_tool(agent.workspace().root(), &call.name, args);
-    authorization_request(agent, call, args, class, resource, None, false)
+pub(super) async fn prepare(agent: &Agent, call: &HistoryToolCall) -> Result<ToolPreparation> {
+    let virtual_tool = subagent_tool_permission_class(&call.name).map(|class| VirtualTool {
+        class,
+        available: is_executable_tool(agent, &call.name),
+        allowed: tool_scope_allows(agent, &call.name),
+        delegation: is_subagent_tool_name(&call.name),
+    });
+    agent
+        .tools
+        .prepare_call(
+            &call.name,
+            &call.arguments_json,
+            agent.subagent_path_scope.as_deref(),
+            virtual_tool,
+        )
+        .await
 }
 
 fn authorization_request<'a>(
-    agent: &Agent,
     call: &'a HistoryToolCall,
-    args: &'a Value,
-    class: ToolPermissionClass,
-    resource: Option<PermissionResource>,
-    external: Option<&'a ExternalWorkspaceAccess>,
-    delegated: bool,
+    prepared: &'a PreparedToolCall,
 ) -> SessionAuthorizationRequest<'a> {
-    let trusted_artifacts = external.is_some_and(|access| {
-        access.paths.iter().all(|path| {
-            agent
-                .tools
-                .is_trusted_artifact_path(std::path::Path::new(path))
-        })
-    });
     SessionAuthorizationRequest {
         call_id: &call.call_id,
         tool: &call.name,
-        args,
-        class,
-        resource,
-        external,
-        trusted_artifacts,
-        delegated,
+        args: &prepared.args,
+        class: prepared.class,
+        resource: prepared.resource.clone(),
+        external: prepared.external.as_ref(),
+        trusted_artifacts: prepared.trusted_artifacts,
+        delegated: prepared.delegated,
     }
 }
 
-fn prepare_parallel_tool_call(
+pub(super) async fn prepare_parallel_tool_call(
     agent: &Agent,
     call: &HistoryToolCall,
-) -> Result<PreparedParallelToolCall> {
-    let call = call.clone();
-    let args = serde_json::from_str::<Value>(&call.arguments_json)
-        .map_err(|error| anyhow::anyhow!("parallel tool preflight changed: {error}"))?;
-    let permission_class = permission_class_for_tool_call(&agent.tools, &call.name);
-    if agent.tools.parallelism(&call.name) != ToolParallelism::Parallel
-        || !is_executable_tool(agent, &call.name)
-        || !tool_scope_allows(agent, &call.name)
-        || external_workspace_access_for_tool(agent.workspace().root(), &call.name, &args).is_some()
+    deferred: &mut Option<ToolPreparation>,
+) -> Result<Option<PreparedParallelToolCall>> {
+    if is_subagent_tool_name(&call.name)
+        || agent.tools.parallelism(&call.name) != ToolParallelism::Parallel
+        || (agent.subagent_path_scope.is_some() && is_delegation_path_scoped_tool(&call.name))
     {
-        return Err(anyhow::anyhow!(
-            "parallel tool preflight changed for '{}'",
-            call.name
-        ));
+        return Ok(None);
     }
-    let context = agent.tool_execution_context_for(&call.name, false)?;
-    let request = direct_request(agent, &call, &args, permission_class);
-    let Some(permission_generation) = agent.authorization.direct_generation(&request)? else {
-        return Err(anyhow::anyhow!(
-            "parallel tool '{}' unexpectedly requires approval",
-            call.name
-        ));
+    let candidate = prepare(agent, call).await?;
+    let ToolPreparation::Ready(prepared) = candidate else {
+        *deferred = Some(candidate);
+        return Ok(None);
     };
-    Ok(PreparedParallelToolCall {
-        call,
-        args,
-        permission_class,
-        context,
-        permission_generation,
-    })
+    if prepared.external.is_none()
+        && let Some(permission_generation) = agent
+            .authorization
+            .direct_generation(&authorization_request(call, &prepared))?
+    {
+        let context = agent.tool_execution_context_for(&call.name, false)?;
+        return Ok(Some(PreparedParallelToolCall {
+            call: call.clone(),
+            operation: prepared,
+            context,
+            permission_generation,
+        }));
+    }
+    *deferred = Some(ToolPreparation::Ready(prepared));
+    Ok(None)
 }
 
 async fn emit_parallel_tool_call_started<E, Efut>(
@@ -175,7 +172,7 @@ where
     E: FnMut(AgentEvent) -> Efut,
     Efut: Future<Output = Result<()>>,
 {
-    let mut args = prepared.args.clone();
+    let mut args = prepared.operation.args.clone();
     agent.mask_value_at_creation(&mut args).await?;
     on_event(AgentEvent::ToolCallStarted {
         call_id: prepared.call.call_id.clone(),
@@ -185,30 +182,16 @@ where
     .await
 }
 
-fn parallel_tool_call_permission_is_current(
-    agent: &Agent,
-    prepared: &PreparedParallelToolCall,
-) -> Result<bool> {
-    let request = direct_request(
-        agent,
-        &prepared.call,
-        &prepared.args,
-        prepared.permission_class,
-    );
-    Ok(agent.authorization.direct_generation(&request)? == Some(prepared.permission_generation))
-}
-
 fn spawn_prepared_parallel_tool_call(
     agent: &Agent,
     prepared: PreparedParallelToolCall,
 ) -> ParallelToolCall {
     let tools = agent.tools.clone();
     let timeout_secs = agent.tool_timeout_secs;
-    let call = prepared.call.clone();
-    let task_args = prepared.args;
+    let call = prepared.call;
+    let permission_class = prepared.operation.class;
+    let (task_args, context) = prepared.operation.into_execution(prepared.context);
     let args = task_args.clone();
-    let permission_class = prepared.permission_class;
-    let context = prepared.context;
     let task_call = call.clone();
     let task = tokio::spawn(async move {
         let tool_timeout = non_shell_tool_timeout_secs(timeout_secs, &task_call.name);
@@ -269,18 +252,19 @@ impl Drop for ParallelToolCall {
 pub(super) async fn start_parallel_tool_call<E, Efut>(
     agent: &Agent,
     call: &HistoryToolCall,
+    deferred: &mut Option<ToolPreparation>,
     on_event: &mut E,
 ) -> Result<Option<ParallelToolCall>>
 where
     E: FnMut(AgentEvent) -> Efut,
     Efut: Future<Output = Result<()>>,
 {
-    let prepared = match prepare_parallel_tool_call(agent, call) {
-        Ok(prepared) => prepared,
-        Err(_) => return Ok(None),
+    let Some(prepared) = prepare_parallel_tool_call(agent, call, deferred).await? else {
+        return Ok(None);
     };
     emit_parallel_tool_call_started(agent, &prepared, on_event).await?;
-    if !parallel_tool_call_permission_is_current(agent, &prepared)? {
+    let request = authorization_request(&prepared.call, &prepared.operation);
+    if agent.authorization.direct_generation(&request)? != Some(prepared.permission_generation) {
         on_event(AgentEvent::ToolCallCancelled {
             call_id: prepared.call.call_id.clone(),
             name: prepared.call.name.clone(),
@@ -293,17 +277,13 @@ where
 
 pub(super) async fn execute_parallel_tool_call_batch<E, Efut>(
     agent: &mut Agent,
-    calls: &[HistoryToolCall],
+    prepared: Vec<PreparedParallelToolCall>,
     on_event: &mut E,
 ) -> Result<Vec<ToolExecutionRecord>>
 where
     E: FnMut(AgentEvent) -> Efut,
     Efut: Future<Output = Result<()>>,
 {
-    let prepared = calls
-        .iter()
-        .map(|call| prepare_parallel_tool_call(agent, call))
-        .collect::<Result<Vec<_>>>()?;
     let permission_generation = prepared
         .first()
         .map(|call| call.permission_generation)
@@ -335,7 +315,7 @@ where
         permission_generation,
         prepared
             .iter()
-            .map(|item| direct_request(agent, &item.call, &item.args, item.permission_class)),
+            .map(|item| authorization_request(&item.call, &item.operation)),
     )?;
     if let Some(call_name) = changed_permission_call {
         cancel_parallel_calls_best_effort(
@@ -407,8 +387,8 @@ where
     Ok(())
 }
 
-enum SubagentPreflight {
-    Admitted(Value),
+enum Preflight {
+    Admitted(PreparedToolCall),
     Rejected(ToolExecutionRecord),
 }
 
@@ -430,8 +410,8 @@ where
     }
 
     for (entry, call) in preflight.iter().zip(calls) {
-        if let SubagentPreflight::Admitted(args) = entry {
-            let mut masked_args = args.clone();
+        if let Preflight::Admitted(prepared) = entry {
+            let mut masked_args = prepared.args.clone();
             agent.mask_value_at_creation(&mut masked_args).await?;
             on_event(AgentEvent::ToolCallStarted {
                 call_id: call.call_id.clone(),
@@ -445,31 +425,34 @@ where
     let mut pending = FuturesUnordered::new();
     for (index, (entry, call)) in preflight.into_iter().zip(calls).enumerate() {
         let execution = match &entry {
-            SubagentPreflight::Admitted(args) => Some((
+            Preflight::Admitted(prepared) => Some((
                 Instant::now(),
-                agent.start_subagent_tool_for_call(&call.name, args, Some(call.call_id.clone())),
+                agent.start_subagent_tool_for_call(
+                    &call.name,
+                    &prepared.args,
+                    Some(call.call_id.clone()),
+                ),
             )),
-            SubagentPreflight::Rejected(_) => None,
+            Preflight::Rejected(_) => None,
         };
         let call = call.clone();
-        let permission_class = permission_class_for_tool_call(&agent.tools, &call.name);
         pending.push(async move {
             let record = match entry {
-                SubagentPreflight::Admitted(args) => {
+                Preflight::Admitted(prepared) => {
                     let (started, execution) = execution.expect("admitted execution is present");
                     let output = execution.await;
                     let duration = started.elapsed();
                     ToolExecutionRecord::new(
                         &call,
-                        Some(args),
-                        permission_class,
+                        Some(prepared.args),
+                        prepared.class,
                         ToolExecutionStatus::Executed,
                         None,
                         output,
                     )
                     .with_duration(duration)
                 }
-                SubagentPreflight::Rejected(record) => record,
+                Preflight::Rejected(record) => record,
             };
             (index, record)
         });
@@ -533,78 +516,61 @@ async fn preflight_subagent_tool_call<A, Afut>(
     agent: &mut Agent,
     call: &HistoryToolCall,
     approve: &mut A,
-) -> Result<SubagentPreflight>
+) -> Result<Preflight>
 where
     A: FnMut(PermissionRequest) -> Afut,
     Afut: Future<Output = Result<PermissionApproval>>,
 {
-    let args = match serde_json::from_str::<Value>(&call.arguments_json) {
-        Ok(args) => args,
-        Err(error) => {
-            warn!(
-                tool_name = %call.name,
-                call_id = %call.call_id,
-                error = %error,
-                raw_arguments = %call.arguments_json,
-                "invalid tool call JSON arguments"
-            );
-            let output = ToolResult::err(
-                &call.name,
-                format!(
-                    "invalid JSON arguments: {error}; raw: {}",
-                    call.arguments_json
-                ),
-            );
-            return Ok(SubagentPreflight::Rejected(ToolExecutionRecord::new(
+    let prepared = prepare(agent, call).await?;
+    authorize(agent, call, prepared, approve).await
+}
+
+async fn authorize<A, Afut>(
+    agent: &Agent,
+    call: &HistoryToolCall,
+    preparation: ToolPreparation,
+    approve: &mut A,
+) -> Result<Preflight>
+where
+    A: FnMut(PermissionRequest) -> Afut,
+    Afut: Future<Output = Result<PermissionApproval>>,
+{
+    let prepared = match preparation {
+        ToolPreparation::Ready(prepared) => prepared,
+        ToolPreparation::Rejected { args, class, error } => {
+            let (rejection, message) = match error {
+                ToolPreparationError::InvalidJson(error) => {
+                    warn!(tool_name = %call.name, call_id = %call.call_id, error = %error, raw_arguments = %call.arguments_json, "invalid tool call JSON arguments");
+                    (
+                        Some(ToolExecutionRejection::InvalidJsonArguments),
+                        format!(
+                            "invalid JSON arguments: {error}; raw: {}",
+                            call.arguments_json
+                        ),
+                    )
+                }
+                ToolPreparationError::Unavailable => {
+                    (None, format!("unknown or unavailable tool: {}", call.name))
+                }
+                ToolPreparationError::Scope(message) => {
+                    (Some(ToolExecutionRejection::ToolScopeDenied), message)
+                }
+                ToolPreparationError::Delegation(message) => {
+                    (Some(ToolExecutionRejection::DelegationScopeDenied), message)
+                }
+                ToolPreparationError::Target(error) => (None, error.to_string()),
+            };
+            return Ok(Preflight::Rejected(ToolExecutionRecord::new(
                 call,
-                None,
-                permission_class_for_tool_call(&agent.tools, &call.name),
+                args,
+                class,
                 ToolExecutionStatus::Rejected,
-                Some(ToolExecutionRejection::InvalidJsonArguments),
-                output,
+                rejection,
+                ToolResult::err(&call.name, message),
             )));
         }
     };
-    let permission_class = permission_class_for_tool_call(&agent.tools, &call.name);
-    if !is_executable_tool(agent, &call.name) {
-        let record = ToolExecutionRecord::new(
-            call,
-            Some(args),
-            permission_class,
-            ToolExecutionStatus::Rejected,
-            None,
-            ToolResult::err(
-                &call.name,
-                format!("unknown or unavailable tool: {}", call.name),
-            ),
-        );
-        return Ok(SubagentPreflight::Rejected(record));
-    }
-    if !tool_scope_allows(agent, &call.name) {
-        let record = ToolExecutionRecord::new(
-            call,
-            Some(args),
-            permission_class,
-            ToolExecutionStatus::Rejected,
-            Some(ToolExecutionRejection::ToolScopeDenied),
-            ToolResult::err(
-                &call.name,
-                agent.tools.scope().rejection_message(&call.name),
-            ),
-        );
-        return Ok(SubagentPreflight::Rejected(record));
-    }
-    let external_workspace_access =
-        external_workspace_access_for_tool(agent.workspace().root(), &call.name, &args);
-    let request = authorization_request(
-        agent,
-        call,
-        &args,
-        permission_class,
-        None,
-        external_workspace_access.as_ref(),
-        false,
-    );
+    let request = authorization_request(call, &prepared);
     if let Some(denial) = agent
         .authorization
         .authorize(
@@ -614,300 +580,69 @@ where
         )
         .await?
     {
-        return Ok(SubagentPreflight::Rejected(denied_record(
+        return Ok(Preflight::Rejected(denied_record(
             call,
-            args,
-            permission_class,
+            prepared.args,
+            prepared.class,
             denial,
         )));
     }
-    Ok(SubagentPreflight::Admitted(args))
+    Ok(Preflight::Admitted(prepared))
 }
 
-async fn execute_with_arguments<E, A, Efut, Afut>(
+async fn execute_authorized<E, Efut>(
     agent: &mut Agent,
     call: &HistoryToolCall,
-    args: Value,
+    prepared: PreparedToolCall,
     on_event: &mut E,
-    approve: &mut A,
 ) -> Result<ToolExecutionRecord>
 where
     E: FnMut(AgentEvent) -> Efut,
-    A: FnMut(PermissionRequest) -> Afut,
     Efut: Future<Output = Result<()>>,
-    Afut: Future<Output = Result<PermissionApproval>>,
 {
-    let permission_class = permission_class_for_tool_call(&agent.tools, &call.name);
-
-    if !is_executable_tool(agent, &call.name) {
-        let output = ToolResult::err(
-            &call.name,
-            format!("unknown or unavailable tool: {}", call.name),
-        );
-        let mut record = ToolExecutionRecord::new(
-            call,
-            Some(args),
-            permission_class,
-            ToolExecutionStatus::Rejected,
-            None,
-            output,
-        );
-        emit_finished(agent, on_event, call, &mut record).await?;
-        return Ok(record);
-    }
-
-    if !tool_scope_allows(agent, &call.name) {
-        let output = ToolResult::err(
-            &call.name,
-            agent.tools.scope().rejection_message(&call.name),
-        );
-        let mut record = ToolExecutionRecord::new(
-            call,
-            Some(args),
-            permission_class,
-            ToolExecutionStatus::Rejected,
-            Some(ToolExecutionRejection::ToolScopeDenied),
-            output,
-        );
-        emit_finished(agent, on_event, call, &mut record).await?;
-        return Ok(record);
-    }
-
-    let prepared_writable_leaf = if matches!(
-        call.name.as_str(),
-        tool_names::TOOL_FS_WRITE | tool_names::TOOL_FS_APPEND
-    ) && args.get("path").and_then(Value::as_str).is_some()
-        && args.get("content").and_then(Value::as_str).is_some()
+    let permission_class = prepared.class;
+    let mut masked_args = prepared.args.clone();
+    agent.mask_value_at_creation(&mut masked_args).await?;
+    on_event(AgentEvent::ToolCallStarted {
+        call_id: call.call_id.clone(),
+        name: call.name.clone(),
+        args: masked_args,
+    })
+    .await?;
+    let context = agent.tool_execution_context_for(&call.name, prepared.external.is_some())?;
+    let (args, context) = prepared.into_execution(context);
+    let (output, duration) = if is_subagent_tool_name(&call.name)
+        || is_subagent_control_tool_name(&call.name)
     {
-        let path = args.get("path").and_then(Value::as_str).expect("checked");
-        match crate::tool::prepare_writable_leaf(agent.workspace().root(), path) {
-            Ok(prepared) => Some(prepared),
-            Err(error) => {
-                let mut record = ToolExecutionRecord::new(
-                    call,
-                    Some(args),
-                    permission_class,
-                    ToolExecutionStatus::Rejected,
-                    None,
-                    ToolResult::err(&call.name, error.to_string()),
-                );
-                emit_finished(agent, on_event, call, &mut record).await?;
-                return Ok(record);
-            }
-        }
+        let started = Instant::now();
+        let output = agent
+            .execute_subagent_tool_for_call(&call.name, &args, Some(call.call_id.clone()))
+            .await;
+        (output, started.elapsed())
     } else {
-        None
-    };
-    let prepared_apply_patch = if call.name == tool_names::TOOL_EDIT_APPLY_PATCH {
-        let prepare_args = args.clone();
-        let workspace = Arc::clone(agent.workspace());
-        match tokio::task::spawn_blocking(move || {
-            crate::tool::prepare_apply_patch_targets(workspace.root(), &prepare_args)
-        })
-        .await?
-        {
-            Ok(prepared) => Some(prepared),
-            Err(error) => {
-                let mut record = ToolExecutionRecord::new(
-                    call,
-                    Some(args),
-                    permission_class,
-                    ToolExecutionStatus::Rejected,
-                    None,
-                    ToolResult::err(&call.name, error.to_string()),
-                );
-                emit_finished(agent, on_event, call, &mut record).await?;
-                return Ok(record);
-            }
-        }
-    } else {
-        None
-    };
+        let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel();
+        let timeout_secs = non_shell_tool_timeout_secs(agent.tool_timeout_secs, &call.name);
+        let started = Instant::now();
+        let output = {
+            let emit_tx = delta_tx.clone();
+            drop(delta_tx);
+            let mut emit = move |stream, chunk| {
+                emit_tx
+                    .send((stream, chunk))
+                    .map_err(|_| anyhow::anyhow!("tool output receiver closed"))
+            };
+            let output = agent
+                .tools
+                .call_streaming(&call.name, args.clone(), context, &mut emit);
+            tokio::pin!(output);
+            if let Some(timeout_secs) = timeout_secs {
+                let timeout_sleep = tokio::time::sleep(Duration::from_secs(timeout_secs));
+                tokio::pin!(timeout_sleep);
 
-    let mut delegation_scope_authorized = false;
-    if let Some(scope) = agent.subagent_path_scope.as_deref() {
-        if let Some(message) = crate::tool::delegation_scope_denial(
-            agent.workspace().root(),
-            scope,
-            &call.name,
-            &args,
-            prepared_writable_leaf.as_ref(),
-            prepared_apply_patch.as_ref(),
-        ) {
-            let mut record = ToolExecutionRecord::new(
-                call,
-                Some(args),
-                permission_class,
-                ToolExecutionStatus::Rejected,
-                Some(ToolExecutionRejection::DelegationScopeDenied),
-                ToolResult::err(&call.name, message),
-            );
-            emit_finished(agent, on_event, call, &mut record).await?;
-            return Ok(record);
-        }
-        if is_delegation_path_scoped_tool(&call.name) {
-            delegation_scope_authorized = true;
-        }
-    }
-
-    let (external_workspace_access, resource) = if let Some(prepared) = &prepared_apply_patch {
-        (
-            prepared.external_workspace_access(),
-            Some(prepared.permission_resource(&call.name)),
-        )
-    } else {
-        (
-            prepared_writable_leaf
-                .as_ref()
-                .and_then(|prepared| prepared.external_workspace_access())
-                .or_else(|| {
-                    prepared_writable_leaf
-                        .is_none()
-                        .then(|| {
-                            external_workspace_access_for_tool(
-                                agent.workspace().root(),
-                                &call.name,
-                                &args,
-                            )
-                        })
-                        .flatten()
-                }),
-            prepared_writable_leaf
-                .as_ref()
-                .map(|prepared| prepared.permission_resource(&call.name))
-                .or_else(|| {
-                    crate::tool::permission_resource_for_tool(
-                        agent.workspace().root(),
-                        &call.name,
-                        &args,
-                    )
-                }),
-        )
-    };
-    let request = authorization_request(
-        agent,
-        call,
-        &args,
-        permission_class,
-        resource,
-        external_workspace_access.as_ref(),
-        delegation_scope_authorized,
-    );
-    if let Some(denial) = agent
-        .authorization
-        .authorize(
-            request,
-            |request| agent.resolve_auto_permission(request, None),
-            approve,
-        )
-        .await?
-    {
-        let mut record = denied_record(call, args, permission_class, denial);
-        emit_finished(agent, on_event, call, &mut record).await?;
-        Ok(record)
-    } else {
-        let mut masked_args = args.clone();
-        agent.mask_value_at_creation(&mut masked_args).await?;
-        on_event(AgentEvent::ToolCallStarted {
-            call_id: call.call_id.clone(),
-            name: call.name.clone(),
-            args: masked_args,
-        })
-        .await?;
-
-        let (output, duration) =
-            if is_subagent_tool_name(&call.name) || is_subagent_control_tool_name(&call.name) {
-                let started = Instant::now();
-                let output = agent
-                    .execute_subagent_tool_for_call(&call.name, &args, Some(call.call_id.clone()))
-                    .await;
-                (output, started.elapsed())
-            } else {
-                let mut context = match agent
-                    .tool_execution_context_for(&call.name, external_workspace_access.is_some())
-                {
-                    Ok(context) => context,
-                    Err(error) => {
-                        let output = ToolResult::err(&call.name, error.to_string());
-                        let mut record = ToolExecutionRecord::new(
-                            call,
-                            Some(args),
-                            permission_class,
-                            ToolExecutionStatus::Rejected,
-                            None,
-                            output,
-                        );
-                        emit_finished(agent, on_event, call, &mut record).await?;
-                        return Ok(record);
-                    }
-                };
-                if let Some(prepared) = prepared_writable_leaf {
-                    context.attach_prepared_writable_leaf(prepared);
-                }
-                if let Some(prepared) = prepared_apply_patch {
-                    context.attach_prepared_apply_patch(prepared);
-                }
-                let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel();
-                let timeout_secs = non_shell_tool_timeout_secs(agent.tool_timeout_secs, &call.name);
-                let started = Instant::now();
-                let output = {
-                    let emit_tx = delta_tx.clone();
-                    drop(delta_tx);
-                    let mut emit = move |stream, chunk| {
-                        emit_tx
-                            .send((stream, chunk))
-                            .map_err(|_| anyhow::anyhow!("tool output receiver closed"))
-                    };
-                    let output =
-                        agent
-                            .tools
-                            .call_streaming(&call.name, args.clone(), context, &mut emit);
-                    tokio::pin!(output);
-                    if let Some(timeout_secs) = timeout_secs {
-                        let timeout_sleep = tokio::time::sleep(Duration::from_secs(timeout_secs));
-                        tokio::pin!(timeout_sleep);
-
-                        loop {
-                            tokio::select! {
-                                output = &mut output => break Ok(output),
-                                Some((stream, chunk)) = delta_rx.recv() => {
-                                    on_event(AgentEvent::ToolOutputDelta {
-                                        call_id: call.call_id.clone(),
-                                        stream,
-                                        chunk,
-                                    })
-                                    .await?;
-                                }
-                                _ = &mut timeout_sleep => break Err(timeout_secs),
-                            }
-                        }
-                    } else {
-                        let output = loop {
-                            tokio::select! {
-                                output = &mut output => break output,
-                                Some((stream, chunk)) = delta_rx.recv() => {
-                                    on_event(AgentEvent::ToolOutputDelta {
-                                        call_id: call.call_id.clone(),
-                                        stream,
-                                        chunk,
-                                    })
-                                    .await?;
-                                }
-                            }
-                        };
-                        Ok(output)
-                    }
-                };
-                let duration = started.elapsed();
-                let output = match output {
-                    Ok(output) => output,
-                    Err(timeout_secs) => {
-                        on_event(AgentEvent::ToolCallCancelled {
-                            call_id: call.call_id.clone(),
-                            name: call.name.clone(),
-                        })
-                        .await?;
-                        while let Some((stream, chunk)) = delta_rx.recv().await {
+                loop {
+                    tokio::select! {
+                        output = &mut output => break Ok(output),
+                        Some((stream, chunk)) = delta_rx.recv() => {
                             on_event(AgentEvent::ToolOutputDelta {
                                 call_id: call.call_id.clone(),
                                 stream,
@@ -915,19 +650,35 @@ where
                             })
                             .await?;
                         }
-                        let mut record = ToolExecutionRecord::new(
-                            call,
-                            Some(args),
-                            permission_class,
-                            ToolExecutionStatus::TimedOut,
-                            None,
-                            timed_out_tool_result(&call.name, timeout_secs),
-                        )
-                        .with_duration(duration);
-                        emit_finished(agent, on_event, call, &mut record).await?;
-                        return Ok(record);
+                        _ = &mut timeout_sleep => break Err(timeout_secs),
+                    }
+                }
+            } else {
+                let output = loop {
+                    tokio::select! {
+                        output = &mut output => break output,
+                        Some((stream, chunk)) = delta_rx.recv() => {
+                            on_event(AgentEvent::ToolOutputDelta {
+                                call_id: call.call_id.clone(),
+                                stream,
+                                chunk,
+                            })
+                            .await?;
+                        }
                     }
                 };
+                Ok(output)
+            }
+        };
+        let duration = started.elapsed();
+        let output = match output {
+            Ok(output) => output,
+            Err(timeout_secs) => {
+                on_event(AgentEvent::ToolCallCancelled {
+                    call_id: call.call_id.clone(),
+                    name: call.name.clone(),
+                })
+                .await?;
                 while let Some((stream, chunk)) = delta_rx.recv().await {
                     on_event(AgentEvent::ToolOutputDelta {
                         call_id: call.call_id.clone(),
@@ -936,27 +687,47 @@ where
                     })
                     .await?;
                 }
-                (output, duration)
-            };
-
-        if output.ok {
-            agent
-                .apply_control_tool_state(&call.name, &args, on_event)
-                .await?;
+                let mut record = ToolExecutionRecord::new(
+                    call,
+                    Some(args),
+                    permission_class,
+                    ToolExecutionStatus::TimedOut,
+                    None,
+                    timed_out_tool_result(&call.name, timeout_secs),
+                )
+                .with_duration(duration);
+                emit_finished(agent, on_event, call, &mut record).await?;
+                return Ok(record);
+            }
+        };
+        while let Some((stream, chunk)) = delta_rx.recv().await {
+            on_event(AgentEvent::ToolOutputDelta {
+                call_id: call.call_id.clone(),
+                stream,
+                chunk,
+            })
+            .await?;
         }
+        (output, duration)
+    };
 
-        let mut record = ToolExecutionRecord::new(
-            call,
-            Some(args),
-            permission_class,
-            ToolExecutionStatus::Executed,
-            None,
-            output,
-        )
-        .with_duration(duration);
-        emit_finished(agent, on_event, call, &mut record).await?;
-        Ok(record)
+    if output.ok {
+        agent
+            .apply_control_tool_state(&call.name, &args, on_event)
+            .await?;
     }
+
+    let mut record = ToolExecutionRecord::new(
+        call,
+        Some(args),
+        permission_class,
+        ToolExecutionStatus::Executed,
+        None,
+        output,
+    )
+    .with_duration(duration);
+    emit_finished(agent, on_event, call, &mut record).await?;
+    Ok(record)
 }
 
 fn denied_record(
@@ -1022,42 +793,6 @@ fn timed_out_tool_result(tool_name: &str, timeout_secs: u64) -> ToolResult {
             "timeout_secs": timeout_secs,
         }),
     )
-}
-
-async fn invalid_json_record<E, Efut>(
-    agent: &Agent,
-    call: &HistoryToolCall,
-    err: serde_json::Error,
-    on_event: &mut E,
-) -> Result<ToolExecutionRecord>
-where
-    E: FnMut(AgentEvent) -> Efut,
-    Efut: Future<Output = Result<()>>,
-{
-    warn!(
-        tool_name = %call.name,
-        call_id = %call.call_id,
-        error = %err,
-        raw_arguments = %call.arguments_json,
-        "invalid tool call JSON arguments"
-    );
-    let output = ToolResult::err(
-        &call.name,
-        format!(
-            "invalid JSON arguments: {err}; raw: {}",
-            call.arguments_json
-        ),
-    );
-    let mut record = ToolExecutionRecord::new(
-        call,
-        None,
-        permission_class_for_tool_call(&agent.tools, &call.name),
-        ToolExecutionStatus::Rejected,
-        Some(ToolExecutionRejection::InvalidJsonArguments),
-        output,
-    );
-    emit_finished(agent, on_event, call, &mut record).await?;
-    Ok(record)
 }
 
 async fn emit_finished<E, Efut>(

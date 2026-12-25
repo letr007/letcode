@@ -15,8 +15,6 @@ use crate::configuration::{
 use crate::event_store::ROOT_CONTEXT_BRANCH_ID;
 use crate::guidance::skills::{SkillCard, SkillRegistry};
 use crate::model::{ResolvedModelRoute, ResolvedRuntimeCatalog};
-#[cfg(test)]
-use crate::permission::ToolScope;
 use crate::permission::{PermissionApproval, PermissionMode, PermissionRequest};
 use crate::request_builder::{
     HistoryItem, HistoryToolCall, ModelReasoningEffort, ModelRequestMetadata, PromptMessage,
@@ -30,12 +28,14 @@ use crate::runtime_context::{
 };
 use crate::session::ContextScopeState;
 use crate::session::authorization::SessionAuthorization;
+#[cfg(test)]
+use crate::tool::ToolScope;
 use crate::tool::skill::{SkillResourceListTool, SkillResourceReadTool, SkillTool};
 use crate::tool::{
     NormalizedSubagentInput, QuestionCallback, QuestionRequest, QuestionResponse,
-    SubagentPathScope, ToolExecutionContext, ToolHandler, ToolParallelism, ToolRegistry,
-    ToolResult, external_workspace_access_for_tool, is_delegation_path_scoped_tool,
-    normalize_subagent_input, subagent_parameters_schema,
+    SubagentPathScope, ToolExecutionContext, ToolHandler, ToolParallelism, ToolPreparation,
+    ToolRegistry, ToolResult, is_delegation_path_scoped_tool, normalize_subagent_input,
+    subagent_parameters_schema,
 };
 use crate::tool_names;
 use crate::user_content::UserMessageContent;
@@ -95,7 +95,7 @@ use compaction::default_preserve_recent_budget;
 pub(crate) use crate::observability::{
     ToolEffects, ToolExecutionRecord, ToolExecutionRejection, ToolExecutionStatus,
 };
-pub(crate) use crate::permission::ToolEffectKind;
+pub(crate) use crate::tool::ToolEffectKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToolCallRecordOutcome {
@@ -2146,7 +2146,7 @@ impl Agent {
     }
 
     pub(crate) fn permits_delegation_write(&self) -> bool {
-        self.tools.scope() == crate::permission::ToolScope::FullAccess
+        self.tools.scope() == crate::tool::ToolScope::FullAccess
     }
 
     #[cfg(test)]
@@ -3130,6 +3130,7 @@ impl Agent {
         }
     }
 
+    #[cfg(test)]
     async fn execute_tool_call<E, A, Efut, Afut>(
         &mut self,
         call: &HistoryToolCall,
@@ -3142,7 +3143,8 @@ impl Agent {
         Efut: Future<Output = Result<()>>,
         Afut: Future<Output = Result<PermissionApproval>>,
     {
-        tool_execution::execute_tool_call(self, call, on_event, approve).await
+        let prepared = tool_execution::prepare(self, call).await?;
+        tool_execution::execute_tool_call(self, call, prepared, on_event, approve).await
     }
 
     #[cfg(test)]
@@ -3347,6 +3349,7 @@ impl Agent {
 
     async fn execute_tool_call_and_record<E, A, Efut, Afut>(
         &mut self,
+        prepared: Option<ToolPreparation>,
         call: &HistoryToolCall,
         on_event: &mut E,
         approve: &mut A,
@@ -3357,34 +3360,16 @@ impl Agent {
         Efut: Future<Output = Result<()>>,
         Afut: Future<Output = Result<PermissionApproval>>,
     {
-        let record = self.execute_tool_call(call, on_event, approve).await?;
+        let prepared = match prepared {
+            Some(prepared) => prepared,
+            None => tool_execution::prepare(self, call).await?,
+        };
+        let record =
+            tool_execution::execute_tool_call(self, call, prepared, on_event, approve).await?;
         match self.record_tool_call_result(call, record, on_event).await? {
             ToolCallRecordOutcome::Completed => Ok(()),
             ToolCallRecordOutcome::Cancelled => Err(anyhow!("{} cancelled", call.name)),
         }
-    }
-
-    fn parallel_tool_call_is_ready(&self, call: &HistoryToolCall) -> bool {
-        if is_subagent_tool_name(&call.name)
-            || self.tools.parallelism(&call.name) != ToolParallelism::Parallel
-            || !is_executable_tool(self, &call.name)
-            || !self.tools.allows(&call.name)
-            // ponytail: scoped children fall back to sequential execution so the
-            // single denial path in execute_with_arguments owns DelegationScopeDenied.
-            || (self.subagent_path_scope.is_some() && is_delegation_path_scoped_tool(&call.name))
-        {
-            return false;
-        }
-        let Ok(args) = serde_json::from_str::<Value>(&call.arguments_json) else {
-            return false;
-        };
-        let permission_class = permission_class_for_tool_call(&self.tools, &call.name);
-        if external_workspace_access_for_tool(self.workspace().root(), &call.name, &args).is_some()
-        {
-            return false;
-        }
-        let request = tool_execution::direct_request(self, call, &args, permission_class);
-        matches!(self.authorization.direct_generation(&request), Ok(Some(_)))
     }
 
     /// Executes model-issued calls in order. Contiguous ordinary tools that
@@ -3393,6 +3378,7 @@ impl Agent {
     /// Subagents retain separate batching rules when model parallel calls are enabled.
     async fn execute_tool_calls_and_record<E, A, Efut, Afut>(
         &mut self,
+        mut deferred: Option<ToolPreparation>,
         calls: &[HistoryToolCall],
         on_event: &mut E,
         approve: &mut A,
@@ -3406,57 +3392,60 @@ impl Agent {
         let mut index = 0;
         while index < calls.len() {
             if !is_subagent_tool_name(&calls[index].name) {
-                if self.active_model_metadata().parallel_tool_calls
-                    && self.parallel_tool_call_is_ready(&calls[index])
-                {
-                    let mut end = index + 1;
-                    while calls
-                        .get(end)
-                        .is_some_and(|call| self.parallel_tool_call_is_ready(call))
-                    {
-                        end += 1;
-                    }
-                    if end - index > 1 {
-                        let records = tool_execution::execute_parallel_tool_call_batch(
-                            self,
-                            &calls[index..end],
-                            on_event,
-                        )
-                        .await?;
-                        for (offset, mut record) in records.into_iter().enumerate() {
-                            let call = &calls[index + offset];
-                            let result = async {
-                                tool_execution::finalize_parallel_tool_call(
-                                    self,
-                                    &mut record,
-                                    on_event,
-                                )
-                                .await?;
-                                self.record_tool_call_result(call, record, on_event).await
-                            }
-                            .await;
-                            let error = match result {
-                                Ok(ToolCallRecordOutcome::Completed) => continue,
-                                Ok(ToolCallRecordOutcome::Cancelled) => {
-                                    anyhow!("{} cancelled", call.name)
-                                }
-                                Err(error) => error,
-                            };
-                            tool_execution::cancel_parallel_calls_best_effort(
-                                calls[index + offset + 1..end]
-                                    .iter()
-                                    .map(|call| (call.call_id.clone(), call.name.clone()))
-                                    .collect(),
-                                on_event,
-                            )
-                            .await;
-                            return Err(error);
-                        }
-                        index = end;
-                        continue;
+                let mut group = Vec::new();
+                if deferred.is_none() && self.active_model_metadata().parallel_tool_calls {
+                    for call in &calls[index..] {
+                        let Some(prepared) =
+                            tool_execution::prepare_parallel_tool_call(self, call, &mut deferred)
+                                .await?
+                        else {
+                            break;
+                        };
+                        group.push(prepared);
                     }
                 }
-                self.execute_tool_call_and_record(&calls[index], on_event, approve)
+                if group.len() > 1 {
+                    let end = index + group.len();
+                    let records =
+                        tool_execution::execute_parallel_tool_call_batch(self, group, on_event)
+                            .await?;
+                    for (offset, mut record) in records.into_iter().enumerate() {
+                        let call = &calls[index + offset];
+                        let result = async {
+                            tool_execution::finalize_parallel_tool_call(
+                                self,
+                                &mut record,
+                                on_event,
+                            )
+                            .await?;
+                            self.record_tool_call_result(call, record, on_event).await
+                        }
+                        .await;
+                        let error = match result {
+                            Ok(ToolCallRecordOutcome::Completed) => continue,
+                            Ok(ToolCallRecordOutcome::Cancelled) => {
+                                anyhow!("{} cancelled", call.name)
+                            }
+                            Err(error) => error,
+                        };
+                        tool_execution::cancel_parallel_calls_best_effort(
+                            calls[index + offset + 1..end]
+                                .iter()
+                                .map(|call| (call.call_id.clone(), call.name.clone()))
+                                .collect(),
+                            on_event,
+                        )
+                        .await;
+                        return Err(error);
+                    }
+                    index = end;
+                    continue;
+                }
+                let first = group
+                    .pop()
+                    .map(|item| ToolPreparation::Ready(item.operation))
+                    .or_else(|| deferred.take());
+                self.execute_tool_call_and_record(first, &calls[index], on_event, approve)
                     .await?;
                 index += 1;
                 continue;
@@ -3883,7 +3872,7 @@ impl Agent {
             tool_name: parent_tool.clone(),
             args_json_bytes: 0,
             duration: None,
-            permission_class: crate::permission::ToolPermissionClass::Preview,
+            permission_class: crate::tool::ToolPermissionClass::Preview,
             status: ToolExecutionStatus::Executed,
             rejection: None,
             output: ToolResult::ok(
@@ -4005,13 +3994,6 @@ impl Drop for AgentQuestionHandlerGuard<'_> {
     }
 }
 
-fn permission_class_for_tool_call(
-    tools: &ToolRegistry,
-    tool_name: &str,
-) -> crate::permission::ToolPermissionClass {
-    subagent_tool_permission_class(tool_name).unwrap_or_else(|| tools.permission_class(tool_name))
-}
-
 /// A tool is executable only if a registry handler exists, or it is a catalogued
 /// subagent tool backed by an installed delegate. Keep this shared predicate in
 /// step with tool advertisement so a model cannot request a virtual tool that
@@ -4035,11 +4017,9 @@ fn tool_scope_allows(agent: &Agent, tool_name: &str) -> bool {
             && is_read_only_subagent_tool_name(tool_name))
 }
 
-fn subagent_tool_permission_class(
-    tool_name: &str,
-) -> Option<crate::permission::ToolPermissionClass> {
+fn subagent_tool_permission_class(tool_name: &str) -> Option<crate::tool::ToolPermissionClass> {
     if is_subagent_control_tool_name(tool_name) {
-        return Some(crate::permission::ToolPermissionClass::Preview);
+        return Some(crate::tool::ToolPermissionClass::Preview);
     }
     subagent_catalog_entry_by_tool_name(tool_name)?;
     crate::tool::tool_class(tool_name).map(|class| class.permission)
@@ -4193,7 +4173,7 @@ impl ToolExecutionRecord {
     fn new(
         call: &HistoryToolCall,
         arguments: Option<Value>,
-        permission_class: crate::permission::ToolPermissionClass,
+        permission_class: crate::tool::ToolPermissionClass,
         status: ToolExecutionStatus,
         rejection: Option<ToolExecutionRejection>,
         output: ToolResult,

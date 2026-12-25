@@ -372,8 +372,8 @@ impl ToolHandler for HoldingTool {
         json!({ "type": "object", "properties": {} })
     }
 
-    fn permission_class(&self) -> crate::permission::ToolPermissionClass {
-        crate::permission::ToolPermissionClass::Read
+    fn permission_class(&self) -> crate::tool::ToolPermissionClass {
+        crate::tool::ToolPermissionClass::Read
     }
 
     async fn execute(&self, _args: serde_json::Value) -> Result<serde_json::Value> {

@@ -16,19 +16,19 @@ fn writable_templates_match_catalog_contracts() {
             }
         );
         assert_eq!(
-            crate::permission::classify_tool(entry.tool_name),
+            crate::tool::classify_tool(entry.tool_name),
             if writable {
-                crate::permission::ToolPermissionClass::Write
+                crate::tool::ToolPermissionClass::Write
             } else {
-                crate::permission::ToolPermissionClass::Preview
+                crate::tool::ToolPermissionClass::Preview
             }
         );
         assert_eq!(
             crate::tool::tool_class(entry.tool_name).unwrap().effect,
             if writable {
-                crate::permission::ToolEffectKind::Write
+                crate::tool::ToolEffectKind::Write
             } else {
-                crate::permission::ToolEffectKind::Read
+                crate::tool::ToolEffectKind::Read
             }
         );
     }

@@ -1,5 +1,5 @@
 use crate::event_store::ToolResult;
-use crate::permission::ToolEffectKind;
+use crate::tool::ToolEffectKind;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,7 @@ pub(crate) struct ToolExecutionRecord {
     pub tool_name: String,
     pub args_json_bytes: usize,
     pub duration: Option<Duration>,
-    pub permission_class: crate::permission::ToolPermissionClass,
+    pub permission_class: crate::tool::ToolPermissionClass,
     pub status: ToolExecutionStatus,
     pub rejection: Option<ToolExecutionRejection>,
     pub output: ToolResult,

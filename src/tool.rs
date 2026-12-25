@@ -15,7 +15,7 @@ use std::{
 #[cfg(unix)]
 use tokio::io::AsyncWriteExt;
 
-use crate::permission::{PermissionResource, ToolPermissionClass, classify_tool, path_preview};
+use crate::permission::{PermissionResource, path_preview};
 use crate::request_builder::ToolSpec;
 use crate::tool_names;
 use crate::workspace::Workspace;
@@ -29,6 +29,7 @@ pub use crate::configuration::ToolParallelism;
 mod apply_patch;
 mod args;
 pub(crate) mod background;
+mod classification;
 mod code_analysis;
 pub(crate) mod command;
 mod config_validate;
@@ -41,6 +42,7 @@ pub(crate) mod mcp;
 pub(crate) mod memory;
 mod paths;
 pub(crate) mod peer;
+mod prepare;
 pub(crate) mod process_tree;
 mod question;
 pub(crate) use question::validate_question_answers;
@@ -50,8 +52,9 @@ pub(crate) mod skill;
 mod web_fetch;
 mod workflow;
 
-pub(crate) use crate::permission::tool_class;
 pub(crate) use apply_patch::{PreparedApplyPatch, prepare_apply_patch_targets};
+pub(crate) use classification::{ToolEffectKind, tool_class};
+pub use classification::{ToolPermissionClass, ToolScope, classify_tool};
 pub use delegation::NormalizedSubagentInput;
 pub(crate) use delegation::{
     SubagentPathScope, delegation_scope_denial, is_delegation_path_scoped_tool,
@@ -89,6 +92,7 @@ pub(crate) fn canonical_subagent_observed_path(root: &Path, path: &str) -> Resul
             .to_path_buf();
     }
 }
+pub(crate) use prepare::{PreparedToolCall, ToolPreparation, ToolPreparationError, VirtualTool};
 pub use registry::ToolRegistry;
 pub(crate) use registry::ToolSessionStorage;
 

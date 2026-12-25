@@ -10,8 +10,8 @@ use super::{
     ToolResult,
 };
 use crate::context_history::{HistoryCursor, HistorySearchEntry};
-use crate::permission::{ToolPermissionClass, ToolScope, classify_tool};
 use crate::request_builder::ToolSpec;
+use crate::tool::{ToolPermissionClass, ToolScope, classify_tool};
 use crate::workspace::Workspace;
 
 pub(super) type HistoryQuery =

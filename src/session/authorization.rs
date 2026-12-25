@@ -6,10 +6,10 @@ use anyhow::{Result, anyhow};
 use serde_json::Value;
 
 use crate::permission::{
-    AutoReviewResolution, PermissionApproval, PermissionMode, PermissionRequest,
-    PermissionResource, ToolPermissionClass,
+    AutoReviewResolution, PermissionApproval, PermissionMode, PermissionRequest, PermissionResource,
 };
 use crate::tool::ExternalWorkspaceAccess;
+use crate::tool::ToolPermissionClass;
 use crate::tool_format::format_tool_call;
 use crate::tool_names;
 
@@ -380,7 +380,7 @@ impl PermissionPolicy {
 
     #[cfg(test)]
     fn check(&self, tool: &str, args: &Value) -> PermissionDecision {
-        let class = crate::permission::classify_tool(tool);
+        let class = crate::tool::classify_tool(tool);
         self.check_class(tool, args, class)
     }
 

@@ -196,6 +196,7 @@ pub(crate) struct ResolvedTurnDriver<'a, F, E, A> {
     reasoning_summary_items: BTreeSet<String>,
     reasoning_text: BTreeMap<String, String>,
     pending_async_tools: Vec<tool_execution::ParallelToolCall>,
+    deferred_tool: Option<(HistoryToolCall, ToolPreparation)>,
     async_tool_gate_open: bool,
     model_tool_order: Vec<String>,
     pending_tool_done: BTreeMap<String, (String, serde_json::Value)>,
@@ -237,6 +238,7 @@ impl<'a, F, E, A> ResolvedTurnDriver<'a, F, E, A> {
             reasoning_summary_items: BTreeSet::new(),
             reasoning_text: BTreeMap::new(),
             pending_async_tools: Vec::new(),
+            deferred_tool: None,
             async_tool_gate_open: true,
             model_tool_order: Vec::new(),
             pending_tool_done: BTreeMap::new(),
@@ -319,17 +321,25 @@ where
                     .saturating_add(1)
                     <= limit
             });
-            let eligible = self.route.async_tools.contains(&call.name)
-                && within_limit
-                && self.agent.parallel_tool_call_is_ready(&call);
+            let eligible = self.route.async_tools.contains(&call.name) && within_limit;
             if !eligible {
                 self.async_tool_gate_open = false;
                 break;
             }
-            match tool_execution::start_parallel_tool_call(self.agent, &call, self.on_event).await?
+            let mut deferred = None;
+            match tool_execution::start_parallel_tool_call(
+                self.agent,
+                &call,
+                &mut deferred,
+                self.on_event,
+            )
+            .await?
             {
                 Some(task) => self.pending_async_tools.push(task),
-                None => self.async_tool_gate_open = false,
+                None => {
+                    self.deferred_tool = deferred.map(|prepared| (call, prepared));
+                    self.async_tool_gate_open = false;
+                }
             }
         }
         Ok(())
@@ -646,6 +656,7 @@ where
         self.async_tool_gate_open = true;
         self.model_tool_order.clear();
         self.pending_tool_done.clear();
+        self.deferred_tool = None;
         self.attempt_tool_ids.clear();
         self.attempt_assistant_persisted = false;
         let mut telemetry = prepared.telemetry.clone();
@@ -1093,8 +1104,13 @@ where
                 {
                     index += 1;
                 }
+                let deferred = self
+                    .deferred_tool
+                    .take_if(|(call, _)| *call == calls[start])
+                    .map(|(_, prepared)| prepared);
                 self.agent
                     .execute_tool_calls_and_record(
+                        deferred,
                         &calls[start..index],
                         self.on_event,
                         self.approve,

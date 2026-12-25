@@ -5,7 +5,7 @@ use super::{
     secure_write_writable_leaf, test_workspace,
 };
 use crate::guidance::skills::{SkillEntry, SkillRegistry};
-use crate::permission::ToolScope;
+use crate::tool::ToolScope;
 use crate::tool::skill::SkillTool;
 use base64::Engine as _;
 use serde_json::{Value, json};

@@ -1,5 +1,5 @@
 use super::*;
-use crate::permission::classify_tool;
+use crate::tool::classify_tool;
 use serde_json::json;
 use std::path::PathBuf;
 

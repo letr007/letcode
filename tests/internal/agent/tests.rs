@@ -1486,7 +1486,7 @@ fn test_execution_record(tool_name: &str, output: ToolResult) -> ToolExecutionRe
         history_output: None,
         call_id: format!("call-{tool_name}"),
         tool_name: tool_name.into(),
-        permission_class: crate::permission::ToolPermissionClass::Read,
+        permission_class: crate::tool::ToolPermissionClass::Read,
         status: ToolExecutionStatus::Executed,
         rejection: None,
         output,
@@ -1524,8 +1524,8 @@ impl ToolHandler for ParallelCountingReadTool {
         })
     }
 
-    fn permission_class(&self) -> crate::permission::ToolPermissionClass {
-        crate::permission::ToolPermissionClass::Read
+    fn permission_class(&self) -> crate::tool::ToolPermissionClass {
+        crate::tool::ToolPermissionClass::Read
     }
 
     fn parallelism(&self) -> ToolParallelism {
@@ -1565,8 +1565,8 @@ impl ToolHandler for DelayedParallelReadTool {
         })
     }
 
-    fn permission_class(&self) -> crate::permission::ToolPermissionClass {
-        crate::permission::ToolPermissionClass::Read
+    fn permission_class(&self) -> crate::tool::ToolPermissionClass {
+        crate::tool::ToolPermissionClass::Read
     }
 
     fn parallelism(&self) -> ToolParallelism {
@@ -1605,8 +1605,8 @@ impl ToolHandler for ExclusiveReadTool {
         })
     }
 
-    fn permission_class(&self) -> crate::permission::ToolPermissionClass {
-        crate::permission::ToolPermissionClass::Read
+    fn permission_class(&self) -> crate::tool::ToolPermissionClass {
+        crate::tool::ToolPermissionClass::Read
     }
 
     fn parallelism(&self) -> ToolParallelism {
@@ -2687,14 +2687,18 @@ mod integration_tests {
         });
         let call = test_tool_call("test__delayed_parallel", "{}");
         let mut events = Vec::new();
-        let task =
-            crate::agent::tool_execution::start_parallel_tool_call(&agent, &call, &mut |event| {
+        let task = crate::agent::tool_execution::start_parallel_tool_call(
+            &agent,
+            &call,
+            &mut None,
+            &mut |event| {
                 events.push(event);
                 std::future::ready(Ok(()))
-            })
-            .await
-            .expect("parallel preflight should succeed")
-            .expect("parallel task should be spawned");
+            },
+        )
+        .await
+        .expect("parallel preflight should succeed")
+        .expect("parallel task should be spawned");
 
         tokio::time::timeout(std::time::Duration::from_secs(1), started.notified())
             .await
@@ -2740,16 +2744,20 @@ mod integration_tests {
         let authorization = agent.authorization.clone();
         let mut events = Vec::new();
         let call = test_tool_call("test__permission_race", "{}");
-        let task =
-            crate::agent::tool_execution::start_parallel_tool_call(&agent, &call, &mut |event| {
+        let task = crate::agent::tool_execution::start_parallel_tool_call(
+            &agent,
+            &call,
+            &mut None,
+            &mut |event| {
                 events.push(event);
                 if matches!(events.last(), Some(AgentEvent::ToolCallStarted { .. })) {
                     authorization.reset();
                 }
                 std::future::ready(Ok(()))
-            })
-            .await
-            .expect("permission race should be observable");
+            },
+        )
+        .await
+        .expect("permission race should be observable");
 
         assert!(task.is_none());
         assert_eq!(max_active.load(Ordering::SeqCst), 0);
@@ -2781,19 +2789,29 @@ mod integration_tests {
         let calls = vec![
             test_tool_call("test__parallel_one", "{}"),
             test_tool_call("test__parallel_two", "{}"),
+            test_tool_call("web__fetch", r#"{"url":"https://example.invalid"}"#),
         ];
         agent
             .append_assistant_tool_calls("", &calls)
             .expect("append tool calls");
 
+        let mut approvals = Vec::new();
         agent
-            .execute_tool_calls_and_record(&calls, &mut |_| async { Ok(()) }, &mut |_| async {
-                Ok(PermissionApproval::AllowOnce)
-            })
+            .execute_tool_calls_and_record(
+                None,
+                &calls,
+                &mut |_| async { Ok(()) },
+                &mut |request| {
+                    assert_eq!(active.load(Ordering::SeqCst), 0);
+                    approvals.push(request.tool);
+                    std::future::ready(Ok(PermissionApproval::Deny))
+                },
+            )
             .await
             .expect("batch executes");
 
         assert_eq!(max_active.load(Ordering::SeqCst), 2);
+        assert_eq!(approvals, ["web__fetch"]);
         let history = agent.history_for_test();
         let outputs = history
             .iter()
@@ -2804,7 +2822,11 @@ mod integration_tests {
             .collect::<Vec<_>>();
         assert_eq!(
             outputs,
-            vec!["call-test__parallel_one", "call-test__parallel_two"]
+            vec![
+                "call-test__parallel_one",
+                "call-test__parallel_two",
+                "call-web__fetch"
+            ]
         );
     }
 
@@ -2889,6 +2911,7 @@ mod integration_tests {
 
         let result = agent
             .execute_tool_calls_and_record(
+                None,
                 &calls,
                 &mut |event| {
                     events.lock().expect("events lock").push(event.clone());
@@ -2957,6 +2980,7 @@ mod integration_tests {
 
         let result = agent
             .execute_tool_calls_and_record(
+                None,
                 &calls,
                 &mut |event| {
                     events.lock().expect("events lock").push(event.clone());
@@ -3010,9 +3034,12 @@ mod integration_tests {
             .expect("append tool calls");
 
         agent
-            .execute_tool_calls_and_record(&calls, &mut |_| async { Ok(()) }, &mut |_| async {
-                Ok(PermissionApproval::AllowOnce)
-            })
+            .execute_tool_calls_and_record(
+                None,
+                &calls,
+                &mut |_| async { Ok(()) },
+                &mut |_| async { Ok(PermissionApproval::AllowOnce) },
+            )
             .await
             .expect("parallel-capable reads execute concurrently");
 
@@ -3048,9 +3075,12 @@ mod integration_tests {
             .expect("append tool calls");
 
         agent
-            .execute_tool_calls_and_record(&calls, &mut |_| async { Ok(()) }, &mut |_| async {
-                Ok(PermissionApproval::AllowOnce)
-            })
+            .execute_tool_calls_and_record(
+                None,
+                &calls,
+                &mut |_| async { Ok(()) },
+                &mut |_| async { Ok(PermissionApproval::AllowOnce) },
+            )
             .await
             .expect("parallel-capable reads execute sequentially");
 
@@ -3078,9 +3108,12 @@ mod integration_tests {
             .expect("append tool calls");
 
         agent
-            .execute_tool_calls_and_record(&calls, &mut |_| async { Ok(()) }, &mut |_| async {
-                Ok(PermissionApproval::AllowOnce)
-            })
+            .execute_tool_calls_and_record(
+                None,
+                &calls,
+                &mut |_| async { Ok(()) },
+                &mut |_| async { Ok(PermissionApproval::AllowOnce) },
+            )
             .await
             .expect("exclusive reads execute");
 
@@ -3176,9 +3209,12 @@ mod integration_tests {
             .expect("append tool calls");
 
         agent
-            .execute_tool_calls_and_record(&calls, &mut |_| async { Ok(()) }, &mut |_| async {
-                Ok(PermissionApproval::AllowOnce)
-            })
+            .execute_tool_calls_and_record(
+                None,
+                &calls,
+                &mut |_| async { Ok(()) },
+                &mut |_| async { Ok(PermissionApproval::AllowOnce) },
+            )
             .await
             .expect("subagents execute sequentially");
 
@@ -3215,6 +3251,7 @@ mod integration_tests {
         tokio::time::timeout(
             std::time::Duration::from_secs(3),
             agent.execute_tool_calls_and_record(
+                None,
                 &calls,
                 &mut |event| {
                     if let AgentEvent::ToolCallFinished { call_id, ok, .. } = event {
@@ -3279,9 +3316,12 @@ mod integration_tests {
             .expect("append tool calls");
 
         agent
-            .execute_tool_calls_and_record(&calls, &mut |_| async { Ok(()) }, &mut |_| async {
-                Ok(PermissionApproval::AllowOnce)
-            })
+            .execute_tool_calls_and_record(
+                None,
+                &calls,
+                &mut |_| async { Ok(()) },
+                &mut |_| async { Ok(PermissionApproval::AllowOnce) },
+            )
             .await
             .expect("calls execute");
 
@@ -3329,9 +3369,12 @@ mod integration_tests {
             .append_assistant_tool_calls("", &calls)
             .expect("append tool calls");
         agent
-            .execute_tool_calls_and_record(&calls, &mut |_| async { Ok(()) }, &mut |_| async {
-                Ok(PermissionApproval::AllowOnce)
-            })
+            .execute_tool_calls_and_record(
+                None,
+                &calls,
+                &mut |_| async { Ok(()) },
+                &mut |_| async { Ok(PermissionApproval::AllowOnce) },
+            )
             .await
             .expect("calls execute");
 
@@ -3365,6 +3408,7 @@ mod integration_tests {
 
         agent
             .execute_tool_call_and_record(
+                None,
                 &call,
                 &mut |event| {
                     events.push(event);
@@ -3419,6 +3463,7 @@ mod integration_tests {
 
         let error = agent
             .execute_tool_call_and_record(
+                None,
                 &call,
                 &mut |event| {
                     events.push(event);
@@ -3511,7 +3556,7 @@ mod integration_tests {
             assert_eq!(approvals, 1);
             assert_eq!(
                 record.permission_class,
-                crate::permission::ToolPermissionClass::Write
+                crate::tool::ToolPermissionClass::Write
             );
             assert_eq!(record.effects.kind, ToolEffectKind::Write);
             agent
@@ -3557,7 +3602,7 @@ mod integration_tests {
             history_output: None,
             call_id: "wait-dedupe-1".into(),
             tool_name: tool_names::TOOL_AGENT_WAIT.into(),
-            permission_class: crate::permission::ToolPermissionClass::Preview,
+            permission_class: crate::tool::ToolPermissionClass::Preview,
             status: ToolExecutionStatus::Executed,
             rejection: None,
             output: ToolResult::ok("agent__wait", result.clone()),
@@ -4880,6 +4925,7 @@ mod integration_tests {
         let mut human_approvals = 0usize;
         agent
             .execute_tool_calls_and_record(
+                None,
                 std::slice::from_ref(&call),
                 &mut |_| std::future::ready(Ok(())),
                 &mut |_| {

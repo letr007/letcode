@@ -1,6 +1,6 @@
 use super::{ToolHandler, ToolParallelism};
 use crate::guidance::skills::SkillRegistry;
-use crate::permission::ToolPermissionClass;
+use crate::tool::ToolPermissionClass;
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use serde_json::{Value, json};

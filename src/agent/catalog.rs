@@ -1,5 +1,6 @@
 use crate::agent::{REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA};
-use crate::permission::{PermissionMode, ToolScope};
+use crate::permission::PermissionMode;
+use crate::tool::ToolScope;
 use crate::tool_names;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

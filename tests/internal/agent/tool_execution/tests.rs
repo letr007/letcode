@@ -26,7 +26,7 @@ async fn dropping_parallel_join_future_aborts_the_tool_task() {
         ToolExecutionRecord::new(
             &task_call,
             None,
-            crate::permission::ToolPermissionClass::Read,
+            crate::tool::ToolPermissionClass::Read,
             ToolExecutionStatus::Executed,
             None,
             ToolResult::ok(&task_call.name, serde_json::json!({})),
@@ -35,7 +35,7 @@ async fn dropping_parallel_join_future_aborts_the_tool_task() {
     let parallel = ParallelToolCall {
         call,
         args: serde_json::json!({}),
-        permission_class: crate::permission::ToolPermissionClass::Read,
+        permission_class: crate::tool::ToolPermissionClass::Read,
         task: Some(task),
     };
     started.notified().await;
@@ -115,7 +115,7 @@ async fn preview_subagent_with_external_paths_requests_approval_with_preview() {
     let outcome = preflight_subagent_tool_call(&mut agent, &call, &mut approve)
         .await
         .unwrap();
-    assert!(matches!(outcome, SubagentPreflight::Rejected(_)));
+    assert!(matches!(outcome, Preflight::Rejected(_)));
     let preview = observed_preview
         .lock()
         .unwrap()
