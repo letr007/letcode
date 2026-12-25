@@ -1840,8 +1840,7 @@ impl Agent {
         self.turn.turn_id
     }
 
-    #[cfg(test)]
-    fn todos(&self) -> &[TodoItem] {
+    pub(crate) fn todos(&self) -> &[TodoItem] {
         &self.runtime_snapshot.workflow.todos
     }
 

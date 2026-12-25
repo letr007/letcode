@@ -353,6 +353,30 @@ async fn cancelling_a_task_via_http_keeps_the_turn_and_returns_shell_wait_output
 }
 
 #[tokio::test]
+async fn compaction_returns_to_the_current_turn_or_idle_state() {
+    use super::protocol::SessionRunStatus::{Compacting, Idle, Running};
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let (_, _, _, mut updates) = h.bridge.replay_and_subscribe(None, None);
+    for (event, status) in [
+        (SessionTransportEvent::ManualCompactionStarted, Compacting),
+        (SessionTransportEvent::CompactionCancelled, Idle),
+        (SessionTransportEvent::TurnStarted, Running),
+        (SessionTransportEvent::CompactionStarted, Compacting),
+        (
+            SessionTransportEvent::CompactionCommitted { summary: None },
+            Running,
+        ),
+    ] {
+        h.event_tx.send(event).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), updates.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(h.bridge.snapshot().session.status, status);
+    }
+}
+
+#[tokio::test]
 async fn prompt_composition_reaches_stream_and_snapshot_with_usage_updates() {
     use crate::session::event::TokenUsageEvent;
 
@@ -376,6 +400,7 @@ async fn prompt_composition_reaches_stream_and_snapshot_with_usage_updates() {
         },
         push,
     );
+    let handle = bridge.session_manager().get("ctx-session").unwrap();
     let (_, _, _, mut events) = bridge.replay_and_subscribe(None, None);
     let prepared = TokenUsageEvent::with_breakdown(1000, 128000, 1000, 0, 0)
         .with_prompt_composition(vec![
@@ -421,6 +446,9 @@ async fn prompt_composition_reaches_stream_and_snapshot_with_usage_updates() {
             event.payload["prompt_composition"][1]["estimated_tokens"],
             600
         );
+        let latest = handle.subscribe().unwrap().view.token_usage.unwrap();
+        assert_eq!(latest.used_tokens, expected_used);
+        assert_eq!(latest.prompt_composition.len(), 2);
         let usage = bridge.snapshot().token_usage.unwrap();
         assert_eq!(usage.used_tokens, expected_used);
         assert_eq!(usage.prompt_composition.len(), 2);
@@ -2236,6 +2264,12 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
     ));
 
     h.event_tx
+        .send(SessionTransportEvent::ModelChanged {
+            model_id: "test/no-reasoning".into(),
+            reasoning_effort: None,
+        })
+        .unwrap();
+    h.event_tx
         .send(SessionTransportEvent::FakeClientChanged {
             client: Some(crate::fake::FakeClient::Anthropic),
         })
@@ -2311,6 +2345,8 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
         .json()
         .await
         .unwrap();
+    assert_eq!(state["settings"]["model_id"], "test/no-reasoning");
+    assert!(state["settings"]["reasoning_effort"].is_null());
     assert_eq!(state["settings"]["fake_client"], "anthropic");
     assert_eq!(state["settings"]["mcp_servers"][0]["name"], "docs");
     assert_eq!(state["settings"]["mcp_servers"][0]["tool_count"], 3);

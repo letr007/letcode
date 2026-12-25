@@ -142,7 +142,7 @@ struct BridgeState {
     projected_user_submissions: HashSet<String>,
     todos: Vec<TodoItemView>,
     tasks: SessionTasks,
-    token_usage: Option<TokenUsageView>,
+    token_usage: Option<crate::session::TokenUsageEvent>,
     pending_permissions: Vec<PendingPermissionView>,
     pending_questions: Vec<PendingQuestionView>,
     ring: VecDeque<BufferedEvent>,
@@ -246,6 +246,16 @@ impl BridgeState {
         let _ = submission.result.send(result);
     }
 
+    fn finish_compaction(&mut self) {
+        if self.session.status == SessionRunStatus::Compacting {
+            self.session.status = if self.active_turn.is_some() {
+                SessionRunStatus::Running
+            } else {
+                SessionRunStatus::Idle
+            };
+        }
+    }
+
     fn shell_views(&self) -> Vec<ShellView> {
         let mut shells = self.shells.clone();
         for shell in &mut shells {
@@ -274,7 +284,7 @@ impl BridgeState {
             shells: self.shell_views(),
             todos: self.todos.clone(),
             tasks: task_views(&self.tasks),
-            token_usage: self.token_usage.clone(),
+            token_usage: self.token_usage.clone().map(TokenUsageView::from),
             pending_permissions: self.pending_permissions.clone(),
             pending_questions: self.pending_questions.clone(),
         }
@@ -516,7 +526,7 @@ impl ServerBridge {
         state.shells = shells;
         state.context_branch = context_branch;
         state.todos = todos;
-        state.token_usage = token_usage.map(TokenUsageView::from);
+        state.token_usage = token_usage;
     }
 
     pub(crate) fn snapshot(&self) -> ServerSnapshot {
@@ -1679,50 +1689,14 @@ impl ServerBridge {
                 };
                 let _ = self.broadcast_tx.send(envelope);
             }
-            SessionTransportEvent::PreparedTokenUsage(ev) => {
+            event @ (SessionTransportEvent::PreparedTokenUsage(_)
+            | SessionTransportEvent::TokenUsage(_)
+            | SessionTransportEvent::SessionTokenUsage(_)) => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
-                    let mut view = state.token_usage.clone().unwrap_or(TokenUsageView {
-                        used_tokens: ev.used_tokens,
-                        context_window_tokens: ev.context_window_tokens,
-                        input_tokens: ev.input_tokens,
-                        output_tokens: ev.output_tokens,
-                        cached_tokens: ev.cached_tokens,
-                        prompt_composition: Vec::new(),
-                    });
-                    view.prompt_composition = prompt_composition_views(&ev.prompt_composition);
-                    state.token_usage = Some(view.clone());
-                    state.push_event("token_usage", serde_json::to_value(&view).unwrap())
-                };
-                let _ = self.broadcast_tx.send(envelope);
-            }
-            SessionTransportEvent::TokenUsage(ev)
-            | SessionTransportEvent::SessionTokenUsage(ev) => {
-                let previous_composition = {
-                    let state = self.state.read().expect("bridge state lock poisoned");
-                    state
-                        .token_usage
-                        .as_ref()
-                        .map(|usage| usage.prompt_composition.clone())
-                        .unwrap_or_default()
-                };
-                let prompt_composition = if ev.prompt_composition.is_empty() {
-                    previous_composition
-                } else {
-                    prompt_composition_views(&ev.prompt_composition)
-                };
-                let view = TokenUsageView {
-                    used_tokens: ev.used_tokens,
-                    context_window_tokens: ev.context_window_tokens,
-                    input_tokens: ev.input_tokens,
-                    output_tokens: ev.output_tokens,
-                    cached_tokens: ev.cached_tokens,
-                    prompt_composition,
-                };
-                let envelope = {
-                    let mut state = self.state.write().expect("bridge state lock poisoned");
-                    state.token_usage = Some(view.clone());
-                    state.push_event("token_usage", serde_json::to_value(&view).unwrap())
+                    event.update_usage(&mut state.token_usage);
+                    let view = state.token_usage.clone().map(TokenUsageView::from);
+                    state.push_event("token_usage", serde_json::to_value(view).unwrap())
                 };
                 let _ = self.broadcast_tx.send(envelope);
             }
@@ -1781,9 +1755,7 @@ impl ServerBridge {
                     let summary = summary
                         .as_deref()
                         .map(|text| crate::redact::restore_session_text(&state.session.id, text));
-                    if state.session.status == SessionRunStatus::Compacting {
-                        state.session.status = SessionRunStatus::Idle;
-                    }
+                    state.finish_compaction();
                     state.push_event(
                         "compaction_state",
                         json!({ "phase": "committed", "summary": summary }),
@@ -1794,9 +1766,7 @@ impl ServerBridge {
             SessionTransportEvent::CompactionNoProgress { blockers } => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
-                    if state.session.status == SessionRunStatus::Compacting {
-                        state.session.status = SessionRunStatus::Idle;
-                    }
+                    state.finish_compaction();
                     state.push_event(
                         "compaction_state",
                         json!({ "phase": "no_progress", "blockers": blockers }),
@@ -1807,9 +1777,7 @@ impl ServerBridge {
             SessionTransportEvent::CompactionFailed => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
-                    if state.session.status == SessionRunStatus::Compacting {
-                        state.session.status = SessionRunStatus::Idle;
-                    }
+                    state.finish_compaction();
                     state.push_event("compaction_state", json!({ "phase": "failed" }))
                 };
                 let _ = self.broadcast_tx.send(envelope);
@@ -1817,17 +1785,20 @@ impl ServerBridge {
             SessionTransportEvent::CompactionCancelled => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
-                    if state.session.status == SessionRunStatus::Compacting {
-                        state.session.status = SessionRunStatus::Idle;
-                    }
+                    state.finish_compaction();
                     state.push_event("compaction_state", json!({ "phase": "cancelled" }))
                 };
                 let _ = self.broadcast_tx.send(envelope);
             }
-            SessionTransportEvent::ModelChanged { model_id } => {
+            SessionTransportEvent::ModelChanged {
+                model_id,
+                reasoning_effort,
+            } => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     state.settings.model_id = model_id.clone();
+                    state.settings.reasoning_effort =
+                        reasoning_effort.map(|effort| effort.as_str().to_owned());
                     if let Some(found) = state.settings.models.iter().find(|m| m.id == model_id) {
                         state.settings.model_label = found.label.clone();
                     } else {
@@ -2030,7 +2001,7 @@ impl ServerBridge {
                             .map(|m| m.label.clone())
                             .unwrap_or(model_id);
                     }
-                    state.token_usage = token_usage.map(TokenUsageView::from);
+                    state.token_usage = token_usage;
                     state.active_turn = None;
                     if loaded {
                         state.child_turns = Default::default();

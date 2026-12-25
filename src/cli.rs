@@ -1464,9 +1464,13 @@ fn present_transport_event(
         SessionTransportEvent::FastModeChanged { .. } => {
             marker.fast_mode = true;
         }
-        SessionTransportEvent::ModelChanged { model_id } => {
+        SessionTransportEvent::ModelChanged {
+            model_id,
+            reasoning_effort,
+        } => {
             marker.model_changed = true;
             view.model_id = model_id;
+            view.reasoning_effort = reasoning_effort;
         }
         SessionTransportEvent::SettingChangeFailed { .. } => {}
         SessionTransportEvent::PermissionModeChanged { mode } => {

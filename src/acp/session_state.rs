@@ -156,8 +156,8 @@ impl SessionState {
         changed
     }
 
-    pub(super) fn adopt_reasoning_effort(&mut self, effort: ModelReasoningEffort) {
-        self.reasoning_effort = Some(effort);
+    pub(super) fn adopt_reasoning_effort(&mut self, effort: Option<ModelReasoningEffort>) {
+        self.reasoning_effort = effort;
     }
 
     pub(super) fn adopt_catalog(&mut self, catalog: &ModelCatalogUpdatedEvent) {

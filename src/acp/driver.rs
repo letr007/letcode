@@ -471,8 +471,12 @@ impl Driver {
                 }
                 self.settle_command(&[CommandOutcome::Mode], None);
             }
-            SessionTransportEvent::ModelChanged { model_id } => {
+            SessionTransportEvent::ModelChanged {
+                model_id,
+                reasoning_effort,
+            } => {
                 self.state.adopt_model(&model_id);
+                self.state.adopt_reasoning_effort(reasoning_effort);
                 notify(
                     connection,
                     &self.session_id,
@@ -481,7 +485,7 @@ impl Driver {
                 self.settle_command(&[CommandOutcome::Model], None);
             }
             SessionTransportEvent::ReasoningEffortChanged { effort } => {
-                self.state.adopt_reasoning_effort(effort);
+                self.state.adopt_reasoning_effort(Some(effort));
                 notify(
                     connection,
                     &self.session_id,

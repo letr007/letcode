@@ -258,6 +258,21 @@ test("a lost stream with expired authentication does not reconnect", async () =>
   assert.equal(source.closed, true);
 });
 
+test("compaction returns to the current turn or idle state", () => {
+  let seq = 100;
+  const emit = (type, payload = {}) =>
+    latestSource().emit(type, { seq: ++seq, session_id: "A", type, payload });
+  emit("compaction_state", { phase: "started" });
+  emit("compaction_state", { phase: "cancelled" });
+  assert.equal(app.store.snapshot.session.status, "idle");
+  emit("turn_started");
+  emit("compaction_state", { phase: "started" });
+  assert.equal(app.store.snapshot.session.status, "compacting");
+  emit("compaction_state", { phase: "committed", summary: "summary" });
+  assert.equal(app.store.snapshot.session.status, "running");
+  assert.equal(app.store.messages.at(-1).text, "summary");
+});
+
 test("resync keeps one live row per recorded reply through tool completion and turn finish", async () => {
   const text = "Checking the files";
   const tool = { call_id: "read-1", name: "fs__read", summary: "read", status: "running", output: "" };

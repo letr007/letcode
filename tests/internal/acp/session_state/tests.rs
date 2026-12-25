@@ -143,7 +143,7 @@ fn reasoning_options_list_the_active_models_levels() {
         vec!["low", "turbo"]
     );
 
-    state.adopt_reasoning_effort(ModelReasoningEffort::High);
+    state.adopt_reasoning_effort(Some(ModelReasoningEffort::High));
     let options = state.config_options();
     assert_eq!(current_value(&options[2]), "high");
     assert_eq!(

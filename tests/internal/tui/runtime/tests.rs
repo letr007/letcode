@@ -10948,6 +10948,7 @@ fn model_changed_preserves_context_usage_without_zeroing_and_session_transitions
     // Switching provider/model must not zero footer or sidebar context usage even
     // before the follow-up SessionTokenUsage arrives, while clearing stale cache/output.
     runtime.apply_session_transport_event(SessionTransportEvent::ModelChanged {
+        reasoning_effort: None,
         model_id: "secondary/gpt-6".into(),
     });
     for usage in [
@@ -11012,6 +11013,7 @@ fn model_changed_preserves_context_usage_without_zeroing_and_session_transitions
     // Switching an active session to a model without an explicit context_window
     // retains usage under the request builder's fallback window instead of dropping it.
     runtime.apply_session_transport_event(SessionTransportEvent::ModelChanged {
+        reasoning_effort: None,
         model_id: "custom/unconfigured".into(),
     });
     for usage in [
@@ -11046,6 +11048,7 @@ fn model_changed_preserves_context_usage_without_zeroing_and_session_transitions
         expert_models: indexmap::IndexMap::new(),
     });
     runtime.apply_session_transport_event(SessionTransportEvent::ModelChanged {
+        reasoning_effort: None,
         model_id: "secondary/gpt-6".into(),
     });
     for usage in [
@@ -11068,6 +11071,7 @@ fn model_changed_preserves_context_usage_without_zeroing_and_session_transitions
 
     // Empty session switching to a model with `context_window: None` stays cleared.
     runtime.apply_session_transport_event(SessionTransportEvent::ModelChanged {
+        reasoning_effort: None,
         model_id: "custom/unconfigured".into(),
     });
     assert!(runtime.state().model_token_usage.is_none());

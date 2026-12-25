@@ -216,7 +216,8 @@ impl SessionEngine {
         snapshot: &ConfigSnapshot,
     ) -> Result<(Self, SessionEngineProjection)> {
         rehydrate_agent_from_transcript(&mut agent, &transcript)?;
-        Self::start_prepared(agent, transcript, model_label, config, snapshot)
+        Self::start_prepared(agent, transcript, model_label, config, snapshot, None)
+            .map(|(engine, view)| (engine, view.projection))
     }
 
     pub(super) fn start_prepared(
@@ -225,7 +226,8 @@ impl SessionEngine {
         model_label: String,
         mut config: SessionEngineConfig,
         snapshot: &ConfigSnapshot,
-    ) -> Result<(Self, SessionEngineProjection)> {
+        token_usage: Option<TokenUsageEvent>,
+    ) -> Result<(Self, SessionView)> {
         agent.set_redaction_enabled(snapshot.config.global.redact);
         let (session_id, session_title) = initial_session_metadata(&transcript)?;
         let mut view = SessionView::installed(
@@ -239,6 +241,23 @@ impl SessionEngine {
                 &agent.route_display_name(),
             ),
         );
+        view.token_usage = token_usage;
+        view.models = model_catalog_updated_event(&snapshot.config).models;
+        view.expert_models = config
+            .expert_default_routes
+            .iter()
+            .map(|(name, route)| (name.clone(), route.display_name()))
+            .collect();
+        view.expert_allowed_models = config
+            .expert_allowed_models
+            .iter()
+            .map(|(name, routes)| {
+                (
+                    name.clone(),
+                    routes.iter().map(ModelRoute::display_name).collect(),
+                )
+            })
+            .collect();
         view.restore_history(
             transcript
                 .lock()
@@ -270,7 +289,6 @@ impl SessionEngine {
         } else {
             ingress.handle().subscribe()?
         };
-        let projection = initial.view.projection;
         let event_rx = initial.events;
         report_load_errors(&event_tx, std::mem::take(&mut config.startup_notices));
         let title_event_tx = event_tx.clone();
@@ -328,7 +346,7 @@ impl SessionEngine {
                 config_subscription: Some(config_subscription),
                 transcript: Some((transcript, directory)),
             },
-            projection,
+            initial.view,
         ))
     }
 
@@ -1684,12 +1702,14 @@ async fn run_engine_loop(
                                 &agent, &route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner()),
                             );
                             let _ = session_transport_tx.send_with_view(
-                                SessionTransportEvent::ModelChanged { model_id: model_id.clone() },
+                                SessionTransportEvent::ModelChanged {
+                                    model_id: model_id.clone(),
+                                    reasoning_effort: agent.reasoning_effort(),
+                                },
                                 |view| {
                                     view.projection.model_label = config.model_label(&agent);
                                     view.projection.api_key_configured = api_key_configured;
                                     view.projection.fast_mode_tier = agent.fast_mode().and_then(|mode| mode.tier());
-                                    view.reasoning_effort = agent.reasoning_effort();
                                 },
                             );
                             if let Some(effort) = agent.reasoning_effort() {
@@ -2192,6 +2212,7 @@ async fn run_engine_loop(
                                     config.model_label(&agent),
                                     active_route_has_api_key(&agent, &route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner())),
                                 );
+                                view.token_usage = Some(token_usage.clone());
                                 view.restore_history(transcript.lock().expect("transcript recorder poisoned").records());
                                 Ok((view, token_usage))
                             },
@@ -2433,6 +2454,7 @@ async fn run_engine_loop(
                         report_load_errors(&session_transport_tx, memory_errors);
                         let _ = session_transport_tx.send(SessionTransportEvent::ModelChanged {
                             model_id: new_session_model_id,
+                            reasoning_effort: agent.reasoning_effort(),
                         });
                         if let Some(effort) = inherited_reasoning_effort {
                             let _ = session_transport_tx

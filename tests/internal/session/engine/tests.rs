@@ -1530,6 +1530,12 @@ base_url = "http://127.0.0.1:1"
             resumed
                 .record_permission_mode_changed("default", "yolo")
                 .unwrap();
+            let todo = crate::workflow_state::TodoItem {
+                id: "plan".into(),
+                content: "check the selected branch".into(),
+                status: crate::workflow_state::TodoStatus::InProgress,
+            };
+            resumed.record_todo_snapshot(vec![todo.clone()]).unwrap();
             let resumed_session_id = resumed.session_id().to_string();
             drop(resumed);
 
@@ -1659,6 +1665,9 @@ base_url = "http://127.0.0.1:1"
                 }
             }
             let snapshot = current.subscribe().unwrap().view;
+            assert_eq!(snapshot.todos, vec![todo]);
+            assert!(snapshot.models.iter().any(|model| model.id == "test/model"));
+            assert!(snapshot.token_usage.is_some());
             assert_eq!(snapshot.projection.session_id, resumed_session_id);
             assert_eq!(snapshot.projection.permission_mode_label, "safe");
             assert!(original.submit(SessionCommand::Interrupt).is_err());
@@ -1682,6 +1691,7 @@ base_url = "http://127.0.0.1:1"
             assert!(manager.get(&resumed_session_id).is_none());
             assert!(current.submit(SessionCommand::Interrupt).is_err());
             let last = reopened.subscribe().unwrap();
+            assert!(last.view.todos.is_empty());
             assert_eq!(last.view.projection.session_id, original.id());
             manager.close(&reopened).unwrap();
             assert!(last.events.is_closed());
@@ -4678,7 +4688,7 @@ effective_input_limit_tokens = 16
                 let emitted = std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
                 assert!(emitted.iter().any(|event| matches!(
                     event,
-                    SessionTransportEvent::ModelChanged { model_id } if model_id == "secondary/model-b"
+                    SessionTransportEvent::ModelChanged { model_id, .. } if model_id == "secondary/model-b"
                 )));
                 assert!(
                     !emitted
@@ -4739,7 +4749,7 @@ effective_input_limit_tokens = 16
                     .iter()
                     .position(|event| matches!(
                         event,
-                        SessionTransportEvent::ModelChanged { model_id } if model_id == "secondary/model-b"
+                        SessionTransportEvent::ModelChanged { model_id, .. } if model_id == "secondary/model-b"
                     ))
                     .expect("ModelChanged emitted for secondary/model-b");
                 let usage_pos = emitted
@@ -4781,7 +4791,7 @@ effective_input_limit_tokens = 16
                     .iter()
                     .position(|event| matches!(
                         event,
-                        SessionTransportEvent::ModelChanged { model_id } if model_id == "tiny/model-tiny"
+                        SessionTransportEvent::ModelChanged { model_id, .. } if model_id == "tiny/model-tiny"
                     ))
                     .expect("ModelChanged emitted for tiny/model-tiny");
                 let tiny_usage_pos = emitted

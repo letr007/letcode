@@ -14,7 +14,6 @@ use crate::projection::{RuntimeRestoreSnapshot, restore_latest_fake_client};
 use crate::request_builder::ModelReasoningEffort;
 use crate::subagent::ExpertRouteFactory;
 
-use super::engine::model_catalog_updated_event;
 use super::runner::ModelCatalogEntry;
 use super::settings::{InvalidInitialSetting, SessionInitialSettings};
 use super::{
@@ -252,14 +251,22 @@ impl SessionStartup {
             None
         };
         let model_label = config.model_label(&agent);
-        let reasoning_effort = agent.reasoning_effort();
-        let (engine, projection) =
-            SessionEngine::start_prepared(agent, recorder, model_label, config, &self.snapshot)?;
+        let usage = restored
+            .as_ref()
+            .and_then(|session| session.token_usage.clone());
+        let (engine, initial) = SessionEngine::start_prepared(
+            agent,
+            recorder,
+            model_label,
+            config,
+            &self.snapshot,
+            usage,
+        )?;
         Ok(StartedSession {
             engine,
-            projection,
-            reasoning_effort,
-            models: model_catalog_updated_event(&self.snapshot.config).models,
+            projection: initial.projection,
+            reasoning_effort: initial.reasoning_effort,
+            models: initial.models,
             restored,
         })
     }

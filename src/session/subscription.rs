@@ -3,13 +3,16 @@ use super::handle::SessionClosed;
 use super::list::Directory;
 use super::manager::CloseReason;
 use super::output::OutputState;
+use super::runner::ModelCatalogEntry;
 use super::tasks::{SessionTaskKind, SessionTaskStatus, SessionTasks};
-use super::{InteractionId, SessionResumeSource, SessionTransportEvent};
+use super::{InteractionId, SessionResumeSource, SessionTransportEvent, TokenUsageEvent};
 use super::{SessionQueue, SessionQueueItem};
 use crate::agent::Agent;
 use crate::event_store::{TranscriptRecord, unix_timestamp_ms};
 use crate::request_builder::ModelReasoningEffort;
 use crate::runtime_context::RuntimeActiveContext;
+use crate::workflow_state::TodoItem;
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::mpsc;
@@ -22,6 +25,11 @@ pub(crate) struct SessionView {
     pub projection: SessionEngineProjection,
     pub runtime_context: Option<RuntimeActiveContext>,
     pub reasoning_effort: Option<ModelReasoningEffort>,
+    pub models: Vec<ModelCatalogEntry>,
+    pub expert_models: IndexMap<String, String>,
+    pub expert_allowed_models: IndexMap<String, Vec<String>>,
+    pub todos: Vec<TodoItem>,
+    pub token_usage: Option<TokenUsageEvent>,
     pub running: bool,
     pub(super) compacting: bool,
     pub(super) has_content: bool,
@@ -45,6 +53,11 @@ impl SessionView {
             projection,
             runtime_context: None,
             reasoning_effort: None,
+            models: Vec::new(),
+            expert_models: IndexMap::new(),
+            expert_allowed_models: IndexMap::new(),
+            todos: Vec::new(),
+            token_usage: None,
             running: false,
             compacting: false,
             has_content: false,
@@ -84,6 +97,7 @@ impl SessionView {
         });
         view.runtime_context = Some(runtime_context);
         view.reasoning_effort = agent.reasoning_effort();
+        view.todos = agent.todos().to_vec();
         view
     }
 
@@ -99,6 +113,7 @@ impl SessionView {
     pub(crate) fn apply(&mut self, event: &SessionTransportEvent) {
         use SessionTransportEvent::*;
         self.output.apply(event);
+        event.update_usage(&mut self.token_usage);
         self.tasks.apply(event, &self.projection.session_id);
         match event {
             ChildSessionEvent {
@@ -157,7 +172,22 @@ impl SessionView {
                 self.projection.session_title =
                     Some(crate::redact::restore_session_text(session_id, title));
             }
-            ModelChanged { model_id } => self.projection.model_id = model_id.clone(),
+            ModelChanged {
+                model_id,
+                reasoning_effort,
+            } => {
+                self.projection.model_id = model_id.clone();
+                self.reasoning_effort = reasoning_effort.clone();
+            }
+            TodoSnapshot(snapshot) => self.todos.clone_from(&snapshot.items),
+            ModelCatalogUpdated(catalog) => self.models.clone_from(&catalog.models),
+            ExpertAllowedModelsChanged {
+                agent_name,
+                model_ids,
+            } => {
+                self.expert_allowed_models
+                    .insert(agent_name.clone(), model_ids.clone());
+            }
             McpToolsDiscovered(entries) => {
                 self.mcp_servers = entries
                     .iter()
@@ -194,8 +224,15 @@ impl SessionView {
                 runtime_context,
                 model_id,
                 source,
+                token_usage,
+                records,
+                expert_models,
                 ..
             } => {
+                self.token_usage.clone_from(token_usage);
+                self.todos =
+                    crate::projection::restore_latest_todo_snapshot(records).unwrap_or_default();
+                self.expert_models.clone_from(expert_models);
                 if let Some(model) = model_id {
                     self.projection.model_id = model.clone();
                 }
@@ -215,8 +252,13 @@ impl SessionView {
                 }
             }
             SessionStarted {
-                runtime_context, ..
+                runtime_context,
+                expert_models,
+                ..
             } => {
+                self.expert_models.clone_from(expert_models);
+                self.token_usage = None;
+                self.todos.clear();
                 self.runtime_context = Some(runtime_context.clone());
                 self.members = Default::default();
                 self.mcp_servers.clear();
@@ -411,6 +453,9 @@ impl Publication {
         state
             .subscribers
             .retain(|subscriber| subscriber.follow_selection);
+        view.models = std::mem::take(&mut state.view.models);
+        view.expert_models = std::mem::take(&mut state.view.expert_models);
+        view.expert_allowed_models = std::mem::take(&mut state.view.expert_allowed_models);
         let changed = !state.view.queue.is_empty();
         if changed {
             view.queue = Arc::new(

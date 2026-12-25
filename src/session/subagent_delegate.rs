@@ -536,15 +536,27 @@ impl SubagentDelegate for RunnerSubagentDelegate {
             };
 
             let parent_events = started.parent_events();
-            let task_events = parent_events.as_ref().or(self.event_tx.as_ref());
-            if let (Some(tx), Some(call_id)) = (task_events, &parent_tool_call_id) {
-                let _ = tx.send(SessionTransportEvent::SubagentRunReady {
-                    parent_session_id: parent_session_id.clone(),
-                    call_id: call_id.clone(),
-                    run_id: started.run_id().to_string(),
-                    child_session_id: started.receipt().child_session_id.clone(),
+            let ready_event = parent_events
+                .as_ref()
+                .or(self.event_tx.as_ref())
+                .zip(parent_tool_call_id.as_ref())
+                .map(|(tx, call_id)| {
+                    (
+                        tx.clone(),
+                        SessionTransportEvent::SubagentRunReady {
+                            parent_session_id: parent_session_id.clone(),
+                            call_id: call_id.clone(),
+                            run_id: started.run_id().to_string(),
+                            child_session_id: started.receipt().child_session_id.clone(),
+                            background,
+                        },
+                    )
                 });
-            }
+            let notify_ready = move || {
+                if let Some((tx, event)) = ready_event {
+                    let _ = tx.send(event);
+                }
+            };
 
             if background {
                 #[cfg(test)]
@@ -558,6 +570,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                 let control_tx = self.background_control_tx.clone();
                 let member_delivery = self.member_delivery;
                 return Ok(Box::pin(async move {
+                    notify_ready();
                     let abort_runtime = runtime.clone();
                     let abort = abort_runtime.spawn_background(async move {
                         let result = runtime
@@ -613,6 +626,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                 }));
             }
 
+            notify_ready();
             let runtime = self.runtime.clone();
             let agent_name = agent_name.to_string();
             Ok(Box::pin(async move {

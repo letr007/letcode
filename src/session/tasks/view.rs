@@ -105,13 +105,17 @@ impl SessionTasks {
             SessionTransportEvent::ToolCancelled(event) if is_subagent_tool_name(&event.name) => {
                 self.remove_call(&event.call_id)
             }
+            SessionTransportEvent::TurnFinished { .. } => {
+                self.remove_matching(|task| task.foreground_call_id.is_some())
+            }
             SessionTransportEvent::SubagentRunReady {
+                background,
                 parent_session_id,
                 call_id,
                 run_id,
                 child_session_id,
             } if parent_session_id == session_id => {
-                self.bind_subagent(call_id, run_id, Some(child_session_id), false)
+                self.bind_subagent(call_id, run_id, Some(child_session_id), *background)
             }
             SessionTransportEvent::ChildSessionEvent {
                 child_session_id,

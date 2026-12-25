@@ -1023,14 +1023,14 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         );
       } else if (p.phase === "preview_delta") {
         setStore("compactionPreview", (prev) => (prev ?? "") + (p.delta ?? ""));
-      } else if (p.phase === "committed") {
+      } else if (p.phase === "committed" || p.phase === "no_progress" || p.phase === "failed" || p.phase === "cancelled") {
         setStore(
           produce((s) => {
-            if (s.snapshot && s.snapshot.session.status === "compacting") {
-              s.snapshot.session.status = "idle";
+            if (s.snapshot?.session.status === "compacting") {
+              s.snapshot.session.status = s.snapshot.active_turn ? "running" : "idle";
             }
             s.compactionPreview = null;
-            if (p.summary) {
+            if (p.phase === "committed" && p.summary) {
               s.messages.push({
                 id: `compact-${envelope.seq}`,
                 event_seq: envelope.seq,
@@ -1040,30 +1040,10 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
                 attachments: [],
                 tools: [],
               });
+            } else if (p.phase === "no_progress") {
+              const detail = p.blockers?.length ? ` (${p.blockers.join("; ")})` : "";
+              s.noticeBanner = { message: `${t("store.compactionNoProgress")}${detail}` };
             }
-          }),
-        );
-      } else if (p.phase === "no_progress") {
-        setStore(
-          produce((s) => {
-            if (s.snapshot && s.snapshot.session.status === "compacting") {
-              s.snapshot.session.status = "idle";
-            }
-            s.compactionPreview = null;
-            const detail =
-              p.blockers && p.blockers.length > 0
-                ? ` (${p.blockers.join("; ")})`
-                : "";
-            s.noticeBanner = { message: `${t("store.compactionNoProgress")}${detail}` };
-          }),
-        );
-      } else if (p.phase === "failed" || p.phase === "cancelled") {
-        setStore(
-          produce((s) => {
-            if (s.snapshot && s.snapshot.session.status === "compacting") {
-              s.snapshot.session.status = "idle";
-            }
-            s.compactionPreview = null;
           }),
         );
       }

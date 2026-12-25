@@ -118,6 +118,7 @@ pub(crate) enum SessionTransportEvent {
     },
     ModelChanged {
         model_id: String,
+        reasoning_effort: Option<ModelReasoningEffort>,
     },
     ExpertAllowedModelsChanged {
         agent_name: String,
@@ -179,6 +180,7 @@ pub(crate) enum SessionTransportEvent {
         outcome: crate::session::tasks::SessionTaskStopOutcome,
     },
     SubagentRunReady {
+        background: bool,
         parent_session_id: String,
         call_id: String,
         run_id: String,
@@ -305,6 +307,28 @@ pub(crate) enum SessionTransportEvent {
 }
 
 impl SessionTransportEvent {
+    pub(crate) fn update_usage(&self, latest: &mut Option<TokenUsageEvent>) {
+        match self {
+            Self::PreparedTokenUsage(estimate) => {
+                if let Some(usage) = latest {
+                    usage
+                        .prompt_composition
+                        .clone_from(&estimate.prompt_composition);
+                } else {
+                    *latest = Some(estimate.clone());
+                }
+            }
+            Self::TokenUsage(usage) | Self::SessionTokenUsage(usage) => {
+                let mut usage = usage.clone();
+                if let Some(previous) = latest {
+                    usage.merge_prompt_composition_from(previous);
+                }
+                *latest = Some(usage);
+            }
+            _ => {}
+        }
+    }
+
     pub fn into_session_event(self) -> Option<SessionEvent> {
         match self {
             Self::ReasoningDelta(event) => Some(SessionEvent::ReasoningDelta(event)),

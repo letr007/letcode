@@ -1080,9 +1080,16 @@ impl TuiRuntime {
                     .set_fast_mode_tier(tier.map(|value| value.as_str().to_string()));
                 self.persist_fast_mode_tier(tier.map(|value| value.as_str().to_string()));
             }
-            SessionTransportEvent::ModelChanged { model_id } => {
+            SessionTransportEvent::ModelChanged {
+                model_id,
+                reasoning_effort,
+            } => {
                 self.current_turn_output_tokens = 0;
                 self.apply_restored_model(model_id.clone());
+                self.state
+                    .set_reasoning_effort_label(Some(reasoning_effort_status_label(
+                        reasoning_effort.clone(),
+                    )));
                 self.state.set_provider_label_from_model_route(model_id);
             }
             SessionTransportEvent::ExpertAllowedModelsChanged {

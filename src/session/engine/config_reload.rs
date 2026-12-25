@@ -391,6 +391,11 @@ fn apply_model_settings(
             view.projection.api_key_configured =
                 active_route_has_api_key(agent, route_api_key_configured);
             view.reasoning_effort = agent.reasoning_effort();
+            view.expert_models = engine_config
+                .expert_default_routes
+                .iter()
+                .map(|(name, route)| (name.clone(), route.display_name()))
+                .collect();
         },
     );
     for (agent_name, model_ids) in changed_expert_allowed_models {

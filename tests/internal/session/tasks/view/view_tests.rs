@@ -27,6 +27,7 @@ fn cancel_targets_the_selected_instances_task_and_notifies_subscribers() {
     events.send(shell_started()).unwrap();
     events
         .send(SessionTransportEvent::SubagentRunReady {
+            background: false,
             parent_session_id: "parent".into(),
             call_id: "shared".into(),
             run_id: "shared".into(),
@@ -84,9 +85,19 @@ fn stopping_survives_turn_end_and_unrelated_child_events_until_the_task_finishes
             outcome: SessionTaskStopOutcome::Requested,
         })
         .unwrap();
+    events.send(start_agent()).unwrap();
+    events
+        .send(SessionTransportEvent::SubagentRunReady {
+            background: false,
+            parent_session_id: "parent".into(),
+            call_id: "shared".into(),
+            run_id: "foreground".into(),
+            child_session_id: "foreground-child".into(),
+        })
+        .unwrap();
     events
         .send(SessionTransportEvent::TurnFinished {
-            outcome: TurnOutcome::Completed,
+            outcome: TurnOutcome::Interrupted,
         })
         .unwrap();
     events
@@ -147,20 +158,24 @@ fn reused_call_ids_keep_background_runs_independent() {
         events.send(start_agent()).unwrap();
         events
             .send(SessionTransportEvent::SubagentRunReady {
+                background: true,
                 parent_session_id: "parent".into(),
                 call_id: "shared".into(),
                 run_id: run.into(),
                 child_session_id: format!("child-{run}"),
             })
             .unwrap();
-        send_result(
-            "agent__explore",
-            serde_json::json!({"active": true, "run_id": run}),
-        );
+        let outcome = if run == "first" {
+            send_result(
+                "agent__explore",
+                serde_json::json!({"active": true, "run_id": run}),
+            );
+            TurnOutcome::Completed
+        } else {
+            TurnOutcome::Interrupted
+        };
         events
-            .send(SessionTransportEvent::TurnFinished {
-                outcome: TurnOutcome::Completed,
-            })
+            .send(SessionTransportEvent::TurnFinished { outcome })
             .unwrap();
     }
     send_result(

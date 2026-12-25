@@ -209,6 +209,7 @@ async fn nested_progress_and_questions_reach_the_direct_parent_and_root_once() {
     let tasks = nested.parent_events().unwrap();
     tasks
         .send(SessionTransportEvent::SubagentRunReady {
+            background: false,
             parent_session_id: "member".into(),
             call_id: "call".into(),
             run_id: "second".into(),
