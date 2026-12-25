@@ -106,7 +106,8 @@ Tool 报告操作的执行状态。已执行（`Executed`）表示处理器运�
 - `src/tool/registry.rs` 注册工具，按作用域提供目录，分发流式调用。
 - `src/tool/classification.rs` 定义工具类别和调用作用域。
 - `src/tool/prepare.rs` 解析调用参数，为权限判定和实际执行准备同一组目标资源。
-- `src/tool/delegation.rs`：定义专家委派模式、参数规范化与路径检查。
+- `src/tool/subagent.rs` 生成当前会话可用的委派和任务控制工具定义，解析调用参数。
+- `src/tool/delegation.rs` 规范化委派输入，检查操作路径的作用域。
 - `src/tool/fs.rs`、`src/tool/apply_patch.rs`：提供文件系统操作与代码补丁处理器。
 - `src/tool/command.rs`：负责系统命令执行、输出流式捕获、超时监控与进程清理。
 - `src/tool/workflow.rs`、`src/tool/memory.rs`、`src/tool/config_validate.rs`：实现待办事项、项目记忆与配置校验工具。

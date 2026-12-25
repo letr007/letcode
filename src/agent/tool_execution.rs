@@ -9,7 +9,7 @@ use tokio::time::Instant;
 use super::*;
 use crate::session::authorization::{SessionAuthorizationDenial, SessionAuthorizationRequest};
 use crate::tool::ToolPermissionClass;
-use crate::tool::{PreparedToolCall, ToolPreparation, ToolPreparationError, VirtualTool};
+use crate::tool::{PreparedToolCall, ToolExecution, ToolPreparation, ToolPreparationError};
 
 pub(super) async fn execute_tool_call<E, A, Efut, Afut>(
     agent: &mut Agent,
@@ -97,21 +97,56 @@ impl ParallelToolCall {
 }
 
 pub(super) async fn prepare(agent: &Agent, call: &HistoryToolCall) -> Result<ToolPreparation> {
-    let virtual_tool = subagent_tool_permission_class(&call.name).map(|class| VirtualTool {
-        class,
-        available: is_executable_tool(agent, &call.name),
-        allowed: tool_scope_allows(agent, &call.name),
-        delegation: is_subagent_tool_name(&call.name),
-    });
     agent
         .tools
         .prepare_call(
             &call.name,
             &call.arguments_json,
             agent.subagent_path_scope.as_deref(),
-            virtual_tool,
+            agent.delegation_mode(),
+            &call.call_id,
         )
         .await
+}
+
+fn dispatch(
+    agent: &Agent,
+    prepared: PreparedToolCall,
+    context: ToolExecutionContext,
+) -> ToolExecution {
+    agent.tools.dispatch(prepared, context, |request| {
+        let delegate = agent
+            .subagent_delegate
+            .as_deref()
+            .expect("prepared subagent call");
+        crate::session::runner::launch_subagent_call(agent, delegate, request)
+    })
+}
+
+#[cfg(test)]
+pub(super) async fn execute_control_for_test(
+    agent: &Agent,
+    name: &str,
+    args: &Value,
+) -> Result<ToolResult> {
+    let call = HistoryToolCall {
+        call_id: name.to_owned(),
+        name: name.to_owned(),
+        arguments_json: args.to_string(),
+    };
+    let prepared = prepare(agent, &call).await?;
+    match authorize(agent, &call, prepared, &mut |_| {
+        std::future::ready(Err(anyhow!("unexpected control approval")))
+    })
+    .await?
+    {
+        Preflight::Rejected(record) => Ok(record.output),
+        Preflight::Admitted(operation) => {
+            Ok(dispatch(agent, operation, ToolExecutionContext::default())
+                .run()
+                .await)
+        }
+    }
 }
 
 fn authorization_request<'a>(
@@ -186,30 +221,23 @@ fn spawn_prepared_parallel_tool_call(
     agent: &Agent,
     prepared: PreparedParallelToolCall,
 ) -> ParallelToolCall {
-    let tools = agent.tools.clone();
     let timeout_secs = agent.tool_timeout_secs;
     let call = prepared.call;
     let permission_class = prepared.operation.class;
-    let (task_args, context) = prepared.operation.into_execution(prepared.context);
+    let task_args = prepared.operation.args.clone();
     let args = task_args.clone();
+    let execution = dispatch(agent, prepared.operation, prepared.context);
     let task_call = call.clone();
     let task = tokio::spawn(async move {
         let tool_timeout = non_shell_tool_timeout_secs(timeout_secs, &task_call.name);
         let started = Instant::now();
         let output = if let Some(timeout_secs) = tool_timeout {
-            match tokio::time::timeout(
-                Duration::from_secs(timeout_secs),
-                tools.call_with_context(&task_call.name, task_args.clone(), context),
-            )
-            .await
-            {
+            match tokio::time::timeout(Duration::from_secs(timeout_secs), execution.run()).await {
                 Ok(output) => output,
                 Err(_) => timed_out_tool_result(&task_call.name, timeout_secs),
             }
         } else {
-            tools
-                .call_with_context(&task_call.name, task_args.clone(), context)
-                .await
+            execution.run().await
         };
         let duration = started.elapsed();
         let status = if output
@@ -424,35 +452,32 @@ where
 
     let mut pending = FuturesUnordered::new();
     for (index, (entry, call)) in preflight.into_iter().zip(calls).enumerate() {
-        let execution = match &entry {
-            Preflight::Admitted(prepared) => Some((
-                Instant::now(),
-                agent.start_subagent_tool_for_call(
-                    &call.name,
-                    &prepared.args,
-                    Some(call.call_id.clone()),
-                ),
-            )),
-            Preflight::Rejected(_) => None,
+        let execution = match entry {
+            Preflight::Admitted(prepared) => {
+                let args = prepared.args.clone();
+                let class = prepared.class;
+                let started = Instant::now();
+                let task = dispatch(agent, prepared, ToolExecutionContext::default());
+                Ok((started, args, class, task))
+            }
+            Preflight::Rejected(record) => Err(record),
         };
         let call = call.clone();
         pending.push(async move {
-            let record = match entry {
-                Preflight::Admitted(prepared) => {
-                    let (started, execution) = execution.expect("admitted execution is present");
-                    let output = execution.await;
-                    let duration = started.elapsed();
+            let record = match execution {
+                Ok((started, args, class, task)) => {
+                    let output = task.run().await;
                     ToolExecutionRecord::new(
                         &call,
-                        Some(prepared.args),
-                        prepared.class,
+                        Some(args),
+                        class,
                         ToolExecutionStatus::Executed,
                         None,
                         output,
                     )
-                    .with_duration(duration)
+                    .with_duration(started.elapsed())
                 }
-                Preflight::Rejected(record) => record,
+                Err(record) => record,
             };
             (index, record)
         });
@@ -610,19 +635,12 @@ where
     })
     .await?;
     let context = agent.tool_execution_context_for(&call.name, prepared.external.is_some())?;
-    let (args, context) = prepared.into_execution(context);
-    let (output, duration) = if is_subagent_tool_name(&call.name)
-        || is_subagent_control_tool_name(&call.name)
-    {
-        let started = Instant::now();
-        let output = agent
-            .execute_subagent_tool_for_call(&call.name, &args, Some(call.call_id.clone()))
-            .await;
-        (output, started.elapsed())
-    } else {
+    let args = prepared.args.clone();
+    let (output, duration) = {
         let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel();
         let timeout_secs = non_shell_tool_timeout_secs(agent.tool_timeout_secs, &call.name);
         let started = Instant::now();
+        let execution = dispatch(agent, prepared, context);
         let output = {
             let emit_tx = delta_tx.clone();
             drop(delta_tx);
@@ -631,9 +649,7 @@ where
                     .send((stream, chunk))
                     .map_err(|_| anyhow::anyhow!("tool output receiver closed"))
             };
-            let output = agent
-                .tools
-                .call_streaming(&call.name, args.clone(), context, &mut emit);
+            let output = execution.run_streaming(&mut emit);
             tokio::pin!(output);
             if let Some(timeout_secs) = timeout_secs {
                 let timeout_sleep = tokio::time::sleep(Duration::from_secs(timeout_secs));

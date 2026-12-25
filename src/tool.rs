@@ -49,6 +49,7 @@ pub(crate) use question::validate_question_answers;
 mod registry;
 mod search;
 pub(crate) mod skill;
+pub(crate) mod subagent;
 mod web_fetch;
 mod workflow;
 
@@ -92,9 +93,12 @@ pub(crate) fn canonical_subagent_observed_path(root: &Path, path: &str) -> Resul
             .to_path_buf();
     }
 }
-pub(crate) use prepare::{PreparedToolCall, ToolPreparation, ToolPreparationError, VirtualTool};
+pub(crate) use prepare::{PreparedToolCall, ToolPreparation, ToolPreparationError};
+pub(crate) use registry::ToolExecution;
 pub use registry::ToolRegistry;
 pub(crate) use registry::ToolSessionStorage;
+pub(crate) use subagent::ToolSubagentCall;
+pub use subagent::{SubagentInvocation, ToolSubagentControl};
 
 const DEFAULT_READ_LINE_LIMIT: usize = 200;
 const MAX_READ_LINE_LIMIT: usize = 5_000;

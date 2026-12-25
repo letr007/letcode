@@ -26,6 +26,7 @@ mod events;
 mod formatting;
 #[path = "subagent_delegate.rs"]
 mod subagent_delegate;
+pub(crate) use subagent_delegate::launch_subagent_call;
 
 use events::SessionTransportEventMode;
 pub(crate) use events::{

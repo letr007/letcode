@@ -2387,8 +2387,7 @@ parallel_tool_calls = true
                 None,
             )
             .expect("start sibling");
-        let args = serde_json::json!({"run_id": run_id});
-        let mut waiting = control.control(crate::tool_names::TOOL_AGENT_WAIT, &args);
+        let mut waiting = control.control(crate::tool::ToolSubagentControl::Wait(run_id.clone()));
         assert!(futures_util::poll!(waiting.as_mut()).is_pending());
         assert_eq!(
             runtime.request_run_cancellation(&run_id),

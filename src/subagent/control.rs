@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use crate::event_store::TranscriptEvent;
 use crate::session::TranscriptRecorder;
 use crate::subagent::{SubagentJob, SubagentPool, SubagentRunSummary};
-use crate::tool::ToolResult;
+use crate::tool::{ToolResult, ToolSubagentControl};
 
 #[derive(Clone, Default)]
 pub(crate) struct ChildCompletions {
@@ -49,14 +49,14 @@ impl SubagentControl {
         self
     }
 
-    pub(crate) fn control<'a>(
-        &'a self,
-        tool_name: &'a str,
-        args: &'a serde_json::Value,
-    ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolResult>> + Send + 'a>> {
+    pub(crate) fn control(
+        &self,
+        command: ToolSubagentControl,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolResult>> + Send + '_>> {
         Box::pin(async move {
-            match tool_name {
-                crate::tool_names::TOOL_AGENT_JOBS => {
+            let tool_name = command.name();
+            match &command {
+                ToolSubagentControl::Jobs => {
                     let parent_records = self.parent_records()?;
                     if crate::projection::restore_subagents_policy(&parent_records)?.mode
                         == crate::configuration::SubagentMode::Swarm
@@ -73,12 +73,17 @@ impl SubagentControl {
                     merge_live_jobs(&mut jobs, self.runtime.active_jobs(), &parent_records);
                     Ok(ToolResult::ok(tool_name, json!({"jobs": jobs})))
                 }
-                crate::tool_names::TOOL_AGENT_STATUS => {
+                ToolSubagentControl::StatusRun(id) | ToolSubagentControl::StatusSession(id) => {
                     let records = self.parent_records()?;
                     if crate::projection::restore_subagents_policy(&records)?.mode
                         == crate::configuration::SubagentMode::Swarm
                     {
-                        let (key, value) = swarm_status_selector(args)?;
+                        let key = if matches!(command, ToolSubagentControl::StatusRun(_)) {
+                            "run_id"
+                        } else {
+                            "session_id"
+                        };
+                        let value = id.as_str();
                         let snapshot = self.runtime.swarm_snapshot(&self.sessions_dir, &records)?;
                         let job = if key == "run_id" {
                             snapshot
@@ -100,7 +105,7 @@ impl SubagentControl {
                             )),
                         };
                     }
-                    let run_id = control_run_id(tool_name, args)?;
+                    let run_id = id.as_str();
                     let job = self.job(run_id)?;
                     match job {
                         Some(job) => Ok(ToolResult::ok(tool_name, serde_json::to_value(job)?)),
@@ -110,8 +115,7 @@ impl SubagentControl {
                         )),
                     }
                 }
-                crate::tool_names::TOOL_AGENT_WAIT => {
-                    let run_id = control_run_id(tool_name, args)?;
+                ToolSubagentControl::Wait(run_id) => {
                     let Some(job) = self.job(run_id)? else {
                         return Ok(ToolResult::err(
                             tool_name,
@@ -159,8 +163,7 @@ impl SubagentControl {
                         }
                     }
                 }
-                crate::tool_names::TOOL_AGENT_CANCEL => {
-                    let run_id = control_run_id(tool_name, args)?;
+                ToolSubagentControl::Cancel(run_id) => {
                     if self.job(run_id)?.is_some() && self.runtime.cancel_run(run_id) {
                         Ok(ToolResult::ok(
                             tool_name,
@@ -178,10 +181,6 @@ impl SubagentControl {
                         ))
                     }
                 }
-                _ => Ok(ToolResult::err(
-                    tool_name,
-                    format!("unknown subagent control tool: {tool_name}"),
-                )),
             }
         })
     }
@@ -307,35 +306,6 @@ fn pool_ordinal_for_run(records: &[crate::event_store::TranscriptRecord], run_id
             _ => None,
         })
         .unwrap_or(0)
-}
-
-fn control_run_id<'a>(tool_name: &str, args: &'a serde_json::Value) -> Result<&'a str> {
-    args.get("run_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|run_id| !run_id.is_empty())
-        .ok_or_else(|| anyhow!("{tool_name} requires non-empty run_id"))
-}
-
-fn swarm_status_selector(args: &serde_json::Value) -> Result<(&str, &str)> {
-    let object = args
-        .as_object()
-        .ok_or_else(|| anyhow!("agent__status requires an object"))?;
-    anyhow::ensure!(
-        object.len() == 1,
-        "agent__status requires exactly one of run_id or session_id"
-    );
-    let (key, value) = object.iter().next().expect("one selector");
-    anyhow::ensure!(
-        key == "run_id" || key == "session_id",
-        "agent__status requires run_id or session_id"
-    );
-    let value = value
-        .as_str()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| anyhow!("agent__status requires a non-empty {key}"))?;
-    Ok((key, value))
 }
 
 fn merge_live_jobs(

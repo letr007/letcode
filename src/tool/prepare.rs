@@ -1,20 +1,24 @@
+use super::subagent::{is_subagent_control_tool_name, is_subagent_tool_name};
 use super::{
     ExternalWorkspaceAccess, PermissionResource, PreparedApplyPatch, PreparedWritableLeaf,
     SubagentPathScope, ToolExecutionContext, ToolPermissionClass, ToolRegistry,
     delegation_scope_denial, external_workspace_access_for_tool, is_delegation_path_scoped_tool,
     permission_resource_for_tool, prepare_apply_patch_targets, prepare_writable_leaf,
 };
+use super::{ToolHandler, ToolSubagentCall, classify_tool};
+use crate::configuration::SubagentMode;
 use crate::tool_names;
 use anyhow::Result;
 use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
 
-pub(crate) struct VirtualTool {
-    pub class: ToolPermissionClass,
-    pub available: bool,
-    pub allowed: bool,
-    pub delegation: bool,
+pub(super) enum ToolTarget {
+    Handler(Arc<dyn ToolHandler>),
+    Subagent {
+        name: String,
+        request: Result<ToolSubagentCall>,
+    },
 }
 
 pub(crate) struct PreparedToolCall {
@@ -24,22 +28,23 @@ pub(crate) struct PreparedToolCall {
     pub external: Option<ExternalWorkspaceAccess>,
     pub trusted_artifacts: bool,
     pub delegated: bool,
+    target: ToolTarget,
     writable: Option<PreparedWritableLeaf>,
     patch: Option<PreparedApplyPatch>,
 }
 
 impl PreparedToolCall {
-    pub(crate) fn into_execution(
+    pub(super) fn into_execution(
         self,
         mut context: ToolExecutionContext,
-    ) -> (Value, ToolExecutionContext) {
+    ) -> (ToolTarget, Value, ToolExecutionContext) {
         if let Some(leaf) = self.writable {
             context.attach_prepared_writable_leaf(leaf);
         }
         if let Some(patch) = self.patch {
             context.attach_prepared_apply_patch(patch);
         }
-        (self.args, context)
+        (self.target, self.args, context)
     }
 }
 
@@ -66,11 +71,16 @@ impl ToolRegistry {
         name: &str,
         arguments: &str,
         path_scope: Option<&SubagentPathScope>,
-        virtual_tool: Option<VirtualTool>,
+        mode: Option<SubagentMode>,
+        call_id: &str,
     ) -> Result<ToolPreparation> {
-        let class = virtual_tool
-            .as_ref()
-            .map_or_else(|| self.permission_class(name), |tool| tool.class);
+        let delegation = is_subagent_tool_name(name);
+        let subagent = delegation || is_subagent_control_tool_name(name);
+        let class = if subagent {
+            classify_tool(name)
+        } else {
+            self.permission_class(name)
+        };
         let args: Value = match serde_json::from_str(arguments) {
             Ok(args) => args,
             Err(error) => {
@@ -86,21 +96,31 @@ impl ToolRegistry {
             class,
             error,
         };
-        if !virtual_tool
-            .as_ref()
-            .map_or_else(|| self.contains(name), |tool| tool.available)
-        {
-            return Ok(reject(args, ToolPreparationError::Unavailable));
-        }
-        if !virtual_tool
-            .as_ref()
-            .map_or_else(|| self.allows(name), |tool| tool.allowed)
-        {
-            return Ok(reject(
-                args,
-                ToolPreparationError::Scope(self.scope().rejection_message(name)),
-            ));
-        }
+        let target = if subagent {
+            let Some(mode) = mode else {
+                return Ok(reject(args, ToolPreparationError::Unavailable));
+            };
+            if (delegation && !self.allows_delegation(name, mode))
+                || (name == tool_names::TOOL_AGENT_SEND && mode != SubagentMode::Swarm)
+            {
+                return Ok(reject(args, ToolPreparationError::Unavailable));
+            }
+            ToolTarget::Subagent {
+                name: name.to_owned(),
+                request: ToolSubagentCall::prepare(name, &args, mode, Some(call_id.to_owned())),
+            }
+        } else {
+            let Some(handler) = self.handler(name) else {
+                return Ok(reject(args, ToolPreparationError::Unavailable));
+            };
+            if !self.allows(name) {
+                return Ok(reject(
+                    args,
+                    ToolPreparationError::Scope(self.scope().rejection_message(name)),
+                ));
+            }
+            ToolTarget::Handler(handler)
+        };
 
         let root = self.workspace().root();
         let writable = if matches!(name, tool_names::TOOL_FS_WRITE | tool_names::TOOL_FS_APPEND)
@@ -146,7 +166,7 @@ impl ToolRegistry {
                 Some(leaf.permission_resource(name)),
             )
         } else {
-            let resource = if virtual_tool.is_some_and(|tool| tool.delegation) {
+            let resource = if delegation {
                 None
             } else {
                 permission_resource_for_tool(root, name, &args)
@@ -163,6 +183,7 @@ impl ToolRegistry {
                 .all(|path| self.is_trusted_artifact_path(Path::new(path)))
         });
         Ok(ToolPreparation::Ready(PreparedToolCall {
+            target,
             args,
             class,
             resource,

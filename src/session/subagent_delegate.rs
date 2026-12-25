@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow, bail};
@@ -15,11 +14,33 @@ use crate::session::engine::{SessionEngineCommand, SessionEngineControl};
 use crate::subagent::{
     ChildCompletions, SubagentControl, SubagentFailureKind, SubagentPool, SubagentStatus,
 };
-use crate::tool::ToolResult;
+use crate::tool::{ToolResult, ToolSubagentCall, ToolSubagentControl};
 
 use super::events::{SessionTransportEvent, SessionTransportEventSender};
 use super::formatting::compact_subagent_summary;
 use super::subagent_event_sender;
+
+pub(crate) fn launch_subagent_call(
+    parent: &Agent,
+    delegate: &dyn SubagentDelegate,
+    call: ToolSubagentCall,
+) -> BoxFuture<'static, Result<ToolResult>> {
+    match call {
+        ToolSubagentCall::Launch {
+            agent_name,
+            invocation,
+        } => delegate.run_named(parent, agent_name, invocation),
+        ToolSubagentCall::Control(command) => delegate.control(command),
+        ToolSubagentCall::Send {
+            session_id,
+            message,
+        } => Box::pin(std::future::ready(delegate.send(
+            parent,
+            &session_id,
+            &message,
+        ))),
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct RunnerSubagentDelegate {
@@ -305,53 +326,33 @@ impl SubagentDelegate for RunnerSubagentDelegate {
         self.runtime.take_member_message(root, &first.session_id)
     }
 
-    fn send<'a>(
-        &'a self,
-        parent: &'a Agent,
-        args: &'a serde_json::Value,
-    ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolResult>> + Send + 'a>> {
-        Box::pin(async move {
-            self.prepare(parent)?;
-            let object = args
-                .as_object()
-                .ok_or_else(|| anyhow!("agent__send requires an object"))?;
-            anyhow::ensure!(
-                object.len() == 2,
-                "agent__send requires session_id and message"
-            );
-            let target = args["session_id"]
-                .as_str()
-                .filter(|target| !target.trim().is_empty())
-                .ok_or_else(|| anyhow!("session_id must not be empty"))?;
-            let message = args["message"]
-                .as_str()
-                .ok_or_else(|| anyhow!("message must be a string"))?;
-            let pending = match self.runtime.enqueue_member_message(
-                &self.sessions_dir,
-                &self.parent_records()?,
-                target,
-                message,
-            ) {
-                Ok(pending) => pending,
-                Err(error) => {
-                    if let Some(capacity) =
-                        error.downcast_ref::<crate::subagent::SubagentCapacityExceeded>()
-                    {
-                        return Ok(Self::capacity_result(
-                            crate::tool_names::TOOL_AGENT_SEND,
-                            None,
-                            Some(target.to_string()),
-                            capacity,
-                        ));
-                    }
-                    return Err(error);
+    fn send(&self, parent: &Agent, target: &str, message: &str) -> Result<ToolResult> {
+        self.prepare(parent)?;
+        let pending = match self.runtime.enqueue_member_message(
+            &self.sessions_dir,
+            &self.parent_records()?,
+            target,
+            message,
+        ) {
+            Ok(pending) => pending,
+            Err(error) => {
+                if let Some(capacity) =
+                    error.downcast_ref::<crate::subagent::SubagentCapacityExceeded>()
+                {
+                    return Ok(Self::capacity_result(
+                        crate::tool_names::TOOL_AGENT_SEND,
+                        None,
+                        Some(target.to_string()),
+                        capacity,
+                    ));
                 }
-            };
-            Ok(ToolResult::ok(
-                crate::tool_names::TOOL_AGENT_SEND,
-                json!({"session_id": target, "accepted":true,"queued":pending}),
-            ))
-        })
+                return Err(error);
+            }
+        };
+        Ok(ToolResult::ok(
+            crate::tool_names::TOOL_AGENT_SEND,
+            json!({"session_id": target, "accepted":true,"queued":pending}),
+        ))
     }
 
     fn for_child(
@@ -392,12 +393,9 @@ impl SubagentDelegate for RunnerSubagentDelegate {
         Ok(completed)
     }
 
-    fn control<'a>(
-        &'a self,
-        tool_name: &'a str,
-        args: &'a serde_json::Value,
-    ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolResult>> + Send + 'a>> {
-        Box::pin(async move { self.subagent_control().control(tool_name, args).await })
+    fn control(&self, command: ToolSubagentControl) -> BoxFuture<'static, Result<ToolResult>> {
+        let control = self.subagent_control();
+        Box::pin(async move { control.control(command).await })
     }
 
     fn run_named(

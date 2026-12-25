@@ -1720,11 +1720,11 @@ impl SubagentDelegate for RecordingControlDelegate {
         })
     }
 
-    fn control<'a>(
-        &'a self,
-        tool_name: &'a str,
-        _args: &'a Value,
-    ) -> Pin<Box<dyn Future<Output = Result<ToolResult>> + Send + 'a>> {
+    fn control(
+        &self,
+        command: crate::tool::ToolSubagentControl,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolResult>> + Send>> {
+        let tool_name = command.name();
         let calls = Arc::clone(&self.calls);
         let tool_name = tool_name.to_string();
         Box::pin(async move {

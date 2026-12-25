@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -32,10 +32,9 @@ use crate::session::authorization::SessionAuthorization;
 use crate::tool::ToolScope;
 use crate::tool::skill::{SkillResourceListTool, SkillResourceReadTool, SkillTool};
 use crate::tool::{
-    NormalizedSubagentInput, QuestionCallback, QuestionRequest, QuestionResponse,
-    SubagentPathScope, ToolExecutionContext, ToolHandler, ToolParallelism, ToolPreparation,
-    ToolRegistry, ToolResult, is_delegation_path_scoped_tool, normalize_subagent_input,
-    subagent_parameters_schema,
+    QuestionCallback, QuestionRequest, QuestionResponse, SubagentPathScope, ToolExecutionContext,
+    ToolHandler, ToolParallelism, ToolPreparation, ToolRegistry, ToolResult, ToolSubagentControl,
+    is_delegation_path_scoped_tool,
 };
 use crate::tool_names;
 use crate::user_content::UserMessageContent;
@@ -71,14 +70,15 @@ pub(crate) use auto_review::{AutoReviewService, REVIEW_INSTRUCTIONS, REVIEW_OUTC
 
 #[cfg(test)]
 pub(crate) use crate::event_store::{CompactionCheckpoint, CompactionFileOperations};
+#[cfg(test)]
+use crate::tool::NormalizedSubagentInput;
+pub use crate::tool::SubagentInvocation;
+pub(crate) use crate::tool::subagent::{
+    agent_name_for_subagent_tool, is_subagent_control_tool_name, is_subagent_tool_name,
+    subagent_tool_name_for_agent_name,
+};
 pub use crate::workflow_state::{TodoItem, TodoStatus};
 pub use catalog::{AgentFactory, AgentTemplate};
-pub(crate) use catalog::{
-    SUBAGENT_CATALOG, agent_name_for_subagent_tool, is_subagent_tool_name,
-    subagent_catalog_entry_by_tool_name, subagent_tool_name_for_agent_name,
-};
-#[allow(unused_imports)]
-pub(crate) use catalog::{SubagentCatalogEntry, subagent_catalog_entry_by_agent_name};
 #[cfg(test)]
 pub(crate) use events::ContextCompactionEvent;
 pub use events::{
@@ -505,12 +505,11 @@ pub trait SubagentDelegate: Send + Sync {
         Ok(None)
     }
 
-    fn send<'a>(
-        &'a self,
-        _parent: &'a Agent,
-        args: &'a Value,
-    ) -> Pin<Box<dyn Future<Output = Result<ToolResult>> + Send + 'a>> {
-        self.control(tool_names::TOOL_AGENT_SEND, args)
+    fn send(&self, _parent: &Agent, _session_id: &str, _message: &str) -> Result<ToolResult> {
+        Ok(ToolResult::err(
+            tool_names::TOOL_AGENT_SEND,
+            "agent__send is unavailable in this subagent runtime",
+        ))
     }
 
     fn for_child(
@@ -534,28 +533,18 @@ pub trait SubagentDelegate: Send + Sync {
         invocation: SubagentInvocation,
     ) -> Pin<Box<dyn Future<Output = Result<ToolResult>> + Send>>;
 
-    fn control<'a>(
-        &'a self,
-        tool_name: &'a str,
-        _args: &'a Value,
-    ) -> Pin<Box<dyn Future<Output = Result<ToolResult>> + Send + 'a>> {
+    fn control(
+        &self,
+        command: ToolSubagentControl,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolResult>> + Send>> {
+        let name = command.name();
         Box::pin(async move {
             Ok(ToolResult::err(
-                tool_name,
-                format!("{tool_name} is unavailable in this subagent runtime"),
+                name,
+                format!("{name} is unavailable in this subagent runtime"),
             ))
         })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubagentInvocation {
-    pub input: NormalizedSubagentInput,
-    pub model: Option<ModelRoute>,
-    pub prompt: String,
-    /// Stable identity of the parent subagent tool call, when launched by a tool.
-    /// Direct slash delegation intentionally has no parent call.
-    pub parent_tool_call_id: Option<String>,
 }
 
 pub use crate::event_store::{ConversationMessage, ConversationRole};
@@ -2047,16 +2036,7 @@ impl Agent {
             model.supports_input_images = route.capabilities.input_images;
             model.supports_input_pdf = route.capabilities.input_pdf;
         }
-        let mut tools = self.tools.specs();
-        tools.retain(|spec| !is_subagent_tool_name(&spec.name));
-        tools.extend(
-            self.subagent_tool_specs()
-                .into_iter()
-                .filter(|spec| is_executable_tool(self, &spec.name)),
-        );
-        if self.subagent_delegate.is_some() {
-            tools.extend(subagent_control_tool_specs(self.subagents_policy().mode));
-        }
+        let tools = self.tool_definitions();
         let policy = ProtectedContextPolicy::from_configured_reserve(
             None,
             effective_input_budget_tokens(&model, &tools),
@@ -3148,157 +3128,30 @@ impl Agent {
     }
 
     #[cfg(test)]
-    async fn execute_subagent_tool(&self, tool_name: &str, args: &Value) -> ToolResult {
-        self.execute_subagent_tool_for_call(tool_name, args, None)
-            .await
-    }
-
-    #[cfg(test)]
     pub(crate) async fn execute_subagent_control_tool_for_test(
         &self,
         tool_name: &str,
         args: &Value,
     ) -> ToolResult {
-        self.execute_subagent_tool_for_call(tool_name, args, None)
+        tool_execution::execute_control_for_test(self, tool_name, args)
             .await
+            .unwrap()
     }
 
-    #[cfg(test)]
-    pub(crate) async fn execute_subagent_tool_with_parent_call_for_test(
-        &self,
-        tool_name: &str,
-        args: &Value,
-        parent_tool_call_id: String,
-    ) -> ToolResult {
-        self.execute_subagent_tool_for_call(tool_name, args, Some(parent_tool_call_id))
-            .await
-    }
-
-    async fn execute_subagent_tool_for_call(
-        &self,
-        tool_name: &str,
-        args: &Value,
-        parent_tool_call_id: Option<String>,
-    ) -> ToolResult {
-        let Some(delegate) = self.subagent_delegate.clone() else {
-            return ToolResult::err(
-                tool_name,
-                format!("{tool_name} is unavailable outside a subagent-capable runtime"),
-            );
-        };
-
-        if tool_name == tool_names::TOOL_AGENT_SEND {
-            if self.subagents_policy().mode != crate::configuration::SubagentMode::Swarm {
-                return ToolResult::err(tool_name, "member messaging requires swarm mode");
-            }
-            return match delegate.send(self, args).await {
-                Ok(result) => result,
-                Err(error) => ToolResult::err(tool_name, error.to_string()),
-            };
-        }
-        if is_subagent_control_tool_name(tool_name) {
-            return match delegate.control(tool_name, args).await {
-                Ok(result) => result,
-                Err(error) => ToolResult::err(tool_name, error.to_string()),
-            };
-        }
-
-        self.start_subagent_tool_for_call(tool_name, args, parent_tool_call_id)
-            .await
-    }
-
-    fn start_subagent_tool_for_call(
-        &self,
-        tool_name: &str,
-        args: &Value,
-        parent_tool_call_id: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = ToolResult> + Send>> {
-        let prepared = (|| -> Result<_> {
-            let delegate = self.subagent_delegate.as_ref().ok_or_else(|| {
-                anyhow!("{tool_name} is unavailable outside a subagent-capable runtime")
-            })?;
-            let input = normalize_subagent_input(tool_name, args)?;
-            let prompt = self.render_subagent_prompt(tool_name, &input);
-            let model = input.model.as_deref().map(ModelRoute::parse).transpose()?;
-            let invocation = SubagentInvocation {
-                input,
-                model,
-                prompt,
-                parent_tool_call_id,
-            };
-            let agent_name = agent_name_for_subagent_tool(tool_name)
-                .ok_or_else(|| anyhow!("unknown subagent tool: {tool_name}"))?;
-            Ok(delegate.run_named(self, agent_name, invocation))
-        })();
-        let tool_name = tool_name.to_string();
-        Box::pin(async move {
-            match prepared {
-                Ok(completion) => completion
-                    .await
-                    .unwrap_or_else(|error| ToolResult::err(&tool_name, error.to_string())),
-                Err(error) => ToolResult::err(&tool_name, error.to_string()),
-            }
-        })
-    }
-
-    fn render_subagent_prompt(&self, tool_name: &str, input: &NormalizedSubagentInput) -> String {
-        input.render_for_delegate(tool_name)
-    }
-
-    fn subagent_tool_specs(&self) -> Vec<crate::request_builder::ToolSpec> {
-        SUBAGENT_CATALOG
-            .iter()
-            .map(|entry| {
-                let mut parameters = subagent_parameters_schema(entry.task_description);
-                let allowed_models = self
-                    .subagent_child_factory
-                    .as_ref()
-                    .map(|factory| factory.allowed_models(entry.agent_name))
-                    .unwrap_or_default();
-                let routes_description = if allowed_models.is_empty() {
-                    "省略或传 null 使用默认路由。该专家的 allowed_models 为空，不能显式覆盖 model。"
-                        .to_string()
-                } else {
-                    format!(
-                        "省略或传 null 使用默认路由。仅可显式选择该专家的以下 provider/model 路由，首项为默认路由。\n{}",
-                        allowed_models
-                            .iter()
-                            .map(ModelRoute::display_name)
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    )
-                };
-                let description = &mut parameters["properties"]["model"]["description"];
-                *description = Value::String(format!(
-                    "{} {routes_description}",
-                    description.as_str().expect("model description is a string")
-                ));
-                crate::request_builder::ToolSpec {
-                    name: entry.tool_name.to_string(),
-                    description: entry.tool_description.to_string(),
-                    parameters,
-                    strict: true,
-                    origin: crate::request_builder::ToolOrigin::Builtin,
-                }
-            })
-            .collect()
+    fn delegation_mode(&self) -> Option<crate::configuration::SubagentMode> {
+        self.subagent_delegate
+            .as_ref()
+            .map(|_| self.subagents_policy().mode)
     }
 
     fn tool_definitions(&self) -> Vec<crate::request_builder::ToolSpec> {
-        let mut specs = self.tools.specs();
-        // ToolRegistry retains a pair of subagent handlers for validation and
-        // scope compatibility. Catalog tools are advertised only when their delegate
-        // is executable, exactly as they are checked at execution time.
-        specs.retain(|spec| !is_subagent_tool_name(&spec.name));
-        specs.extend(
-            self.subagent_tool_specs()
-                .into_iter()
-                .filter(|spec| is_executable_tool(self, &spec.name)),
-        );
-        if self.subagent_delegate.is_some() {
-            specs.extend(subagent_control_tool_specs(self.subagents_policy().mode));
-        }
-        specs
+        self.tools
+            .specs_with_subagents(self.delegation_mode(), |agent_name| {
+                self.subagent_child_factory
+                    .as_ref()
+                    .map(|factory| factory.allowed_models(agent_name))
+                    .unwrap_or_default()
+            })
     }
 
     #[cfg(test)]
@@ -3600,10 +3453,10 @@ impl Agent {
     }
 
     fn delegation_prelude_message(&self) -> Option<PromptMessage> {
-        self.subagent_delegate.as_ref()?;
-        let agents = SUBAGENT_CATALOG
-            .iter()
-            .filter(|entry| is_executable_tool(self, entry.tool_name))
+        let mode = self.delegation_mode()?;
+        let agents = self
+            .tools
+            .visible_delegates(mode)
             .map(|entry| entry.agent_name)
             .collect::<Vec<_>>()
             .join("、");
@@ -3992,136 +3845,6 @@ impl Drop for AgentQuestionHandlerGuard<'_> {
     fn drop(&mut self) {
         self.agent.question_handler = self.previous.take();
     }
-}
-
-/// A tool is executable only if a registry handler exists, or it is a catalogued
-/// subagent tool backed by an installed delegate. Keep this shared predicate in
-/// step with tool advertisement so a model cannot request a virtual tool that
-/// will only fail after approval.
-fn is_executable_tool(agent: &Agent, tool_name: &str) -> bool {
-    if is_subagent_control_tool_name(tool_name) {
-        return agent.subagent_delegate.is_some()
-            && (tool_name != tool_names::TOOL_AGENT_SEND
-                || agent.subagents_policy().mode == crate::configuration::SubagentMode::Swarm);
-    }
-    match subagent_catalog_entry_by_tool_name(tool_name) {
-        Some(_) => agent.subagent_delegate.is_some() && tool_scope_allows(agent, tool_name),
-        None => agent.tools.contains(tool_name),
-    }
-}
-
-fn tool_scope_allows(agent: &Agent, tool_name: &str) -> bool {
-    agent.tools.allows(tool_name)
-        || is_subagent_control_tool_name(tool_name)
-        || (agent.subagents_policy().mode == crate::configuration::SubagentMode::Swarm
-            && is_read_only_subagent_tool_name(tool_name))
-}
-
-fn subagent_tool_permission_class(tool_name: &str) -> Option<crate::tool::ToolPermissionClass> {
-    if is_subagent_control_tool_name(tool_name) {
-        return Some(crate::tool::ToolPermissionClass::Preview);
-    }
-    subagent_catalog_entry_by_tool_name(tool_name)?;
-    crate::tool::tool_class(tool_name).map(|class| class.permission)
-}
-
-fn is_read_only_subagent_tool_name(name: &str) -> bool {
-    subagent_catalog_entry_by_tool_name(name).is_some()
-        && crate::tool::tool_class(name).is_some_and(|class| class.effect == ToolEffectKind::Read)
-}
-
-pub(crate) fn is_subagent_control_tool_name(name: &str) -> bool {
-    matches!(
-        name,
-        tool_names::TOOL_AGENT_JOBS
-            | tool_names::TOOL_AGENT_STATUS
-            | tool_names::TOOL_AGENT_WAIT
-            | tool_names::TOOL_AGENT_CANCEL
-            | tool_names::TOOL_AGENT_SEND
-    )
-}
-
-fn subagent_control_tool_specs(
-    mode: crate::configuration::SubagentMode,
-) -> Vec<crate::request_builder::ToolSpec> {
-    let mut specs = vec![
-        crate::request_builder::ToolSpec {
-            name: tool_names::TOOL_AGENT_JOBS.into(),
-            description: if mode == crate::configuration::SubagentMode::Swarm {
-                "List root and all-depth swarm member identities and latest statuses."
-            } else {
-                "List subagent jobs for the current parent session, including active and terminal runs."
-            }.into(),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {},
-                "required": [],
-                "additionalProperties": false
-            }),
-            strict: true,
-            origin: crate::request_builder::ToolOrigin::Builtin,
-        },
-        crate::request_builder::ToolSpec {
-            name: tool_names::TOOL_AGENT_STATUS.into(),
-            description: if mode == crate::configuration::SubagentMode::Swarm {
-                "Get identity and status for a historical run_id or the latest state for a session_id, including the root. Supply exactly one selector."
-            } else {
-                "Get one existing subagent run by run_id without starting or taking over work."
-            }.into(),
-            parameters: if mode == crate::configuration::SubagentMode::Swarm {
-                serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "run_id": {"type": "string", "minLength": 1, "pattern": "\\S"},
-                        "session_id": {"type": "string", "minLength": 1, "pattern": "\\S"}
-                    },
-                    "additionalProperties": false
-                })
-            } else {
-                subagent_run_id_schema()
-            },
-            strict: mode != crate::configuration::SubagentMode::Swarm,
-            origin: crate::request_builder::ToolOrigin::Builtin,
-        },
-        crate::request_builder::ToolSpec {
-            name: tool_names::TOOL_AGENT_WAIT.into(),
-            description: "Bring one active background subagent run to the foreground and block until it reaches a terminal state.".into(),
-            parameters: subagent_run_id_schema(),
-            strict: true,
-            origin: crate::request_builder::ToolOrigin::Builtin,
-        },
-        crate::request_builder::ToolSpec {
-            name: tool_names::TOOL_AGENT_CANCEL.into(),
-            description: "Request cancellation of one active subagent run by run_id.".into(),
-            parameters: subagent_run_id_schema(),
-            strict: true,
-            origin: crate::request_builder::ToolOrigin::Builtin,
-        },
-    ];
-    if mode == crate::configuration::SubagentMode::Swarm {
-        specs.push(crate::request_builder::ToolSpec {
-            name: tool_names::TOOL_AGENT_SEND.into(),
-            description: "Queue a message for a session_id in this swarm. Accepted means queued, not processed.".into(),
-            parameters: serde_json::json!({"type":"object","properties":{
-                "session_id":{"type":"string","minLength":1},
-                "message":{"type":"string","minLength":1}
-            },"required":["session_id","message"],"additionalProperties":false}),
-            strict: true,
-            origin: crate::request_builder::ToolOrigin::Builtin,
-        });
-    }
-    specs
-}
-
-fn subagent_run_id_schema() -> Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "run_id": {"type": "string", "minLength": 1}
-        },
-        "required": ["run_id"],
-        "additionalProperties": false
-    })
 }
 
 fn classify_child_validation_entries(entries: &[String]) -> (usize, usize) {

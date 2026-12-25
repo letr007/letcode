@@ -253,7 +253,7 @@ mod integration_tests {
             }
         }
         let jobs = delegate
-            .control(crate::tool_names::TOOL_AGENT_JOBS, &json!({}))
+            .control(ToolSubagentControl::Jobs)
             .await
             .unwrap()
             .data
@@ -285,10 +285,7 @@ mod integration_tests {
             .record_turn_started(crate::agent::TurnStartedEvent { turn_id: 1 })
             .unwrap();
         let active_root = delegate
-            .control(
-                crate::tool_names::TOOL_AGENT_STATUS,
-                &json!({"session_id": root_id}),
-            )
+            .control(ToolSubagentControl::StatusSession(root_id.clone()))
             .await
             .unwrap()
             .data
@@ -312,7 +309,14 @@ mod integration_tests {
             (json!({"session_id": archived_id}), "completed"),
         ] {
             let status = delegate
-                .control(crate::tool_names::TOOL_AGENT_STATUS, &selector)
+                .control(
+                    ToolSubagentControl::parse(
+                        crate::tool_names::TOOL_AGENT_STATUS,
+                        &selector,
+                        SubagentMode::Swarm,
+                    )
+                    .unwrap(),
+                )
                 .await
                 .unwrap();
             assert!(status.ok);
@@ -326,10 +330,12 @@ mod integration_tests {
             json!({"other":"x"}),
         ] {
             assert!(
-                delegate
-                    .control(crate::tool_names::TOOL_AGENT_STATUS, &args)
-                    .await
-                    .is_err()
+                ToolSubagentControl::parse(
+                    crate::tool_names::TOOL_AGENT_STATUS,
+                    &args,
+                    SubagentMode::Swarm
+                )
+                .is_err()
             );
         }
         let child_delegate = delegate
@@ -346,7 +352,14 @@ mod integration_tests {
             crate::tool_names::TOOL_AGENT_CANCEL,
         ] {
             let result = child_delegate
-                .control(tool, &json!({"run_id": "child-2-run"}))
+                .control(
+                    ToolSubagentControl::parse(
+                        tool,
+                        &json!({"run_id": "child-2-run"}),
+                        SubagentMode::Swarm,
+                    )
+                    .unwrap(),
+                )
                 .await
                 .unwrap();
             assert!(!result.ok);
@@ -414,10 +427,9 @@ mod integration_tests {
         let other_records = read_records(other.path()).unwrap();
         assert!(
             !delegate
-                .control(
-                    crate::tool_names::TOOL_AGENT_STATUS,
-                    &json!({"session_id": other.session_id()})
-                )
+                .control(ToolSubagentControl::StatusSession(
+                    other.session_id().to_owned()
+                ))
                 .await
                 .unwrap()
                 .ok

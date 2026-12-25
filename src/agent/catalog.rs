@@ -1,54 +1,8 @@
 use crate::agent::{REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA};
 use crate::permission::PermissionMode;
 use crate::tool::ToolScope;
-use crate::tool_names;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SubagentCatalogEntry {
-    pub agent_name: &'static str,
-    pub tool_name: &'static str,
-    pub task_description: &'static str,
-    pub tool_description: &'static str,
-}
-
-pub(crate) const SUBAGENT_CATALOG: &[SubagentCatalogEntry] = &[
-    SubagentCatalogEntry {
-        agent_name: "explorer",
-        tool_name: tool_names::TOOL_AGENT_EXPLORE,
-        task_description: "要在本地工作区查明的事实",
-        tool_description: "委派 explorer 在本地工作区查明事实：代码位置、调用关系、git 历史和配置现状。只报告事实，不下判断。",
-    },
-    SubagentCatalogEntry {
-        agent_name: "fixer",
-        tool_name: tool_names::TOOL_AGENT_FIXER,
-        task_description: "要实施的改动及其做法",
-        tool_description: "委派 fixer 按给定做法实施改动并验证。做法由委派方决定。",
-    },
-    SubagentCatalogEntry {
-        agent_name: "oracle",
-        tool_name: tool_names::TOOL_AGENT_ORACLE,
-        task_description: "要判断的对象和问题",
-        tool_description: "委派 oracle 对现有对象下判断：诊断原因、比较给定方案、评估风险、审查改动。",
-    },
-    SubagentCatalogEntry {
-        agent_name: "designer",
-        tool_name: tool_names::TOOL_AGENT_DESIGNER,
-        task_description: "需要方案的对象和约束",
-        tool_description: "委派 designer 为待建或待改的部分提出方案：接口、结构、命名、改动边界或界面交互。",
-    },
-    SubagentCatalogEntry {
-        agent_name: "librarian",
-        tool_name: tool_names::TOOL_AGENT_LIBRARIAN,
-        task_description: "要在工作区以外查明的事实",
-        tool_description: "委派 librarian 查明工作区以外的事实：官方文档、库与框架的行为、规范和版本差异。",
-    },
-    SubagentCatalogEntry {
-        agent_name: "general",
-        tool_name: tool_names::TOOL_AGENT_GENERAL,
-        task_description: "要完成的任务",
-        tool_description: "委派 general 独立完成一项任务，自行调查、决定做法、实施并验证。",
-    },
-];
+#[cfg(test)]
+use crate::tool::subagent::SUBAGENT_CATALOG;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentTemplate {
@@ -199,34 +153,6 @@ impl AgentTemplate {
 }
 
 pub struct AgentFactory;
-
-pub(crate) fn is_subagent_tool_name(name: &str) -> bool {
-    agent_name_for_subagent_tool(name).is_some()
-}
-
-pub(crate) fn agent_name_for_subagent_tool(tool_name: &str) -> Option<&'static str> {
-    subagent_catalog_entry_by_tool_name(tool_name).map(|entry| entry.agent_name)
-}
-
-pub(crate) fn subagent_tool_name_for_agent_name(agent_name: &str) -> Option<&'static str> {
-    subagent_catalog_entry_by_agent_name(agent_name).map(|entry| entry.tool_name)
-}
-
-pub(crate) fn subagent_catalog_entry_by_tool_name(
-    tool_name: &str,
-) -> Option<&'static SubagentCatalogEntry> {
-    SUBAGENT_CATALOG
-        .iter()
-        .find(|entry| entry.tool_name == tool_name)
-}
-
-pub(crate) fn subagent_catalog_entry_by_agent_name(
-    agent_name: &str,
-) -> Option<&'static SubagentCatalogEntry> {
-    SUBAGENT_CATALOG
-        .iter()
-        .find(|entry| entry.agent_name == agent_name)
-}
 
 #[cfg(test)]
 #[path = "../../tests/internal/agent/catalog/tests.rs"]

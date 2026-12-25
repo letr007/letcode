@@ -5,6 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 use tracing::{debug, warn};
 
+use super::prepare::ToolTarget;
+use super::{PreparedToolCall, ToolSubagentCall};
 use super::{
     ToolExecutionContext, ToolHandler, ToolOutputEmitter, ToolOutputStream, ToolParallelism,
     ToolResult,
@@ -13,6 +15,7 @@ use crate::context_history::{HistoryCursor, HistorySearchEntry};
 use crate::request_builder::ToolSpec;
 use crate::tool::{ToolPermissionClass, ToolScope, classify_tool};
 use crate::workspace::Workspace;
+use futures_util::future::BoxFuture;
 
 pub(super) type HistoryQuery =
     Arc<dyn Fn(&HistoryCursor) -> Result<Vec<HistorySearchEntry>> + Send + Sync>;
@@ -182,8 +185,56 @@ impl ToolRegistry {
         &self.parallelism_overrides
     }
 
+    #[cfg(test)]
     pub fn contains(&self, name: &str) -> bool {
         self.tools.contains_key(name)
+    }
+
+    pub(super) fn handler(&self, name: &str) -> Option<Arc<dyn ToolHandler>> {
+        self.tools.get(name).cloned()
+    }
+
+    pub(crate) fn dispatch(
+        &self,
+        prepared: PreparedToolCall,
+        context: ToolExecutionContext,
+        launch: impl FnOnce(ToolSubagentCall) -> BoxFuture<'static, Result<ToolResult>>,
+    ) -> ToolExecution {
+        let (target, args, context) = prepared.into_execution(context);
+        match target {
+            ToolTarget::Handler(tool) => self.registered(tool, args, context),
+            ToolTarget::Subagent { name, request } => {
+                let execution = request.map(launch);
+                ToolExecution::Subagent(Box::pin(async move {
+                    let result = match execution {
+                        Ok(task) => task.await,
+                        Err(error) => Err(error),
+                    };
+                    result.unwrap_or_else(|error| ToolResult::err(name, error.to_string()))
+                }))
+            }
+        }
+    }
+
+    fn registered(
+        &self,
+        tool: Arc<dyn ToolHandler>,
+        args: Value,
+        mut context: ToolExecutionContext,
+    ) -> ToolExecution {
+        context.history_query = self
+            .storage
+            .as_ref()
+            .map(|storage| Arc::clone(&storage.history));
+        ToolExecution::Registered {
+            tool,
+            args,
+            context,
+            sessions_dir: self
+                .storage
+                .as_ref()
+                .map(|storage| Arc::clone(&storage.sessions_dir)),
+        }
     }
 
     #[cfg(test)]
@@ -192,6 +243,7 @@ impl ToolRegistry {
             .await
     }
 
+    #[cfg(test)]
     pub async fn call_with_context(
         &self,
         name: &str,
@@ -202,15 +254,14 @@ impl ToolRegistry {
         self.call_streaming(name, args, context, &mut emit).await
     }
 
+    #[cfg(test)]
     pub async fn call_streaming(
         &self,
         name: &str,
         args: Value,
-        mut context: ToolExecutionContext,
+        context: ToolExecutionContext,
         emit: ToolOutputEmitter<'_>,
     ) -> ToolResult {
-        debug!(tool_name = %name, args = %args, "calling tool");
-
         if !self.allows(name) {
             warn!(tool_name = %name, scope = %self.scope, "tool rejected by scope");
             return ToolResult::err(name, self.scope.rejection_message(name));
@@ -221,11 +272,41 @@ impl ToolRegistry {
             return ToolResult::err(name, format!("unknown tool: {name}"));
         };
 
+        self.registered(Arc::clone(tool), args, context)
+            .run_streaming(emit)
+            .await
+    }
+}
+
+pub(crate) enum ToolExecution {
+    Registered {
+        tool: Arc<dyn ToolHandler>,
+        args: Value,
+        context: ToolExecutionContext,
+        sessions_dir: Option<Arc<Path>>,
+    },
+    Subagent(BoxFuture<'static, ToolResult>),
+}
+
+impl ToolExecution {
+    pub(crate) async fn run(self) -> ToolResult {
+        let mut emit = |_stream: ToolOutputStream, _chunk: String| Ok(());
+        self.run_streaming(&mut emit).await
+    }
+
+    pub(crate) async fn run_streaming(self, emit: ToolOutputEmitter<'_>) -> ToolResult {
+        let (tool, args, context, sessions_dir) = match self {
+            Self::Subagent(task) => return task.await,
+            Self::Registered {
+                tool,
+                args,
+                context,
+                sessions_dir,
+            } => (tool, args, context, sessions_dir),
+        };
+        let name = tool.name();
+        debug!(tool_name = %name, args = %args, "calling tool");
         let history_cursor = context.history_cursor.clone();
-        context.history_query = self
-            .storage
-            .as_ref()
-            .map(|storage| Arc::clone(&storage.history));
         match tool.execute_streaming(args, context, emit).await {
             Ok(mut output) => {
                 if let Some(cursor) = history_cursor
@@ -233,7 +314,7 @@ impl ToolRegistry {
                         name,
                         &mut output,
                         &cursor.session_id,
-                        self.sessions_dir(),
+                        sessions_dir.as_deref(),
                     )
                     .await
                 {
