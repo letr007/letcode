@@ -186,7 +186,29 @@ pub async fn run_repl(
     skill_cards: Vec<SkillCard>,
 ) -> Result<()> {
     let ingress = engine.take_ingress();
-    let mut events = engine.take_event_egress().into_receiver();
+    let result = interactive_loop(
+        &ingress,
+        engine.take_event_egress().into_receiver(),
+        projection,
+        config,
+        sessions_dir,
+        initial_reasoning,
+        skill_cards,
+    )
+    .await;
+    let _ = ingress.shutdown();
+    result.and(engine.join().await)
+}
+
+async fn interactive_loop(
+    ingress: &SessionEngineIngress,
+    mut events: mpsc::UnboundedReceiver<SessionTransportEvent>,
+    projection: SessionEngineProjection,
+    config: &AppConfig,
+    sessions_dir: PathBuf,
+    initial_reasoning: Option<ModelReasoningEffort>,
+    skill_cards: Vec<SkillCard>,
+) -> Result<()> {
     let mut view = CliView::from_projection(projection, initial_reasoning);
     view.load_settings(config);
     let input_reader = TerminalInput::new();
@@ -291,7 +313,7 @@ pub async fn run_repl(
                 mode @ (PermissionMode::Safe | PermissionMode::Default | PermissionMode::Auto),
             ) => {
                 let outcome = submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -317,7 +339,7 @@ pub async fn run_repl(
 
                 if matches!(confirm.as_str(), "y" | "yes") {
                     let outcome = submit_and_wait(
-                        &ingress,
+                        ingress,
                         &mut events,
                         &mut view,
                         &mut renderer,
@@ -356,7 +378,7 @@ pub async fn run_repl(
             }
             ReplCommand::SetFastMode(tier) => {
                 submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -369,7 +391,7 @@ pub async fn run_repl(
             }
             ReplCommand::ToggleFastMode => {
                 submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -403,7 +425,7 @@ pub async fn run_repl(
                 let label = provider.model_label(&route.model);
                 let route_display_name = route.display_name();
                 submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -431,7 +453,7 @@ pub async fn run_repl(
             }
             ReplCommand::Resume(session_id) => {
                 submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -463,7 +485,7 @@ pub async fn run_repl(
             }
             ReplCommand::ReasoningSet(effort) => {
                 let outcome = submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -486,7 +508,7 @@ pub async fn run_repl(
             }
             ReplCommand::Compact => {
                 submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -499,7 +521,7 @@ pub async fn run_repl(
             }
             ReplCommand::ShowHistoryTree => {
                 submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -520,7 +542,7 @@ pub async fn run_repl(
                     continue;
                 }
                 submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -534,7 +556,7 @@ pub async fn run_repl(
             }
             ReplCommand::Rename(title) => {
                 submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -548,7 +570,7 @@ pub async fn run_repl(
             }
             ReplCommand::Undo => {
                 submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -561,7 +583,7 @@ pub async fn run_repl(
             }
             ReplCommand::Redo => {
                 submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -584,7 +606,7 @@ pub async fn run_repl(
             }
             ReplCommand::FakeSet(client) => {
                 submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -686,7 +708,7 @@ pub async fn run_repl(
                     .map(|index| routes[index].0.clone())
                     .collect();
                 submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -747,7 +769,7 @@ pub async fn run_repl(
                 println!("{}", t.t_fmt("cli.mcp_updating", &[("name", &name)]));
                 io::stdout().flush()?;
                 submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -898,7 +920,7 @@ pub async fn run_repl(
             }
             ReplCommand::NewSession => {
                 submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -914,7 +936,7 @@ pub async fn run_repl(
             }
             ReplCommand::Shell(command) => {
                 run_user_shell(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut renderer,
                     &mut view,
@@ -925,7 +947,7 @@ pub async fn run_repl(
             }
             ReplCommand::ShellPrompt => {
                 run_shell_mode(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut renderer,
                     &mut view,
@@ -939,7 +961,7 @@ pub async fn run_repl(
                     UserMessageContent::new(input, Vec::new()),
                 );
                 let outcome = submit_and_wait(
-                    &ingress,
+                    ingress,
                     &mut events,
                     &mut view,
                     &mut renderer,
@@ -957,8 +979,6 @@ pub async fn run_repl(
     }
 
     renderer.stop_activity()?;
-    let _ = ingress.shutdown();
-    engine.join().await?;
     Ok(())
 }
 

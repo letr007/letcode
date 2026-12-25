@@ -36,7 +36,8 @@ enum Removal<'a> {
     Delete,
 }
 
-struct SessionTemplate {
+struct Launcher {
+    factory: SessionFactory,
     workspace_dir: PathBuf,
     skills: Vec<SkillCardView>,
     push: Arc<PushManager>,
@@ -46,8 +47,7 @@ pub(crate) struct WebSessions {
     sessions: RwLock<HashMap<String, ManagedSession>>,
     default_session_id: RwLock<Option<String>>,
     closing: Mutex<HashMap<String, watch::Receiver<bool>>>,
-    factory: Option<SessionFactory>,
-    template: Option<SessionTemplate>,
+    launcher: Option<Arc<tokio::sync::Mutex<Launcher>>>,
     pub(super) manager: SessionManager,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -70,8 +70,7 @@ impl WebSessions {
             sessions: RwLock::new(sessions),
             default_session_id: RwLock::new(Some(initial_id)),
             closing: Mutex::new(HashMap::new()),
-            factory: None,
-            template: None,
+            launcher: None,
             manager,
             shutdown_tx,
         });
@@ -86,11 +85,14 @@ impl WebSessions {
         factory: Option<SessionFactory>,
     ) -> Arc<Self> {
         let (shutdown_tx, _) = watch::channel(false);
-        let template = SessionTemplate {
-            workspace_dir: initial.workspace_dir.clone(),
-            skills: initial.skills.clone(),
-            push: push.clone(),
-        };
+        let launcher = factory.map(|factory| {
+            Arc::new(tokio::sync::Mutex::new(Launcher {
+                factory,
+                workspace_dir: initial.workspace_dir.clone(),
+                skills: initial.skills.clone(),
+                push: push.clone(),
+            }))
+        });
         let session_id = initial.session_id.clone();
         let ingress = engine.take_ingress();
         let manager = ingress.manager().clone();
@@ -108,8 +110,7 @@ impl WebSessions {
             sessions: RwLock::new(sessions),
             default_session_id: RwLock::new(Some(session_id)),
             closing: Mutex::new(HashMap::new()),
-            factory,
-            template: Some(template),
+            launcher,
             manager,
             shutdown_tx,
         });
@@ -152,7 +153,7 @@ impl WebSessions {
                 {
                     return Ok(entry.bridge.clone());
                 }
-                if self.factory.is_none()
+                if self.launcher.is_none()
                     && let Some(entry) = sessions
                         .values()
                         .find(|entry| entry.bridge.current_session_id() == id)
@@ -182,40 +183,39 @@ impl WebSessions {
         self: &Arc<Self>,
         settings: SessionInitialSettings,
     ) -> Result<Option<SessionActivatedResponse>, ApiError> {
-        let Some(factory) = self.factory.clone() else {
-            self.bridge_for(None)?.new_session().await?;
-            return Ok(None);
-        };
-        let spawned = tokio::task::spawn_blocking(move || factory(SessionLaunch::Create(settings)))
-            .await
-            .map_err(|error| ApiError::internal(format!("failed to create session: {error}")))?
-            .map_err(|error| {
-                if error.is::<InvalidInitialSetting>() {
-                    ApiError::bad_request(format!("{error:#}"))
-                } else {
-                    ApiError::internal(format!("{error:#}"))
-                }
-            })?;
-
-        let (_, bridge) = self.register_spawned_session(spawned)?;
-        let snapshot = bridge.snapshot();
-        Ok(Some(snapshot.into()))
+        self.launch(SessionLaunch::Create(settings)).await
     }
 
     pub(crate) async fn open_session(
         self: &Arc<Self>,
         session_id: String,
     ) -> Result<Option<SessionActivatedResponse>, ApiError> {
-        let session_id = session_id.trim().to_string();
+        let session_id = session_id.trim();
         if session_id.is_empty() {
             return Err(ApiError::bad_request("session_id must not be empty"));
         }
-        let Some(factory) = self.factory.clone() else {
-            self.bridge_for(None)?.resume_session(session_id).await?;
+        self.launch(SessionLaunch::Resume(session_id.into())).await
+    }
+
+    async fn launch(
+        self: &Arc<Self>,
+        launch: SessionLaunch,
+    ) -> Result<Option<SessionActivatedResponse>, ApiError> {
+        let Some(launcher) = &self.launcher else {
+            let bridge = self.bridge_for(None)?;
+            match launch {
+                SessionLaunch::Create(_) => bridge.new_session().await?,
+                SessionLaunch::Resume(id) => bridge.resume_session(id).await?,
+            }
             return Ok(None);
         };
-
-        if let Ok(existing) = self.bridge_for(Some(&session_id)) {
+        let launcher = launcher.clone().lock_owned().await;
+        if *self.shutdown_tx.borrow() {
+            return Err(ApiError::conflict("workspace is shutting down"));
+        }
+        if let SessionLaunch::Resume(id) = &launch
+            && let Ok(existing) = self.bridge_for(Some(id))
+        {
             let snapshot = existing.snapshot();
             *self
                 .default_session_id
@@ -224,75 +224,53 @@ impl WebSessions {
             return Ok(Some(snapshot.into()));
         }
 
-        let target = session_id.clone();
-        let spawned = tokio::task::spawn_blocking(move || factory(SessionLaunch::Resume(target)))
-            .await
-            .map_err(|error| ApiError::internal(format!("failed to open session: {error}")))?
-            .map_err(|error| {
+        let sessions = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let restoring = matches!(launch, SessionLaunch::Resume(_));
+            let spawned = (launcher.factory)(launch).map_err(|error| {
                 let message = error.to_string();
-                if message.contains("not found") || message.contains("no session") {
+                if error.is::<InvalidInitialSetting>() {
+                    ApiError::bad_request(format!("{error:#}"))
+                } else if restoring
+                    && (message.contains("not found") || message.contains("no session"))
+                {
                     ApiError::not_found(message)
-                } else if message.contains("session transcript is already open for writing") {
+                } else if restoring
+                    && message.contains("session transcript is already open for writing")
+                {
                     ApiError::conflict(message)
                 } else {
-                    ApiError::internal(message)
+                    ApiError::internal(format!("{error:#}"))
                 }
             })?;
-
-        let (_, bridge) = self.register_spawned_session(spawned)?;
-        let snapshot = bridge.snapshot();
-        Ok(Some(snapshot.into()))
+            let bridge = sessions.register_spawned_session(&launcher, spawned);
+            Ok(Some(bridge.snapshot().into()))
+        })
+        .await
+        .map_err(|error| ApiError::internal(format!("failed to start session: {error}")))?
     }
 
     fn register_spawned_session(
         self: &Arc<Self>,
+        launcher: &Launcher,
         mut spawned: StartedSession,
-    ) -> Result<(String, Arc<ServerBridge>), ApiError> {
-        let template = self
-            .template
-            .as_ref()
-            .ok_or_else(|| ApiError::internal("session manager missing template"))?;
+    ) -> Arc<ServerBridge> {
         let session_id = spawned.projection.session_id.clone();
-
-        {
-            let sessions = self.sessions.read().expect("sessions lock poisoned");
-            if let Some(existing) = sessions.get(&session_id) {
-                let bridge = existing.bridge.clone();
-                drop(sessions);
-                let _ = spawned.engine.take_ingress().shutdown();
-                *self
-                    .default_session_id
-                    .write()
-                    .expect("default_session_id lock poisoned") = Some(session_id.clone());
-                return Ok((session_id, bridge));
-            }
-        }
-
         let initial = ServerInitialState::for_session(
-            template.workspace_dir.clone(),
-            template.skills.clone(),
+            launcher.workspace_dir.clone(),
+            launcher.skills.clone(),
             spawned.projection,
             spawned.models,
             spawned.reasoning_effort,
         );
         let ingress = spawned.engine.take_ingress();
         let event_rx = spawned.engine.take_event_egress().into_receiver();
-        let bridge = ServerBridge::start(ingress, event_rx, initial, template.push.clone());
+        let bridge = ServerBridge::start(ingress, event_rx, initial, launcher.push.clone());
         if let Some(restored) = spawned.restored {
             bridge.apply_resumed_metadata(restored);
         }
 
         let mut sessions = self.sessions.write().expect("sessions lock poisoned");
-        if let Some(existing) = sessions.get(&session_id) {
-            let existing_bridge = existing.bridge.clone();
-            drop(sessions);
-            bridge.shutdown();
-            *self
-                .default_session_id
-                .write()
-                .expect("default_session_id lock poisoned") = Some(session_id.clone());
-            return Ok((session_id, existing_bridge));
-        }
         sessions.insert(
             session_id.clone(),
             ManagedSession {
@@ -306,7 +284,10 @@ impl WebSessions {
             .expect("default_session_id lock poisoned") = Some(session_id.clone());
         drop(sessions);
         bridge.attach(self);
-        Ok((session_id, bridge))
+        if *self.shutdown_tx.borrow() {
+            bridge.shutdown();
+        }
+        bridge
     }
 
     pub(crate) fn respond_permission(
@@ -378,7 +359,7 @@ impl WebSessions {
             return Err(ApiError::conflict("an explicit session ID is required"));
         }
         let mut sessions = self.sessions.write().expect("sessions lock poisoned");
-        let target = if self.factory.is_none() {
+        let target = if self.launcher.is_none() {
             sessions
                 .iter()
                 .find(|(_, entry)| entry.bridge.current_session_id() == id)
@@ -448,6 +429,9 @@ impl WebSessions {
     }
 
     pub(crate) async fn join(&self) {
+        if let Some(launcher) = &self.launcher {
+            drop(launcher.lock().await);
+        }
         let drained = {
             let mut sessions = self.sessions.write().expect("sessions lock poisoned");
             sessions.drain().map(|(_, entry)| entry).collect::<Vec<_>>()

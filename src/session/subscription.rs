@@ -382,6 +382,7 @@ impl Publication {
             return false;
         }
         state.closed = true;
+        state.directory = None;
         if let CloseReason::LogFailure(failure) = reason {
             state.broadcast(SessionTransportEvent::Error(super::ErrorEvent::new(
                 failure,

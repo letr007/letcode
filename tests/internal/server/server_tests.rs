@@ -1419,6 +1419,82 @@ async fn engine_exit_ends_detail_subscription_and_removes_the_active_session() {
 }
 
 #[tokio::test]
+async fn a_disconnected_request_leaves_the_opening_session_under_web_management() {
+    let tmp = TempDir::new().unwrap();
+    let manager = test_manager(tmp.path(), &tmp.path().join("sessions"));
+    let projection = SessionEngineProjection {
+        session_id: "initial".into(),
+        ..Default::default()
+    };
+    let initial = ServerInitialState::for_session(
+        tmp.path().into(),
+        vec![],
+        projection.clone(),
+        vec![],
+        None,
+    );
+    let (engine, _controls, _events) = SessionEngine::new_managed(manager.clone(), projection);
+    let started = Arc::new(tokio::sync::Notify::new());
+    let ready = started.clone();
+    let (release, waiting) = std::sync::mpsc::channel();
+    let waiting = std::sync::Mutex::new(waiting);
+    let factory_manager = manager.clone();
+    let (opened, mut instances) = mpsc::unbounded_channel();
+    let factory: SessionFactory = Arc::new(move |launch| {
+        let SessionLaunch::Resume(session_id) = launch else {
+            panic!("expected a resume")
+        };
+        let projection = SessionEngineProjection {
+            session_id: session_id.clone(),
+            ..Default::default()
+        };
+        let (engine, controls, events) =
+            SessionEngine::new_managed(factory_manager.clone(), projection.clone());
+        let id = factory_manager
+            .get(&session_id)
+            .unwrap()
+            .instance_id()
+            .to_string();
+        opened.send((id, controls, events)).unwrap();
+        ready.notify_one();
+        waiting
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(3))?;
+        Ok(StartedSession {
+            engine,
+            projection,
+            reasoning_effort: None,
+            restored: None,
+            models: vec![],
+        })
+    });
+    let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
+    let sessions = WebSessions::new(engine, initial, push, Some(factory));
+    let caller = sessions.clone();
+    let request = tokio::spawn(async move { caller.open_session("target".into()).await });
+    started.notified().await;
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    let (id, mut controls, _events) = instances.recv().await.unwrap();
+    release.send(()).unwrap();
+    let resumed = sessions
+        .open_session("target".into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resumed.instance_id, id);
+    assert!(instances.is_empty());
+    sessions.shutdown();
+    sessions.join().await;
+    assert!(matches!(
+        controls.try_recv(),
+        Ok(SessionEngineControl::Shutdown)
+    ));
+    assert!(manager.get("target").is_none());
+}
+
+#[tokio::test]
 async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
     let tmp = TempDir::new().expect("temp dir");
     let sessions_dir = tmp.path().join("sessions");

@@ -11,6 +11,41 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[path = "user_shell_tests.rs"]
 mod user_shell_tests;
 
+#[test]
+fn closing_during_a_setting_change_keeps_the_session_off_the_active_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = crate::session::SessionManager::new(
+        Arc::new(crate::workspace::Workspace::open(dir.path()).unwrap()),
+        dir.path().join("sessions"),
+    );
+    let (mut engine, ingress, events) = SessionEngine::new_published_in(
+        manager.clone(),
+        SessionEngineProjection {
+            session_id: "active".into(),
+            ..Default::default()
+        },
+    );
+    ingress
+        .submit(SessionCommand::ToggleMcpServer("local".into()))
+        .unwrap();
+    let SessionEngineControl::Command(command) =
+        engine.control_rx.as_mut().unwrap().try_recv().unwrap()
+    else {
+        panic!("expected the pending change");
+    };
+    let applying = events.begin_idle(&command).unwrap();
+    let mut list = manager.subscribe_list().unwrap();
+    assert!(list.items[0].active.is_some());
+    manager.close(&ingress.handle()).unwrap();
+    drop(applying);
+    assert!(matches!(
+        list.changes.try_recv(),
+        Ok(crate::session::SessionListUpdate::Inactive { .. })
+    ));
+    assert!(list.changes.is_empty());
+    assert!(manager.subscribe_list().unwrap().items.is_empty());
+}
+
 fn watched(config: &AppConfig) -> ConfigSnapshot {
     crate::configuration::Configuration::watch(config.clone())
         .unwrap()
