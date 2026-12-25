@@ -1196,21 +1196,20 @@ interface SessionSwitchedPayload {
 function handleSessionSwitched(payload: SessionSwitchedPayload): void {
   resetOutputRate();
   const transition = store.sessionTransition;
-  const localSwitch =
-    transition?.kind === "create" ||
-    (transition?.kind === "switch" && transition.sessionId === payload.session_id);
-  if (localSwitch) return;
   const { snapshot, messages } = payload;
   if (payload.session_id === currentSessionId() && snapshot && messages && isCurrentTarget(snapshotTarget(snapshot))) {
-    selection.begin();
-    deferredRecoveryGeneration = null;
+    const awaitingCreation = transition?.kind === "create" && !transition.sessionId;
+    if (!awaitingCreation) {
+      selection.begin();
+      deferredRecoveryGeneration = null;
+    }
     clearPendingSessionRequests();
     resetStreamText();
     setStore(produce((s) => {
       installSnapshot(s, snapshot);
       s.messages = messages.map(normalizeHistoryMessage);
       s.nextBefore = payload.next_before ?? null;
-      s.sessionTransition = null;
+      if (!awaitingCreation) s.sessionTransition = null;
       s.messageActionPending = null;
       s.retryBanner = null;
       s.compactionPreview = null;
@@ -1220,6 +1219,10 @@ function handleSessionSwitched(payload: SessionSwitchedPayload): void {
     void refreshChildSessions();
     return;
   }
+  const localSwitch =
+    transition?.kind === "create" ||
+    (transition?.kind === "switch" && transition.sessionId === payload.session_id);
+  if (localSwitch) return;
   setStore("messageActionPending", null);
   selection.commit(payload.session_id, selection.begin());
   deferredRecoveryGeneration = null;
@@ -1475,6 +1478,7 @@ async function activateSessionSnapshot(
         s.nextBefore = null;
         s.childSessions = [];
       }
+      if (s.sessionTransition?.kind === "create") s.sessionTransition.sessionId = sid;
       installSnapshot(s, snapshot);
       s.messageActionPending = null;
       s.retryBanner = null;

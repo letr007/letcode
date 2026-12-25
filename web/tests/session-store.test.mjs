@@ -517,6 +517,33 @@ for (const [target, messages, nextBefore] of [
   });
 }
 
+test("navigation during session activation replaces the pending history page and sets the reconnect cursor", async () => {
+  const page = deferred();
+  override = (url) => url.pathname === "/v1/sessions/B/messages" ? page.promise : undefined;
+  const switching = app.switchSession("B");
+  await until(() => latestSource().url.searchParams.get("session_id") === "B");
+  const source = latestSource();
+  const current = { id: "seq-1", role: "user", text: "current" };
+  const snapshot = makeSnapshot("B", 6);
+  source.emit("session_switched", {
+    seq: 6, session_id: "B", type: "session_switched",
+    payload: { session_id: "B", kind: "resumed", snapshot, messages: [current], next_before: null },
+  });
+  page.resolve(Response.json({
+    messages: [current, { id: "seq-3", role: "user", text: "undone" }], next_before: 3,
+  }));
+  await switching;
+  assert.equal(app.store.sessionTransition, null);
+  assert.equal(app.store.snapshot.latest_seq, 6);
+  assert.deepEqual(app.store.messages.map((message) => message.text), ["current"]);
+  assert.equal(app.store.nextBefore, null);
+  snapshots.set("B", snapshot);
+  source.onerror();
+  windowListeners.get("online")();
+  await until(() => latestSource() !== source);
+  assert.equal(latestSource().url.searchParams.get("after_seq"), "6");
+});
+
 test("recovery requested while activation finishes is applied after the transition", async () => {
   const pending = deferred();
   override = (url) => url.pathname === "/v1/sessions/B/messages"
