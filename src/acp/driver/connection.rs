@@ -369,7 +369,7 @@ fn open(
         }
     })?;
     let messages = if replay && let Some(restored) = started.restored.take() {
-        crate::session::engine::restored_redacted_messages(&id, &restored.protocol_frames)
+        crate::session::restore::restored_redacted_messages(&id, &restored.protocol_frames)
     } else {
         Vec::new()
     };
@@ -412,7 +412,7 @@ fn history(
         &[],
     )
     .map_err(internal)?;
-    Ok(crate::session::engine::restored_redacted_messages(
+    Ok(crate::session::restore::restored_redacted_messages(
         id,
         &restored.protocol_frames,
     ))

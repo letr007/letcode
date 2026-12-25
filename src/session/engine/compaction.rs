@@ -1,21 +1,18 @@
 use super::control::{
-    ManualCompactionNavigation, ManualCompactionOperation, SessionEngineCommand,
-    SessionEngineControl, reject_busy, select_manual_compaction_operation,
+    CommandQueue, ManualCompactionNavigation, ManualCompactionOperation, reject_busy,
 };
-use super::rehydrate_agent_from_transcript;
 use crate::agent::{Agent, AgentEvent, ManualCompactionOutcome};
 use crate::runtime_context::RuntimeActiveContext;
 use crate::session::child_view::ChildView;
 use crate::session::journal::persist_agent_event;
+use crate::session::restore::rehydrate_agent_from_transcript;
 use crate::session::runner::SessionTransportEventSender;
 use crate::session::{
     ErrorEvent, ErrorId, RuntimeContextDisposition, RuntimeContextUpdatedEvent,
     SessionTransportEvent, TokenUsageEvent, TranscriptRecorder, TurnOutcome,
 };
 use anyhow::{Result, anyhow};
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use tokio::sync::mpsc;
 
 struct Progress<'a> {
     transcript: &'a Arc<Mutex<TranscriptRecorder>>,
@@ -107,8 +104,7 @@ pub(super) async fn run(
     agent: &mut Agent,
     transcript: &Arc<Mutex<TranscriptRecorder>>,
     events: &SessionTransportEventSender,
-    control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
-    deferred_commands: &mut VecDeque<SessionEngineCommand>,
+    commands: &mut CommandQueue,
     view: &mut ChildView,
 ) -> bool {
     if !agent.has_runtime_snapshot_provider() {
@@ -128,11 +124,7 @@ pub(super) async fn run(
         loop {
             let operation = tokio::select! {
                 biased;
-                operation = select_manual_compaction_operation(
-                    control_rx,
-                    deferred_commands,
-                    compact.as_mut(),
-                ) => operation,
+                operation = commands.next_compaction(compact.as_mut()) => operation,
                 _ = view.refresh_when_due() => continue,
             };
             match operation {

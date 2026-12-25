@@ -3794,7 +3794,7 @@ mod integration_tests {
             .expect("assistant turn");
         assert!(agent.has_incomplete_tool_call_groups());
 
-        crate::session::engine::close_failed_turn(
+        crate::session::interrupt::close_failed_turn(
             &mut agent,
             &transcript,
             &crate::subagent::SubagentPool::new(),

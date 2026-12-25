@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::tui::state::McpDiscoveryState;
 use crate::user_content::{AttachmentMedia, UserAttachment};
 
@@ -147,18 +146,6 @@ fn split_shell_words(text: &str) -> Option<Vec<String>> {
         words.push(word);
     }
     Some(words)
-}
-
-pub(crate) fn session_title_from_records(records: &[TranscriptRecord]) -> Option<String> {
-    let session_id = records.first().map(|record| record.session_id.as_str());
-    records.iter().rev().find_map(|record| match &record.event {
-        TranscriptEvent::SessionTitle { title } => Some(
-            session_id
-                .map(|session_id| crate::redact::restore_session_text(session_id, title))
-                .unwrap_or_else(|| title.clone()),
-        ),
-        _ => None,
-    })
 }
 
 pub(crate) fn format_terminal_title(

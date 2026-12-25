@@ -66,7 +66,7 @@ fn mixed_history_keeps_its_representation_in_requests_and_journal() {
                 &format!("http://{address}/v1"),
             );
             agent.prelude = vec![PromptMessage::system("Do not change system@example.com")];
-            crate::session::engine::rehydrate_agent_from_transcript(&mut agent, &transcript)
+            crate::session::restore::rehydrate_agent_from_transcript(&mut agent, &transcript)
                 .unwrap();
             let (event_tx, mut event_rx) =
                 crate::session::runner::SessionTransportEventSender::channel();
@@ -129,7 +129,7 @@ fn mixed_history_keeps_its_representation_in_requests_and_journal() {
             server.await.unwrap();
             let before = serde_json::to_value(agent.active_history_items()).unwrap();
             agent.set_redaction_enabled(true);
-            crate::session::engine::rehydrate_agent_from_transcript(&mut agent, &transcript)
+            crate::session::restore::rehydrate_agent_from_transcript(&mut agent, &transcript)
                 .unwrap();
             assert_eq!(
                 serde_json::to_value(agent.active_history_items()).unwrap(),

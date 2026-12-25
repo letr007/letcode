@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::{AgentEvent, PrimaryRouteFactory};
-use crate::event_store::read_records;
+use crate::event_store::{TranscriptEvent, read_records};
 use crate::request_builder::ModelReasoningEffort;
 use crate::session::SessionEvent;
 use crate::session::runner::{
@@ -9,7 +9,7 @@ use crate::session::runner::{
 use crate::session::tasks::delivery::{
     emit_dropped_child_terminal, publish_background_completion, should_deliver_subagent_completion,
 };
-use crate::subagent::SubagentStatus;
+use crate::subagent::{SubagentJob, SubagentStatus};
 use crate::tool::ToolHandler;
 use std::fs;
 use std::sync::Arc;

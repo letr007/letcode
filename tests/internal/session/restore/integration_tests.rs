@@ -1,4 +1,5 @@
 use super::*;
+use crate::request_builder::HistoryItem;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1263,4 +1264,110 @@ fn resume_recovers_when_a_background_archive_moves_the_session() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn interrupt_rehydrates_agent_from_transcript() {
+    let base_dir = tempfile::tempdir().unwrap();
+    let recorder = TranscriptRecorder::create(base_dir.path()).expect("create recorder");
+    let transcript = Arc::new(Mutex::new(recorder));
+
+    {
+        let mut recorder = transcript.lock().expect("lock recorder");
+        recorder
+            .record_user_message("unfinished")
+            .expect("record user message");
+        recorder
+            .record_turn_interrupted(Some(1))
+            .expect("record turn interrupted");
+    }
+
+    let mut agent = test_agent();
+    agent
+        .restore_session_history(vec![HistoryItem::user("stale dangling")], 0)
+        .expect("seed stale history");
+
+    rehydrate_agent_from_transcript(&mut agent, &transcript).expect("rehydrate agent");
+
+    assert!(matches!(
+        &agent.history_for_test()[..],
+        [HistoryItem::UserMessage { content }, HistoryItem::AssistantTurn { parts, .. }]
+            if content.text == "unfinished"
+                && crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("")
+    ));
+}
+
+#[test]
+fn resumed_session_usage_uses_target_agent_and_drops_response_accounting() {
+    let mut old_agent = test_agent();
+    old_agent
+        .restore_session_history(vec![HistoryItem::user("old session ".repeat(2_000))], 99)
+        .expect("restore old session");
+    let old_usage = old_agent.session_token_usage().expect("old usage");
+
+    let mut target_agent = test_agent();
+    target_agent.set_model("target-model");
+    target_agent
+        .restore_session_history(vec![HistoryItem::user("target session")], 2)
+        .expect("restore target session");
+    let target_snapshot = target_agent.runtime_snapshot_for_test().clone();
+    let prepared_usage =
+        restored_session_token_usage(&old_agent, target_agent.model(), &target_snapshot)
+            .expect("prepare target usage");
+
+    old_agent
+        .restore_new_session_runtime_snapshot(target_snapshot.clone(), 2)
+        .expect("install target session");
+    old_agent.set_model("target-model");
+    let resumed_usage =
+        restored_session_token_usage(&old_agent, old_agent.model(), &target_snapshot)
+            .expect("resumed usage");
+
+    assert_eq!(
+        old_agent.runtime_snapshot_for_test().current_turn_id,
+        Some(2)
+    );
+    assert!(prepared_usage.used_tokens < old_usage.used_tokens);
+    assert_eq!(resumed_usage, prepared_usage);
+    assert_eq!(resumed_usage.output_tokens, 0);
+    assert_eq!(resumed_usage.cached_tokens, 0);
+    assert_eq!(resumed_usage.cache_report, None);
+    assert!(
+        resumed_usage
+            .prompt_composition
+            .iter()
+            .any(|entry| entry.category == "system" && entry.estimated_tokens > 0)
+    );
+    assert!(
+        resumed_usage
+            .prompt_composition
+            .iter()
+            .any(|entry| entry.category == "messages" && entry.estimated_tokens > 0)
+    );
+}
+
+#[test]
+fn failed_candidate_usage_preserves_agent() {
+    let mut agent = test_agent();
+    agent
+        .restore_session_history(vec![HistoryItem::user("old session")], 7)
+        .expect("restore old session");
+    let model = agent.model().to_string();
+    let history = agent.history_for_test().to_vec();
+    let runtime_snapshot = agent.runtime_snapshot_for_test().clone();
+    let invalid_metadata = crate::request_builder::ModelRequestMetadata {
+        effective_input_limit_tokens: Some(0),
+        ..Default::default()
+    };
+    agent.set_model_catalog(std::collections::HashMap::from([(
+        String::from("invalid-model"),
+        invalid_metadata,
+    )]));
+    let target_snapshot = test_agent().runtime_snapshot_for_test().clone();
+
+    assert!(restored_session_token_usage(&agent, "invalid-model", &target_snapshot).is_err());
+
+    assert_eq!(agent.model(), model);
+    assert_eq!(agent.history_for_test(), history.as_slice());
+    assert_eq!(agent.runtime_snapshot_for_test(), &runtime_snapshot);
 }

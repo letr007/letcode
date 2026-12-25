@@ -1,6 +1,5 @@
 use tokio::sync::mpsc;
 
-use std::collections::VecDeque;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -24,12 +23,17 @@ use crate::session::{
     RuntimeContextUpdatedEvent, SessionCommand, SessionTransportEvent, TokenUsageEvent,
     TurnOutcome,
 };
-use crate::subagent::{SubagentJob, SubagentPool};
+use crate::subagent::SubagentPool;
 
 use super::child_view::ChildView;
 use super::handle::Lease;
 pub use super::handle::SessionEngineIngress;
+use super::interrupt::{close_failed_turn, derive_interrupt_request, record_interrupt_transcript};
 use super::navigation::Navigation;
+use super::restore::{
+    initial_session_metadata, rehydrate_agent_from_transcript, restored_redacted_messages,
+    session_title_from_records,
+};
 use super::subscription::{Publication, SessionTransportEventSender, SessionView};
 use super::tasks::delivery::{BackgroundCompletion, Deliveries, emit_dropped_child_terminals};
 use super::tasks::{UserShells, shutdown_shells};
@@ -39,8 +43,8 @@ mod config_reload;
 mod control;
 mod mcp;
 
-use crate::event_store::{TranscriptEvent, remove_empty_session_file};
-use crate::session::{TranscriptRecorder, sync_recorder_branch};
+use crate::event_store::remove_empty_session_file;
+use crate::session::TranscriptRecorder;
 pub(crate) use config_reload::*;
 pub(crate) use control::*;
 
@@ -468,34 +472,6 @@ fn report_load_errors(tx: &SessionTransportEventSender, errors: Vec<String>) {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct InterruptRequest {
-    pub(crate) parent_tool_calls: Vec<(String, String)>,
-    pub(crate) active_runs: Vec<SubagentJob>,
-    pub(crate) turn_id: Option<u64>,
-    pub(crate) transcript_revision: u64,
-    pub(crate) branch_id: Option<String>,
-}
-
-pub(crate) fn derive_interrupt_request(
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    subagent_runtime: &SubagentPool,
-) -> Result<InterruptRequest> {
-    let active_runs = subagent_runtime.active_jobs();
-    let (transcript_revision, branch_id, turn_id, parent_tool_calls) = transcript
-        .lock()
-        .map_err(|_| anyhow!("transcript recorder poisoned"))?
-        .interrupt_transcript_plan()?;
-
-    Ok(InterruptRequest {
-        parent_tool_calls,
-        active_runs,
-        turn_id,
-        transcript_revision,
-        branch_id,
-    })
-}
-
 fn send_rehydrated_runtime_context(
     session_transport_tx: &SessionTransportEventSender,
     agent: &Agent,
@@ -508,125 +484,6 @@ fn send_rehydrated_runtime_context(
         },
     ));
     Ok(())
-}
-
-pub(crate) fn record_interrupt_transcript(
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    interrupt: &InterruptRequest,
-) -> Result<()> {
-    let mut recorder = transcript
-        .lock()
-        .map_err(|_| anyhow!("transcript recorder poisoned"))?;
-    let active_turn_id = recorder.active_turn_id()?;
-    let identity_matches = recorder.current_context_branch_id().map(str::to_string)
-        == interrupt.branch_id
-        && active_turn_id == interrupt.turn_id;
-    if !identity_matches {
-        return Err(anyhow!(
-            "interrupt transcript plan targets a different branch or turn: expected branch {:?}, turn {:?}; found branch {:?}, turn {:?}",
-            interrupt.branch_id,
-            interrupt.turn_id,
-            recorder.current_context_branch_id(),
-            active_turn_id,
-        ));
-    }
-    let parent_tool_calls = if recorder.sequence() == interrupt.transcript_revision {
-        interrupt.parent_tool_calls.clone()
-    } else {
-        recorder.unfinished_tool_calls_in_active_turn()?
-    };
-
-    let mut events = parent_tool_calls
-        .iter()
-        .map(|(call_id, name)| {
-            (
-                TranscriptEvent::ToolCallCancelled {
-                    call_id: call_id.clone(),
-                    name: name.clone(),
-                },
-                interrupt.branch_id.clone(),
-            )
-        })
-        .collect::<Vec<_>>();
-    if let Some(turn_id) = interrupt.turn_id {
-        events.push((
-            TranscriptEvent::TurnInterrupted {
-                turn_id: Some(turn_id),
-            },
-            interrupt.branch_id.clone(),
-        ));
-    }
-    if events.is_empty() {
-        return Ok(());
-    }
-    recorder.append_transaction(events).map(|_| ())
-}
-
-pub(crate) fn close_failed_turn(
-    agent: &mut Agent,
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    subagent_runtime: &SubagentPool,
-) -> Result<()> {
-    derive_interrupt_request(transcript, subagent_runtime)
-        .and_then(|interrupt| record_interrupt_transcript(transcript, &interrupt))
-        .and_then(|()| rehydrate_agent_from_transcript(agent, transcript))
-}
-
-pub(crate) fn rehydrate_agent_from_transcript(
-    agent: &mut Agent,
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-) -> Result<()> {
-    let (session_id, records) = {
-        let recorder = transcript
-            .lock()
-            .map_err(|_| anyhow!("transcript recorder poisoned"))?;
-        (
-            recorder.session_id().to_owned(),
-            recorder.records().to_vec(),
-        )
-    };
-    let snapshot = crate::session::project_runtime_restore_snapshot_with_children(
-        &session_id,
-        records,
-        crate::projection::SessionContextCursor {
-            branch_id: None,
-            leaf_sequence: None,
-        },
-        super::child_view::sessions_dir_from_transcript(transcript)?,
-    )?;
-    let branch_id = snapshot.branch_id.clone();
-    let max_turn_id = snapshot.max_turn_id;
-    let mut recorder = transcript
-        .lock()
-        .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?;
-    agent.restore_runtime_snapshot(snapshot.snapshot)?;
-    agent.restore_turn_sequence(max_turn_id);
-    sync_recorder_branch(&mut recorder, &branch_id);
-    Ok(())
-}
-
-fn session_title_from_records(records: &[crate::event_store::TranscriptRecord]) -> Option<String> {
-    let session_id = records.first().map(|record| record.session_id.as_str());
-    records.iter().rev().find_map(|record| match &record.event {
-        TranscriptEvent::SessionTitle { title } => Some(
-            session_id
-                .map(|session_id| crate::redact::restore_session_text(session_id, title))
-                .unwrap_or_else(|| title.clone()),
-        ),
-        _ => None,
-    })
-}
-
-pub(crate) fn initial_session_metadata(
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-) -> Result<(String, Option<String>)> {
-    let recorder = transcript
-        .lock()
-        .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?;
-    Ok((
-        recorder.session_id().to_string(),
-        session_title_from_records(recorder.records()),
-    ))
 }
 
 fn spawn_child_event_forwarder(
@@ -667,7 +524,7 @@ async fn run_engine_loop(
     mut config: SessionEngineConfig,
     lease: Lease,
     jev_reviewer: Option<std::sync::Arc<dyn crate::permission::AutoReviewService>>,
-    mut control_rx: mpsc::UnboundedReceiver<SessionEngineControl>,
+    control_rx: mpsc::UnboundedReceiver<SessionEngineControl>,
     control_tx: mpsc::UnboundedSender<SessionEngineControl>,
     session_transport_tx: SessionTransportEventSender,
     title_event_tx: SessionTransportEventSender,
@@ -749,9 +606,7 @@ async fn run_engine_loop(
         session_transport_tx.clone(),
         child_live_text.clone(),
     )));
-    let mut deferred_commands = VecDeque::new();
-    let mut parked_commands = VecDeque::new();
-    let mut change_notice_sent = false;
+    let mut commands = CommandQueue::new(control_rx);
     let mut deliveries = Deliveries::default();
     let mut user_shells = UserShells::new(agent.redactor());
     let mut child_view = ChildView::new(
@@ -762,10 +617,10 @@ async fn run_engine_loop(
     );
 
     loop {
-        if deferred_commands.is_empty()
+        if commands.is_empty()
             && let Some(completion) = deliveries.next(&model_shells, &subagent_runtime)
         {
-            deferred_commands.push_back(SessionEngineCommand::ContinueSession(completion));
+            commands.prioritize_completion(completion);
         }
         let mcp_phase = mcp.phase();
         tokio::select! {
@@ -785,12 +640,7 @@ async fn run_engine_loop(
             discovery = mcp.next(), if mcp_phase != mcp::Phase::Ready => {
                 mcp.receive(&session_transport_tx, discovery).await;
             }
-            idle_operation = next_ready_session_operation(
-                &mut control_rx,
-                &mut deferred_commands,
-                &subagent_runtime,
-                mcp_phase,
-            ) => {
+            idle_operation = commands.next_ready(&subagent_runtime, mcp_phase) => {
                 let Some(idle_operation) = idle_operation else {
                     break;
                 };
@@ -1155,9 +1005,7 @@ async fn run_engine_loop(
 
                 if let SessionEngineCommand::BackgroundShellCompleted { outcome } = command {
                     if model_shells.should_deliver(&outcome) {
-                        deferred_commands.push_front(SessionEngineCommand::ContinueSession(
-                            BackgroundCompletion::Shell(outcome),
-                        ));
+                        commands.prioritize_completion(BackgroundCompletion::Shell(outcome));
                     }
                     continue;
                 }
@@ -1172,7 +1020,7 @@ async fn run_engine_loop(
                     if let Some(completion) = deliveries.subagent(
                         &transcript, &subagent_runtime, &parent_session_id, generation, launch_revision, result,
                     ) {
-                        deferred_commands.push_front(SessionEngineCommand::ContinueSession(completion));
+                        commands.prioritize_completion(completion);
                     }
                     continue;
                 }
@@ -1249,11 +1097,7 @@ async fn run_engine_loop(
                         continue;
                     }
                     SessionEngineCommand::CancelPrompt(id) => {
-                        if cancel_queued_prompt(&mut deferred_commands, &id) {
-                            let _ = session_transport_tx.send(SessionTransportEvent::PromptCancelled {
-                                submission_id: id,
-                            });
-                        }
+                        commands.cancel_prompt(id, &session_transport_tx);
                         continue;
                     }
                     SessionEngineCommand::ContinueSession(completion) => {
@@ -1331,13 +1175,11 @@ async fn run_engine_loop(
                             &mut agent,
                             &transcript,
                             &session_transport_tx,
-                            &mut control_rx,
-                            &mut deferred_commands,
+                            &mut commands,
                             &mut child_view,
                         );
                         let shutdown = mcp.drive(&session_transport_tx, compact).await;
                         if shutdown {
-                            deferred_commands.clear();
                             break;
                         }
                         continue;
@@ -1521,7 +1363,7 @@ async fn run_engine_loop(
                                 view.restore_history(transcript.lock().expect("transcript recorder poisoned").records());
                                 Ok((view, token_usage))
                             },
-                            || retire_queued_commands(&mut deferred_commands, &mut control_rx),
+                            || commands.retire_session(),
                         ) {
                             Ok(next) => next,
                             Err(error) if error.is::<super::handle::SessionClosed>() => break,
@@ -1720,7 +1562,7 @@ async fn run_engine_loop(
                                 view.restore_history(transcript.lock().expect("transcript recorder poisoned").records());
                                 Ok((view, ()))
                             },
-                            || retire_queued_commands(&mut deferred_commands, &mut control_rx),
+                            || commands.retire_session(),
                         ) {
                             Ok(next) => next,
                             Err(error) if error.is::<super::handle::SessionClosed>() => break,
@@ -1896,31 +1738,15 @@ async fn run_engine_loop(
                                     continue;
                                 }
                                 _ = child_view.refresh_when_due() => continue,
-                                operation = select_active_session_operation_with_events(
-                                    &mut control_rx,
-                                    &mut deferred_commands,
-                                    step.as_mut(),
-                                    Some(&mut runner_event_rx),
-                                ) => operation,
+                                operation = commands.next_active(step.as_mut(), Some(&mut runner_event_rx)) => operation,
                             }
                         };
-                        let targeted_cancel = matches!(&operation,
-                            ActiveSessionOperation::Command(Some(SessionEngineCommand::CancelPrompt(id)))
-                                if *id == active_submission_id);
                         let operation = match operation {
-                            ActiveSessionOperation::Command(Some(SessionEngineCommand::CancelPrompt(id))) => {
-                                if targeted_cancel {
-                                    ActiveSessionOperation::Interrupted
-                                } else {
-                                    if cancel_queued_prompt(&mut parked_commands, &id)
-                                        || cancel_queued_prompt(&mut deferred_commands, &id)
-                                    {
-                                        let _ = session_transport_tx.send(SessionTransportEvent::PromptCancelled {
-                                            submission_id: id,
-                                        });
-                                    }
-                                    continue;
-                                }
+                            ActiveSessionOperation::Command(SessionEngineCommand::CancelPrompt(id))
+                                if id == active_submission_id => ActiveSessionOperation::Interrupted,
+                            ActiveSessionOperation::Command(SessionEngineCommand::CancelPrompt(id)) => {
+                                commands.cancel_prompt(id, &session_transport_tx);
+                                continue;
                             }
                             operation => operation,
                         };
@@ -1943,9 +1769,6 @@ async fn run_engine_loop(
                                         break;
                                     }
                                 };
-                                if !targeted_cancel {
-                                    discard_queued_peer_messages(&mut parked_commands);
-                                }
                                 interrupted = Some(interrupt);
                                 shutdown = is_shutdown;
                                 if shutdown {
@@ -1966,11 +1789,7 @@ async fn run_engine_loop(
                                 let _ = session_transport_tx.send(event);
                             }
                             ActiveSessionOperation::Completed(TurnStep::Boundary(request)) => {
-                                let input_waiting = parked_commands.iter().any(|command| matches!(
-                                    command,
-                                    SessionEngineCommand::Prompt(_) | SessionEngineCommand::PeerMessage(_)
-                                ));
-                                request.respond(config.submit_while_running, input_waiting, || {
+                                request.respond(config.submit_while_running, commands.input_waiting(), || {
                                     deliveries.deliver(
                                         &model_shells, &transcript, &subagent_runtime, turn_redactor.as_deref(), &turn_updates,
                                     )
@@ -1981,18 +1800,18 @@ async fn run_engine_loop(
                                 break;
                             }
                             ActiveSessionOperation::Command(command) => match command {
-                                Some(SessionEngineCommand::RunShell { id, command, reply }) => {
+                                SessionEngineCommand::RunShell { id, command, reply } => {
                                     user_shells.accept(
                                         id, command, reply, workspace.root(), &transcript,
                                         &session_transport_tx, &control_tx, peer_client.info().address.session_id,
                                     );
                                 }
-                                Some(SessionEngineCommand::CancelShell { id }) => {
+                                SessionEngineCommand::CancelShell { id } => {
                                     if let Err(error) = user_shells.cancel(&id) {
                                         let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
                                     }
                                 }
-                                Some(SessionEngineCommand::UserShellFinished { session_id, id }) => {
+                                SessionEngineCommand::UserShellFinished { session_id, id } => {
                                     let current = transcript.lock().map(|recorder| recorder.session_id() == session_id).unwrap_or(false);
                                     if current {
                                         if let Err(error) = user_shells.finish(&id).await {
@@ -2006,29 +1825,19 @@ async fn run_engine_loop(
                                         }
                                     }
                                 }
-                                Some(command @ (SessionEngineCommand::ConfigUpdate(_)
-                                    | SessionEngineCommand::SwarmMessageReady { .. }
-                                    | SessionEngineCommand::Prompt(_)
-                                    | SessionEngineCommand::PeerMessage(_))) => {
-                                    parked_commands.push_back(command);
-                                }
-                                Some(SessionEngineCommand::CancelQueuedPrompt(request)) => {
-                                    let removed = cancel_queued_prompt(&mut parked_commands, &request.submission_id);
-                                    request.complete(removed, &session_transport_tx);
-                                }
-                                Some(SessionEngineCommand::ViewChild {
+                                SessionEngineCommand::ViewChild {
                                     navigation,
                                     anchor_child_session_id,
-                                }) => {
+                                } => {
                                     child_view.child(navigation, anchor_child_session_id.as_deref());
                                 }
-                                Some(SessionEngineCommand::ViewParent) => child_view.parent(),
-                                Some(SessionEngineCommand::BackgroundSubagentCompleted {
+                                SessionEngineCommand::ViewParent => child_view.parent(),
+                                SessionEngineCommand::BackgroundSubagentCompleted {
                                     generation,
                                     launch_revision,
                                     parent_session_id,
                                     result,
-                                }) => {
+                                } => {
                                     forward_queued_runner_events(&mut runner_event_rx, &session_transport_tx);
                                     if let Some(completion) = deliveries.subagent(
                                         &transcript, &subagent_runtime, &parent_session_id, generation, launch_revision, result,
@@ -2036,20 +1845,13 @@ async fn run_engine_loop(
                                         deliveries.push(completion);
                                     }
                                 }
-                                Some(SessionEngineCommand::BackgroundShellCompleted { outcome }) => {
+                                SessionEngineCommand::BackgroundShellCompleted { outcome } => {
                                     deliveries.push(BackgroundCompletion::Shell(outcome));
                                 }
-                                Some(command) => {
-                                    handle_active_turn_command(
-                                        command,
-                                        &mut parked_commands,
-                                        &session_transport_tx,
-                                        &transcript,
-                                        &subagent_runtime,
-                                        &mut change_notice_sent,
-                                    );
+                                SessionEngineCommand::RenameSession(title) => {
+                                    rename_during_turn(&transcript, &session_transport_tx, title);
                                 }
-                                None => break,
+                                command => commands.handle_active(command, &session_transport_tx),
                             },
                         }
                     }
@@ -2081,8 +1883,6 @@ async fn run_engine_loop(
                     TurnOutcome::Completed
                 };
                 if interrupt_failure.is_some() {
-                    deferred_commands.clear();
-                    parked_commands.clear();
                     break;
                 }
                 if let Some(interrupt) = interrupted {
@@ -2099,8 +1899,6 @@ async fn run_engine_loop(
                                             "failed to replan interrupt transcript: {replan_error}"
                                         )),
                                     ));
-                                    deferred_commands.clear();
-                                    parked_commands.clear();
                                     break;
                                 }
                             };
@@ -2133,8 +1931,6 @@ async fn run_engine_loop(
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!(
                                 "failed to restore interrupted session context: {error}"
                             ))));
-                            deferred_commands.clear();
-                            parked_commands.clear();
                             break;
                         } else {
                             if let Err(error) =
@@ -2145,8 +1941,6 @@ async fn run_engine_loop(
                                         "failed to emit interrupted runtime context: {error}"
                                     )),
                                 ));
-                                deferred_commands.clear();
-                                parked_commands.clear();
                                 break;
                             }
                             emit_dropped_child_terminals(
@@ -2157,14 +1951,10 @@ async fn run_engine_loop(
                             );
                         }
                     } else {
-                        deferred_commands.clear();
-                        parked_commands.clear();
                         break;
                     }
                 }
                 if shutdown {
-                    deferred_commands.clear();
-                    parked_commands.clear();
                     break;
                 }
                 if let Some(failure) = &turn_failure
@@ -2189,8 +1979,6 @@ async fn run_engine_loop(
                                             "failed to emit context after the failed turn: {error}"
                                         )),
                                     ));
-                                    deferred_commands.clear();
-                                    parked_commands.clear();
                                     break;
                                 }
                             }
@@ -2200,8 +1988,6 @@ async fn run_engine_loop(
                                         "failed to close the failed turn: {error}"
                                     )),
                                 ));
-                                deferred_commands.clear();
-                                parked_commands.clear();
                                 break;
                             }
                         }
@@ -2229,13 +2015,13 @@ async fn run_engine_loop(
                     break;
                 }
                 let _ = session_transport_tx.send(SessionTransportEvent::TurnFinished { outcome });
-                flush_parked_commands(&mut deferred_commands, &mut parked_commands);
-                change_notice_sent = false;
+                commands.finish_turn();
             }
             _ = child_view.refresh_when_due() => {}
         }
     }
     drop(lease);
+    drop(commands);
     if let Some(historian) = &agent.historian_runtime {
         historian.cancel();
     }
@@ -2256,18 +2042,3 @@ enum TurnStep {
 #[cfg(test)]
 #[path = "../../tests/internal/session/engine/tests.rs"]
 mod tests;
-
-pub(crate) fn restored_redacted_messages(
-    session_id: &str,
-    frames: &[crate::protocol_frames::ProtocolFrame],
-) -> Vec<crate::agent::ConversationMessage> {
-    let mut messages = crate::session::restore::restored_messages_from_protocol_frames(frames);
-    if let Some(values) = crate::redact::installed()
-        .and_then(|redactor| crate::redact::session_restore_map(&redactor, Some(session_id)))
-    {
-        for message in &mut messages {
-            message.content = crate::redact::restore_text(&values, &message.content);
-        }
-    }
-    messages
-}

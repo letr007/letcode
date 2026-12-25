@@ -247,7 +247,7 @@ impl SessionStartup {
                 protocol_frames: snapshot.protocol_frames,
             })
         } else {
-            super::engine::rehydrate_agent_from_transcript(&mut agent, &recorder)?;
+            super::restore::rehydrate_agent_from_transcript(&mut agent, &recorder)?;
             None
         };
         let model_label = config.model_label(&agent);

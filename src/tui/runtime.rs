@@ -41,6 +41,7 @@ use super::theme::{Theme, ThemeName};
 use super::theme_file::{
     discover_custom_themes, ensure_bundled_themes, load_custom_theme, normalize_theme_id,
 };
+use crate::session::restore::session_title_from_records;
 use crate::session::runner::ModelCatalogUpdatedEvent;
 use crate::session::{
     ChildNavigation as SharedChildNavigation, PermissionResponse, SessionEngine,
@@ -65,7 +66,7 @@ mod support;
 use support::{
     ClipboardPasteChoice, ClipboardPasteContext, TERMINAL_TITLE_TICKS_PER_FRAME,
     choose_clipboard_paste, dropped_file_paths, file_attachment, file_label, format_terminal_title,
-    mcp_discovery_description, next_attachment_id, next_submission_id, session_title_from_records,
+    mcp_discovery_description, next_attachment_id, next_submission_id,
 };
 #[path = "runtime/command_dispatch.rs"]
 mod command_dispatch;

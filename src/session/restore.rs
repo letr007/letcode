@@ -1,26 +1,21 @@
-//! Session-owned restore projection helpers shared by TUI and line CLI.
-//!
-//! Phase L extracts the common "project restore snapshot including child
-//! sessions" path. Agent restore and frontend timeline mapping remain outside.
-
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 
 use crate::agent::Agent;
 use crate::configuration::ModelRoute;
-use crate::event_store::TranscriptRecord;
+use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::guidance::memory::MemorySnapshot;
 use crate::permission::PermissionMode;
 use crate::projection::{
     RuntimeRestoreSnapshot, SessionContextCursor, project_recorded_runtime_restore_snapshot,
     project_runtime_restore_snapshot, resolve_branch_records,
 };
-use crate::session::TranscriptRecorder;
 use crate::session::child_view::list_child_sessions_for_parent;
 use crate::session::context_scope::{apply_prepared_context_scope, prepare_context_scope};
 use crate::session::lifecycle::{cleanup_replaced_empty_session, replace_live_transcript};
+use crate::session::{TranscriptRecorder, sync_recorder_branch};
 
 /// Attempts to open a transcript whose archive state may change while a
 /// background archive pass is running.
@@ -471,6 +466,75 @@ pub fn install_prepared_routed_resume_for_agent(
 ) -> std::result::Result<(bool, crate::session::event::TokenUsageEvent), ResumeInstallError> {
     let prepared = prepare_routed_resume_install(agent, live, prepared, None, None)?;
     Ok(prepared.commit(agent, live, PermissionMode::Default))
+}
+
+pub(crate) fn rehydrate_agent_from_transcript(
+    agent: &mut Agent,
+    transcript: &Arc<Mutex<TranscriptRecorder>>,
+) -> Result<()> {
+    let (session_id, records) = {
+        let recorder = transcript
+            .lock()
+            .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+        (
+            recorder.session_id().to_owned(),
+            recorder.records().to_vec(),
+        )
+    };
+    let snapshot = project_runtime_restore_snapshot_with_children(
+        &session_id,
+        records,
+        default_resume_cursor(),
+        super::child_view::sessions_dir_from_transcript(transcript)?,
+    )?;
+    let branch_id = snapshot.branch_id.clone();
+    let max_turn_id = snapshot.max_turn_id;
+    let mut recorder = transcript
+        .lock()
+        .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+    agent.restore_runtime_snapshot(snapshot.snapshot)?;
+    agent.restore_turn_sequence(max_turn_id);
+    sync_recorder_branch(&mut recorder, &branch_id);
+    Ok(())
+}
+
+pub(crate) fn session_title_from_records(records: &[TranscriptRecord]) -> Option<String> {
+    let session_id = records.first().map(|record| record.session_id.as_str());
+    records.iter().rev().find_map(|record| match &record.event {
+        TranscriptEvent::SessionTitle { title } => Some(
+            session_id
+                .map(|session_id| crate::redact::restore_session_text(session_id, title))
+                .unwrap_or_else(|| title.clone()),
+        ),
+        _ => None,
+    })
+}
+
+pub(crate) fn initial_session_metadata(
+    transcript: &Arc<Mutex<TranscriptRecorder>>,
+) -> Result<(String, Option<String>)> {
+    let recorder = transcript
+        .lock()
+        .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+    Ok((
+        recorder.session_id().to_string(),
+        session_title_from_records(recorder.records()),
+    ))
+}
+
+pub(crate) fn restored_redacted_messages(
+    session_id: &str,
+    frames: &[crate::protocol_frames::ProtocolFrame],
+) -> Vec<crate::agent::ConversationMessage> {
+    let mut messages = restored_messages_from_protocol_frames(frames);
+    if let Some(values) = crate::redact::installed()
+        .and_then(|redactor| crate::redact::session_restore_map(&redactor, Some(session_id)))
+    {
+        for message in &mut messages {
+            message.content = crate::redact::restore_text(&values, &message.content);
+        }
+    }
+    messages
 }
 
 /// Timeline-facing conversation messages restored from protocol frames.

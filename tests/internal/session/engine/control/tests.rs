@@ -3,7 +3,7 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
-    let (control_tx, mut control_rx) = mpsc::unbounded_channel();
+    let (control_tx, control_rx) = mpsc::unbounded_channel();
     control_tx
         .send(SessionEngineControl::Command(
             SessionEngineCommand::SetModel("next".into()),
@@ -13,11 +13,11 @@ async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
         .send(SessionEngineControl::Command(
             SessionEngineCommand::ViewChild {
                 navigation: crate::session::ChildNavigation::Next,
-                anchor_child_session_id: None,
+                anchor_child_session_id: Some("child-1".into()),
             },
         ))
         .expect("queue a child view request");
-    let mut deferred_commands = VecDeque::new();
+    let mut queue = CommandQueue::new(control_rx);
 
     control_tx
         .send(SessionEngineControl::Command(
@@ -27,21 +27,14 @@ async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
     let pending = std::future::pending::<()>();
     tokio::pin!(pending);
     assert!(matches!(
-        select_manual_compaction_operation(
-            &mut control_rx,
-            &mut deferred_commands,
-            pending.as_mut()
-        )
-        .await,
-        ManualCompactionOperation::Navigation(ManualCompactionNavigation::ViewChild { .. })
+        queue.next_compaction(pending.as_mut()).await,
+        ManualCompactionOperation::Navigation(ManualCompactionNavigation::ViewChild {
+            navigation: crate::session::ChildNavigation::Next,
+            anchor_child_session_id: Some(anchor),
+        }) if anchor == "child-1"
     ));
     assert!(matches!(
-        select_manual_compaction_operation(
-            &mut control_rx,
-            &mut deferred_commands,
-            pending.as_mut()
-        )
-        .await,
+        queue.next_compaction(pending.as_mut()).await,
         ManualCompactionOperation::Navigation(ManualCompactionNavigation::ViewParent)
     ));
     let (reply, received) = tokio::sync::oneshot::channel();
@@ -62,12 +55,7 @@ async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
     let operation = std::future::ready(());
     tokio::pin!(operation);
     let ManualCompactionOperation::Withdrawal(request, removed) =
-        select_manual_compaction_operation(
-            &mut control_rx,
-            &mut deferred_commands,
-            operation.as_mut(),
-        )
-        .await
+        queue.next_compaction(operation.as_mut()).await
     else {
         panic!("expected withdrawal")
     };
@@ -87,13 +75,9 @@ async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
         },
     ] {
         let (reply, response) = tokio::sync::oneshot::channel();
-        deferred_commands.push_back(SessionEngineCommand::with_receipt(command, Some(reply)));
-        let ManualCompactionOperation::Rejected(command) = select_manual_compaction_operation(
-            &mut control_rx,
-            &mut deferred_commands,
-            operation.as_mut(),
-        )
-        .await
+        queue.enqueue(SessionEngineCommand::with_receipt(command, Some(reply)));
+        let ManualCompactionOperation::Rejected(command) =
+            queue.next_compaction(operation.as_mut()).await
         else {
             panic!("busy commands should not wait for compaction to complete")
         };
@@ -107,22 +91,17 @@ async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
                 .contains("compaction")
         );
     }
-    deferred_commands.push_back(SessionEngineCommand::DeleteCurrentSession);
+    queue.enqueue(SessionEngineCommand::DeleteCurrentSession);
     assert!(matches!(
-        select_manual_compaction_operation(
-            &mut control_rx,
-            &mut deferred_commands,
-            operation.as_mut(),
-        )
-        .await,
+        queue.next_compaction(operation.as_mut(),).await,
         ManualCompactionOperation::Rejected(SessionEngineCommand::DeleteCurrentSession)
     ));
     assert!(output.try_recv().is_err());
     assert!(matches!(
-        deferred_commands.pop_front(),
+        queue.pending.pop_front(),
         Some(SessionEngineCommand::SetModel(model)) if model == "next"
     ));
-    assert!(deferred_commands.is_empty());
+    assert!(queue.is_empty());
 }
 
 fn peer_message(text: &str) -> SessionEngineCommand {
@@ -140,8 +119,16 @@ fn peer_message(text: &str) -> SessionEngineCommand {
 
 #[tokio::test]
 async fn interrupt_discards_only_peer_messages_before_its_fifo_boundary() {
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut deferred = VecDeque::from([peer_message("deferred")]);
+    let (tx, rx) = mpsc::unbounded_channel();
+    let mut queue = CommandQueue::new(rx);
+    tx.send(SessionEngineControl::Interrupt).unwrap();
+    assert!(matches!(
+        queue.next_idle().await,
+        Some(IdleSessionOperation::Interrupt)
+    ));
+
+    queue.enqueue(peer_message("deferred"));
+    queue.parked.push_back(peer_message("parked"));
     for control in [
         SessionEngineControl::Command(peer_message("before")),
         SessionEngineControl::Interrupt,
@@ -152,12 +139,13 @@ async fn interrupt_discards_only_peer_messages_before_its_fifo_boundary() {
     let operation = std::future::pending::<()>();
     tokio::pin!(operation);
     assert!(matches!(
-        select_active_session_operation(&mut rx, &mut deferred, operation.as_mut()).await,
+        queue.next_active(operation.as_mut(), None).await,
         ActiveSessionOperation::Interrupted
     ));
-    assert_eq!(deferred.len(), 1);
+    queue.finish_turn();
+    assert_eq!(queue.pending.len(), 1);
     assert!(matches!(
-        next_idle_session_operation(&mut rx, &mut deferred).await,
+        queue.next_idle().await,
         Some(IdleSessionOperation::Command(SessionEngineCommand::PeerMessage(message)))
             if message.message == "after"
     ));
@@ -171,12 +159,12 @@ async fn interrupt_discards_only_peer_messages_before_its_fifo_boundary() {
     let pending = std::future::pending::<()>();
     tokio::pin!(pending);
     assert!(matches!(
-        select_manual_compaction_operation(&mut rx, &mut deferred, pending.as_mut()).await,
+        queue.next_compaction(pending.as_mut()).await,
         ManualCompactionOperation::Interrupted
     ));
-    assert_eq!(deferred.len(), 1);
+    assert_eq!(queue.pending.len(), 1);
     assert!(matches!(
-        next_idle_session_operation(&mut rx, &mut deferred).await,
+        queue.next_idle().await,
         Some(IdleSessionOperation::Command(SessionEngineCommand::PeerMessage(message)))
             if message.message == "after compact stop"
     ));
@@ -190,28 +178,28 @@ async fn interrupt_discards_only_peer_messages_before_its_fifo_boundary() {
         tx.send(control).unwrap();
     }
     assert!(matches!(
-        select_active_session_operation(&mut rx, &mut deferred, operation.as_mut()).await,
+        queue.next_active(operation.as_mut(), None).await,
         ActiveSessionOperation::Interrupted
     ));
-    assert_eq!(deferred.len(), 1);
+    assert_eq!(queue.pending.len(), 1);
     assert!(matches!(
-        next_idle_session_operation(&mut rx, &mut deferred).await,
+        queue.next_idle().await,
         Some(IdleSessionOperation::Command(SessionEngineCommand::PeerMessage(message)))
             if message.message == "after last stop"
     ));
-    deferred.push_back(peer_message("idle queued"));
+    queue.enqueue(peer_message("idle queued"));
     tx.send(SessionEngineControl::Interrupt).unwrap();
     tx.send(SessionEngineControl::Command(peer_message(
         "after idle stop",
     )))
     .unwrap();
     assert!(matches!(
-        next_idle_session_operation(&mut rx, &mut deferred).await,
+        queue.next_idle().await,
         Some(IdleSessionOperation::Interrupt)
     ));
-    assert_eq!(deferred.len(), 1);
+    assert_eq!(queue.pending.len(), 1);
     assert!(matches!(
-        next_idle_session_operation(&mut rx, &mut deferred).await,
+        queue.next_idle().await,
         Some(IdleSessionOperation::Command(SessionEngineCommand::PeerMessage(message)))
             if message.message == "after idle stop"
     ));
@@ -219,7 +207,9 @@ async fn interrupt_discards_only_peer_messages_before_its_fifo_boundary() {
 
 #[test]
 fn discarding_peer_messages_keeps_local_prompts() {
-    let mut commands = VecDeque::from([
+    let (_tx, rx) = mpsc::unbounded_channel();
+    let mut queue = CommandQueue::new(rx);
+    queue.pending = VecDeque::from([
         peer_message("before"),
         SessionEngineCommand::Prompt(crate::user_content::UserMessageSubmission::new(
             "local",
@@ -228,11 +218,11 @@ fn discarding_peer_messages_keeps_local_prompts() {
         peer_message("after"),
     ]);
 
-    discard_queued_peer_messages(&mut commands);
+    queue.discard_peer_messages();
 
-    assert_eq!(commands.len(), 1);
+    assert_eq!(queue.pending.len(), 1);
     assert!(matches!(
-        &commands[0],
+        &queue.pending[0],
         SessionEngineCommand::Prompt(prompt) if prompt.id == "local"
     ));
 }
@@ -245,7 +235,9 @@ async fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
             crate::user_content::UserMessageContent::from(id),
         ))
     };
-    let mut parked = VecDeque::from([
+    let (tx, rx) = mpsc::unbounded_channel();
+    let mut queue = CommandQueue::new(rx);
+    queue.parked = VecDeque::from([
         prompt("first"),
         peer_message("second"),
         SessionEngineCommand::ConfigUpdate(crate::configuration::ConfigUpdate::Failed(
@@ -253,21 +245,18 @@ async fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
         )),
         prompt("cancel"),
     ]);
-    let mut deferred = VecDeque::from([peer_message("fourth"), prompt("fifth")]);
-    enqueue_deferred_command(
-        &mut deferred,
-        SessionEngineCommand::from_session_command(SessionCommand::CancelQueuedPrompt(
-            "cancel".into(),
-        )),
-    );
-    flush_parked_commands(&mut deferred, &mut parked);
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    queue.pending = VecDeque::from([peer_message("fourth"), prompt("fifth")]);
+    queue.enqueue(SessionEngineCommand::from_session_command(
+        SessionCommand::CancelQueuedPrompt("cancel".into()),
+    ));
+    queue.finish_turn();
     assert!(matches!(
-        next_idle_session_operation(&mut rx, &mut deferred).await,
+        queue.next_idle().await,
         Some(IdleSessionOperation::Withdrawal(request, true)) if request.submission_id == "cancel"
     ));
-    let labels: Vec<_> = deferred
-        .into_iter()
+    let labels: Vec<_> = queue
+        .pending
+        .drain(..)
         .filter_map(|command| match command {
             SessionEngineCommand::Prompt(prompt) => Some(prompt.id),
             SessionEngineCommand::PeerMessage(message) => Some(message.message.clone()),
@@ -279,7 +268,6 @@ async fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
         .collect();
     assert_eq!(labels, ["first", "second", "third", "fourth", "fifth"]);
 
-    let mut deferred = VecDeque::new();
     for command in [
         prompt("first"),
         SessionEngineCommand::from_session_command(SessionCommand::CancelQueuedPrompt(
@@ -294,13 +282,12 @@ async fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
     }
     tx.send(SessionEngineControl::Interrupt).unwrap();
     assert!(matches!(
-        next_idle_session_operation(&mut rx, &mut deferred).await,
+        queue.next_idle().await,
         Some(IdleSessionOperation::Interrupt)
     ));
     let (events, mut output) = SessionTransportEventSender::channel();
     for _ in 0..2 {
-        let Some(IdleSessionOperation::Withdrawal(request, removed)) =
-            next_idle_session_operation(&mut rx, &mut deferred).await
+        let Some(IdleSessionOperation::Withdrawal(request, removed)) = queue.next_idle().await
         else {
             panic!("expected withdrawal")
         };
@@ -313,7 +300,7 @@ async fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
         matches!(output.try_recv(), Ok(SessionTransportEvent::Notice(notice)) if notice.kind == NoticeKind::RecoverableError)
     );
     assert!(matches!(
-        next_idle_session_operation(&mut rx, &mut deferred).await,
+        queue.next_idle().await,
         Some(IdleSessionOperation::Command(SessionEngineCommand::Prompt(prompt)))
             if prompt.id == "second"
     ));
@@ -322,8 +309,8 @@ async fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
 #[tokio::test(start_paused = true)]
 async fn waiting_mcp_switch_keeps_shell_receipts_and_responds_to_stop() {
     let pool = SubagentPool::new();
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut queued = VecDeque::new();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let mut queue = CommandQueue::new(rx);
     tx.send(SessionEngineControl::Command(
         SessionEngineCommand::ToggleMcpServer("docs".into()),
     ))
@@ -338,7 +325,7 @@ async fn waiting_mcp_switch_keeps_shell_receipts_and_responds_to_stop() {
     let Some(IdleSessionOperation::Command(SessionEngineCommand::RunShell {
         reply: Some(reply),
         ..
-    })) = next_ready_session_operation(&mut rx, &mut queued, &pool, mcp::Phase::Discovering).await
+    })) = queue.next_ready(&pool, mcp::Phase::Discovering).await
     else {
         panic!("shell must start during discovery");
     };
@@ -346,7 +333,7 @@ async fn waiting_mcp_switch_keeps_shell_receipts_and_responds_to_stop() {
     received.await.unwrap().unwrap();
 
     let child = pool.starting_reservation_for_test();
-    let waiting = next_ready_session_operation(&mut rx, &mut queued, &pool, mcp::Phase::Ready);
+    let waiting = queue.next_ready(&pool, mcp::Phase::Ready);
     let interrupt = async {
         tokio::time::sleep(Duration::from_secs(4)).await;
         tx.send(SessionEngineControl::Interrupt).unwrap();
@@ -354,54 +341,47 @@ async fn waiting_mcp_switch_keeps_shell_receipts_and_responds_to_stop() {
     let (result, ()) = tokio::join!(waiting, interrupt);
     assert!(matches!(result, Some(IdleSessionOperation::Interrupt)));
     drop(child);
-    let waiting =
-        next_ready_session_operation(&mut rx, &mut queued, &pool, mcp::Phase::Discovering);
+    let waiting = queue.next_ready(&pool, mcp::Phase::Discovering);
     let shutdown = async { tx.send(SessionEngineControl::Shutdown).unwrap() };
     let (result, ()) = tokio::join!(waiting, shutdown);
     assert!(result.is_none());
 }
 
 #[test]
-fn active_turn_rejects_retry_from_history_without_parking() {
-    let base_dir = std::env::temp_dir().join(format!(
-        "letcode-engine-control-retry-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("time ok")
-            .as_nanos()
-    ));
-    let transcript = Arc::new(StdMutex::new(
-        crate::session::TranscriptRecorder::create(&base_dir).expect("create transcript"),
-    ));
-    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
-    let mut parked = VecDeque::new();
-    let mut change_notice_sent = false;
-
-    handle_active_turn_command(
+fn active_turn_rejects_history_navigation_and_session_replacement_without_parking() {
+    let (_controls, receiver) = mpsc::unbounded_channel();
+    let mut queue = CommandQueue::new(receiver);
+    let (events, mut output) = SessionTransportEventSender::channel();
+    for command in [
         SessionEngineCommand::SubmitPromptFromHistory {
             target_entry_id: "entry-1".into(),
             reply: None,
-            prompt: crate::user_content::UserMessageSubmission::new(
-                "retry-mid-turn",
-                crate::user_content::UserMessageContent::from("retry"),
-            ),
+            prompt: crate::user_content::UserMessageSubmission::new("retry", "retry".into()),
         },
-        &mut parked,
-        &tx,
-        &transcript,
-        &SubagentPool::default(),
-        &mut change_notice_sent,
-    );
-
-    assert!(parked.is_empty());
-    assert!(!change_notice_sent);
-    match rx.try_recv().expect("rejection event") {
-        SessionTransportEvent::Error(error) => {
-            assert!(error.message.contains("history navigation is unavailable"));
-        }
-        other => panic!("unexpected event: {other:?}"),
+        SessionEngineCommand::ShowHistoryTree,
+    ] {
+        queue.handle_active(command, &events);
+        assert!(matches!(
+            output.try_recv(),
+            Ok(SessionTransportEvent::Error(error)) if error.message.contains("history navigation is unavailable")
+        ));
     }
-    assert!(rx.try_recv().is_err());
+    queue.handle_active(SessionEngineCommand::Undo, &events);
+    assert!(matches!(
+        output.try_recv(),
+        Ok(SessionTransportEvent::Notice(notice)) if notice.message == "history navigation is unavailable while a turn is active"
+    ));
+    for command in [
+        SessionEngineCommand::NewSession,
+        SessionEngineCommand::DeleteCurrentSession,
+    ] {
+        queue.handle_active(command, &events);
+        assert!(
+            matches!(output.try_recv(), Ok(SessionTransportEvent::Notice(notice)) if notice.message == "Turn still running")
+        );
+    }
+    assert!(output.try_recv().is_err());
+    assert!(queue.is_empty());
 }
 
 #[test]
@@ -422,20 +402,7 @@ fn active_turn_rename_records_the_title_without_parking() {
         .session_id()
         .to_string();
     let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
-    let mut parked = VecDeque::new();
-    let mut change_notice_sent = false;
-
-    handle_active_turn_command(
-        SessionEngineCommand::RenameSession("Renamed mid-turn".into()),
-        &mut parked,
-        &tx,
-        &transcript,
-        &SubagentPool::default(),
-        &mut change_notice_sent,
-    );
-
-    assert!(parked.is_empty());
-    assert!(!change_notice_sent);
+    rename_during_turn(&transcript, &tx, "Renamed mid-turn".into());
     assert!(matches!(
         rx.try_recv().expect("title event"),
         SessionTransportEvent::SessionTitleUpdated { session_id: id, title }
@@ -451,4 +418,240 @@ fn active_turn_rename_records_the_title_without_parking() {
         records.last().map(|record| &record.event),
         Some(crate::event_store::TranscriptEvent::SessionTitle { title }) if title == "Renamed mid-turn"
     ));
+}
+
+#[tokio::test]
+async fn interruption_precedes_pending_runner_events() {
+    let (control_tx, control_rx) = mpsc::unbounded_channel();
+    let (runner_tx, mut runner_rx) = mpsc::unbounded_channel();
+    let mut queue = CommandQueue::new(control_rx);
+    let pending_operation = std::future::pending::<()>();
+    tokio::pin!(pending_operation);
+
+    runner_tx
+        .send(SessionTransportEvent::Done)
+        .expect("runner event sender remains open");
+    assert!(matches!(
+        queue
+            .next_active(pending_operation.as_mut(), Some(&mut runner_rx),)
+            .await,
+        ActiveSessionOperation::RunnerEvent(SessionTransportEvent::Done)
+    ));
+
+    control_tx
+        .send(SessionEngineControl::Interrupt)
+        .expect("queue interrupt");
+    runner_tx
+        .send(SessionTransportEvent::AssistantDone { message_id: None })
+        .expect("runner event sender remains open");
+    assert!(matches!(
+        queue
+            .next_active(pending_operation.as_mut(), Some(&mut runner_rx),)
+            .await,
+        ActiveSessionOperation::Interrupted
+    ));
+    assert!(matches!(
+        runner_rx.try_recv(),
+        Ok(SessionTransportEvent::AssistantDone { .. })
+    ));
+}
+
+#[tokio::test]
+async fn completed_operation_forwards_queued_events_before_done() {
+    let (_control_tx, control_rx) = mpsc::unbounded_channel();
+    let (runner_tx, mut runner_rx) = mpsc::unbounded_channel();
+    let (session_tx, mut session_rx) =
+        crate::session::runner::SessionTransportEventSender::channel();
+    let mut queue = CommandQueue::new(control_rx);
+    let operation = async {
+        runner_tx
+            .send(SessionTransportEvent::AssistantDone { message_id: None })
+            .expect("runner event receiver remains open");
+        runner_tx
+            .send(SessionTransportEvent::Error(ErrorEvent::new(
+                "request failed",
+            )))
+            .expect("runner event receiver remains open");
+        runner_tx
+            .send(SessionTransportEvent::Done)
+            .expect("runner event receiver remains open");
+    };
+    tokio::pin!(operation);
+
+    assert!(matches!(
+        queue
+            .next_active(operation.as_mut(), Some(&mut runner_rx),)
+            .await,
+        ActiveSessionOperation::Completed(())
+    ));
+    forward_queued_runner_events(&mut runner_rx, &session_tx);
+    session_tx
+        .send(SessionTransportEvent::Done)
+        .expect("session event receiver remains open");
+
+    assert!(matches!(
+        session_rx.try_recv(),
+        Ok(SessionTransportEvent::AssistantDone { .. })
+    ));
+    assert!(matches!(
+        session_rx.try_recv(),
+        Ok(SessionTransportEvent::Error(_))
+    ));
+    assert!(matches!(
+        session_rx.try_recv(),
+        Ok(SessionTransportEvent::Done)
+    ));
+    assert!(session_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn manual_compaction_services_child_navigation_while_waiting() {
+    let (control_tx, control_rx) = mpsc::unbounded_channel();
+    let mut queue = CommandQueue::new(control_rx);
+    let pending_operation = std::future::pending::<()>();
+    tokio::pin!(pending_operation);
+
+    tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        let _ = control_tx.send(SessionEngineControl::Command(
+            SessionEngineCommand::ViewParent,
+        ));
+        // Keep the channel open for the duration of the select.
+        std::future::pending::<()>().await;
+    });
+
+    let operation = queue.next_compaction(pending_operation.as_mut()).await;
+
+    assert!(matches!(
+        operation,
+        ManualCompactionOperation::Navigation(ManualCompactionNavigation::ViewParent)
+    ));
+}
+
+#[tokio::test]
+async fn active_settings_and_inputs_keep_their_order_across_turns() {
+    use crate::permission::PermissionMode;
+    use crate::request_builder::ModelReasoningEffort;
+    use crate::user_content::UserMessageSubmission;
+    let (tx, rx) = mpsc::unbounded_channel();
+    let mut queue = CommandQueue::new(rx);
+    let (events, mut output) = SessionTransportEventSender::channel();
+    let expert = |model: &str| SessionCommand::SetExpertAllowedModels {
+        agent_name: "explorer".into(),
+        model_ids: vec![model.into()],
+        fallback_to_main: None,
+    };
+    let order = [
+        SessionCommand::SetModel("first".into()),
+        SessionCommand::SetReasoningEffort(ModelReasoningEffort::Low),
+        SessionCommand::ToggleFastMode,
+        SessionCommand::ToggleFastMode,
+        SessionCommand::SetReasoningEffort(ModelReasoningEffort::High),
+        SessionCommand::SubmitPrompt(UserMessageSubmission::new("prompt", "prompt".into())),
+        SessionCommand::SetModel("last".into()),
+        expert("first"),
+        expert("last"),
+        SessionCommand::ToggleMcpServer("docs".into()),
+        SessionCommand::ToggleMcpServer("docs".into()),
+    ];
+    for command in &order {
+        tx.send(SessionEngineControl::Command(
+            SessionEngineCommand::from_session_command(command.clone()),
+        ))
+        .unwrap();
+    }
+    let operation = std::future::ready(());
+    tokio::pin!(operation);
+    while let ActiveSessionOperation::Command(command) =
+        queue.next_active(operation.as_mut(), None).await
+    {
+        queue.handle_active(command, &events);
+    }
+    assert!(queue.input_waiting());
+    let later = SessionCommand::SetPermissionMode(PermissionMode::Auto);
+    queue.enqueue(SessionEngineCommand::from_session_command(later.clone()));
+    queue.finish_turn();
+    assert!(matches!(
+        output.try_recv(), Ok(SessionTransportEvent::Notice(notice))
+            if notice.message == "Change queued for after the current turn"
+    ));
+    assert!(output.try_recv().is_err());
+    for expected in order.into_iter().chain([later]) {
+        let Some(IdleSessionOperation::Command(command)) = queue.next_idle().await else {
+            panic!("expected queued command");
+        };
+        let actual = match command {
+            SessionEngineCommand::Prompt(prompt) => {
+                assert_eq!(prompt.id, "prompt");
+                SessionCommand::SubmitPrompt(prompt)
+            }
+            other => session_engine_command_as_session_command(&other).unwrap(),
+        };
+        assert_eq!(actual, expected);
+    }
+    assert!(queue.is_empty());
+}
+
+#[tokio::test]
+async fn background_completion_leaves_the_queued_setting_notice_available() {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let mut queue = CommandQueue::new(rx);
+    let (events, mut output) = SessionTransportEventSender::channel();
+    tx.send(SessionEngineControl::Command(
+        SessionEngineCommand::BackgroundSubagentCompleted {
+            generation: None,
+            launch_revision: 0,
+            parent_session_id: "parent".into(),
+            result: Err("failed".into()),
+        },
+    ))
+    .unwrap();
+    let operation = std::future::pending::<()>();
+    tokio::pin!(operation);
+    assert!(matches!(
+        queue.next_active(operation.as_mut(), None).await,
+        ActiveSessionOperation::Command(SessionEngineCommand::BackgroundSubagentCompleted { .. })
+    ));
+    queue.handle_active(SessionEngineCommand::ToggleFastMode, &events);
+    assert!(matches!(
+        output.try_recv(), Ok(SessionTransportEvent::Notice(notice))
+            if notice.message == "Change queued for after the current turn"
+    ));
+}
+
+#[tokio::test]
+async fn shutdown_and_disconnect_precede_queued_commands_and_interrupts() {
+    for interrupt in [false, true] {
+        for disconnect in [false, true] {
+            let setup = || {
+                let (tx, rx) = mpsc::unbounded_channel();
+                let mut queue = CommandQueue::new(rx);
+                queue.enqueue(SessionEngineCommand::SetModel("later".into()));
+                if interrupt {
+                    tx.send(SessionEngineControl::Interrupt).unwrap();
+                }
+                if disconnect {
+                    drop(tx);
+                    (None, queue)
+                } else {
+                    tx.send(SessionEngineControl::Shutdown).unwrap();
+                    (Some(tx), queue)
+                }
+            };
+            let operation = std::future::ready(());
+            tokio::pin!(operation);
+            let (_sender, mut queue) = setup();
+            assert!(matches!(
+                queue.next_active(operation.as_mut(), None).await,
+                ActiveSessionOperation::Shutdown
+            ));
+            let (_sender, mut queue) = setup();
+            assert!(matches!(
+                queue.next_compaction(operation.as_mut()).await,
+                ManualCompactionOperation::Shutdown
+            ));
+            let (_sender, mut queue) = setup();
+            assert!(queue.next_idle().await.is_none());
+        }
+    }
 }
