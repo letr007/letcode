@@ -253,7 +253,15 @@ fn composer_prompt_emphasis(state: &TuiState) -> surface::SurfaceEmphasis {
 }
 
 fn render_compact_composer(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
-    let geometry = compact_composer_geometry(area, state.slash_panel_is_open());
+    let mut pending = pending_queue_rows(state, area.width, theme.composer_layout);
+    pending.truncate(area.height.saturating_sub(3) as usize);
+    let geometry = compact_composer_geometry(
+        Rect {
+            height: area.height - pending.len() as u16,
+            ..area
+        },
+        state.slash_panel_is_open(),
+    );
     let root_style = theme.app_style();
     frame.render_widget(Block::new().style(root_style), area);
 
@@ -296,8 +304,9 @@ fn render_compact_composer(frame: &mut Frame<'_>, state: &mut TuiState, area: Re
         );
     }
 
-    if let Some(metadata_area) = geometry.metadata_area {
-        let metadata = build_prompt_metadata_line(state, theme, surface::SurfaceKind::Root);
+    if let Some(mut metadata_area) = geometry.metadata_area {
+        metadata_area.height += pending.len() as u16;
+        let metadata = prompt_metadata_lines(state, theme, surface::SurfaceKind::Root, pending);
         frame.render_widget(Paragraph::new(metadata).style(root_style), metadata_area);
     }
 }
@@ -350,6 +359,25 @@ fn render_composer_tiny(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect,
     }
 }
 
+pub(crate) fn pending_queue_rows(
+    state: &TuiState,
+    width: u16,
+    layout: ComposerLayout,
+) -> Vec<String> {
+    if state.pending_queue.is_empty()
+        || state.slash_panel_is_open()
+        || state.is_read_only_child_view()
+    {
+        return Vec::new();
+    }
+    let mut rows = wrap_text_to_width(
+        &state.pending_queue,
+        composer_textarea_width_for(width, layout).max(1),
+    );
+    rows.truncate(surface::TEXTAREA_MAX_ROWS as usize);
+    rows
+}
+
 fn render_composer_panel(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
     let framed = theme.frame_style.is_framed() && area.width >= 3 && area.height >= 3;
     let top_pad = surface::PROMPT_INNER_PAD_TOP;
@@ -377,6 +405,9 @@ fn render_composer_panel(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect
     );
     frame.render_widget(Block::new().style(element_style), surface_area);
 
+    let mut pending = pending_queue_rows(state, area.width, theme.composer_layout);
+    pending.truncate(area.height.saturating_sub(5 + u16::from(framed)) as usize);
+
     // Textarea area inside the element surface.
     let textarea_area = Rect::new(
         area.x + surface::ACCENT_BAR_WIDTH + surface::PROMPT_INNER_PAD_X,
@@ -389,6 +420,7 @@ fn render_composer_panel(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect
             .saturating_sub(1)
             .saturating_sub(u16::from(framed))
             .saturating_sub(top_pad)
+            .saturating_sub(pending.len() as u16)
             .saturating_sub(surface::PROMPT_INNER_PAD_BOTTOM)
             .max(1),
     );
@@ -414,7 +446,7 @@ fn render_composer_panel(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect
     }
 
     if !state.slash_panel_is_open() {
-        render_prompt_metadata(frame, state, area, theme);
+        render_prompt_metadata(frame, state, area, theme, pending);
     }
     render_prompt_cap(frame, area, theme, prompt_emphasis);
     picker::render_three_sided_frame(frame, area, theme);
@@ -1088,11 +1120,12 @@ fn reasoning_effort_style(effort: &str, theme: Theme, bg: Color) -> Style {
     }
 }
 
-fn build_prompt_metadata_line(
+fn prompt_metadata_lines(
     state: &TuiState,
     theme: Theme,
     surface_kind: surface::SurfaceKind,
-) -> Line<'_> {
+    pending: Vec<String>,
+) -> Vec<Line<'_>> {
     let bg = surface::surface_bg(theme, surface_kind);
     let base_style = surface::surface_style(theme, surface_kind);
     let pending_style = Style::default()
@@ -1114,52 +1147,27 @@ fn build_prompt_metadata_line(
         state.t("ui.prompt")
     };
 
-    let (model_label, model_style) = state
-        .pending_composer_settings
-        .model
-        .as_ref()
-        .map(|(_, label)| (label.clone(), pending_style))
-        .unwrap_or_else(|| (state.model_label.clone(), base_style));
-    let reasoning = state
-        .pending_composer_settings
-        .reasoning_effort
-        .as_ref()
-        .map(|label| (label.clone(), pending_style))
-        .or_else(|| {
-            state
-                .reasoning_effort_label
-                .as_ref()
-                .map(|label| (label.clone(), reasoning_effort_style(label, theme, bg)))
-        });
-    let (permission_mode, permission_style) = state
-        .pending_composer_settings
-        .permission_mode
-        .as_ref()
-        .map(|label| (label.clone(), pending_style))
-        .unwrap_or_else(|| {
-            (
-                state.permission_mode_label.clone(),
-                Style::default()
-                    .fg(theme.permission_color(&state.permission_mode_label))
-                    .bg(bg)
-                    .add_modifier(Modifier::BOLD),
-            )
-        });
-
     let mut spans = vec![
         Span::styled(mode, accent),
         Span::styled(sep, dim),
-        Span::styled(model_label, model_style),
+        Span::styled(&state.model_label, base_style),
         Span::styled(sep, dim),
-        Span::styled(state.provider_label.clone(), base_style),
+        Span::styled(&state.provider_label, base_style),
     ];
-    if let Some((reasoning, reasoning_style)) = reasoning {
+    if let Some(label) = &state.reasoning_effort_label {
         spans.push(Span::styled(sep, dim));
-        spans.push(Span::styled(reasoning, reasoning_style));
+        spans.push(Span::styled(
+            label,
+            reasoning_effort_style(label, theme, bg),
+        ));
     }
+    let permission_style = Style::default()
+        .fg(theme.permission_color(&state.permission_mode_label))
+        .bg(bg)
+        .add_modifier(Modifier::BOLD);
     spans.extend([
         Span::styled(sep, dim),
-        Span::styled(permission_mode, permission_style),
+        Span::styled(&state.permission_mode_label, permission_style),
     ]);
     if state.fast_mode_enabled {
         spans.push(Span::styled(sep, dim));
@@ -1177,21 +1185,33 @@ fn build_prompt_metadata_line(
         spans.push(Span::styled(client.as_str(), fake_style));
     }
 
-    Line::from(spans)
+    let mut metadata = vec![Line::from(spans)];
+    metadata.extend(
+        pending
+            .into_iter()
+            .map(|row| Line::styled(row, pending_style)),
+    );
+    metadata
 }
 
-fn render_prompt_metadata(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme: Theme) {
+fn render_prompt_metadata(
+    frame: &mut Frame<'_>,
+    state: &TuiState,
+    area: Rect,
+    theme: Theme,
+    pending: Vec<String>,
+) {
     if area.height < 5 {
         return;
     }
 
-    let metadata_y = area.y + area.height.saturating_sub(2);
+    let metadata_y = area.y + area.height.saturating_sub(2 + pending.len() as u16);
     if metadata_y <= area.y {
         return;
     }
 
     let element_style = surface::surface_style(theme, surface::SurfaceKind::Element);
-    let metadata = build_prompt_metadata_line(state, theme, surface::SurfaceKind::Element);
+    let metadata = prompt_metadata_lines(state, theme, surface::SurfaceKind::Element, pending);
 
     let metadata_area = Rect::new(
         area.x + surface::ACCENT_BAR_WIDTH + surface::PROMPT_INNER_PAD_X,
@@ -1201,7 +1221,7 @@ fn render_prompt_metadata(frame: &mut Frame<'_>, state: &TuiState, area: Rect, t
             .saturating_sub(surface::PROMPT_INNER_PAD_X)
             .saturating_sub(surface::CARD_PAD_RIGHT)
             .max(1),
-        1,
+        metadata.len() as u16,
     );
 
     frame.render_widget(Paragraph::new(metadata).style(element_style), metadata_area);

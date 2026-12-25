@@ -1,8 +1,9 @@
-use super::engine::SessionEngineProjection;
+use super::engine::{SessionEngineCommand, SessionEngineControl, SessionEngineProjection};
 use super::handle::SessionClosed;
 use super::output::OutputState;
 use super::tasks::{SessionTaskKind, SessionTaskStatus, SessionTasks};
 use super::{InteractionId, SessionResumeSource, SessionTransportEvent};
+use super::{SessionQueue, SessionQueueItem};
 use crate::agent::Agent;
 use crate::request_builder::ModelReasoningEffort;
 use crate::runtime_context::RuntimeActiveContext;
@@ -19,6 +20,7 @@ pub(crate) struct SessionView {
     pub runtime_context: Option<RuntimeActiveContext>,
     pub reasoning_effort: Option<ModelReasoningEffort>,
     pub running: bool,
+    pub queue: SessionQueue,
     pub output: OutputState,
     pub tasks: SessionTasks,
     pub user_shells: BTreeMap<String, SessionTransportEvent>,
@@ -33,6 +35,7 @@ impl SessionView {
             runtime_context: None,
             reasoning_effort: None,
             running: false,
+            queue: Default::default(),
             output: OutputState::default(),
             tasks: SessionTasks::default(),
             user_shells: BTreeMap::new(),
@@ -155,17 +158,87 @@ pub(super) struct Published {
     view: SessionView,
     subscribers: Vec<Subscriber>,
     closed: bool,
+    starting_prompt: bool,
 }
 
 #[derive(Clone)]
 pub(crate) struct Publication(Arc<Mutex<Published>>);
 
+impl Published {
+    fn broadcast(&mut self, event: SessionTransportEvent) {
+        self.subscribers
+            .retain(|subscriber| !subscriber.tx.is_closed());
+        if let Some((last, others)) = self.subscribers.split_last() {
+            for subscriber in others {
+                let _ = subscriber.tx.send(event.clone());
+            }
+            let _ = last.tx.send(event);
+        }
+    }
+
+    fn queue_changed(&mut self) {
+        self.broadcast(SessionTransportEvent::QueueChanged(Arc::clone(
+            &self.view.queue,
+        )));
+    }
+
+    fn remove(&mut self, matches: impl Fn(&SessionQueueItem) -> bool) {
+        if let Some(index) = self.view.queue.iter().position(matches) {
+            Arc::make_mut(&mut self.view.queue).remove(index);
+            self.queue_changed();
+        }
+    }
+}
+
+pub(super) struct ApplyingChange {
+    publication: Publication,
+}
+
+impl Drop for ApplyingChange {
+    fn drop(&mut self) {
+        let mut state = self
+            .publication
+            .0
+            .lock()
+            .expect("session publication poisoned");
+        state.remove(SessionQueueItem::is_change);
+    }
+}
+
 impl Publication {
+    pub(super) fn submit(
+        &self,
+        controls: &mpsc::UnboundedSender<SessionEngineControl>,
+        control: SessionEngineControl,
+    ) -> Result<bool, SessionClosed> {
+        let mut state = self.0.lock().expect("session publication poisoned");
+        let queued = state.view.running || state.starting_prompt || !state.view.queue.is_empty();
+        let pending = match &control {
+            SessionEngineControl::Command(command) => SessionQueueItem::pending(command),
+            _ => None,
+        };
+        let interrupt = matches!(control, SessionEngineControl::Interrupt);
+        controls.send(control).map_err(|_| SessionClosed)?;
+        if let Some(item) = pending {
+            Arc::make_mut(&mut state.view.queue).push(item);
+            state.queue_changed();
+        } else if interrupt {
+            let queue = Arc::make_mut(&mut state.view.queue);
+            let len = queue.len();
+            queue.retain(|item| !matches!(item, SessionQueueItem::Peer(_)));
+            if queue.len() != len {
+                state.queue_changed();
+            }
+        }
+        Ok(queued)
+    }
+
     pub(super) fn new(view: SessionView) -> Self {
         Self(Arc::new(Mutex::new(Published {
             view,
             subscribers: Vec::new(),
             closed: false,
+            starting_prompt: false,
         })))
     }
 
@@ -182,25 +255,37 @@ impl Publication {
         }
     }
 
-    pub(super) fn replace(&self, view: SessionView) {
+    pub(super) fn replace(&self, mut view: SessionView) {
         let mut state = self.0.lock().expect("session publication poisoned");
         state
             .subscribers
             .retain(|subscriber| subscriber.follow_selection);
+        let changed = !state.view.queue.is_empty();
+        if changed {
+            view.queue = Arc::new(
+                state
+                    .view
+                    .queue
+                    .iter()
+                    .filter(|item| matches!(item, SessionQueueItem::Configuration))
+                    .cloned()
+                    .collect(),
+            );
+        }
+        state.starting_prompt = false;
         state.view = view;
+        if changed {
+            state.queue_changed();
+        }
     }
 
     pub(super) fn close(&self, failure: Option<&str>) {
         let mut state = self.0.lock().expect("session publication poisoned");
         state.closed = true;
         if let Some(failure) = failure {
-            for subscriber in &state.subscribers {
-                let _ = subscriber
-                    .tx
-                    .send(SessionTransportEvent::Error(super::ErrorEvent::new(
-                        failure,
-                    )));
-            }
+            state.broadcast(SessionTransportEvent::Error(super::ErrorEvent::new(
+                failure,
+            )));
         }
         state.subscribers.clear();
     }
@@ -225,14 +310,22 @@ impl Publication {
         }
         state.view.apply(&event);
         update(&mut state.view);
-        state
-            .subscribers
-            .retain(|subscriber| !subscriber.tx.is_closed());
-        if let Some((last, others)) = state.subscribers.split_last() {
-            for subscriber in others {
-                let _ = subscriber.tx.send(event.clone());
+        let remove_prompt = match &event {
+            SessionTransportEvent::QueuedPromptAccepted { prompt } => {
+                state.starting_prompt = true;
+                Some(prompt.id.clone())
             }
-            let _ = last.tx.send(event);
+            SessionTransportEvent::PromptCancelled { submission_id } => Some(submission_id.clone()),
+            SessionTransportEvent::TurnStarted | SessionTransportEvent::TurnFinished { .. } => {
+                state.starting_prompt = false;
+                None
+            }
+            _ => None,
+        };
+        state.broadcast(event);
+        if let Some(id) = remove_prompt {
+            state
+                .remove(|item| matches!(item, SessionQueueItem::Prompt(prompt) if prompt.id == id));
         }
         Ok(())
     }
@@ -262,6 +355,23 @@ impl SessionTransportEventSender {
         match self {
             Self::Direct(tx) => tx.send(event).map_err(|_| SessionClosed),
             Self::Live(publication) => publication.publish(event, update),
+        }
+    }
+
+    pub(super) fn begin_idle(&self, command: &SessionEngineCommand) -> Option<ApplyingChange> {
+        let Self::Live(publication) = self else {
+            return None;
+        };
+        match command {
+            SessionEngineCommand::Prompt(_) => None,
+            SessionEngineCommand::PeerMessage(peer) => {
+                let mut state = publication.0.lock().expect("session publication poisoned");
+                state.remove(|item| matches!(item, SessionQueueItem::Peer(message) if Arc::ptr_eq(message, peer)));
+                None
+            }
+            command => SessionQueueItem::pending(command).map(|_| ApplyingChange {
+                publication: publication.clone(),
+            }),
         }
     }
 

@@ -68,13 +68,7 @@ impl TuiRuntime {
             None,
             items,
         );
-        let selected_model_id = self
-            .state
-            .pending_composer_settings
-            .model
-            .as_ref()
-            .map(|(model_id, _)| model_id.as_str())
-            .unwrap_or(&self.state.model_id);
+        let selected_model_id = self.selected_model_id();
         if let Some(index) = self
             .available_models
             .iter()
@@ -92,10 +86,8 @@ impl TuiRuntime {
     }
 
     pub(super) fn expert_allowed_models<'a>(&'a self, expert: &'a AvailableExpert) -> &'a [String] {
-        self.pending_expert_allowed_models
-            .get(&expert.agent_name)
-            .map(Vec::as_slice)
-            .unwrap_or(expert.allowed_models.as_slice())
+        self.queued_expert_models(&expert.agent_name)
+            .unwrap_or(&expert.allowed_models)
     }
 
     pub(super) fn sync_open_expert_model_picker(&mut self, agent_name: &str) {
@@ -216,6 +208,17 @@ impl TuiRuntime {
                 }
                 None => false,
             };
+            let enabled = self
+                .queued_settings()
+                .find_map(|setting| match setting {
+                    SessionSetting::SetExpertAllowedModels {
+                        agent_name,
+                        fallback_to_main,
+                        ..
+                    } if agent_name == "historian" => *fallback_to_main,
+                    _ => None,
+                })
+                .unwrap_or(enabled);
             dialog.historian_fallback_initial = Some(enabled);
             dialog.items.insert(
                 0,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { beforeEach, afterEach, test } from "node:test";
 import { createRoot } from "solid-js";
 import { timelineRows } from "../src/components/timelineRows.ts";
+import { queueRows } from "../src/session/queue.ts";
 import { ComposerDraftStore, composerDraftKey, composerDrafts } from "../src/composerDrafts.ts";
 import { hasComposerInput, historyDraftSnapshot } from "../src/components/composerEdit.ts";
 
@@ -76,6 +77,7 @@ const makeSnapshot = (id, seq, settings = {}, instance_id = `run-${id}`) => ({
     ...settings,
   },
   active_turn: null,
+  pending_queue: [],
   queued_prompts: [],
   shells: [],
   pending_permissions: [],
@@ -771,6 +773,55 @@ test("a replacement does not automatically send a history retry to the new insta
   assert.equal(requests[1].path, "/v1/sessions/A/messages/seq-7/retry");
   assert.equal(requests[1].body.text, "edited");
   assert.notEqual(requests[1].body.submission_id, requests[0].body.submission_id);
+});
+
+test("session queue keeps repeated settings in order across prompts and reconnects", async () => {
+  const reply = deferred();
+  override = (url, init) => {
+    if (url.pathname === "/v1/settings" && init?.method === "PATCH") return reply.promise;
+  };
+  const source = latestSource();
+  const emit = (seq, type, payload) => source.emit(type, { seq, session_id: "A", type, payload });
+  const first = { kind: "setting", setting: { permission_mode: "safe" } };
+  const second = { kind: "setting", setting: { permission_mode: "auto" } };
+  const prompt = { submission_id: "p", text: "next turn", attachment_count: 0 };
+  const queue = [first, { kind: "prompt", submission_id: "p" }, second];
+  const rows = () => queueRows(app.store.snapshot.pending_queue, app.store.snapshot.queued_prompts);
+
+  const saving = app.patchSettings(first.setting);
+  assert.deepEqual(app.store.settingsPending, ["permission_mode"]);
+  assert.equal(app.store.snapshot.settings.permission_mode, "default");
+  emit(101, "queue_changed", { pending_queue: [first] });
+  emit(102, "settings_changed", { ...snapshots.get("A").settings, fast_mode: "fast" });
+  assert.equal(app.store.snapshot.settings.permission_mode, "default");
+  reply.resolve(new Response(null, { status: 202 }));
+  assert.equal(await saving, true);
+  assert.deepEqual(app.store.settingsPending, []);
+  assert.deepEqual(rows(), [first]);
+  emit(103, "queued_prompt_accepted", prompt);
+  emit(104, "queue_changed", { pending_queue: queue });
+  assert.deepEqual(rows(), [first, prompt, second]);
+
+  const restored = makeSnapshot("A", 110, { permission_mode: "safe" });
+  restored.queued_prompts = [prompt];
+  restored.pending_queue = queue.slice(1);
+  snapshots.set("A", restored);
+  source.emit("resync_required", { reason: "stream_lagged" });
+  await until(() => latestSource() !== source);
+  assert.equal(app.store.snapshot.settings.permission_mode, "safe");
+  assert.deepEqual(rows(), [prompt, second]);
+  latestSource().emit("prompt_cancelled", {
+    seq: 111, session_id: "A", type: "prompt_cancelled", payload: { submission_id: "p" },
+  });
+  latestSource().emit("queue_changed", {
+    seq: 112, session_id: "A", type: "queue_changed", payload: { pending_queue: [second] },
+  });
+  assert.deepEqual(rows(), [second]);
+  latestSource().emit("queue_changed", {
+    seq: 113, session_id: "A", type: "queue_changed", payload: { pending_queue: [] },
+  });
+  assert.deepEqual(rows(), []);
+  assert.equal(app.store.snapshot.settings.permission_mode, "safe");
 });
 
 test("queued prompts stay out of the timeline until dispatched", async () => {
@@ -1642,6 +1693,10 @@ test("old commands and late responses cannot change a reopened session", async (
   await until(() => latestSource() !== old);
   assert.deepEqual(app.store.settingsPending, []);
   assert.equal(await app.patchSettings({ permission_mode: "auto" }), true);
+  latestSource().emit("settings_changed", {
+    seq: 101, session_id: "A", type: "settings_changed",
+    payload: { ...snapshots.get("A").settings, permission_mode: "auto" },
+  });
   setting.resolve(Response.json({ error: { message: "old response" } }, { status: 409 }));
   selection.resolve(Response.json({ session_id: "A", draft: { text: "old draft" } }));
   children.resolve(Response.json({ children: [{ child_session_id: "old" }] }));

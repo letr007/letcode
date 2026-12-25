@@ -163,6 +163,7 @@ export function App() {
     (store.snapshot?.tasks.length ?? 0) > 0 ||
     (store.snapshot?.todos.length ?? 0) > 0 ||
     (store.snapshot?.queued_prompts.length ?? 0) > 0 ||
+    store.snapshot?.pending_queue?.some((item) => item.kind !== "prompt") ||
     todoForceEmpty();
   const dockedTrayExit = useModalExit(hasDockedTray, 210);
   const isEmptySession = () =>

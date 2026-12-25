@@ -512,43 +512,52 @@ fn child_view_with_command_input_renders_composer_instead_of_read_only_panel() {
 }
 
 #[test]
-fn pending_settings_use_dimmed_target_values_without_status_copy() {
+fn pending_settings_appear_dimmed_below_the_current_values() {
     let mut state = TuiState::new("old/model", "Old", "default");
     state.set_provider_label("provider");
     state.set_reasoning_effort_label(Some("medium".into()));
-    state.set_pending_model("new/model", "New");
-    state.set_pending_reasoning_effort("high");
-    state.set_pending_permission_mode("safe");
+    state.pending_queue = "queued · /model New → /reasoning high → /permission safe".into();
 
-    let backend = TestBackend::new(100, 8);
-    let mut terminal = Terminal::new(backend).expect("terminal");
-    terminal
-        .draw(|frame| {
-            render_composer(frame, &mut state, Rect::new(0, 0, 100, 8), Theme::dark());
-        })
-        .expect("draw");
+    for (layout, queue_row) in [(ComposerLayout::Standard, 6), (ComposerLayout::Compact, 7)] {
+        let mut theme = Theme::dark();
+        theme.composer_layout = layout;
+        let backend = TestBackend::new(100, 8);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| {
+                render_composer(frame, &mut state, Rect::new(0, 0, 100, 8), theme);
+            })
+            .expect("draw");
 
-    let buffer = terminal.backend().buffer();
-    let row_cells = (0..100)
-        .filter_map(|x| buffer.cell((x, 6)))
-        .collect::<Vec<_>>();
-    let row = row_cells
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect::<String>();
-    assert!(row.contains("New · provider · high · safe"), "{row}");
-    assert!(!row.contains("pending"), "{row}");
-    assert!(!row.contains("Old"), "{row}");
-    assert!(!row.contains("medium"), "{row}");
+        let buffer = terminal.backend().buffer();
+        let row_cells = (0..100)
+            .filter_map(|x| buffer.cell((x, queue_row)))
+            .collect::<Vec<_>>();
+        let row = row_cells
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        let current = (0..100)
+            .filter_map(|x| buffer.cell((x, queue_row - 1)))
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(
+            current.contains("Old · provider · medium · default"),
+            "{current}"
+        );
+        assert!(row.contains(&state.pending_queue), "{row}");
 
-    for value in ["New", "high", "safe"] {
-        let start = row_cells
-            .windows(value.chars().count())
-            .position(|cells| cells.iter().map(|cell| cell.symbol()).collect::<String>() == value)
-            .expect("pending value is visible");
-        let cell = row_cells[start];
-        assert_eq!(cell.fg, Theme::dark().dim_text, "{value}");
-        assert!(cell.modifier.contains(Modifier::DIM), "{value}");
+        for value in ["New", "high", "safe"] {
+            let start = row_cells
+                .windows(value.chars().count())
+                .position(|cells| {
+                    cells.iter().map(|cell| cell.symbol()).collect::<String>() == value
+                })
+                .expect("pending value is visible");
+            let cell = row_cells[start];
+            assert_eq!(cell.fg, Theme::dark().dim_text, "{value}");
+            assert!(cell.modifier.contains(Modifier::DIM), "{value}");
+        }
     }
 }
 

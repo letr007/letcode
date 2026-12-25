@@ -215,6 +215,22 @@ export interface SessionTarget {
   instance_id: string;
 }
 
+export type QueuedSettingView =
+  | { model_id: string }
+  | { permission_mode: "safe" | "default" | "auto" | "yolo" }
+  | { reasoning_effort: string }
+  | { fast_mode: string | null }
+  | { fake_client: string | null }
+  | { toggle_fast_mode: null }
+  | { toggle_mcp_server: string }
+  | { expert_allowed_models: { agent_name: string; model_ids: string[]; fallback_to_main?: boolean } };
+
+export type QueueItemView =
+  | { kind: "prompt"; submission_id: string }
+  | { kind: "setting"; setting: QueuedSettingView }
+  | { kind: "configuration" }
+  | { kind: "peer"; from_session_id: string };
+
 export interface ServerSnapshot {
   instance_id: string;
   protocol_version: number;
@@ -227,6 +243,7 @@ export interface ServerSnapshot {
   session: SessionMetaView;
   settings: SettingsSnapshotView;
   active_turn?: ActiveTurnView | null;
+  pending_queue: QueueItemView[];
   queued_prompts: QueuedPromptView[];
   shells: ShellView[];
   todos: TodoItemView[];

@@ -8,6 +8,7 @@ use crate::fake::FakeClient;
 use crate::fast_mode::FastModeTier;
 use crate::permission::PermissionMode;
 use crate::session::settings::SessionInitialSettings;
+use crate::session::{SessionQueueItem, SessionSetting};
 use crate::subagent::StructuredSubagentResult;
 use crate::tool::QuestionSpec;
 
@@ -385,6 +386,77 @@ pub(crate) struct ActiveTurnView {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum QueuedSettingView {
+    ModelId(String),
+    PermissionMode(&'static str),
+    ReasoningEffort(String),
+    FastMode(Option<&'static str>),
+    FakeClient(Option<&'static str>),
+    ToggleFastMode(()),
+    ToggleMcpServer(String),
+    ExpertAllowedModels {
+        agent_name: String,
+        model_ids: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fallback_to_main: Option<bool>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum QueueItemView {
+    Prompt { submission_id: String },
+    Setting { setting: QueuedSettingView },
+    Configuration,
+    Peer { from_session_id: String },
+}
+
+impl QueueItemView {
+    pub(super) fn project(item: &SessionQueueItem) -> Self {
+        match item {
+            SessionQueueItem::Prompt(prompt) => Self::Prompt {
+                submission_id: prompt.id.clone(),
+            },
+            SessionQueueItem::Peer(message) => Self::Peer {
+                from_session_id: message.from.session_id.clone(),
+            },
+            SessionQueueItem::Configuration => Self::Configuration,
+            SessionQueueItem::Setting(command) => Self::Setting {
+                setting: match command.as_ref() {
+                    SessionSetting::SetModel(id) => QueuedSettingView::ModelId(id.clone()),
+                    SessionSetting::SetPermissionMode(mode) => {
+                        QueuedSettingView::PermissionMode(mode.as_str())
+                    }
+                    SessionSetting::SetReasoningEffort(effort) => {
+                        QueuedSettingView::ReasoningEffort(effort.as_str().to_owned())
+                    }
+                    SessionSetting::SetFastMode(tier) => {
+                        QueuedSettingView::FastMode(tier.map(FastModeTier::as_str))
+                    }
+                    SessionSetting::SetFakeClient(client) => {
+                        QueuedSettingView::FakeClient(client.map(FakeClient::as_str))
+                    }
+                    SessionSetting::ToggleFastMode => QueuedSettingView::ToggleFastMode(()),
+                    SessionSetting::ToggleMcpServer(name) => {
+                        QueuedSettingView::ToggleMcpServer(name.clone())
+                    }
+                    SessionSetting::SetExpertAllowedModels {
+                        agent_name,
+                        model_ids,
+                        fallback_to_main,
+                    } => QueuedSettingView::ExpertAllowedModels {
+                        agent_name: agent_name.clone(),
+                        model_ids: model_ids.clone(),
+                        fallback_to_main: *fallback_to_main,
+                    },
+                },
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct QueuedPromptView {
     pub submission_id: String,
     pub text: String,
@@ -528,6 +600,7 @@ pub(crate) struct ServerSnapshot {
     pub settings: SettingsSnapshotView,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_turn: Option<ActiveTurnView>,
+    pub pending_queue: Vec<QueueItemView>,
     pub queued_prompts: Vec<QueuedPromptView>,
     pub shells: Vec<ShellView>,
     pub todos: Vec<TodoItemView>,

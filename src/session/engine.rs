@@ -272,11 +272,9 @@ impl SessionEngine {
         let event_rx = initial.events;
         report_load_errors(&event_tx, std::mem::take(&mut config.startup_notices));
         let title_event_tx = event_tx.clone();
-        let updates = control_tx.clone();
+        let updates = ingress.clone();
         let config_subscription = snapshot.subscribe(move |update| {
-            let _ = updates.send(SessionEngineControl::Command(
-                SessionEngineCommand::ConfigUpdate(update),
-            ));
+            let _ = updates.send_internal(SessionEngineCommand::ConfigUpdate(update));
         });
         let (mcp_tools_tx, mcp_tools_rx) = mpsc::unbounded_channel();
         let discovery_config = config.mcp_config.clone();
@@ -1367,7 +1365,7 @@ async fn run_engine_loop(
     let mut interactions = lease.interactions();
     let mut agent = agent;
     let workspace = Arc::clone(agent.workspace());
-    let peer_control_tx = control_tx.clone();
+    let peer_ingress = lease.0.clone();
     let peer_runtime = match async {
         let (session_id, title) = initial_session_metadata(&transcript)?;
         let config_dir = config
@@ -1380,9 +1378,8 @@ async fn run_engine_loop(
             session_id,
             title,
             move |message| {
-                let _ = peer_control_tx.send(SessionEngineControl::Command(
-                    SessionEngineCommand::PeerMessage(message),
-                ));
+                let _ = peer_ingress
+                    .send_internal(SessionEngineCommand::PeerMessage(Arc::new(message)));
             },
         )
         .await?;
@@ -1483,6 +1480,7 @@ async fn run_engine_loop(
                     }
                     IdleSessionOperation::Command(command) => command,
                 };
+                let _applying = session_transport_tx.begin_idle(&command);
 
                 if let SessionEngineCommand::ConfigUpdate(update) = command {
                     let snapshot = match update {

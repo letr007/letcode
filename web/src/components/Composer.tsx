@@ -1964,6 +1964,10 @@ export function Composer(props: ComposerProps) {
               </Show>
             </div>
 
+            <Show when={store.settingsPending.length}>
+              <span role="status" class="shrink-0 text-[11px] text-[var(--text-muted)]">{t("queue.submitting")}</span>
+            </Show>
+
             <div class="flex shrink-0 items-center">
               <Show
                 when={showStop()}

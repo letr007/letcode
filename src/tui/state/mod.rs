@@ -32,19 +32,6 @@ use crate::user_content::{
 pub const COMPOSER_ATTACHMENT_MARKER: char = '\u{fffc}';
 pub const COMPOSER_ATTACHMENT_MARKER_STR: &str = "\u{fffc}";
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PendingComposerSettings {
-    pub model: Option<(String, String)>,
-    pub reasoning_effort: Option<String>,
-    pub permission_mode: Option<String>,
-}
-
-impl PendingComposerSettings {
-    pub fn clear(&mut self) {
-        *self = Self::default();
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposerHistoryKind {
     Prompt,
@@ -1549,7 +1536,7 @@ pub struct TuiState {
     pub thoughts_display: ThoughtsDisplayMode,
     pub tools_display: ToolsDisplayMode,
     pub permission_mode_label: String,
-    pub pending_composer_settings: PendingComposerSettings,
+    pub(crate) pending_queue: String,
     pub session_id: Option<String>,
     pub background_shells: Vec<BackgroundShellTask>,
     pub historian_status: Option<(String, bool, bool)>,
@@ -1668,7 +1655,7 @@ impl Default for TuiState {
             thoughts_display: ThoughtsDisplayMode::default(),
             tools_display: ToolsDisplayMode::default(),
             permission_mode_label: "default".into(),
-            pending_composer_settings: PendingComposerSettings::default(),
+            pending_queue: String::new(),
             session_id: None,
             historian_status: None,
             historian_report_options: Default::default(),
@@ -1912,61 +1899,6 @@ impl TuiState {
             self.invalidate_transcript_cache();
             self.last_transcript_total_rows = None;
         }
-    }
-
-    pub fn set_pending_model(
-        &mut self,
-        model_id: impl Into<String>,
-        model_label: impl Into<String>,
-    ) {
-        self.pending_composer_settings.model = Some((model_id.into(), model_label.into()));
-    }
-
-    pub fn set_pending_reasoning_effort(&mut self, label: impl Into<String>) {
-        self.pending_composer_settings.reasoning_effort = Some(label.into());
-    }
-
-    pub fn set_pending_permission_mode(&mut self, label: impl Into<String>) {
-        self.pending_composer_settings.permission_mode = Some(label.into());
-    }
-
-    pub fn clear_pending_model(&mut self) {
-        self.pending_composer_settings.model = None;
-    }
-
-    pub fn clear_pending_model_if(&mut self, model_id: &str) {
-        if self
-            .pending_composer_settings
-            .model
-            .as_ref()
-            .is_some_and(|(pending_id, _)| pending_id == model_id)
-        {
-            self.clear_pending_model();
-        }
-    }
-
-    pub fn clear_pending_reasoning_effort(&mut self) {
-        self.pending_composer_settings.reasoning_effort = None;
-    }
-
-    pub fn clear_pending_reasoning_effort_if(&mut self, label: &str) {
-        if self.pending_composer_settings.reasoning_effort.as_deref() == Some(label) {
-            self.clear_pending_reasoning_effort();
-        }
-    }
-
-    pub fn clear_pending_permission_mode(&mut self) {
-        self.pending_composer_settings.permission_mode = None;
-    }
-
-    pub fn clear_pending_permission_mode_if(&mut self, label: &str) {
-        if self.pending_composer_settings.permission_mode.as_deref() == Some(label) {
-            self.clear_pending_permission_mode();
-        }
-    }
-
-    pub fn clear_pending_composer_settings(&mut self) {
-        self.pending_composer_settings.clear();
     }
 
     pub fn theme(&self) -> Theme {

@@ -29,7 +29,7 @@ pub(crate) enum SessionEngineCommand {
     },
     CancelQueuedPrompt(String),
     CancelPrompt(String),
-    PeerMessage(crate::peer::PeerMessage),
+    PeerMessage(Arc<crate::peer::PeerMessage>),
     BackgroundSubagentCompleted {
         generation: Option<u64>,
         launch_revision: u64,

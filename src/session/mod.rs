@@ -45,6 +45,7 @@ mod manager;
 mod navigation;
 pub(crate) mod output;
 pub mod ports;
+mod queue;
 mod recorder;
 pub mod restore;
 pub mod runner;
@@ -82,6 +83,7 @@ pub(crate) use lifecycle::configured_sessions_dir;
 pub use lifecycle::{prepare_new_session_package, resolve_session_prefix, set_sessions_dir};
 pub(crate) use manager::SessionManager;
 pub use ports::SessionCommandHandler;
+pub(crate) use queue::{SessionQueue, SessionQueueItem, SessionSetting};
 #[cfg(test)]
 pub(crate) use restore::install_prepared_routed_resume_for_agent;
 pub use restore::{prepare_resume_package, project_runtime_restore_snapshot_with_children};

@@ -424,6 +424,7 @@ SessionManager 从 EventStore 的[会话索引](storage.md#会话发现索引)�
 - `src/session/manager.rs` 管理活动实例的登记、查找、替换和关闭。
 - `src/session/handle.rs` 将命令和详情订阅绑定到指定的会话实例。
 - `src/session/subscription.rs` 维护会话视图，按发布顺序向订阅方交付事件。
+- `src/session/queue.rs` 定义输入、设置变更和配置更新在队列中的表示。
 - `src/session/output.rs` 保留生成中的回复和推理，为每次工具调用和每条用户 Shell 命令维护输出窗口。
 - `src/session/engine.rs` 处理会话命令和执行事件。
 - `src/session/interaction.rs` 管理审批和问答，校验并交付答复，通知各端结束等待。

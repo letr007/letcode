@@ -169,6 +169,12 @@ pub fn render(frame: &mut Frame<'_>, state: &mut TuiState) {
                 0
             })
             .saturating_sub(1);
+    } else if state.pending_permission.is_none() {
+        let extra = (composer::pending_queue_rows(state, workspace.width, theme.composer_layout)
+            .len() as u16)
+            .min(metrics.transcript_viewport_height.saturating_sub(1));
+        metrics.composer_height += extra;
+        metrics.transcript_viewport_height -= extra;
     }
     let [
         transcript_area,
@@ -1137,6 +1143,9 @@ fn render_dashboard(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, the
         theme.frame_style.is_framed()
             && theme.composer_layout == crate::tui::theme::ComposerLayout::Standard,
     ))
+    .saturating_add(
+        composer::pending_queue_rows(state, prompt_width, theme.composer_layout).len() as u16,
+    )
     .clamp(1, content_area.height);
     let slash_height =
         layout::slash_panel_height(state).min(content_area.height.saturating_sub(prompt_height));

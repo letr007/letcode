@@ -242,56 +242,18 @@ function restoreCachedSession(sessionId: string): boolean {
   return true;
 }
 
-const OPTIMISTIC_SETTING_KEYS = [
-  "model_id",
-  "reasoning_effort",
-  "fast_mode",
-  "permission_mode",
-] as const;
-
-interface PendingSettingsRequest {
-  token: number;
-  target: SessionTarget;
-  patch: UpdateSettingsRequest;
-}
-
 let settingsQueue: Promise<unknown> = Promise.resolve();
-let settingsRequestToken = 0;
-const pendingSettingsRequests: PendingSettingsRequest[] = [];
+const pendingSettingsRequests = new Set<string[]>();
 const pendingQueueEdits = new Map<string, (prompt: QueuedPromptView) => void>();
-const latestSettingTokens = new Map<string, number>();
-
-function settingKeys(patch: UpdateSettingsRequest): string[] {
-  const keys: string[] = [];
-  for (const key of OPTIMISTIC_SETTING_KEYS) {
-    if (patch[key] !== undefined) keys.push(key);
-  }
-  if (patch.fake_client !== undefined) keys.push("fake_client");
-  if (patch.toggle_mcp_server !== undefined) keys.push(`mcp:${patch.toggle_mcp_server}`);
-  return keys;
-}
-
-function applySettingsPatch(settings: SettingsSnapshotView, patch: UpdateSettingsRequest): void {
-  if (patch.model_id !== undefined) {
-    settings.model_id = patch.model_id;
-    settings.model_label =
-      settings.models.find((model) => model.id === patch.model_id)?.label ?? settings.model_label;
-  }
-  if (patch.reasoning_effort !== undefined) settings.reasoning_effort = patch.reasoning_effort;
-  if (patch.fast_mode !== undefined) settings.fast_mode = patch.fast_mode;
-  if (patch.permission_mode !== undefined) settings.permission_mode = patch.permission_mode;
-}
 
 function syncSettingsPending(): void {
-  const keys = new Set(pendingSettingsRequests.flatMap((request) => settingKeys(request.patch)));
-  setStore("settingsPending", [...keys]);
+  setStore("settingsPending", [...new Set([...pendingSettingsRequests].flat())]);
 }
 
 function clearPendingSessionRequests(): void {
   pendingQueueEdits.clear();
-  pendingSettingsRequests.length = 0;
+  pendingSettingsRequests.clear();
   settingsQueue = Promise.resolve();
-  latestSettingTokens.clear();
   setStore("settingsPending", []);
   setStore("loadingEarlier", false);
 }
@@ -900,6 +862,12 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       break;
     }
 
+    case "queue_changed": {
+      const p = envelope.payload as Pick<ServerSnapshot, "pending_queue">;
+      if (store.snapshot) setStore("snapshot", "pending_queue", p.pending_queue);
+      break;
+    }
+
     case "queued_prompt_accepted": {
       const p = envelope.payload as QueuedPromptView;
       submissions.confirm(envelope, p.submission_id);
@@ -1104,18 +1072,10 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
     }
 
     case "settings_changed": {
-      const p = envelope.payload as SettingsSnapshotView;
-      setStore(
-        produce((s) => {
-          if (!s.snapshot) return;
-          s.snapshot.settings = p;
-          for (const request of pendingSettingsRequests) {
-            if (request.target.instance_id === s.snapshot.instance_id) {
-              applySettingsPatch(s.snapshot.settings, request.patch);
-            }
-          }
-        }),
-      );
+      const settings = envelope.payload as SettingsSnapshotView;
+      setStore(produce((s) => {
+        if (s.snapshot) s.snapshot.settings = settings;
+      }));
       break;
     }
 
@@ -2849,19 +2809,10 @@ export function compact(): Promise<void> {
 export async function patchSettings(patch: UpdateSettingsRequest): Promise<boolean> {
   const target = currentTarget();
   if (!target || !store.snapshot) return false;
-  const previous = { ...store.snapshot.settings };
-  const token = ++settingsRequestToken;
-  const keys = settingKeys(patch);
-  const request: PendingSettingsRequest = { token, target, patch };
-  pendingSettingsRequests.push(request);
-  for (const key of keys) {
-    latestSettingTokens.set(key, token);
-  }
-  setStore(
-    produce((s) => {
-      if (s.snapshot) applySettingsPatch(s.snapshot.settings, patch);
-    }),
-  );
+  const keys = Object.keys(patch)
+    .filter((key) => key !== "session_id")
+    .map((key) => key === "toggle_mcp_server" ? `mcp:${patch.toggle_mcp_server}` : key);
+  pendingSettingsRequests.add(keys);
   syncSettingsPending();
 
   const run = async (): Promise<boolean> => {
@@ -2870,33 +2821,10 @@ export async function patchSettings(patch: UpdateSettingsRequest): Promise<boole
       await api.updateSettings(patch, target);
       return isCurrentTarget(target);
     } catch (err) {
-      if (!isCurrentTarget(target)) return false;
       handleInstanceError(target, err);
-      setStore(
-        produce((s) => {
-          if (!s.snapshot) return;
-          for (const key of keys) {
-            if (latestSettingTokens.get(key) !== token) continue;
-            if (key === "model_id" || key === "model_label") {
-              s.snapshot.settings.model_id = previous.model_id;
-              s.snapshot.settings.model_label = previous.model_label;
-            } else if (key === "reasoning_effort") {
-              s.snapshot.settings.reasoning_effort = previous.reasoning_effort;
-            } else if (key === "fast_mode") {
-              s.snapshot.settings.fast_mode = previous.fast_mode;
-            } else if (key === "permission_mode") {
-              s.snapshot.settings.permission_mode = previous.permission_mode;
-            }
-          }
-        }),
-      );
       return false;
     } finally {
-      const index = pendingSettingsRequests.indexOf(request);
-      if (index >= 0) pendingSettingsRequests.splice(index, 1);
-      for (const key of keys) {
-        if (latestSettingTokens.get(key) === token) latestSettingTokens.delete(key);
-      }
+      pendingSettingsRequests.delete(keys);
       syncSettingsPending();
     }
   };

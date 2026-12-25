@@ -3776,14 +3776,17 @@ max_output_tokens = 4096
             let ingress = engine.take_ingress();
             let mut events = engine.take_event_egress().into_receiver();
 
-            ingress
-                .submit(SessionCommand::SubmitPrompt(
-                    crate::user_content::UserMessageSubmission::new(
+            use crate::permission::PermissionMode;
+            use crate::session::{SessionQueueItem, SessionSetting};
+            let handle = ingress.handle();
+            assert!(
+                !handle
+                    .submit_prompt(crate::user_content::UserMessageSubmission::new(
                         "prompt-1",
-                        crate::user_content::UserMessageContent::from("first prompt"),
-                    ),
-                ))
-                .unwrap();
+                        "first prompt".into(),
+                    ))
+                    .unwrap()
+            );
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             while !open_tool_call_batch_recorded(&transcript).unwrap_or(false) {
                 assert!(
@@ -3793,6 +3796,7 @@ max_output_tokens = 4096
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
 
+            let mut queue_events = handle.subscribe().unwrap().events;
             ingress
                 .submit_transitional(window_update(&config_path, 132_000))
                 .unwrap();
@@ -3804,17 +3808,34 @@ max_output_tokens = 4096
             ingress
                 .submit(SessionCommand::CancelQueuedPrompt("withdraw".into()))
                 .unwrap();
-            ingress
-                .submit(SessionCommand::SubmitPrompt(
-                    crate::user_content::UserMessageSubmission::new(
+            let change = SessionCommand::SetPermissionMode(PermissionMode::Auto);
+            ingress.submit(change.clone()).unwrap();
+            assert!(
+                handle
+                    .submit_prompt(crate::user_content::UserMessageSubmission::new(
                         "prompt-2",
-                        crate::user_content::UserMessageContent::from("second prompt"),
-                    ),
-                ))
-                .unwrap();
+                        "second prompt".into(),
+                    ))
+                    .unwrap()
+            );
+            ingress.submit(change.clone()).unwrap();
             ingress
                 .submit_transitional(window_update(&config_path, 136_000))
                 .unwrap();
+            loop {
+                if let SessionTransportEvent::PromptCancelled { submission_id } =
+                    queue_events.recv().await.unwrap()
+                {
+                    assert_eq!(submission_id, "withdraw");
+                    break;
+                }
+            }
+            let mut attached = handle.subscribe().unwrap();
+            assert!(matches!(attached.view.queue.as_slice(), [
+                SessionQueueItem::Configuration, SessionQueueItem::Setting(first),
+                SessionQueueItem::Prompt(next), SessionQueueItem::Setting(second),
+                SessionQueueItem::Configuration,
+            ] if first.as_ref() == &SessionSetting::SetPermissionMode(PermissionMode::Auto) && next.id == "prompt-2" && second == first));
             release.notify_one();
 
             let mut recorded_replies = Vec::new();
@@ -3857,6 +3878,19 @@ max_output_tokens = 4096
             assert!(second_user_message.is_some());
             assert_eq!(withdrawn, ["withdraw"]);
             assert_eq!(updates, [132_000, 136_000]);
+            let mut lengths = Vec::new();
+            loop {
+                if let SessionTransportEvent::QueueChanged(queue) =
+                    attached.events.recv().await.unwrap()
+                {
+                    lengths.push(queue.len());
+                    if queue.is_empty() {
+                        break;
+                    }
+                }
+            }
+            assert_eq!(lengths, [4, 3, 2, 1, 0]);
+            assert!(handle.subscribe().unwrap().view.queue.is_empty());
             assert_eq!(windows, [128_000, 132_000]);
             let sequences: Vec<_> = transcript
                 .lock()
@@ -3998,13 +4032,13 @@ max_output_tokens = 4096
             }
 
             ingress
-                .submit_transitional(SessionEngineCommand::PeerMessage(
+                .submit_transitional(SessionEngineCommand::PeerMessage(Arc::new(
                     crate::peer::PeerMessage {
                         from: peer_address.clone(),
                         to: peer_address.clone(),
                         message: "peer input".into(),
                     },
-                ))
+                )))
                 .unwrap();
             release.notify_one();
 
@@ -4127,11 +4161,11 @@ max_output_tokens = 4096
                 let prompt = |id: &str| SessionEngineCommand::Prompt(
                     crate::user_content::UserMessageSubmission::new(id, id.into()),
                 );
-                let peer = || SessionEngineCommand::PeerMessage(crate::peer::PeerMessage {
+                let peer = || SessionEngineCommand::PeerMessage(Arc::new(crate::peer::PeerMessage {
                     from: peer_address.clone(),
                     to: peer_address.clone(),
                     message: "peer input".into(),
-                });
+                }));
                 let mut accepted = Vec::new();
                 ingress.submit_transitional(if cancel_active { prompt("target") } else { peer() }).unwrap();
                 loop {
@@ -4249,13 +4283,13 @@ max_output_tokens = 4096
                 ))
                 .unwrap();
 
-            let peer_input = SessionEngineCommand::PeerMessage(crate::peer::PeerMessage {
+            let peer_input = SessionEngineCommand::PeerMessage(Arc::new(crate::peer::PeerMessage {
                 from: crate::peer::PeerAddress {
                     instance_id: "source".into(), session_id: "sender".into(), generation: 0,
                 },
                 to: peer_address.clone(),
                 message: "peer input".into(),
-            });
+            }));
             ingress.submit(SessionCommand::CancelQueuedPrompt("prompt-2".into())).unwrap();
             let queued = |id: &str| SessionEngineCommand::Prompt(
                 crate::user_content::UserMessageSubmission::new(id, crate::user_content::UserMessageContent::from(id)),
@@ -4305,9 +4339,9 @@ max_output_tokens = 4096
                     _ => {}
                 }
             }
-            ingress.submit_transitional(SessionEngineCommand::PeerMessage(crate::peer::PeerMessage {
+            ingress.submit_transitional(SessionEngineCommand::PeerMessage(Arc::new(crate::peer::PeerMessage {
                 from: peer_address.clone(), to: peer_address, message: "old target".into(),
-            })).unwrap();
+            }))).unwrap();
             let (reply, barrier) = tokio::sync::oneshot::channel();
             ingress.submit_transitional(SessionEngineCommand::InspectHistory(reply)).unwrap();
             barrier.await.unwrap();

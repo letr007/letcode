@@ -55,11 +55,11 @@ fn peer_message(text: &str) -> SessionEngineCommand {
         session_id: "session".into(),
         generation: 0,
     };
-    SessionEngineCommand::PeerMessage(crate::peer::PeerMessage {
+    SessionEngineCommand::PeerMessage(Arc::new(crate::peer::PeerMessage {
         from: address.clone(),
         to: address,
         message: text.into(),
-    })
+    }))
 }
 
 #[tokio::test]
@@ -189,7 +189,7 @@ async fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
         .into_iter()
         .filter_map(|command| match command {
             SessionEngineCommand::Prompt(prompt) => Some(prompt.id),
-            SessionEngineCommand::PeerMessage(message) => Some(message.message),
+            SessionEngineCommand::PeerMessage(message) => Some(message.message.clone()),
             SessionEngineCommand::ConfigUpdate(crate::configuration::ConfigUpdate::Failed(
                 error,
             )) => Some(error),

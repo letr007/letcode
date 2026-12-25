@@ -1953,69 +1953,54 @@ fn reasoning_shortcut_waits_for_backend_confirmation() {
 }
 
 #[test]
-fn setting_failure_clears_only_the_matching_pending_projection() {
+fn queued_settings_keep_order_across_identical_changes_and_failures() {
     let mut runtime = runtime();
-    runtime.state_mut().set_pending_model("p/new", "New");
-    runtime.state_mut().set_pending_reasoning_effort("high");
-    runtime.state_mut().set_pending_permission_mode("safe");
-
+    let safe = SessionQueueItem::Setting(Arc::new(SessionSetting::SetPermissionMode(
+        PermissionMode::Safe,
+    )));
+    let changes = vec![
+        safe.clone(),
+        SessionQueueItem::Prompt(Arc::new(UserMessageSubmission::from("next"))),
+        SessionQueueItem::Setting(Arc::new(SessionSetting::SetPermissionMode(
+            PermissionMode::Auto,
+        ))),
+        SessionQueueItem::Configuration,
+        safe,
+    ];
+    runtime.apply_session_transport_event(SessionTransportEvent::QueueChanged(Arc::new(
+        changes.clone(),
+    )));
+    assert!(
+        runtime
+            .state()
+            .pending_queue
+            .ends_with("/permission safe → “next” → /permission auto → /config → /permission safe")
+    );
     runtime.apply_session_transport_event(SessionTransportEvent::SettingChangeFailed {
-        command: crate::session::SessionCommand::SetPermissionMode(
-            crate::permission::PermissionMode::Safe,
-        ),
+        command: RuntimeCommand::SetPermissionMode(PermissionMode::Safe),
     });
-
-    assert_eq!(
-        runtime.state().pending_composer_settings.permission_mode,
-        None
-    );
-    assert!(runtime.state().pending_composer_settings.model.is_some());
-    assert_eq!(
+    runtime.apply_session_transport_event(SessionTransportEvent::QueueChanged(Arc::new(
+        changes[1..].to_vec(),
+    )));
+    assert_eq!(runtime.state().permission_mode_label, "default");
+    assert!(
         runtime
             .state()
-            .pending_composer_settings
-            .reasoning_effort
-            .as_deref(),
-        Some("high")
+            .pending_queue
+            .ends_with("“next” → /permission auto → /config → /permission safe")
     );
-}
-
-#[test]
-fn stale_setting_result_does_not_clear_a_newer_pending_projection() {
-    let mut runtime = runtime();
-    runtime.state_mut().set_pending_permission_mode("auto");
-
-    runtime.apply_session_transport_event(SessionTransportEvent::PermissionModeChanged {
-        mode: "safe".into(),
-    });
-    assert_eq!(
-        runtime
-            .state()
-            .pending_composer_settings
-            .permission_mode
-            .as_deref(),
-        Some("auto")
-    );
-
-    runtime.apply_session_transport_event(SessionTransportEvent::SettingChangeFailed {
-        command: crate::session::SessionCommand::SetPermissionMode(
-            crate::permission::PermissionMode::Safe,
-        ),
-    });
-    assert_eq!(
-        runtime
-            .state()
-            .pending_composer_settings
-            .permission_mode
-            .as_deref(),
-        Some("auto")
-    );
+    runtime.show_permission_dialog().unwrap();
+    assert_eq!(runtime.state().dialog().unwrap().selected, 0);
 }
 
 #[test]
 fn parent_view_refresh_preserves_pending_setting_projection() {
     let mut runtime = runtime();
-    runtime.state_mut().set_pending_reasoning_effort("high");
+    runtime.apply_session_transport_event(SessionTransportEvent::QueueChanged(Arc::new(vec![
+        SessionQueueItem::Setting(Arc::new(SessionSetting::SetReasoningEffort(
+            ModelReasoningEffort::High,
+        ))),
+    ])));
 
     runtime.apply_session_transport_event(SessionTransportEvent::ParentSessionViewed {
         session_id: "parent-session".into(),
@@ -2027,13 +2012,10 @@ fn parent_view_refresh_preserves_pending_setting_projection() {
     });
 
     assert_eq!(
-        runtime
-            .state()
-            .pending_composer_settings
-            .reasoning_effort
-            .as_deref(),
-        Some("high")
+        runtime.current_reasoning_effort(),
+        Some(ModelReasoningEffort::High)
     );
+    assert!(runtime.state().pending_queue.ends_with("/reasoning high"));
 }
 
 #[test]
@@ -10309,9 +10291,11 @@ service_tier = true
             .handle_input_action(InputAction::DialogAccept)
             .expect("confirming produces a command")
             .expect("command");
-        let (mut engine, ingress, _egress) = SessionEngine::new();
+        let (mut engine, ingress, published) = SessionEngine::new_published("parent");
+        published.send(SessionTransportEvent::TurnStarted).unwrap();
+        let mut events = ingress.handle().subscribe().unwrap().events;
         command_dispatch::dispatch_command(&mut runtime, command, &ingress, true);
-
+        runtime.apply_session_transport_event(events.try_recv().unwrap());
         assert!(matches!(
             engine.try_recv_control(),
             Ok(SessionEngineControl::Command(
@@ -10356,8 +10340,11 @@ service_tier = true
             RuntimeCommand::SetPermissionMode(crate::permission::PermissionMode::Safe)
         );
 
-        let (mut engine, ingress, _egress) = SessionEngine::new();
+        let (mut engine, ingress, published) = SessionEngine::new_published("parent");
+        published.send(SessionTransportEvent::TurnStarted).unwrap();
+        let mut events = ingress.handle().subscribe().unwrap().events;
         command_dispatch::dispatch_command(&mut runtime, command, &ingress, true);
+        runtime.apply_session_transport_event(events.try_recv().unwrap());
         assert!(matches!(
             engine.recv_control().await,
             Some(SessionEngineControl::Command(
@@ -10365,23 +10352,16 @@ service_tier = true
             ))
         ));
         assert_eq!(runtime.state().permission_mode_label, "default");
-        assert_eq!(
-            runtime
-                .state()
-                .pending_composer_settings
-                .permission_mode
-                .as_deref(),
-            Some("safe")
-        );
+        assert!(runtime.state().pending_queue.ends_with("/permission safe"));
 
         runtime.apply_session_transport_event(SessionTransportEvent::PermissionModeChanged {
             mode: "safe".into(),
         });
+        runtime.apply_session_transport_event(SessionTransportEvent::QueueChanged(
+            SessionQueue::default(),
+        ));
         assert_eq!(runtime.state().permission_mode_label, "safe");
-        assert_eq!(
-            runtime.state().pending_composer_settings.permission_mode,
-            None
-        );
+        assert!(runtime.state().pending_queue.is_empty());
     }
 
     #[test]

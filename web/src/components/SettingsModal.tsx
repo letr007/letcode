@@ -6,6 +6,7 @@ import { setCommandOrigin } from "./commandOrigin";
 import * as api from "../api";
 import { type I18nKey, type Locale, locale, setLocale, t } from "../i18n";
 import { formatConfigError } from "./configError";
+import { rowLabel } from "../session/queue";
 import {
   type DiffDisplayMode,
   type ProcessDisplayMode,
@@ -589,6 +590,9 @@ export function SettingsModal(props: SettingsModalProps) {
 
   const settings = () => store.snapshot?.settings;
   const settingPending = (key: string) => store.settingsPending.includes(key);
+  const queuedSettings = createMemo(() => (store.snapshot?.pending_queue ?? [])
+    .filter((item) => item.kind === "setting" || item.kind === "configuration")
+    .map(rowLabel));
   const currentTabMeta = createMemo(
     () => TABS.find((item) => item.id === activeTab()) ?? TABS[0],
   );
@@ -882,6 +886,14 @@ export function SettingsModal(props: SettingsModalProps) {
                     </button>
                   </div>
                 )}
+              </Show>
+              <Show when={store.settingsPending.length || queuedSettings().length}>
+                <div role="status" class="mb-4 max-h-28 space-y-1 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+                  <Show when={store.settingsPending.length}>{t("queue.submitting")}</Show>
+                  <For each={queuedSettings()}>
+                    {(label) => <div class="break-words">{t("queue.pending")} · {label}</div>}
+                  </For>
+                </div>
               </Show>
               <Show when={activeTab() === "model" && settings()}>
                 {(s) => (

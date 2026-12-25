@@ -74,6 +74,7 @@ impl SessionHandle {
 
     pub(crate) fn submit(&self, command: SessionCommand) -> Result<(), SessionClosed> {
         let control = match command {
+            SessionCommand::SubmitPrompt(prompt) => return self.submit_prompt(prompt).map(|_| ()),
             SessionCommand::Interrupt => SessionEngineControl::Interrupt,
             command => {
                 SessionEngineControl::Command(SessionEngineCommand::from_session_command(command))
@@ -151,9 +152,22 @@ impl SessionHandle {
         rx.await.map_err(|_| SessionClosed)?
     }
 
+    pub(crate) fn submit_prompt(
+        &self,
+        prompt: crate::user_content::UserMessageSubmission,
+    ) -> Result<bool, SessionClosed> {
+        self.enqueue(SessionEngineControl::Command(SessionEngineCommand::Prompt(
+            prompt,
+        )))
+    }
+
     fn send(&self, control: SessionEngineControl) -> Result<(), SessionClosed> {
+        self.enqueue(control).map(|_| ())
+    }
+
+    fn enqueue(&self, control: SessionEngineControl) -> Result<bool, SessionClosed> {
         self.0.interactions.manager.with_active(self, |endpoint| {
-            endpoint.control.send(control).map_err(|_| SessionClosed)
+            endpoint.publication.submit(&endpoint.control, control)
         })?
     }
 }
@@ -243,12 +257,19 @@ impl SessionEngineIngress {
         self.manager.close(&self.handle())
     }
 
+    pub(super) fn send_internal(&self, command: SessionEngineCommand) -> Result<(), SessionClosed> {
+        self.selected
+            .read()
+            .expect("session selection poisoned")
+            .send(SessionEngineControl::Command(command))
+    }
+
     #[cfg(test)]
     pub(crate) fn submit_transitional(
         &self,
         command: SessionEngineCommand,
     ) -> Result<(), SessionClosed> {
-        self.handle().send(SessionEngineControl::Command(command))
+        self.send_internal(command)
     }
 }
 

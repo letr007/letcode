@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -45,8 +45,8 @@ use super::theme_file::{
 };
 use crate::session::runner::ModelCatalogUpdatedEvent;
 use crate::session::{
-    PermissionResponse, SessionEngine, SessionEngineIngress, SessionManager, SessionResumeSource,
-    SessionTransportEvent,
+    PermissionResponse, SessionEngine, SessionEngineIngress, SessionManager, SessionQueue,
+    SessionQueueItem, SessionResumeSource, SessionSetting, SessionTransportEvent,
 };
 use assistant::{
     AssistantDeltaStream, AssistantTypewriter, assistant_delta_event, assistant_delta_parts,
@@ -80,6 +80,7 @@ mod model_dialog;
 mod output_rate;
 #[path = "runtime/question.rs"]
 mod question;
+mod queue;
 #[path = "runtime/queued_prompt.rs"]
 mod queued_prompt;
 #[cfg(test)]
@@ -224,6 +225,7 @@ pub struct TuiRuntime {
     submitted_history_kinds: Vec<crate::tui::state::ComposerHistoryKind>,
     submitted_prompt_drafts: Vec<ComposerDraft>,
     active_user_shells: Vec<String>,
+    queue: SessionQueue,
     queued_prompts: VecDeque<UserMessageSubmission>,
     queued_prompt_lifecycle: QueuedPromptLifecycle,
     session_turn_active: bool,
@@ -248,7 +250,6 @@ pub struct TuiRuntime {
     history_draft: Option<ComposerDraft>,
     available_models: Vec<AvailableModel>,
     available_experts: Vec<AvailableExpert>,
-    pending_expert_allowed_models: BTreeMap<String, Vec<String>>,
     branch_poller: BranchPoller,
     sessions_dir: PathBuf,
     workspace_key: Option<String>,
@@ -286,6 +287,7 @@ impl TuiRuntime {
             submitted_history_kinds: Vec::new(),
             submitted_prompt_drafts: Vec::new(),
             active_user_shells: Vec::new(),
+            queue: SessionQueue::default(),
             queued_prompts: VecDeque::new(),
             queued_prompt_lifecycle: QueuedPromptLifecycle::default(),
             session_turn_active: false,
@@ -303,7 +305,6 @@ impl TuiRuntime {
             history_draft: None,
             available_models,
             available_experts,
-            pending_expert_allowed_models: BTreeMap::new(),
             branch_poller: BranchPoller::new(),
             sessions_dir,
             workspace_key: None,
@@ -1069,7 +1070,6 @@ impl TuiRuntime {
                 self.current_turn_output_tokens = 0;
                 self.apply_restored_model(model_id.clone());
                 self.state.set_provider_label_from_model_route(model_id);
-                self.state.clear_pending_model_if(model_id);
             }
             SessionTransportEvent::ExpertAllowedModelsChanged {
                 agent_name,
@@ -1082,20 +1082,15 @@ impl TuiRuntime {
                 {
                     expert.allowed_models = model_ids.clone();
                 }
-                if self.pending_expert_allowed_models.get(agent_name) == Some(model_ids) {
-                    self.pending_expert_allowed_models.remove(agent_name);
-                }
                 self.sync_open_expert_model_picker(agent_name);
                 self.refresh_open_agent_picker();
             }
             SessionTransportEvent::PermissionModeChanged { mode } => {
                 self.state.set_permission_mode_label(mode.clone());
-                self.state.clear_pending_permission_mode_if(mode);
             }
             SessionTransportEvent::ReasoningEffortChanged { effort } => {
                 let label = reasoning_effort_status_label(Some(effort.clone()));
-                self.state.set_reasoning_effort_label(Some(label.clone()));
-                self.state.clear_pending_reasoning_effort_if(&label);
+                self.state.set_reasoning_effort_label(Some(label));
             }
             SessionTransportEvent::FakeClientChanged { client } => {
                 self.state.set_fake_client(*client);
@@ -1214,10 +1209,7 @@ impl TuiRuntime {
                 }
                 suppress_session_event = true;
             }
-            SessionTransportEvent::SettingChangeFailed { command } => {
-                self.clear_failed_pending_setting(command);
-                suppress_session_event = true;
-            }
+            SessionTransportEvent::QueueChanged(queue) => self.apply_queue(queue.clone()),
             SessionTransportEvent::ModelCatalogUpdated(catalog) => {
                 self.apply_model_catalog_update(catalog);
                 suppress_session_event = true;
@@ -1609,7 +1601,7 @@ impl TuiRuntime {
         self.output_rate_samples.clear();
         self.state.clear_all_output_token_rates();
         self.state.clear_child_timeline_cache();
-        self.state.clear_pending_composer_settings();
+        self.apply_queue(SessionQueue::default());
         self.active_user_shells.clear();
         self.interactions = Interactions::default();
         self.queued_prompts.clear();
@@ -2379,111 +2371,8 @@ impl TuiRuntime {
         self.refresh_open_mcp_dialog();
     }
 
-    fn clear_failed_pending_setting(&mut self, command: &crate::session::SessionCommand) {
-        match command {
-            crate::session::SessionCommand::SetModel(model_id) => {
-                self.state.clear_pending_model_if(model_id);
-            }
-            crate::session::SessionCommand::SetReasoningEffort(effort) => {
-                let label = reasoning_effort_status_label(Some(effort.clone()));
-                self.state.clear_pending_reasoning_effort_if(&label);
-            }
-            crate::session::SessionCommand::SetPermissionMode(mode) => {
-                self.state
-                    .clear_pending_permission_mode_if(&mode.to_string());
-            }
-            crate::session::SessionCommand::SetFakeClient(_) => {
-                // The optimistic fake badge is authoritative until the next
-                // successful selection; a failed toggle leaves the prior state.
-            }
-            crate::session::SessionCommand::SetExpertAllowedModels {
-                agent_name,
-                model_ids,
-                ..
-            } => {
-                if self.pending_expert_allowed_models.get(agent_name) == Some(model_ids) {
-                    self.pending_expert_allowed_models.remove(agent_name);
-                    self.sync_open_expert_model_picker(agent_name);
-                    self.refresh_open_agent_picker();
-                }
-            }
-            crate::session::SessionCommand::ToggleFastMode
-            | crate::session::SessionCommand::SetFastMode(_)
-            | crate::session::SessionCommand::ToggleMcpServer(_)
-            | crate::session::SessionCommand::SubmitPrompt(_)
-            | crate::session::SessionCommand::RunShell { .. }
-            | crate::session::SessionCommand::CancelShell { .. }
-            | crate::session::SessionCommand::SubmitPromptFromHistory { .. }
-            | crate::session::SessionCommand::Compact
-            | crate::session::SessionCommand::ShowHistoryTree
-            | crate::session::SessionCommand::Undo
-            | crate::session::SessionCommand::Redo
-            | crate::session::SessionCommand::NavigateHistory { .. }
-            | crate::session::SessionCommand::SelectHistoryEntry { .. }
-            | crate::session::SessionCommand::ViewChild { .. }
-            | crate::session::SessionCommand::ViewParent
-            | crate::session::SessionCommand::ResumeSession(_)
-            | crate::session::SessionCommand::RenameSession(_)
-            | crate::session::SessionCommand::NewSession
-            | crate::session::SessionCommand::CancelQueuedPrompt(_)
-            | crate::session::SessionCommand::Interrupt => {}
-        }
-    }
-
-    pub(super) fn project_deferred_setting(&mut self, command: &crate::session::SessionCommand) {
-        match command {
-            crate::session::SessionCommand::SetModel(model_id) => {
-                let model_label = self
-                    .available_models
-                    .iter()
-                    .find(|model| model.id == *model_id)
-                    .map(|model| model.label.clone())
-                    .unwrap_or_else(|| model_id.clone());
-                self.state.set_pending_model(model_id.clone(), model_label);
-            }
-            crate::session::SessionCommand::SetReasoningEffort(effort) => {
-                self.state
-                    .set_pending_reasoning_effort(reasoning_effort_status_label(Some(
-                        effort.clone(),
-                    )));
-            }
-            crate::session::SessionCommand::SetPermissionMode(mode) => {
-                self.state.set_pending_permission_mode(mode.to_string());
-            }
-            crate::session::SessionCommand::SetFakeClient(_) => {}
-            crate::session::SessionCommand::SetExpertAllowedModels {
-                agent_name,
-                model_ids,
-                ..
-            } => {
-                self.pending_expert_allowed_models
-                    .insert(agent_name.clone(), model_ids.clone());
-                self.refresh_open_agent_picker();
-            }
-            crate::session::SessionCommand::ToggleFastMode
-            | crate::session::SessionCommand::SetFastMode(_)
-            | crate::session::SessionCommand::ToggleMcpServer(_)
-            | crate::session::SessionCommand::SubmitPrompt(_)
-            | crate::session::SessionCommand::RunShell { .. }
-            | crate::session::SessionCommand::CancelShell { .. }
-            | crate::session::SessionCommand::SubmitPromptFromHistory { .. }
-            | crate::session::SessionCommand::Compact
-            | crate::session::SessionCommand::ShowHistoryTree
-            | crate::session::SessionCommand::Undo
-            | crate::session::SessionCommand::Redo
-            | crate::session::SessionCommand::NavigateHistory { .. }
-            | crate::session::SessionCommand::SelectHistoryEntry { .. }
-            | crate::session::SessionCommand::ViewChild { .. }
-            | crate::session::SessionCommand::ViewParent
-            | crate::session::SessionCommand::ResumeSession(_)
-            | crate::session::SessionCommand::RenameSession(_)
-            | crate::session::SessionCommand::NewSession
-            | crate::session::SessionCommand::CancelQueuedPrompt(_)
-            | crate::session::SessionCommand::Interrupt => {}
-        }
-    }
-
     pub(super) fn clear_unaccepted_queued_prompt(&mut self) {
+        self.apply_queue(SessionQueue::default());
         self.queued_prompt_lifecycle.reset();
         for prompt in self.queued_prompts.drain(..) {
             self.state
@@ -2602,6 +2491,7 @@ impl TuiRuntime {
             Ok(CommandIntent::Help
                 | CommandIntent::PermissionShow
                 | CommandIntent::ModelShow
+                | CommandIntent::FastShow
                 | CommandIntent::AgentsShow
                 | CommandIntent::ReasoningShow
                 | CommandIntent::DisplayShow
@@ -2803,11 +2693,7 @@ impl TuiRuntime {
             .push(crate::tui::state::ComposerHistoryKind::Prompt);
         self.submitted_prompt_drafts.push(submitted_draft);
         if queued {
-            self.queued_prompts.push_back(prompt.clone());
-            self.state.push_queued_user_message_preview(prompt);
-        } else {
-            self.state.phase = super::state::AppPhase::Running;
-            self.session_turn_active = true;
+            self.preview_queued_prompt(prompt);
         }
         self.state.toast = None;
     }
@@ -3194,11 +3080,10 @@ impl TuiRuntime {
             return Vec::new();
         };
         let active = config.active_route();
-        let (provider, model) = self
-            .state
-            .model_id
+        let selected = self.selected_model_id();
+        let (provider, model) = selected
             .split_once('/')
-            .unwrap_or((active.provider.as_str(), self.state.model_id.as_str()));
+            .unwrap_or((active.provider.as_str(), selected));
         config
             .runtime_catalog
             .route(provider, model)
@@ -3207,7 +3092,16 @@ impl TuiRuntime {
     }
 
     fn show_fast_dialog(&mut self) {
-        let current = self.state.fast_mode_tier.as_deref().unwrap_or("off");
+        let current = self
+            .queued_settings()
+            .find_map(|command| match command {
+                SessionSetting::SetFastMode(tier) => {
+                    Some(tier.map(|tier| tier.as_str()).unwrap_or("off"))
+                }
+                _ => None,
+            })
+            .or(self.state.fast_mode_tier.as_deref())
+            .unwrap_or("off");
         let tiers = self.current_route_fast_modes();
         let mut items = vec![DialogItem::new(
             "off",
@@ -3244,8 +3138,12 @@ impl TuiRuntime {
 
     fn show_fake_dialog(&mut self) {
         let current = self
-            .state
-            .fake_client
+            .queued_settings()
+            .find_map(|command| match command {
+                SessionSetting::SetFakeClient(client) => Some(*client),
+                _ => None,
+            })
+            .unwrap_or(self.state.fake_client)
             .map(|client| client.as_str())
             .unwrap_or("off");
         let items = vec![
@@ -3423,13 +3321,11 @@ impl TuiRuntime {
             Some(self.state.t("permission.subtitle")),
             items,
         );
-        dialog.selected = match self
-            .state
-            .pending_composer_settings
-            .permission_mode
-            .as_deref()
-            .unwrap_or(&self.state.permission_mode_label)
-        {
+        let pending = self.queued_settings().find_map(|command| match command {
+            SessionSetting::SetPermissionMode(mode) => Some(mode.as_str()),
+            _ => None,
+        });
+        dialog.selected = match pending.unwrap_or(&self.state.permission_mode_label) {
             "safe" => 0,
             "auto" => 2,
             "yolo" => 3,
@@ -3790,22 +3686,27 @@ impl TuiRuntime {
     }
 
     fn active_reasoning_efforts(&self) -> Vec<ModelReasoningEffort> {
+        let selected = self.selected_model_id();
         self.available_models
             .iter()
-            .find(|model| model.id == self.state.model_id)
+            .find(|model| model.id == selected)
             .map(|model| model.reasoning_efforts.clone())
             .unwrap_or_default()
     }
 
     fn current_reasoning_effort(&self) -> Option<ModelReasoningEffort> {
-        match parse_reasoning_effort(
-            self.state
-                .pending_composer_settings
-                .reasoning_effort
-                .as_deref()
-                .or(self.state.reasoning_effort_label.as_deref())
-                .unwrap_or("off"),
-        ) {
+        let pending = self.queued_settings().find_map(|command| match command {
+            SessionSetting::SetReasoningEffort(effort) => Some(effort.clone()),
+            _ => None,
+        });
+        match pending.or_else(|| {
+            parse_reasoning_effort(
+                self.state
+                    .reasoning_effort_label
+                    .as_deref()
+                    .unwrap_or("off"),
+            )
+        }) {
             Some(ModelReasoningEffort::None) | None => None,
             Some(effort) => Some(effort),
         }

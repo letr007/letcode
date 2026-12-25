@@ -1413,44 +1413,27 @@ async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
 
 #[tokio::test]
 async fn prompt_submission_projects_idle_immediately_and_queues_while_running() {
-    let tmp = TempDir::new().expect("temp dir");
-    let workspace_dir = tmp.path().join("workspace");
-    std::fs::create_dir_all(&workspace_dir).unwrap();
-
-    let (engine, ingress, egress) = SessionEngine::new();
-    let event_tx = engine.event_sender();
-    let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
-    let bridge = ServerBridge::start(
-        ingress,
-        egress.into_receiver(),
-        ServerInitialState {
-            workspace_dir,
-            session_id: "sess-queue".to_string(),
-            session_title: None,
-            model_id: "openai/gpt-5".to_string(),
-            model_label: "GPT-5".to_string(),
-            reasoning_effort: None,
-            permission_mode: "default".to_string(),
-            fast_mode_tier: None,
-            fake_client: None,
-            redact_enabled: false,
-            skills: Vec::new(),
-            models: Vec::new(),
-        },
-        push,
-    );
-
+    let harness = TestHarness::start(Vec::new(), false, 5).await;
+    let bridge = &harness.bridge;
+    let event_tx = &harness.event_tx;
     let (_, _, _, mut rx) = bridge.replay_and_subscribe(None, None);
+    let mut next = async |kind: &str| {
+        let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.event_type, kind);
+        event.payload.clone()
+    };
 
     bridge
         .submit_prompt("sub-1".to_string(), UserMessageContent::from("hello"), None)
         .unwrap();
-    let ev1 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(ev1.event_type, "user_message");
-    assert_eq!(ev1.payload["submission_id"], "sub-1");
+    assert_eq!(next("user_message").await["submission_id"], "sub-1");
+    assert_eq!(
+        next("queue_changed").await["pending_queue"],
+        json!([{"kind":"prompt", "submission_id":"sub-1"}])
+    );
     assert!(bridge.snapshot().queued_prompts.is_empty());
 
     let sub1 =
@@ -1467,11 +1450,8 @@ async fn prompt_submission_projects_idle_immediately_and_queues_while_running() 
         ))
         .unwrap();
 
-    let ev2 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(ev2.event_type, "turn_started");
+    assert_eq!(next("queue_changed").await["pending_queue"], json!([]));
+    next("turn_started").await;
     assert!(bridge.snapshot().queued_prompts.is_empty());
 
     let mut content = UserMessageContent::default().with_selected_skills(vec!["review".into()]);
@@ -1489,19 +1469,19 @@ async fn prompt_submission_projects_idle_immediately_and_queues_while_running() 
             }),
         )
         .unwrap();
-    let ev3 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(ev3.event_type, "queued_prompt_accepted");
-    assert_eq!(ev3.payload["submission_id"], "sub-2");
+    let queued = next("queued_prompt_accepted").await;
+    assert_eq!(queued["submission_id"], "sub-2");
     assert_eq!(bridge.snapshot().queued_prompts.len(), 1);
-    assert_eq!(ev3.payload["selected_skills"], json!(["review"]));
+    assert_eq!(queued["selected_skills"], json!(["review"]));
     assert_eq!(
-        ev3.payload["history_skills"],
+        queued["history_skills"],
         json!({"entry_id":"entry-2","names":["review"]})
     );
-    assert!(!ev3.payload.to_string().contains("private body"));
+    assert!(!queued.to_string().contains("private body"));
+    assert_eq!(
+        next("queue_changed").await["pending_queue"],
+        json!([{"kind":"prompt","submission_id":"sub-2"}])
+    );
 
     let sub2 = crate::user_content::UserMessageSubmission::new("sub-2", content);
     event_tx
@@ -1515,24 +1495,100 @@ async fn prompt_submission_projects_idle_immediately_and_queues_while_running() 
         ))
         .unwrap();
 
-    let ev4 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(ev4.event_type, "user_message");
-    assert_eq!(ev4.payload["submission_id"], "sub-2");
-    assert_eq!(ev4.payload["selected_skills"], json!(["review"]));
-    assert!(!ev4.payload.to_string().contains("private body"));
+    let accepted = next("user_message").await;
+    assert_eq!(accepted["submission_id"], "sub-2");
+    assert_eq!(accepted["selected_skills"], json!(["review"]));
+    assert!(!accepted.to_string().contains("private body"));
     assert!(bridge.snapshot().queued_prompts.is_empty());
-
-    assert!(
-        tokio::time::timeout(Duration::from_millis(80), rx.recv())
-            .await
-            .is_err()
-    );
+    assert_eq!(next("queue_changed").await["pending_queue"], json!([]));
 
     bridge.shutdown();
     bridge.join().await;
+}
+
+#[tokio::test]
+async fn pending_settings_keep_their_order_around_a_queued_prompt_in_the_snapshot() {
+    let harness = TestHarness::start(Vec::new(), false, 5).await;
+    let bridge = &harness.bridge;
+    let (_, _, _, mut rx) = bridge.replay_and_subscribe(None, None);
+    let mut next = async |kind: &str| {
+        let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.event_type, kind);
+        event.payload.clone()
+    };
+    let set_permission = |mode| {
+        bridge
+            .update_settings(serde_json::from_value(json!({"permission_mode": mode})).unwrap())
+            .unwrap();
+    };
+    set_permission("safe");
+    next("queue_changed").await;
+    bridge
+        .submit_prompt("queued".into(), UserMessageContent::from("later"), None)
+        .unwrap();
+    set_permission("auto");
+
+    assert_eq!(
+        next("queued_prompt_accepted").await["submission_id"],
+        "queued"
+    );
+    next("queue_changed").await;
+    let queue = json!([
+        {"kind": "setting", "setting": {"permission_mode": "safe"}},
+        {"kind": "prompt", "submission_id": "queued"},
+        {"kind": "setting", "setting": {"permission_mode": "auto"}},
+    ]);
+    assert_eq!(next("queue_changed").await["pending_queue"], queue);
+    let snapshot = serde_json::to_value(bridge.snapshot()).unwrap();
+    assert_eq!(snapshot["pending_queue"], queue);
+    assert_eq!(snapshot["settings"]["permission_mode"], "default");
+    assert_eq!(snapshot["queued_prompts"][0]["text"], "later");
+
+    harness
+        .event_tx
+        .send(SessionTransportEvent::PromptCancelled {
+            submission_id: "queued".into(),
+        })
+        .unwrap();
+    next("prompt_cancelled").await;
+    assert_eq!(
+        next("queue_changed").await["pending_queue"],
+        json!([queue[0], queue[2]])
+    );
+    assert!(bridge.snapshot().queued_prompts.is_empty());
+
+    use crate::session::{SessionQueueItem, SessionSetting};
+    let peer = crate::peer::PeerAddress {
+        session_id: "source".into(),
+        instance_id: "private-instance".into(),
+        generation: 7,
+    };
+    harness
+        .event_tx
+        .send(SessionTransportEvent::QueueChanged(Arc::new(vec![
+            SessionQueueItem::Peer(Arc::new(crate::peer::PeerMessage {
+                from: peer.clone(),
+                to: crate::peer::PeerAddress {
+                    session_id: "sess-test-1".into(),
+                    ..peer
+                },
+                message: "private text".into(),
+            })),
+            SessionQueueItem::Configuration,
+            SessionQueueItem::Setting(Arc::new(SessionSetting::SetFastMode(None))),
+        ])))
+        .unwrap();
+    assert_eq!(
+        next("queue_changed").await["pending_queue"],
+        json!([
+            {"kind":"peer", "from_session_id":"source"},
+            {"kind":"configuration"},
+            {"kind":"setting", "setting":{"fast_mode":null}},
+        ])
+    );
 }
 
 #[tokio::test]

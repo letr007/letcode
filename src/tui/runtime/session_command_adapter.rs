@@ -40,11 +40,6 @@ impl<'a> TuiSessionCommandAdapter<'a> {
             SessionCommand::ToggleMcpServer(server_name) => Some(server_name.clone()),
             _ => None,
         };
-        let deferred = active_turn
-            && matches!(
-                command.active_turn_disposition(),
-                ActiveTurnCommandDisposition::Defer
-            );
         let rejected = self.runtime.history_command_is_unavailable(&command)
             || active_turn
                 && matches!(
@@ -56,35 +51,26 @@ impl<'a> TuiSessionCommandAdapter<'a> {
             self.runtime.show_toast(message, ToastKind::Info);
             return Ok(());
         }
-        let local_prompt = match &command {
-            SessionCommand::SubmitPrompt(prompt)
-                if !self
-                    .runtime
-                    .queued_prompts
-                    .iter()
-                    .any(|queued| queued.id == prompt.id) =>
-            {
-                Some(prompt.clone())
+        if let SessionCommand::SubmitPrompt(prompt) = command {
+            if self.ingress.handle().submit_prompt(prompt.clone())? {
+                self.runtime.preview_queued_prompt(prompt);
+            } else {
+                self.runtime.apply_session_transport_event(
+                    crate::session::SessionTransportEvent::UserMessage(
+                        crate::tui::UserMessageEvent::from_submission(prompt),
+                    ),
+                );
             }
-            _ => None,
-        };
-        if self.ingress.submit(command.clone()).is_err() {
+            return Ok(());
+        }
+        let compact = command == SessionCommand::Compact;
+        if self.ingress.submit(command).is_err() {
             if let Some(server_name) = pending_mcp_server {
                 self.runtime.clear_mcp_server_updating(&server_name);
             }
             bail!(SESSION_ENGINE_UNAVAILABLE_MESSAGE);
         }
-        if let Some(prompt) = local_prompt {
-            self.runtime.apply_session_transport_event(
-                crate::session::SessionTransportEvent::UserMessage(
-                    crate::tui::UserMessageEvent::from_submission(prompt),
-                ),
-            );
-        }
-        if deferred {
-            self.runtime.project_deferred_setting(&command);
-        }
-        if command == SessionCommand::Compact {
+        if compact {
             self.runtime.state.mark_session_active();
             self.runtime.state.phase = AppPhase::Running;
             self.runtime.session_turn_active = true;

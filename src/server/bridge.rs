@@ -29,10 +29,10 @@ use super::manager::{ListUpdate, SessionManager};
 use super::protocol::{
     ActiveToolView, ActiveTurnStepView, ActiveTurnView, ApiError, ChildSessionView, HistorySkills,
     McpServerView, McpToolView, ModelOptionView, PROTOCOL_VERSION, PendingPermissionView,
-    PendingQuestionView, PermissionDecisionKind, PromptCompositionView, QueuedPromptView,
-    ServerEventEnvelope, ServerSnapshot, SessionMetaView, SessionRunStatus, SessionStatusChange,
-    SessionSummaryView, SettingsSnapshotView, ShellStatus, ShellView, SkillCardView, TodoItemView,
-    TokenUsageView, UpdateSettingsRequest,
+    PendingQuestionView, PermissionDecisionKind, PromptCompositionView, QueueItemView,
+    QueuedPromptView, ServerEventEnvelope, ServerSnapshot, SessionMetaView, SessionRunStatus,
+    SessionStatusChange, SessionSummaryView, SettingsSnapshotView, ShellStatus, ShellView,
+    SkillCardView, TodoItemView, TokenUsageView, UpdateSettingsRequest,
 };
 use super::push::{PushManager, PushNotificationPayload};
 use super::running_tasks::task_views;
@@ -137,6 +137,7 @@ struct BridgeState {
     settings: SettingsSnapshotView,
     active_turn: Option<ActiveTurnView>,
     child_turns: HashMap<String, ChildLiveState>,
+    pending_queue: Vec<QueueItemView>,
     queued_prompts: Vec<QueuedPromptView>,
     shells: Vec<ShellView>,
     shell_windows: HashMap<String, OutputWindow>,
@@ -201,6 +202,7 @@ impl BridgeState {
             },
             active_turn: None,
             child_turns: HashMap::new(),
+            pending_queue: Vec::new(),
             queued_prompts: Vec::new(),
             shells: Vec::new(),
             shell_windows: HashMap::new(),
@@ -280,6 +282,7 @@ impl BridgeState {
             session: self.session.clone(),
             settings: self.settings.clone(),
             active_turn: self.active_turn.clone(),
+            pending_queue: self.pending_queue.clone(),
             queued_prompts: self.queued_prompts.clone(),
             shells: self.shell_views(),
             todos: self.todos.clone(),
@@ -761,10 +764,12 @@ impl ServerBridge {
         let submission = UserMessageSubmission::new(submission_id.clone(), content);
         {
             let mut state = self.state.write().expect("bridge state lock poisoned");
-            self.submit_command(SessionCommand::SubmitPrompt(submission))?;
-            let envelope = if state.session.status == SessionRunStatus::Idle
-                && state.queued_prompts.is_empty()
-            {
+            let queued = self
+                .ingress
+                .handle()
+                .submit_prompt(submission)
+                .map_err(|error| ApiError::not_found(error.to_string()))?;
+            let envelope = if !queued {
                 if state.projected_user_submissions.len() >= MAX_SEEN_SUBMISSIONS {
                     state.projected_user_submissions.clear();
                 }
@@ -1671,6 +1676,16 @@ impl ServerBridge {
                 };
                 let _ = self.broadcast_tx.send(envelope);
             }
+            SessionTransportEvent::QueueChanged(queue) => {
+                let pending_queue = queue.iter().map(QueueItemView::project).collect::<Vec<_>>();
+                let payload = json!({ "pending_queue": pending_queue });
+                let envelope = {
+                    let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.pending_queue = pending_queue;
+                    state.push_event("queue_changed", payload)
+                };
+                let _ = self.broadcast_tx.send(envelope);
+            }
             SessionTransportEvent::QueuedPromptAccepted { prompt } => {
                 let attachments = prompt
                     .content
@@ -2127,6 +2142,7 @@ impl ServerBridge {
                     };
                     state.active_turn = None;
                     state.child_turns.clear();
+                    state.pending_queue.clear();
                     state.queued_prompts.clear();
                     state.shells.clear();
                     state.pending_shells.clear();
@@ -2216,6 +2232,7 @@ impl ServerBridge {
                     state.active_turn = None;
                     if loaded {
                         state.child_turns.clear();
+                        state.pending_queue.clear();
                         state.queued_prompts.clear();
                         state.pending_shells.clear();
                         state.projected_user_submissions.clear();

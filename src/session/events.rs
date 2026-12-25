@@ -101,6 +101,7 @@ pub(crate) enum SessionTransportEvent {
     ToolBatchFinished,
     RetryScheduled(RetryLifecycleEvent),
     RetryStarted(RetryLifecycleEvent),
+    QueueChanged(crate::session::SessionQueue),
     QueuedPromptAccepted {
         prompt: UserMessageSubmission,
     },
@@ -356,6 +357,7 @@ impl SessionTransportEvent {
             | Self::SubagentRunReady { .. }
             | Self::ModelCatalogUpdated(_)
             | Self::SettingChangeFailed { .. }
+            | Self::QueueChanged(_)
             | Self::QueuedPromptAccepted { .. }
             | Self::PromptCancelled { .. }
             | Self::ManualCompactionStarted => None,
@@ -548,6 +550,7 @@ pub(super) fn wrap_child_session_transport_event(
         | SessionTransportEvent::BackgroundShellCompleted { .. }
         | SessionTransportEvent::TaskStopChanged { .. }
         | SessionTransportEvent::SubagentRunReady { .. }
+        | SessionTransportEvent::QueueChanged(_)
         | SessionTransportEvent::SettingChangeFailed { .. } => event,
         SessionTransportEvent::PermissionResolved(event) => {
             SessionTransportEvent::ChildSessionEvent {

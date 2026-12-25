@@ -26,12 +26,12 @@ TUI 在进程内按[工作区和会话](../architecture.md#消息提交与草稿
 ## 队列消息
 
 发送消息后，TUI 立即清空输入框，按[乐观提交规则](../architecture.md#消息提交与草稿恢复)保留待确认内容。Session 确认消息已入队且仍在等待执行时，TUI 将它标记为 `QUEUED`。
-`global.submit_while_running = "insert"`（默认）在下一个工具批次结束时把消息作为下一回合发送，没有工具批次时在回合结束时发送；`"queue"` 等当前回合结束后再发送。
-在主输入区按 `Ctrl+Backspace`，移除最新一条尚未派发的消息。
-当前执行和输入草稿保持不变。
 
-移除的消息保留在输入历史中，可按 `↑` 找回。
-该快捷键需要终端能区分 `Ctrl+Backspace` 与普通退格。
+队列中有待生效的设置时，输入面板按接收顺序列出设置和消息预览。面板中的模型、推理强度和权限模式显示当前值。Session 逐项应用变更，每条消息使用开始执行时已生效的设置。
+
+`global.submit_while_running` 决定[切换到下一条输入的时机](session.md#回合调度)。默认值 `"insert"` 允许在工具批次结束、模型完成回复或断流清理完成后切换。`"queue"` 等当前回合结束后再处理下一条输入。
+
+在主输入区按 `Ctrl+Backspace`，可撤回最后一条仍在排队的本地消息。当前回合继续执行，输入框保留原草稿。按 `↑` 可从输入历史找回撤回的消息。终端需要能区分 `Ctrl+Backspace` 与普通退格。
 
 ## 富文本与图表排版
 
@@ -112,6 +112,7 @@ TUI 内置英文和简体中文。
 
 - `src/tui/terminal.rs` 管理终端初始化、原始输入模式和终端恢复。
 - `src/tui/runtime.rs` 处理事件、输入动作、弹窗和视图切换。
+- `src/tui/runtime/queue.rs` 显示排队输入和待生效的设置。
 - `src/tui/runtime/interaction.rs` 管理审批和问答的展示顺序。
 - `src/tui/runtime/history_tree_dialog.rs` 展示历史树条目和节点详情。
 - `src/tui/timeline.rs` 管理时间线条目和事件投影。

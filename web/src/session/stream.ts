@@ -24,6 +24,7 @@ const SSE_ENVELOPE_EVENTS = [
   "user_shell_output",
   "user_shell_finished",
   "user_shell_rejected",
+  "queue_changed",
   "queued_prompt_accepted",
   "prompt_cancelled",
   "permission_requested",

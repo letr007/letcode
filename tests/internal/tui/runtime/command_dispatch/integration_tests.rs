@@ -177,32 +177,60 @@ async fn running_destructive_command_is_rejected_before_engine_ingress() {
     );
 }
 
-#[tokio::test]
-async fn running_setting_dispatch_projects_pending_value_without_local_notice() {
+#[test]
+fn input_waiting_for_a_setting_can_be_cancelled_before_a_turn_starts() {
     let mut runtime = runtime();
-    runtime.session_turn_active = true;
-    runtime.state.phase = AppPhase::Running;
-    let (mut engine, ingress, _egress) = SessionEngine::new();
-
+    let (mut engine, ingress, published) = SessionEngine::new_published("parent");
+    let mut events = ingress.handle().subscribe().unwrap().events;
     dispatch_command(
         &mut runtime,
-        crate::session::SessionCommand::SetModel("provider/model".into()),
+        RuntimeCommand::ToggleMcpServer("docs".into()),
         &ingress,
         true,
     );
-
-    assert!(matches!(
-        engine.recv_control().await,
-        Some(SessionEngineControl::Command(
-            crate::session::engine::SessionEngineCommand::SetModel(model)
-        )) if model == "provider/model"
-    ));
-    assert!(runtime.state().toast().is_none());
-    assert_eq!(
-        runtime.state().pending_composer_settings.model,
-        Some(("provider/model".into(), "provider/model".into()))
+    runtime.state_mut().set_input("next");
+    let command = runtime
+        .handle_input_action(crate::tui::InputAction::Submit)
+        .unwrap()
+        .unwrap();
+    let RuntimeCommand::SubmitPrompt(prompt) = &command else {
+        panic!("prompt")
+    };
+    let id = prompt.id.clone();
+    dispatch_command(&mut runtime, command, &ingress, true);
+    assert!(!runtime.session_turn_active);
+    assert!(
+        matches!(runtime.state().timeline.items(), [crate::tui::TimelineItem::User(message)] if message.queued)
     );
-    assert_eq!(runtime.state().model_id, "pending-runtime-model");
+    runtime.apply_session_transport_event(events.try_recv().unwrap());
+    runtime.apply_session_transport_event(events.try_recv().unwrap());
+    assert!(
+        runtime
+            .state()
+            .pending_queue
+            .ends_with("/mcp docs → “next”")
+    );
+
+    let cancel = runtime
+        .handle_input_action(crate::tui::InputAction::RemoveLastQueuedPrompt)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancel, RuntimeCommand::CancelQueuedPrompt(id.clone()));
+    dispatch_command(&mut runtime, cancel, &ingress, true);
+    for _ in 0..2 {
+        engine.try_recv_control().unwrap();
+    }
+    assert!(
+        matches!(engine.try_recv_control(), Ok(SessionEngineControl::Command(crate::session::engine::SessionEngineCommand::CancelQueuedPrompt(cancelled))) if cancelled == id)
+    );
+    published
+        .send(SessionTransportEvent::PromptCancelled { submission_id: id })
+        .unwrap();
+    runtime.apply_session_transport_event(events.try_recv().unwrap());
+    runtime.apply_session_transport_event(events.try_recv().unwrap());
+    assert!(runtime.state().pending_queue.ends_with("/mcp docs"));
+    assert!(runtime.state().timeline.items().is_empty());
+    assert!(runtime.queued_prompts.is_empty());
 }
 
 #[test]
@@ -240,10 +268,7 @@ fn failed_setting_dispatch_does_not_project_pending_value() {
         true,
     );
 
-    assert_eq!(
-        runtime.state().pending_composer_settings.permission_mode,
-        None
-    );
+    assert!(runtime.state().pending_queue.is_empty());
     assert_eq!(runtime.state().phase, AppPhase::Error);
 }
 
