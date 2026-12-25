@@ -181,12 +181,12 @@ tools = true
         let runtime = SubagentPool::new();
         let (_mcp, mcp_rx) = mpsc::unbounded_channel();
         let (control, control_rx) = mpsc::unbounded_channel();
-        let (events, mut event_rx) = mpsc::unbounded_channel();
-        let (title, _titles) = mpsc::unbounded_channel();
+        let (events, mut event_rx) = crate::session::runner::SessionTransportEventSender::channel();
+        let (title, _titles) = crate::session::runner::SessionTransportEventSender::channel();
         let mut engine_tasks = JoinSet::new();
         let manager = settings.manager.clone();
         let lease = Lease(SessionEngineIngress::new(
-            transcript.lock().unwrap().session_id().to_owned(), Interactions::new(manager.clone(), events.clone()), control.clone(), runtime.clone(),
+            transcript.lock().unwrap().session_id().to_owned(), Interactions::new(manager.clone(), events.clone()), Publication::new(SessionView::new(Default::default())), control.clone(), runtime.clone(),
         ));
         engine_tasks.spawn(run_engine_loop(
             agent,

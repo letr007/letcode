@@ -2,7 +2,6 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
 use serde_json::Value;
-use tokio::sync::mpsc;
 
 use crate::agent::{ConversationMessage, LlmRetryLifecycle};
 use crate::event_store::TranscriptRecord;
@@ -24,7 +23,7 @@ use crate::session::{
 
 use super::formatting::{output_json, output_summary};
 
-pub(crate) type SessionTransportEventSender = mpsc::UnboundedSender<SessionTransportEvent>;
+pub(crate) use crate::session::subscription::SessionTransportEventSender;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SessionTransportEventMode {

@@ -36,12 +36,19 @@ class FakeEventSource {
   constructor(url) {
     this.url = new URL(url, "http://localhost");
     FakeEventSource.all.push(this);
+    queueMicrotask(() => {
+      this.emit("session_list", {
+        sessions: [...snapshots.keys()].map((id) => ({ id, active: true, is_empty_draft: true })),
+      });
+    });
   }
   addEventListener(name, listener) { this.listeners.set(name, listener); }
   close() { this.closed = true; }
   emit(name, payload) {
     const instance_id = this.url.searchParams.get("instance_id");
-    this.listeners.get(name)?.({ data: JSON.stringify({ instance_id, ...payload }) });
+    const data = name === "session_list" || name === "session_status_changed"
+      ? payload : { instance_id, ...payload };
+    this.listeners.get(name)?.({ data: JSON.stringify(data) });
   }
 }
 globalThis.EventSource = FakeEventSource;
@@ -226,7 +233,7 @@ test("returning to the foreground resumes a lost stream without replacing the ti
   assert.equal(FakeEventSource.all.length, 2);
   assert.equal(calls.filter((path) => path.includes("/v1/state")).length, 1);
   assert.equal(calls.some((path) => path.split("?")[0].endsWith("/messages")), false);
-  assert.ok(calls.some((path) => path.includes("/v1/sessions?")));
+  assert.deepEqual(app.store.sessions.map((row) => row.id), ["A", "B"]);
   assert.ok(calls.some((path) => path.endsWith("/children")));
 
   snapshots.set("A", makeSnapshot("A", 150));
@@ -338,14 +345,18 @@ test("removing the active workspace clears the view without stopping or starting
   assert.equal(app.store.snapshot, null);
 });
 
-test("recovery rebinds an unavailable session to an available session", async () => {
+test("a lost session returns to the workspace list without opening another instance", async () => {
   snapshots.delete("A");
   defaultId = "B";
   const source = latestSource();
   source.emit("resync_required", {});
-  await until(() => app.store.snapshot.session.id === "B");
-  assert.equal(saved.get("letcode.activeSessionId:ws1"), "B");
-  assert.equal(latestSource().url.searchParams.get("session_id"), "B");
+  await until(() => latestSource() !== source);
+  assert.equal(app.store.snapshot, null);
+  assert.equal(saved.has("letcode.activeSessionId:ws1"), false);
+  assert.equal(latestSource().url.search, "");
+  assert.deepEqual(app.store.sessions.map(({ id }) => id), ["B"]);
+  assert.equal(calls.some((path) => path.endsWith("/resume")), false);
+  assert.equal(calls.some((path) => path.endsWith("/v1/state")), false);
 });
 
 test("logout invalidates pending recovery without blocking recovery after a new login", async () => {
@@ -496,7 +507,7 @@ for (const [target, messages, nextBefore] of [
 
 test("recovery requested while activation finishes is applied after the transition", async () => {
   const pending = deferred();
-  override = (url) => url.pathname === "/v1/sessions" && url.searchParams.get("session_id") === "B"
+  override = (url) => url.pathname === "/v1/sessions/B/messages"
     ? pending.promise : undefined;
   const switching = app.switchSession("B");
   await until(() => latestSource().url.searchParams.get("session_id") === "B");
@@ -504,7 +515,7 @@ test("recovery requested while activation finishes is applied after the transiti
   snapshots.set("B", makeSnapshot("B", 20));
   source.emit("resync_required", {});
   override = undefined;
-  pending.resolve(Response.json({ sessions: [{ id: "A" }, { id: "B" }] }));
+  pending.resolve(Response.json({ messages: [], next_before: null }));
   await switching;
   await until(() => latestSource() !== source);
   assert.equal(app.store.sessionTransition, null);
@@ -555,20 +566,22 @@ test("cached session recovery uses the cached cursor when activation and state r
   assert.deepEqual(app.store.messages.map(({ text }) => text), ["Already delivered"]);
 });
 
-test("a deleted activation target releases its transition before selecting a replacement", async () => {
+test("deleting the activation target invalidates its delayed history and leaves the list open", async () => {
   const pending = deferred();
-  override = (url) => url.pathname === "/v1/sessions" && url.searchParams.get("session_id") === "B"
+  override = (url) => url.pathname === "/v1/sessions/B/messages"
     ? pending.promise : undefined;
   const switching = app.switchSession("B");
   await until(() => latestSource().url.searchParams.get("session_id") === "B");
   snapshots.delete("B");
   latestSource().emit("session_status_changed", { session_id: "B", deleted: true });
   override = undefined;
-  pending.resolve(Response.json({ sessions: [{ id: "A" }] }));
+  pending.resolve(Response.json({ messages: [{ id: "seq-4", text: "late B" }] }));
   await switching;
-  await until(() => app.store.snapshot.session.id === "A");
+  assert.equal(app.store.snapshot, null);
+  assert.deepEqual(app.store.messages, []);
   assert.equal(app.store.sessionTransition, null);
-  assert.equal(latestSource().url.searchParams.get("session_id"), "A");
+  assert.equal(latestSource().url.search, "");
+  assert.deepEqual(app.store.sessions.map(({ id }) => id), ["A"]);
 });
 
 test("child interactions remain pending after the parent turn until each request ends", () => {
@@ -1397,7 +1410,7 @@ test("shell completion during session activation survives delayed history loadin
   snapshots.get("B").shells = [shell];
   const pending = deferred();
   override = (url) => {
-    if (url.pathname === "/v1/sessions" && url.searchParams.get("session_id") === "B") return pending.promise;
+    if (url.pathname === "/v1/sessions/B/messages") return pending.promise;
     if (url.pathname === "/v1/shells") return Response.json({ session_id: "B", shells: [shell] });
   };
   const switching = app.switchSession("B");
@@ -1406,7 +1419,7 @@ test("shell completion during session activation survives delayed history loadin
     seq: 6, session_id: "B", type: "user_shell_finished",
     payload: { ...shell, status: "finished", stdout: "ok\n", exit_code: 0 },
   });
-  pending.resolve(Response.json({ sessions: [{ id: "A" }, { id: "B" }] }));
+  pending.resolve(Response.json({ messages: [], next_before: null }));
   await switching;
   assert.equal(app.store.snapshot.shells[0].status, "finished");
   assert.equal(app.store.snapshot.shells[0].stdout, "ok\n");
@@ -1443,49 +1456,106 @@ test("attached skills stay scoped per workspace and session across switches", as
   assert.deepEqual(app.store.attachedSkills, ["review"]);
 });
 
-test("removing the sole active session recovers onto the server placeholder even when SSE delete arrives first", async () => {
-  const placeholder = makeSnapshot("D", 1);
-  snapshots.delete("B");
-  snapshots.set("D", placeholder);
+test("deleting a selected session clears only that history's draft and never selects a replacement", async () => {
+  const key = composerDraftKey("ws1", "A");
+  const other = composerDraftKey("ws1", "B");
+  composerDrafts.patch(key, { text: "remove" });
+  composerDrafts.patch(other, { text: "keep" });
+  const source = latestSource();
   override = (url, init) => {
     if (url.pathname === "/v1/sessions/A" && init?.method === "DELETE") {
       snapshots.delete("A");
-      latestSource().emit("session_status_changed", { session_id: "A", deleted: true });
+      source.emit("session_status_changed", { session_id: "A", deleted: true, active: false });
       return new Response(null, { status: 204 });
     }
-    if (url.pathname === "/v1/state" && !url.searchParams.get("session_id")) {
-      return Response.json(placeholder);
-    }
-    if (url.pathname === "/v1/sessions") {
-      return Response.json({ sessions: [{ id: "D", is_empty_draft: true }] });
-    }
   };
-
-  latestSource().emit("session_status_changed", { session_id: "B", deleted: true });
-  const removed = await app.removeSession("A");
-  assert.equal(removed, true);
-  assert.equal(app.store.snapshot.session.id, "D");
-  assert.deepEqual(app.store.sessions.map((item) => item.id), ["D"]);
-  assert.equal(latestSource().url.searchParams.get("session_id"), "D");
+  assert.equal(await app.removeSession("A"), true);
+  assert.equal(app.store.snapshot, null);
+  assert.deepEqual(app.store.sessions.map((item) => item.id), ["B"]);
+  assert.equal(latestSource().url.search, "");
+  assert.equal(composerDrafts.get(key).text, "");
+  assert.equal(composerDrafts.get(other).text, "keep");
 });
 
-test("removing the active session switches to the next session without racing SSE delete", async () => {
+test("closing the last instance keeps the draft and follows new sessions via the workspace stream", async () => {
+  const key = composerDraftKey("ws1", "A");
+  composerDrafts.patch(key, { text: "unfinished", skills: ["git"] });
+  const source = latestSource();
+  const requests = [];
   override = (url, init) => {
-    if (url.pathname === "/v1/sessions/A" && init?.method === "DELETE") {
-      snapshots.delete("A");
-      latestSource().emit("session_status_changed", { session_id: "A", deleted: true });
+    requests.push([url.pathname, init.method, url.searchParams.get("instance_id")]);
+    if (url.pathname === "/v1/sessions/A/close") {
+      snapshots.clear();
       return new Response(null, { status: 204 });
     }
-    if (url.pathname === "/v1/sessions") {
-      return Response.json({ sessions: [{ id: "B" }] });
+  };
+  await app.closeSession();
+  assert.deepEqual(requests, [["/v1/sessions/A/close", "POST", "run-A"]]);
+  assert.equal(source.closed, true);
+  assert.equal(app.store.snapshot, null);
+  assert.deepEqual(app.store.sessions, []);
+  const list = latestSource();
+  assert.equal(list.url.pathname, "/w/ws1/v1/events");
+  assert.equal(list.url.search, "");
+  const other = { id: "B", is_empty_draft: true, active: true, status: "idle" };
+  list.emit("session_status_changed", { session_id: "B", session: other, active: true, deleted: false });
+  assert.equal(app.store.sessions[0].id, "B");
+  assert.equal(app.store.snapshot, null);
+  list.emit("session_status_changed", { session_id: "B", active: false, deleted: false });
+  assert.deepEqual(app.store.sessions, []);
+  snapshots.set("A", makeSnapshot("A", 3, {}, "reopened"));
+  list.onerror();
+  const next = await reconnect();
+  assert.equal(next.url.search, "");
+  assert.equal(app.store.snapshot, null);
+  await app.switchSession("A");
+  assert.equal(app.store.snapshot.instance_id, "reopened");
+  assert.equal(composerDrafts.get(key).text, "unfinished");
+  assert.deepEqual(app.store.attachedSkills, ["git"]);
+});
+
+test("a fresh workspace without an instance subscribes only to the list and allows explicit creation", async () => {
+  await app.logout();
+  snapshots.clear();
+  saved.clear();
+  await app.login("token");
+  assert.equal(app.store.snapshot, null);
+  assert.equal(latestSource().url.search, "");
+  const created = makeSnapshot("C", 7, {}, "created");
+  override = (url, init) => {
+    if (url.pathname === "/v1/sessions" && init?.method === "POST") {
+      snapshots.set("C", created);
+      return Response.json({ session_id: "C", instance_id: "created", snapshot: created });
     }
   };
+  await app.startNewSession();
+  assert.equal(app.store.snapshot.session.id, "C");
+  assert.equal(latestSource().url.searchParams.get("instance_id"), "created");
+  assert.equal(latestSource().url.searchParams.get("after_seq"), "7");
+  assert.equal(calls.some((path) => path.includes("/settings")), false);
+});
 
-  const removed = await app.removeSession("A");
-  assert.equal(removed, true);
-  assert.equal(app.store.snapshot.session.id, "B");
-  assert.deepEqual(app.store.sessions.map((item) => item.id), ["B"]);
-  assert.equal(latestSource().url.searchParams.get("session_id"), "B");
+test("the new connection supplies list changes missed during selection without moving its detail cursor", async () => {
+  const source = latestSource();
+  const resume = deferred();
+  override = (url) => url.pathname.endsWith("/resume") ? resume.promise : undefined;
+  const switching = app.switchSession("B");
+  assert.equal(source.closed, true);
+  const snapshot = snapshots.get("B");
+  resume.resolve(Response.json({ session_id: "B", instance_id: "run-B", snapshot }));
+  await switching;
+  const current = latestSource();
+  const session = { id: "A", active: true, is_empty_draft: false, pending_permissions_count: 2 };
+  current.emit("session_list", { sessions: [session, { id: "B", active: true }] });
+  source.emit("session_status_changed", { session_id: "A", pending_permissions_count: 7, active: true });
+  assert.equal(app.store.sessions[0].pending_permissions_count, 2);
+  current.emit("session_status_changed", { session_id: "A", session: { ...session, pending_permissions_count: 1 },
+    status: "running", active: true, pending_permissions_count: 1, pending_questions_count: 0 });
+  assert.equal(app.store.sessions[0].pending_permissions_count, 1);
+  current.onerror();
+  const next = await reconnect();
+  assert.equal(next.url.searchParams.get("session_id"), "B");
+  assert.equal(next.url.searchParams.get("after_seq"), "5");
 });
 
 test("restarting a background workspace stops and starts it without switching active workspace", async () => {
@@ -1644,4 +1714,32 @@ test("returning to a replaced cached instance reads its history after activation
   await switching;
   assert.equal(latestSource().url.searchParams.get("instance_id"), "new-B");
   assert.equal(app.store.messages[0].text, "after resume");
+});
+
+test("deselecting leaves the instance running and keeps receiving list updates", async () => {
+  const source = latestSource();
+  app.deselectSession();
+  await tick();
+  assert.equal(source.closed, true);
+  assert.equal(app.store.snapshot, null);
+  assert.equal(latestSource().url.search, "");
+  assert.deepEqual(calls, []);
+  latestSource().emit("session_status_changed", {
+    session_id: "A", active: true, status: "running", pending_questions_count: 1, pending_permissions_count: 0,
+  });
+  assert.equal(app.store.sessions.find((row) => row.id === "A").pending_questions_count, 1);
+  await app.switchSession("A");
+  assert.equal(app.store.snapshot.instance_id, "run-A");
+});
+
+test("list-only reconnect detects expired authentication without reopening a session", async () => {
+  app.deselectSession();
+  const source = latestSource();
+  override = (url) => url.pathname === "/v1/sessions"
+    ? Response.json({ error: { message: "login required" } }, { status: 401 }) : undefined;
+  source.onerror();
+  app.reconnectNow();
+  await until(() => app.store.authStatus === "unauthenticated");
+  assert.equal(latestSource(), source);
+  assert.equal(app.store.snapshot, null);
 });

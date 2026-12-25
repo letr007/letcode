@@ -43,11 +43,13 @@ pub(crate) mod journal;
 pub mod lifecycle;
 mod manager;
 mod navigation;
+pub(crate) mod output;
 pub mod ports;
 mod recorder;
 pub mod restore;
 pub mod runner;
 pub mod settings;
+mod subscription;
 
 #[cfg(test)]
 #[path = "../../tests/internal/session/service_tier_fixture.rs"]

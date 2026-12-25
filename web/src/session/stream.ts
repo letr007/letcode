@@ -1,6 +1,7 @@
 import type {
   ConnectionStatus,
   ServerEventEnvelope,
+  SessionListResponse,
   SessionStatusChange,
   SessionTarget,
 } from "../types";
@@ -48,6 +49,7 @@ const SSE_ENVELOPE_EVENTS = [
 export type SessionStreamEvent =
   | { type: "connection"; status: ConnectionStatus }
   | { type: "envelope"; envelope: ServerEventEnvelope }
+  | { type: "session_list"; list: SessionListResponse }
   | { type: "session_status"; change: SessionStatusChange }
   | { type: "caught_up" }
   | { type: "resync_required" }
@@ -71,7 +73,7 @@ export class SessionStream {
   }
 
   connect(
-    target: SessionTarget,
+    target: SessionTarget | null,
     afterSeq: number,
     listener: (event: SessionStreamEvent) => void,
   ): void {
@@ -82,11 +84,12 @@ export class SessionStream {
       status: this.attempt > 0 ? "reconnecting" : "connecting",
     });
 
-    const params = new URLSearchParams();
-    params.set("after_seq", String(this.seqValue));
-    params.set("session_id", target.session_id);
-    params.set("instance_id", target.instance_id);
-    const es = new EventSource(scopedPath(`/v1/events?${params.toString()}`), {
+    const params = target && new URLSearchParams({
+      after_seq: String(this.seqValue),
+      session_id: target.session_id,
+      instance_id: target.instance_id,
+    });
+    const es = new EventSource(scopedPath(params ? `/v1/events?${params}` : "/v1/events"), {
       withCredentials: true,
     });
     this.source = es;
@@ -98,6 +101,41 @@ export class SessionStream {
       this.resetBackoff();
       this.emit({ type: "connection", status: "connected" });
     };
+
+    es.onerror = (event) => {
+      if (event instanceof MessageEvent || this.source !== es) return;
+      this.reconnect();
+    };
+
+    es.addEventListener("session_list", (ev) => {
+      if (this.source !== es) return;
+      let list: SessionListResponse;
+      try {
+        list = JSON.parse((ev as MessageEvent<string>).data) as SessionListResponse;
+      } catch {
+        this.reconnect();
+        return;
+      }
+      this.emit({ type: "session_list", list });
+    });
+
+    es.addEventListener("session_status_changed", (ev) => {
+      if (this.source !== es) {
+        return;
+      }
+      let change: SessionStatusChange;
+      try {
+        change = JSON.parse(
+          (ev as MessageEvent<string>).data,
+        ) as SessionStatusChange;
+      } catch {
+        this.reconnect();
+        return;
+      }
+      this.emit({ type: "session_status", change });
+    });
+
+    if (!target) return;
 
     const resync = () => {
       if (this.source !== es) return;
@@ -133,21 +171,6 @@ export class SessionStream {
 
     es.addEventListener("resync_required", resync);
 
-    es.addEventListener("session_status_changed", (ev) => {
-      if (this.source !== es) {
-        return;
-      }
-      let change: SessionStatusChange;
-      try {
-        change = JSON.parse(
-          (ev as MessageEvent<string>).data,
-        ) as SessionStatusChange;
-      } catch {
-        return;
-      }
-      this.emit({ type: "session_status", change });
-    });
-
     for (const eventName of SSE_ENVELOPE_EVENTS) {
       es.addEventListener(eventName, (ev) => {
         if (this.source !== es) {
@@ -177,11 +200,6 @@ export class SessionStream {
         this.emit({ type: "envelope", envelope });
       });
     }
-
-    es.onerror = (event) => {
-      if (event instanceof MessageEvent || this.source !== es) return;
-      this.reconnect();
-    };
   }
 
   reconnect(): void {

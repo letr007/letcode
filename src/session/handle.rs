@@ -1,5 +1,6 @@
 use super::engine::{SessionEngineCommand, SessionEngineControl};
 use super::interaction::Interactions;
+use super::subscription::{Publication, SessionSubscription, SessionView};
 use super::{SessionCommand, SessionManager};
 use crate::subagent::{SubagentCancelOutcome, SubagentPool};
 use std::fmt;
@@ -35,6 +36,7 @@ impl std::error::Error for SessionClosed {}
 pub(super) struct Endpoint {
     pub session_id: String,
     pub instance_id: SessionInstanceId,
+    pub publication: Publication,
     pub interactions: Interactions,
     pub control: mpsc::UnboundedSender<SessionEngineControl>,
     pub subagents: SubagentPool,
@@ -50,6 +52,13 @@ impl SessionHandle {
 
     pub(crate) fn instance_id(&self) -> SessionInstanceId {
         self.0.instance_id
+    }
+
+    pub(crate) fn subscribe(&self) -> Result<SessionSubscription, SessionClosed> {
+        self.0
+            .interactions
+            .manager
+            .with_active(self, |endpoint| endpoint.publication.subscribe(false))
     }
 
     pub(crate) fn submit(&self, command: SessionCommand) -> Result<(), SessionClosed> {
@@ -112,6 +121,7 @@ impl SessionEngineIngress {
     pub(super) fn new(
         session_id: String,
         interactions: Interactions,
+        publication: Publication,
         control: mpsc::UnboundedSender<SessionEngineControl>,
         subagents: SubagentPool,
     ) -> Self {
@@ -120,6 +130,7 @@ impl SessionEngineIngress {
             session_id,
             instance_id: SessionInstanceId::new(),
             interactions,
+            publication,
             control,
             subagents,
         });
@@ -203,11 +214,11 @@ impl Lease {
 
     pub(super) fn replace(
         &self,
-        id: String,
+        view: SessionView,
         drain: impl FnOnce(),
     ) -> Result<Interactions, SessionClosed> {
         let mut current = self.0.selected.write().expect("session selection poisoned");
-        let next = self.0.manager.replace(&current, id, drain)?;
+        let next = self.0.manager.replace(&current, view, drain)?;
         let interactions = next.0.interactions.clone();
         *current = next;
         Ok(interactions)
@@ -216,6 +227,8 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.0.manager.release(&self.0.handle());
+        let handle = self.0.handle();
+        self.0.manager.release(&handle);
+        crate::tool::background::end_session(handle.id());
     }
 }

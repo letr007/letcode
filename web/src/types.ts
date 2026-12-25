@@ -13,7 +13,7 @@ export interface SessionMetaView {
 }
 
 export interface SessionTransition {
-  kind: "create" | "switch";
+  kind: "create" | "switch" | "close";
   sessionId?: string;
 }
 
@@ -263,6 +263,8 @@ export interface SessionActivatedResponse extends SessionTarget {
 
 export interface SessionStatusChange {
   session_id: string;
+  session?: SessionSummaryView;
+  active: boolean;
   status: SessionRunStatus;
   title?: string | null;
   pending_permissions_count: number;

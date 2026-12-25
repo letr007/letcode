@@ -51,7 +51,7 @@ Web UI 切换查看对象时，原会话继续运行。工作区没有活动会�
 
 ## 会话与运行实例
 
-Web Server 为每个运行实例分配 `instance_id`，关联该实例的 [SessionHandle](session.md#会话句柄)。多个客户端访问同一实例时使用相同的标识。实例关闭或被替换后，旧标识失效。重新打开同一段历史时，`session_id` 保持不变，Web Server 为新实例分配新的 `instance_id`。
+SessionManager 为每个运行实例分配 `instance_id`。Web Server 从 [SessionHandle](session.md#会话句柄) 取得这个标识，返回给访问该实例的客户端。实例关闭或替换后，旧标识失效。重新打开同一段历史时，`session_id` 保持不变，新实例取得新的 `instance_id`。
 
 | 标识 | 作用范围 | 用途 |
 | --- | --- | --- |
@@ -66,6 +66,8 @@ Web UI 新建会话时随请求提交[初始设置](session.md#启动与运行�
 向运行实例提交命令时，客户端用 `session_id` 指定会话，在 URL 查询参数中传入 `instance_id`。Web Server 根据这两个标识取得会话句柄。提交或撤回输入、中断回合、执行或取消 Shell 命令、取消任务、修改会话设置、重命名和历史导航都遵循这条规则。
 
 指定会话没有活动实例时，读取该实例的视图、订阅其事件和提交命令都返回 `404 Not Found`。同一会话已换成新实例时，针对旧实例的命令返回 `409 Conflict`。例如，迟到的中断请求只对原实例有效，新实例的回合继续运行。
+
+客户端通过 `POST /v1/sessions/{id}/close?instance_id=…` [关闭实例](session.md#关闭会话)。服务端停止接受该实例的命令，结束详情订阅，返回 `204 No Content`。实例在后台清理资源。客户端紧接着请求删除会话时，服务端等清理完成后再删除历史。
 
 ## 重复提交
 
@@ -95,7 +97,7 @@ Web Server 先定位目标实例，再检查提交标识。首次提交时，Web
 
 Web UI 每个标签页为当前工作区建立一条 SSE 连接。Web Server 通过这条连接推送会话列表和当前选中会话的详情。未选中会话时，连接只传输列表，即使工作区没有活动实例也可建立连接。
 
-Web Server 通过 SessionManager 订阅[工作区会话列表](session.md#会话列表)。每次建立连接时，服务端先发送初始列表，再通过 `session_status_changed` 推送列表项、标题、运行状态和待处理交互数量的变化。列表更新失去连续性时，服务端重新订阅并发送最新列表。
+Web Server 通过 SessionManager 订阅[工作区会话列表](session.md#会话列表)。每次建立连接时，服务端先发送 `session_list` 初始列表，再通过 `session_status_changed` 推送列表项、标题、运行状态和待处理交互数量的变化。列表更新失去连续性时，服务端重新订阅并发送最新列表。
 
 Web Server 通过 SessionHandle [订阅会话详情](session.md#原子订阅)，按[运行实例](#会话与运行实例)分配推送序号 `seq`。只有详情事件推进该实例的补发游标。列表更新只影响对应的列表项。推送序号和 EventStore 的日志序号各自独立。
 
@@ -148,7 +150,7 @@ Web Server 用 `request_id` 标识[发起交互的实例](session.md#审批与�
 | Shell 命令 | `GET/POST /v1/shells`、`DELETE /v1/shells/{id}` | 查询、执行和取消用户输入的命令 |
 | 人机交互 | `POST /v1/permissions/{request_id}`、`POST /v1/questions/{request_id}` | 响应权限审批或回答模型提问 |
 | 附件上传 | `POST /v1/attachments`、`GET /v1/sessions/{id}/attachments/{attachment_id}` | 上传图片、音频、视频或 PDF（单文件上限 20 MB，暂存 30 分钟，最多 32 份）；读取历史附件 |
-| 会话管理 | `GET/POST /v1/sessions`、`POST /v1/sessions/{id}/resume`、`PATCH/DELETE /v1/sessions/{id}`、`GET /v1/sessions/{id}/messages` | 列举、新建、恢复、重命名、删除会话与分页拉取消息（默认 50 条，上限 200 条） |
+| 会话管理 | `GET/POST /v1/sessions`、`POST /v1/sessions/{id}/resume`、`POST /v1/sessions/{id}/close`、`PATCH/DELETE /v1/sessions/{id}`、`GET /v1/sessions/{id}/messages` | 列举、新建、恢复、关闭、重命名、删除会话与分页拉取消息（默认 50 条，上限 200 条） |
 | 子会话与历史 | `GET /v1/sessions/{id}/children`、`GET /v1/sessions/{id}/children/{child_id}/messages`、`GET /v1/sessions/{id}/history`、`POST /v1/sessions/{id}/navigate\|undo\|redo\|compact` | 查看子代理成员与对话、浏览历史树、分支导航、撤销、重做与上下文压缩 |
 | 历史树选择 | `POST /v1/sessions/{id}/history/select` | 按 `entry_id` 选择节点，提交成功后向发起请求的标签页返回草稿 |
 | 设置与配置 | `PATCH /v1/settings`、`GET /v1/agents`、`PATCH /v1/agents/{name}/models`、`GET/PATCH /v1/config`、`POST /v1/config/provider-models` | 调整当前会话设置、编辑专家可用模型列表、读写 `letcode.toml` 配置、按未保存的提供商表单请求上游 `/models` |

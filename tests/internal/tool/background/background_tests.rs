@@ -150,7 +150,7 @@ async fn stopping_a_wait_preserves_completion_delivery() {
         assert!(should_deliver_completion(&outcome));
         assert!(events.try_recv().is_err());
         end_session(&id);
-        lock(registry()).notifiers.remove(&Some(id));
+        assert!(events.recv().await.is_none());
     }
 }
 

@@ -1,0 +1,275 @@
+use super::engine::SessionEngineProjection;
+use super::handle::SessionClosed;
+use super::output::OutputState;
+use super::{InteractionId, SessionResumeSource, SessionTransportEvent};
+use crate::agent::Agent;
+use crate::request_builder::ModelReasoningEffort;
+use crate::runtime_context::RuntimeActiveContext;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, Weak};
+use tokio::sync::mpsc;
+
+type Sender = mpsc::UnboundedSender<SessionTransportEvent>;
+type Receiver = mpsc::UnboundedReceiver<SessionTransportEvent>;
+
+#[derive(Debug, Clone)]
+pub(crate) struct SessionView {
+    pub projection: SessionEngineProjection,
+    pub runtime_context: Option<RuntimeActiveContext>,
+    pub reasoning_effort: Option<ModelReasoningEffort>,
+    pub running: bool,
+    pub output: OutputState,
+    pub user_shells: BTreeMap<String, SessionTransportEvent>,
+    pub tools: BTreeMap<String, SessionTransportEvent>,
+    pub interactions: BTreeMap<InteractionId, SessionTransportEvent>,
+}
+
+impl SessionView {
+    pub(super) fn new(projection: SessionEngineProjection) -> Self {
+        Self {
+            projection,
+            runtime_context: None,
+            reasoning_effort: None,
+            running: false,
+            output: OutputState::default(),
+            user_shells: BTreeMap::new(),
+            tools: BTreeMap::new(),
+            interactions: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn installed(
+        agent: &Agent,
+        session_id: String,
+        session_title: Option<String>,
+        runtime_context: RuntimeActiveContext,
+        model_label: String,
+        api_key_configured: bool,
+    ) -> Self {
+        let mut view = Self::new(SessionEngineProjection {
+            session_id,
+            session_title,
+            model_id: agent.route_display_name(),
+            model_label,
+            permission_mode_label: agent.permission_mode().to_string(),
+            redact_enabled: agent.redaction_enabled(),
+            fast_mode_tier: agent.fast_mode().and_then(|mode| mode.tier()),
+            api_key_configured,
+            fake_client: agent.fake_client(),
+        });
+        view.runtime_context = Some(runtime_context);
+        view.reasoning_effort = agent.reasoning_effort();
+        view
+    }
+
+    fn apply(&mut self, event: &SessionTransportEvent) {
+        use SessionTransportEvent::*;
+        self.output.apply(event);
+        match event {
+            TurnStarted | ManualCompactionStarted => self.running = true,
+            TurnFinished { .. } => {
+                self.running = false;
+                self.tools.clear();
+            }
+            ToolPending(pending) => {
+                self.tools.insert(pending.call_id.clone(), event.clone());
+            }
+            ToolStarted(started) => {
+                self.tools.insert(started.call_id.clone(), event.clone());
+            }
+            ToolFinished(finished) => {
+                self.tools.remove(&finished.call_id);
+            }
+            ToolCancelled(cancelled) => {
+                self.tools.remove(&cancelled.call_id);
+            }
+            ToolBatchFinished => self.tools.clear(),
+            UserShellStarted { id, .. } => {
+                self.user_shells.insert(id.clone(), event.clone());
+            }
+            UserShellFinished { id, .. } => {
+                self.user_shells.remove(id);
+            }
+            SessionTitleUpdated { session_id, title }
+                if session_id == &self.projection.session_id =>
+            {
+                self.projection.session_title = Some(title.clone());
+            }
+            ModelChanged { model_id } => self.projection.model_id = model_id.clone(),
+            PermissionModeChanged { mode } => self.projection.permission_mode_label = mode.clone(),
+            ReasoningEffortChanged { effort } => self.reasoning_effort = Some(effort.clone()),
+            FastModeTierChanged { tier } => self.projection.fast_mode_tier = *tier,
+            FakeClientChanged { client } => self.projection.fake_client = *client,
+            RedactionChanged { enabled } => self.projection.redact_enabled = *enabled,
+            PermissionRequested { id, .. }
+            | QuestionRequested { id, .. }
+            | ChildPermissionRequested { id, .. }
+            | ChildQuestionRequested { id, .. } => {
+                self.interactions.insert(*id, event.clone());
+            }
+            InteractionEnded { id, .. } => {
+                self.interactions.remove(id);
+            }
+            RuntimeContextUpdated(update) => self.runtime_context = Some(update.context.clone()),
+            SessionResumed {
+                runtime_context,
+                model_id,
+                source,
+                ..
+            } => {
+                if let Some(model) = model_id {
+                    self.projection.model_id = model.clone();
+                }
+                self.runtime_context = Some(runtime_context.clone());
+                if matches!(source, SessionResumeSource::Loaded) {
+                    self.interactions.clear();
+                }
+            }
+            SessionStarted {
+                runtime_context, ..
+            } => {
+                self.runtime_context = Some(runtime_context.clone());
+                self.interactions.clear();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct SessionSubscription {
+    pub view: SessionView,
+    pub events: Receiver,
+}
+
+struct Subscriber {
+    follow_selection: bool,
+    tx: Sender,
+}
+
+pub(super) struct Published {
+    view: SessionView,
+    subscribers: Vec<Subscriber>,
+    closed: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct Publication(Arc<Mutex<Published>>);
+
+impl Publication {
+    pub(super) fn new(view: SessionView) -> Self {
+        Self(Arc::new(Mutex::new(Published {
+            view,
+            subscribers: Vec::new(),
+            closed: false,
+        })))
+    }
+
+    pub(super) fn subscribe(&self, follow_selection: bool) -> SessionSubscription {
+        let mut state = self.0.lock().expect("session publication poisoned");
+        let (tx, events) = mpsc::unbounded_channel();
+        state.subscribers.push(Subscriber {
+            follow_selection,
+            tx,
+        });
+        SessionSubscription {
+            view: state.view.clone(),
+            events,
+        }
+    }
+
+    pub(super) fn replace(&self, view: SessionView) {
+        let mut state = self.0.lock().expect("session publication poisoned");
+        state
+            .subscribers
+            .retain(|subscriber| subscriber.follow_selection);
+        state.view = view;
+    }
+
+    pub(super) fn close(&self) {
+        let mut state = self.0.lock().expect("session publication poisoned");
+        state.closed = true;
+        state.subscribers.clear();
+    }
+
+    fn publish(
+        &self,
+        event: SessionTransportEvent,
+        update: impl FnOnce(&mut SessionView),
+    ) -> Result<(), SessionClosed> {
+        let mut state = self.0.lock().expect("session publication poisoned");
+        if state.closed {
+            return Err(SessionClosed);
+        }
+        state.view.apply(&event);
+        update(&mut state.view);
+        state
+            .subscribers
+            .retain(|subscriber| !subscriber.tx.is_closed());
+        if let Some((last, others)) = state.subscribers.split_last() {
+            for subscriber in others {
+                let _ = subscriber.tx.send(event.clone());
+            }
+            let _ = last.tx.send(event);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum SessionTransportEventSender {
+    Direct(Sender),
+    Live(Publication),
+}
+
+impl SessionTransportEventSender {
+    pub(crate) fn channel() -> (Self, Receiver) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (Self::Direct(tx), rx)
+    }
+
+    pub(crate) fn send(&self, event: SessionTransportEvent) -> Result<(), SessionClosed> {
+        self.send_with_view(event, |_| {})
+    }
+
+    pub(super) fn send_with_view(
+        &self,
+        event: SessionTransportEvent,
+        update: impl FnOnce(&mut SessionView),
+    ) -> Result<(), SessionClosed> {
+        match self {
+            Self::Direct(tx) => tx.send(event).map_err(|_| SessionClosed),
+            Self::Live(publication) => publication.publish(event, update),
+        }
+    }
+
+    pub(super) fn downgrade(&self) -> WeakEventSender {
+        match self {
+            Self::Direct(tx) => WeakEventSender::Direct(tx.downgrade()),
+            Self::Live(publication) => WeakEventSender::Live(Arc::downgrade(&publication.0)),
+        }
+    }
+}
+
+impl From<Sender> for SessionTransportEventSender {
+    fn from(tx: Sender) -> Self {
+        Self::Direct(tx)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum WeakEventSender {
+    Direct(mpsc::WeakUnboundedSender<SessionTransportEvent>),
+    Live(Weak<Mutex<Published>>),
+}
+
+impl WeakEventSender {
+    pub(super) fn upgrade(&self) -> Option<SessionTransportEventSender> {
+        Some(match self {
+            Self::Direct(tx) => SessionTransportEventSender::Direct(tx.upgrade()?),
+            Self::Live(publication) => {
+                SessionTransportEventSender::Live(Publication(publication.upgrade()?))
+            }
+        })
+    }
+}

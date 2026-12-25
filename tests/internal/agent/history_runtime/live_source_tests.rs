@@ -275,7 +275,7 @@ max_output_tokens=4096
                 .snapshot)
             }));
             agent.reload_runtime_snapshot_from_provider().unwrap();
-            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let (tx, _rx) = crate::session::runner::SessionTransportEventSender::channel();
             let runtime = Arc::new(crate::session::historian::historian_runtime(
                 crate::subagent::SubagentPool::new(),
                 directory.path().into(),
@@ -769,7 +769,7 @@ fallback_to_main = {enabled}
                 log.record_assistant_message("Fixed the parser").unwrap();
             }
             agent.reload_runtime_snapshot_from_provider().unwrap();
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
             if hosted {
                 agent.historian_runtime = Some(Arc::new(crate::session::historian::historian_runtime(
                     crate::subagent::SubagentPool::new(), dir.path().into(), recorder.clone(), tx,

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use indexmap::{IndexMap, IndexSet};
@@ -25,13 +25,14 @@ use crate::tool::{QuestionRequest, QuestionResponse};
 use crate::user_content::{UserMessageContent, UserMessageSubmission};
 use crate::workflow_state::TodoStatus;
 
+use super::manager::{ListUpdate, SessionManager};
 use super::protocol::{
     ActiveToolView, ActiveTurnStepView, ActiveTurnView, ApiError, ChildSessionView, HistorySkills,
     McpServerView, McpToolView, ModelOptionView, PROTOCOL_VERSION, PendingPermissionView,
     PendingQuestionView, PermissionDecisionKind, PromptCompositionView, QueuedPromptView,
     ServerEventEnvelope, ServerSnapshot, SessionMetaView, SessionRunStatus, SessionStatusChange,
-    SettingsSnapshotView, ShellStatus, ShellView, SkillCardView, TodoItemView, TokenUsageView,
-    UpdateSettingsRequest,
+    SessionSummaryView, SettingsSnapshotView, ShellStatus, ShellView, SkillCardView, TodoItemView,
+    TokenUsageView, UpdateSettingsRequest,
 };
 use super::push::{PushManager, PushNotificationPayload};
 use super::running_tasks::{RunningTasks, StopOutcome};
@@ -64,7 +65,8 @@ fn prompt_composition_views(
         .collect()
 }
 const MAX_SEEN_SUBMISSIONS: usize = 512;
-const MAX_TOOL_OUTPUT_SNAPSHOT_BYTES: usize = 64 * 1024;
+use crate::session::output::OutputWindow;
+use crate::tool::ToolOutputStream;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ServerInitialState {
@@ -123,6 +125,8 @@ struct ShellSubmission {
 
 struct BridgeState {
     instance_id: String,
+    updated_at_ms: u64,
+    has_content: bool,
     latest_seq: u64,
     oldest_seq: u64,
     workspace_dir: String,
@@ -135,6 +139,7 @@ struct BridgeState {
     child_turns: HashMap<String, ChildLiveState>,
     queued_prompts: Vec<QueuedPromptView>,
     shells: Vec<ShellView>,
+    shell_windows: HashMap<String, OutputWindow>,
     pending_shells: HashSet<String>,
     shell_submissions: HashMap<String, ShellSubmission>,
     seen_shells: IndexMap<String, String>,
@@ -162,6 +167,8 @@ impl BridgeState {
         let git_branch = read_workspace_git_branch(&initial.workspace_dir);
         Self {
             instance_id,
+            updated_at_ms: now_unix_ms(),
+            has_content: false,
             latest_seq: 0,
             oldest_seq: 1,
             workspace_dir: dunce::simplified(&initial.workspace_dir)
@@ -196,6 +203,7 @@ impl BridgeState {
             child_turns: HashMap::new(),
             queued_prompts: Vec::new(),
             shells: Vec::new(),
+            shell_windows: HashMap::new(),
             pending_shells: HashSet::new(),
             shell_submissions: HashMap::new(),
             seen_shells: IndexMap::new(),
@@ -221,6 +229,7 @@ impl BridgeState {
             self.oldest_seq = 1;
             self.shell_submissions.clear();
             self.seen_shells.clear();
+            self.shell_windows.clear();
             self.seen_submissions.clear();
             self.pending_submissions.clear();
             self.pending_permissions.clear();
@@ -243,6 +252,21 @@ impl BridgeState {
         let _ = submission.result.send(result);
     }
 
+    fn shell_views(&self) -> Vec<ShellView> {
+        let mut shells = self.shells.clone();
+        for shell in &mut shells {
+            if let Some(window) = self.shell_windows.get(&shell.id) {
+                for (stream, chunk) in window.chunks() {
+                    match stream {
+                        ToolOutputStream::Stdout => shell.stdout.push_str(chunk),
+                        ToolOutputStream::Stderr => shell.stderr.push_str(chunk),
+                    }
+                }
+            }
+        }
+        shells
+    }
+
     fn snapshot(&self) -> ServerSnapshot {
         ServerSnapshot {
             instance_id: self.instance_id.clone(),
@@ -257,7 +281,7 @@ impl BridgeState {
             settings: self.settings.clone(),
             active_turn: self.active_turn.clone(),
             queued_prompts: self.queued_prompts.clone(),
-            shells: self.shells.clone(),
+            shells: self.shell_views(),
             todos: self.todos.clone(),
             tasks: self.tasks.snapshot(),
             token_usage: self.token_usage.clone(),
@@ -407,7 +431,8 @@ pub(crate) struct ServerBridge {
     state: Arc<RwLock<BridgeState>>,
     broadcast_tx: broadcast::Sender<Arc<ServerEventEnvelope>>,
     tasks_changed: Notify,
-    global_tx: Option<broadcast::Sender<SessionStatusChange>>,
+    owner: OnceLock<Weak<SessionManager>>,
+    pub(super) global_tx: broadcast::Sender<ListUpdate>,
     shutdown_tx: watch::Sender<bool>,
     active_sse_clients: Arc<AtomicUsize>,
     push: Arc<PushManager>,
@@ -422,15 +447,16 @@ impl ServerBridge {
         initial: ServerInitialState,
         push: Arc<PushManager>,
     ) -> Arc<Self> {
-        Self::start_with_shared(ingress, event_rx, initial, push, None)
+        let (global_tx, _) = broadcast::channel(super::manager::GLOBAL_BROADCAST_CAPACITY);
+        Self::start_with_shared(ingress, event_rx, initial, push, global_tx)
     }
 
-    pub(crate) fn start_with_shared(
+    pub(super) fn start_with_shared(
         ingress: SessionEngineIngress,
         event_rx: mpsc::UnboundedReceiver<SessionTransportEvent>,
         initial: ServerInitialState,
         push: Arc<PushManager>,
-        global_tx: Option<broadcast::Sender<SessionStatusChange>>,
+        global_tx: broadcast::Sender<ListUpdate>,
     ) -> Arc<Self> {
         let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let (shutdown_tx, _) = watch::channel(false);
@@ -440,6 +466,7 @@ impl ServerBridge {
             state: Arc::new(RwLock::new(BridgeState::new(initial, instance_id))),
             broadcast_tx,
             tasks_changed: Notify::new(),
+            owner: OnceLock::new(),
             global_tx,
             shutdown_tx,
             active_sse_clients: Arc::new(AtomicUsize::new(0)),
@@ -452,6 +479,21 @@ impl ServerBridge {
         });
         *bridge.task.lock().expect("bridge task lock poisoned") = Some(handle);
         bridge
+    }
+
+    pub(super) fn attach(self: &Arc<Self>, manager: &Arc<SessionManager>) {
+        self.owner.get_or_init(|| Arc::downgrade(manager));
+        let stopped = *self.shutdown_tx.borrow();
+        if stopped {
+            manager.engine_exited(self);
+        }
+    }
+
+    pub(super) fn has_content(&self) -> bool {
+        self.state
+            .read()
+            .expect("bridge state lock poisoned")
+            .has_content
     }
 
     pub(crate) fn status(&self) -> SessionRunStatus {
@@ -485,15 +527,30 @@ impl ServerBridge {
             .any(|view| view.request_id == request_id)
     }
 
-    pub(crate) fn status_change_snapshot(&self) -> SessionStatusChange {
+    pub(super) fn summary(&self) -> SessionSummaryView {
         let state = self.state.read().expect("bridge state lock poisoned");
-        SessionStatusChange {
-            session_id: state.session.id.clone(),
-            status: state.session.status,
+        let is_empty_draft = !state.has_content
+            && state.session.title.is_none()
+            && state.session.status == SessionRunStatus::Idle
+            && state.active_turn.is_none()
+            && state.shells.is_empty()
+            && state.queued_prompts.is_empty()
+            && state.pending_permissions.is_empty()
+            && state.pending_questions.is_empty()
+            && state.projected_user_submissions.is_empty()
+            && state.pending_shells.is_empty();
+        SessionSummaryView {
+            id: state.session.id.clone(),
             title: state.session.title.clone(),
+            model: Some(state.settings.model_id.clone()),
+            workspace_root: Some(state.workspace_dir.clone()),
+            updated_at_ms: Some(state.updated_at_ms),
+            archived: false,
+            status: state.session.status,
             pending_permissions_count: state.pending_permissions.len(),
             pending_questions_count: state.pending_questions.len(),
-            deleted: false,
+            active: true,
+            is_empty_draft,
         }
     }
 
@@ -507,15 +564,34 @@ impl ServerBridge {
         super::routes::restore_transcript_records(&mut records);
         let shells = super::routes::project_shell_views(&records);
         let mut state = self.state.write().expect("bridge state lock poisoned");
+        state.has_content = records
+            .iter()
+            .any(|record| record.event.is_session_content());
+        if let Some(last) = records.last() {
+            state.updated_at_ms = last.timestamp_ms as u64;
+        }
         state.shells = shells;
         state.context_branch = context_branch;
         state.todos = todos;
         state.token_usage = token_usage;
     }
 
-    fn notify_global_status(&self) {
-        if let Some(tx) = &self.global_tx {
-            let _ = tx.send(self.status_change_snapshot());
+    pub(super) fn notify_global_status(&self) {
+        let stopped = self.shutdown_tx.borrow();
+        if !*stopped {
+            let session = self.summary();
+            let _ = self
+                .global_tx
+                .send(ListUpdate::Status(Arc::new(SessionStatusChange {
+                    session_id: session.id.clone(),
+                    status: session.status,
+                    title: session.title.clone(),
+                    pending_permissions_count: session.pending_permissions_count,
+                    pending_questions_count: session.pending_questions_count,
+                    active: true,
+                    deleted: false,
+                    session: Some(session),
+                })));
         }
     }
 
@@ -560,11 +636,6 @@ impl ServerBridge {
             ));
         }
         Ok(())
-    }
-
-    pub(crate) fn has_unconfirmed_submission(&self) -> bool {
-        let state = self.state.read().expect("bridge state lock poisoned");
-        !state.projected_user_submissions.is_empty() || !state.pending_shells.is_empty()
     }
 
     pub(crate) fn child_active_turn(&self, child_session_id: &str) -> Option<ActiveTurnView> {
@@ -729,6 +800,7 @@ impl ServerBridge {
             };
             let _ = self.broadcast_tx.send(envelope);
         }
+        self.notify_global_status();
         Ok(())
     }
 
@@ -769,8 +841,7 @@ impl ServerBridge {
         self.state
             .read()
             .expect("bridge state lock poisoned")
-            .shells
-            .clone()
+            .shell_views()
     }
 
     pub(crate) async fn submit_shell(&self, id: String, command: String) -> Result<(), ApiError> {
@@ -1155,6 +1226,10 @@ impl ServerBridge {
                 maybe_event = event_rx.recv() => {
                     let Some(event) = maybe_event else {
                         self.flush_coalesced(&mut coalescer);
+                        self.shutdown_tx.send_replace(true);
+                        if let Some(manager) = self.owner.get().and_then(Weak::upgrade) {
+                            manager.engine_exited(&self);
+                        }
                         break;
                     };
                     match event {
@@ -1187,14 +1262,10 @@ impl ServerBridge {
                             }
                         }
                         SessionTransportEvent::ToolOutputDelta(ev) => {
-                            let stream_name = match ev.stream {
-                                crate::tool::ToolOutputStream::Stdout => "stdout",
-                                crate::tool::ToolOutputStream::Stderr => "stderr",
-                            };
-                            if !coalescer.can_merge_tool_output(&ev.call_id, stream_name) {
+                            if !coalescer.can_merge_tool_output(&ev.call_id, ev.stream) {
                                 self.flush_coalesced(&mut coalescer);
                             }
-                            coalescer.push_tool_output(ev.call_id, stream_name, &ev.chunk);
+                            coalescer.push_tool_output(ev.call_id, ev.stream, &ev.chunk);
                             if flush_timer.is_none() {
                                 flush_timer = Some(Box::pin(tokio::time::sleep_until(
                                     Instant::now() + COALESCE_WINDOW,
@@ -1261,11 +1332,8 @@ impl ServerBridge {
                 let chunk = crate::redact::restore_session_text(&state.session.id, &chunk);
                 if let Some(active) = state.active_turn.as_mut()
                     && let Some(tool) = find_active_tool_mut(active, &call_id)
-                    && tool.output.len() < MAX_TOOL_OUTPUT_SNAPSHOT_BYTES
                 {
-                    let remain = MAX_TOOL_OUTPUT_SNAPSHOT_BYTES - tool.output.len();
-                    let append = truncate_utf8(&chunk, remain);
-                    tool.output.push_str(append);
+                    tool.output.push(stream, &chunk);
                 }
                 state.push_event(
                     "tool_output_delta",
@@ -1305,6 +1373,8 @@ impl ServerBridge {
                     state
                         .queued_prompts
                         .retain(|item| item.submission_id != ev.submission_id);
+                    state.has_content = true;
+                    state.updated_at_ms = now_unix_ms();
                     let projected = state.projected_user_submissions.remove(&ev.submission_id);
                     if projected && ev.message_id.is_none() {
                         None
@@ -1334,8 +1404,13 @@ impl ServerBridge {
             } => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.has_content = true;
+                    state.updated_at_ms = now_unix_ms();
                     state.pending_shells.remove(&id);
                     state.resolve_shell_submission(&id, Ok(()));
+                    state
+                        .shell_windows
+                        .insert(id.clone(), OutputWindow::default());
                     let view = super::routes::started_shell_view(
                         &id,
                         &command,
@@ -1359,6 +1434,7 @@ impl ServerBridge {
                     )
                 };
                 let _ = self.broadcast_tx.send(envelope);
+                self.notify_global_status();
             }
             SessionTransportEvent::UserShellOutput {
                 id,
@@ -1372,15 +1448,8 @@ impl ServerBridge {
                 };
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
-                    if let Some(shell) = state.shells.iter_mut().find(|shell| shell.id == id) {
-                        let output = match stream {
-                            crate::tool::ToolOutputStream::Stdout => &mut shell.stdout,
-                            crate::tool::ToolOutputStream::Stderr => &mut shell.stderr,
-                        };
-                        if output.len() < MAX_TOOL_OUTPUT_SNAPSHOT_BYTES {
-                            let remain = MAX_TOOL_OUTPUT_SNAPSHOT_BYTES - output.len();
-                            output.push_str(truncate_utf8(&chunk, remain));
-                        }
+                    if let Some(window) = state.shell_windows.get_mut(&id) {
+                        window.push(stream, &chunk);
                     }
                     state.push_event(
                         "user_shell_output",
@@ -1438,6 +1507,7 @@ impl ServerBridge {
                             Some(message.clone()),
                         ),
                     };
+                    state.shell_windows.remove(&id);
                     if let Some(shell) = state.shells.iter_mut().find(|shell| shell.id == id) {
                         shell.status = status;
                         shell.stdout = stdout.clone();
@@ -1552,7 +1622,7 @@ impl ServerBridge {
                             summary: ev.name.clone(),
                             arguments: None,
                             status: "pending".to_string(),
-                            output: String::new(),
+                            output: OutputWindow::default(),
                         });
                     }
                     state.push_event(
@@ -1588,7 +1658,7 @@ impl ServerBridge {
                             summary: summary.clone(),
                             arguments: arguments.clone(),
                             status: "running".to_string(),
-                            output: String::new(),
+                            output: OutputWindow::default(),
                         });
                     }
                     state.push_event(
@@ -1624,8 +1694,7 @@ impl ServerBridge {
                         if let Some(output) = &output
                             && tool.output.is_empty()
                         {
-                            tool.output =
-                                truncate_utf8(output, MAX_TOOL_OUTPUT_SNAPSHOT_BYTES).to_string();
+                            tool.output.push(ToolOutputStream::Stdout, output);
                         }
                     }
                     state.push_event(
@@ -2103,6 +2172,8 @@ impl ServerBridge {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     state.bind_instance(self.ingress.instance_id().to_string());
+                    state.has_content = false;
+                    state.updated_at_ms = now_unix_ms();
                     state.session = SessionMetaView {
                         id: session_id.clone(),
                         title: None,
@@ -2164,6 +2235,12 @@ impl ServerBridge {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     if loaded {
                         state.bind_instance(self.ingress.instance_id().to_string());
+                        state.has_content = history_records
+                            .iter()
+                            .any(|record| record.event.is_session_content());
+                        state.updated_at_ms = history_records
+                            .last()
+                            .map_or_else(now_unix_ms, |record| record.timestamp_ms as u64);
                     }
                     state.context_branch = (!branch_id.trim().is_empty()).then_some(branch_id);
                     state.todos = restored_todos;
@@ -2324,7 +2401,7 @@ impl ServerBridge {
                                     summary: ev.name,
                                     arguments: None,
                                     status: "pending".to_string(),
-                                    output: String::new(),
+                                    output: OutputWindow::default(),
                                 });
                             }
                         }
@@ -2347,7 +2424,7 @@ impl ServerBridge {
                                     summary,
                                     arguments,
                                     status: "running".to_string(),
-                                    output: String::new(),
+                                    output: OutputWindow::default(),
                                 });
                             }
                             notify = true;
@@ -2356,10 +2433,8 @@ impl ServerBridge {
                             let chunk = restore(&ev.chunk);
                             if let Some(active) = entry.active_turn.as_mut()
                                 && let Some(tool) = find_active_tool_mut(active, &ev.call_id)
-                                && tool.output.len() < MAX_TOOL_OUTPUT_SNAPSHOT_BYTES
                             {
-                                let remain = MAX_TOOL_OUTPUT_SNAPSHOT_BYTES - tool.output.len();
-                                tool.output.push_str(truncate_utf8(&chunk, remain));
+                                tool.output.push(ev.stream, &chunk);
                             }
                         }
                         SessionEvent::ToolFinished(ev) => {
@@ -2377,9 +2452,7 @@ impl ServerBridge {
                                 if let Some(output) = output
                                     && tool.output.is_empty()
                                 {
-                                    tool.output =
-                                        truncate_utf8(&output, MAX_TOOL_OUTPUT_SNAPSHOT_BYTES)
-                                            .to_string();
+                                    tool.output.push(ToolOutputStream::Stdout, &output);
                                 }
                             }
                             notify = true;
@@ -2828,7 +2901,7 @@ enum CoalescedBatch {
     },
     ToolOutput {
         call_id: String,
-        stream: &'static str,
+        stream: ToolOutputStream,
         chunk: String,
     },
 }
@@ -2855,7 +2928,7 @@ impl DeltaCoalescer {
         }
     }
 
-    fn can_merge_tool_output(&self, call_id: &str, stream: &'static str) -> bool {
+    fn can_merge_tool_output(&self, call_id: &str, stream: ToolOutputStream) -> bool {
         match &self.pending {
             None => true,
             Some(CoalescedBatch::ToolOutput {
@@ -2891,7 +2964,7 @@ impl DeltaCoalescer {
         }
     }
 
-    fn push_tool_output(&mut self, call_id: String, stream: &'static str, chunk: &str) {
+    fn push_tool_output(&mut self, call_id: String, stream: ToolOutputStream, chunk: &str) {
         match &mut self.pending {
             Some(CoalescedBatch::ToolOutput { chunk: buf, .. }) => buf.push_str(chunk),
             _ => {
@@ -3094,17 +3167,6 @@ fn parse_reasoning_effort(raw: &str) -> Option<ModelReasoningEffort> {
         "max" => Some(ModelReasoningEffort::Max),
         _ => None,
     }
-}
-
-fn truncate_utf8(input: &str, max_bytes: usize) -> &str {
-    if input.len() <= max_bytes {
-        return input;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !input.is_char_boundary(end) {
-        end -= 1;
-    }
-    &input[..end]
 }
 
 fn now_unix_ms() -> u64 {

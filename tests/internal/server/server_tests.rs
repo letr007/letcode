@@ -517,6 +517,47 @@ async fn auth_pairing_cookie_rate_limit_and_origin_guards() {
     );
 }
 
+struct TestEventStream {
+    response: reqwest::Response,
+    buffer: String,
+}
+
+impl TestEventStream {
+    fn new(response: reqwest::Response) -> Self {
+        assert_eq!(response.status(), StatusCode::OK);
+        Self {
+            response,
+            buffer: String::new(),
+        }
+    }
+
+    async fn next(&mut self, expected: &str) -> Value {
+        let frame = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(end) = self.buffer.find("\n\n") {
+                    break self.buffer.drain(..end + 2).collect::<String>();
+                }
+                let chunk = self.response.chunk().await.unwrap().expect("SSE event");
+                self.buffer.push_str(&String::from_utf8_lossy(&chunk));
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            frame.starts_with(&format!("event: {expected}\n")),
+            "{frame}"
+        );
+        if matches!(expected, "session_list" | "session_status_changed") {
+            assert!(!frame.lines().any(|line| line.starts_with("id:")));
+        }
+        let payload = frame
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .unwrap();
+        serde_json::from_str(payload).unwrap()
+    }
+}
+
 #[tokio::test]
 async fn sse_coalescing_order_replay_and_resync() {
     let mut harness = TestHarness::start(Vec::new(), false, 5).await;
@@ -643,13 +684,11 @@ async fn sse_coalescing_order_replay_and_resync() {
         .send()
         .await
         .unwrap();
-    let mut resync_stream = resync_resp.bytes_stream();
-    let first = tokio::time::timeout(Duration::from_secs(1), resync_stream.next())
+    let text = tokio::time::timeout(Duration::from_secs(1), resync_resp.text())
         .await
         .unwrap()
-        .unwrap()
         .unwrap();
-    let text = String::from_utf8_lossy(&first);
+    assert!(text.starts_with("event: session_list"));
     assert!(text.contains("event: resync_required"));
 }
 
@@ -1227,6 +1266,56 @@ async fn embedded_web_serves_index_and_spa_fallback() {
 }
 
 #[tokio::test]
+async fn engine_exit_ends_detail_subscription_and_removes_the_active_session() {
+    let tmp = TempDir::new().unwrap();
+    let (engine, ingress, egress) = SessionEngine::new();
+    let bridge = ServerBridge::start(
+        ingress,
+        egress.into_receiver(),
+        ServerInitialState {
+            workspace_dir: tmp.path().to_path_buf(),
+            session_id: "stopped".into(),
+            session_title: None,
+            model_id: "openai/gpt-5".into(),
+            model_label: "GPT-5".into(),
+            reasoning_effort: None,
+            permission_mode: "default".into(),
+            fast_mode_tier: None,
+            fake_client: None,
+            redact_enabled: false,
+            skills: Vec::new(),
+            models: Vec::new(),
+        },
+        Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap()),
+    );
+    let sessions = SessionManager::from_single(bridge.clone());
+    let mut closed = bridge.subscribe_shutdown();
+    let mut changes = sessions.subscribe_global();
+    let (_, _, _, mut events) = bridge.replay_and_subscribe(None, None);
+    engine
+        .event_sender()
+        .send(SessionTransportEvent::Error(
+            crate::session::ErrorEvent::new("request failed"),
+        ))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        assert_eq!(events.recv().await.unwrap().event_type, "error");
+        assert!(sessions.bridge_for(Some("stopped")).is_ok());
+        drop(engine);
+        closed.wait_for(|&stopped| stopped).await.unwrap();
+        let super::manager::ListUpdate::Status(change) = changes.recv().await.unwrap() else {
+            panic!("expected inactive session");
+        };
+        assert_eq!(change.session_id, "stopped");
+        assert!(!change.active);
+        assert!(sessions.bridge_for(Some("stopped")).is_err());
+        sessions.join().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
     let tmp = TempDir::new().expect("temp dir");
     let sessions_dir = tmp.path().join("sessions");
@@ -1260,9 +1349,10 @@ async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
         },
         push.clone(),
     );
+    let sessions = SessionManager::from_single(bridge.clone());
     let router = build_router(AppState {
         auth,
-        sessions: SessionManager::from_single(bridge.clone()),
+        sessions: sessions.clone(),
         push,
         attachments: Arc::new(AttachmentStore::default()),
         config_path: tmp.path().join("letcode.toml"),
@@ -1273,7 +1363,6 @@ async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-    let shutdown_bridge = bridge.clone();
     let server_task = tokio::spawn(async move {
         axum::serve(
             listener,
@@ -1281,7 +1370,7 @@ async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
         )
         .with_graceful_shutdown(async move {
             let _ = shutdown_rx.await;
-            shutdown_bridge.shutdown();
+            sessions.shutdown();
         })
         .await
         .unwrap();
@@ -1304,7 +1393,7 @@ async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
     assert!(
         std::str::from_utf8(&first_chunk)
             .unwrap()
-            .contains("connected")
+            .contains("event: session_list")
     );
 
     let _ = shutdown_tx.send(());
@@ -2257,14 +2346,6 @@ async fn delete_session_selected_skills_mcp_tools_and_missing_history_404() {
         .await
         .unwrap();
     assert_eq!(missing_history.status(), StatusCode::NOT_FOUND);
-
-    let active_delete = client
-        .delete(format!("{}/v1/sessions/sess-test-1", h.base_url))
-        .bearer_auth(&h.token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(active_delete.status(), StatusCode::CONFLICT);
 
     let dead_session = h._tmp.path().join("sessions/sess-old.jsonl");
     let record = serde_json::to_string(&TranscriptRecord {
@@ -3865,13 +3946,14 @@ async fn multi_session_concurrency_and_cross_session_routing() {
         .await
         .unwrap();
     assert_eq!(sse_resp.status(), StatusCode::OK);
-    let mut sse_stream = sse_resp.bytes_stream();
-    let first_chunk = tokio::time::timeout(Duration::from_secs(2), sse_stream.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(String::from_utf8_lossy(&first_chunk).contains("event: connected"));
+    let mut sse = TestEventStream::new(sse_resp);
+    let initial = sse.next("session_list").await;
+    assert_eq!(initial["sessions"].as_array().unwrap().len(), 2);
+    assert_eq!(sse.next("connected").await["instance_id"], instance2);
+    for _ in 0..=super::manager::GLOBAL_BROADCAST_CAPACITY {
+        first.notify_global_status();
+    }
+    assert_eq!(sse.next("session_list").await, initial);
 
     // Send prompts to both sessions independently.
     let p1 = client
@@ -3882,6 +3964,9 @@ async fn multi_session_concurrency_and_cross_session_routing() {
         .await
         .unwrap();
     assert_eq!(p1.status(), StatusCode::ACCEPTED);
+    let change = sse.next("session_status_changed").await;
+    assert_eq!(change["session_id"], "sess-1");
+    assert_eq!(change["session"]["is_empty_draft"], false);
     let p2 = client
         .post(format!("{base_url}/v1/prompts?instance_id={instance2}"))
         .bearer_auth(&token)
@@ -4003,7 +4088,7 @@ async fn multi_session_concurrency_and_cross_session_routing() {
 }
 
 #[tokio::test]
-async fn session_list_scopes_empty_drafts_to_viewer() {
+async fn session_list_includes_all_active_drafts() {
     let tmp = TempDir::new().expect("temp dir");
     let sessions_dir = tmp.path().join("sessions");
     std::fs::create_dir_all(&sessions_dir).unwrap();
@@ -4212,7 +4297,7 @@ async fn session_list_scopes_empty_drafts_to_viewer() {
     assert!(viewer_ids.contains(&"viewer".to_string()));
     assert!(viewer_ids.contains(&"sess-3".to_string()));
     assert!(viewer_ids.contains(&"sess-4".to_string()));
-    assert!(!viewer_ids.contains(&"sess-2".to_string()));
+    assert!(viewer_ids.contains(&"sess-2".to_string()));
     assert_eq!(find(&viewer_items, "viewer")["is_empty_draft"], true);
     assert_eq!(find(&viewer_items, "sess-disk")["is_empty_draft"], false);
     assert_eq!(find(&viewer_items, "sess-3")["is_empty_draft"], false);
@@ -4221,7 +4306,7 @@ async fn session_list_scopes_empty_drafts_to_viewer() {
     let draft_items = list_for(Some("sess-2")).await;
     let draft_ids = ids(&draft_items);
     assert!(draft_ids.contains(&"sess-2".to_string()));
-    assert!(!draft_ids.contains(&"viewer".to_string()));
+    assert!(draft_ids.contains(&"viewer".to_string()));
     assert_eq!(find(&draft_items, "sess-2")["is_empty_draft"], true);
 
     let resume = client
@@ -4233,7 +4318,7 @@ async fn session_list_scopes_empty_drafts_to_viewer() {
     assert_eq!(resume.status(), StatusCode::OK);
     let default_ids = ids(&list_for(None).await);
     assert!(default_ids.contains(&"viewer".to_string()));
-    assert!(!default_ids.contains(&"sess-2".to_string()));
+    assert!(default_ids.contains(&"sess-2".to_string()));
 
     sessions.shutdown();
     sessions.join().await;
@@ -5235,7 +5320,7 @@ credential = "sk-initial"
 }
 
 #[tokio::test]
-async fn deleting_sole_active_session_spawns_placeholder_and_removes_session() {
+async fn session_list_stays_available_after_closing_or_deleting_the_last_instance() {
     let tmp = tempfile::tempdir().unwrap();
     let sessions_dir = tmp.path().join("sessions");
     let workspace_dir = tmp.path().join("workspace");
@@ -5341,17 +5426,54 @@ async fn deleting_sole_active_session_spawns_placeholder_and_removes_session() {
     let base_url = format!("http://{addr}");
     let client = reqwest::Client::new();
 
-    let delete_resp = client
-        .delete(format!("{base_url}/v1/sessions/sess-1"))
+    let state_url = format!("{base_url}/v1/state");
+    let events_url = format!("{base_url}/v1/events");
+    let session_url = format!("{base_url}/v1/sessions/sess-1");
+    let instance = sessions.bridge_for(None).unwrap().snapshot().instance_id;
+    let mut list_stream = TestEventStream::new(
+        client
+            .get(&events_url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap(),
+    );
+    let initial = list_stream.next("session_list").await;
+    assert_eq!(initial["sessions"][0]["active"], true);
+    let detail = client
+        .get(format!(
+            "{events_url}?session_id=sess-1&instance_id={instance}"
+        ))
         .bearer_auth(&token)
         .send()
         .await
         .unwrap();
-    assert_eq!(delete_resp.status(), StatusCode::NO_CONTENT);
-    assert!(!session_1_path.exists());
-
-    let state: Value = client
-        .get(format!("{base_url}/v1/state"))
+    let close_url = format!("{session_url}/close?instance_id={instance}");
+    let close = client
+        .post(&close_url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(close.status(), StatusCode::NO_CONTENT);
+    assert!(session_1_path.exists());
+    let change = list_stream.next("session_status_changed").await;
+    assert_eq!(change["session_id"], "sess-1");
+    assert_eq!(change["active"], false);
+    assert_eq!(change["deleted"], false);
+    tokio::time::timeout(Duration::from_secs(2), detail.text())
+        .await
+        .unwrap()
+        .unwrap();
+    let state = client
+        .get(&state_url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(state.status(), StatusCode::NOT_FOUND);
+    let history: Value = client
+        .get(format!("{base_url}/v1/sessions"))
         .bearer_auth(&token)
         .send()
         .await
@@ -5359,7 +5481,59 @@ async fn deleting_sole_active_session_spawns_placeholder_and_removes_session() {
         .json()
         .await
         .unwrap();
-    assert_eq!(state["session"]["id"], "sess-2");
+    assert_eq!(history["sessions"][0]["id"], "sess-1");
+    assert_eq!(history["sessions"][0]["active"], false);
+
+    let resumed = client
+        .post(format!("{session_url}/resume"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resumed.status(), StatusCode::OK);
+    let stale = client
+        .post(&close_url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let delete_resp = client
+        .delete(&session_url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delete_resp.status(), StatusCode::NO_CONTENT);
+    assert!(!session_1_path.exists());
+    let state = client
+        .get(&state_url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(state.status(), StatusCode::NOT_FOUND);
+
+    let mut stream = TestEventStream::new(
+        client
+            .get(&events_url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(stream.next("session_list").await["sessions"], json!([]));
+    let created = client
+        .post(format!("{base_url}/v1/sessions"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let change = stream.next("session_status_changed").await;
+    assert_eq!(change["session"]["id"], "sess-2");
+    assert_eq!(change["active"], true);
+    assert_eq!(change["session"]["is_empty_draft"], true);
 
     let list: Value = client
         .get(format!("{base_url}/v1/sessions?session_id=sess-2"))
@@ -5379,15 +5553,26 @@ async fn deleting_sole_active_session_spawns_placeholder_and_removes_session() {
     assert_eq!(ids, vec!["sess-2"]);
     assert_eq!(list["sessions"][0]["is_empty_draft"], true);
 
-    spawned_handles
+    let events = spawned_handles
         .lock()
         .unwrap()
         .get("sess-2")
         .unwrap()
         .1
-        .send(SessionTransportEvent::TurnStarted {})
+        .clone();
+    events
+        .send(SessionTransportEvent::SessionTitleUpdated {
+            session_id: "sess-2".into(),
+            title: "Named draft".into(),
+        })
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let named = stream.next("session_status_changed").await;
+    assert_eq!(named["session"]["title"], "Named draft");
+    events.send(SessionTransportEvent::TurnStarted).unwrap();
+    assert_eq!(
+        stream.next("session_status_changed").await["status"],
+        "running"
+    );
 
     let busy_delete = client
         .delete(format!("{base_url}/v1/sessions/sess-2"))
@@ -5396,10 +5581,21 @@ async fn deleting_sole_active_session_spawns_placeholder_and_removes_session() {
         .await
         .unwrap();
     assert_eq!(busy_delete.status(), StatusCode::CONFLICT);
-    assert_eq!(sessions.current_session_id(), "sess-2");
-    assert_eq!(sessions.live_statuses().len(), 1);
-
+    let instance = sessions.bridge_for(None).unwrap().snapshot().instance_id;
+    let close = client
+        .post(format!(
+            "{base_url}/v1/sessions/sess-2/close?instance_id={instance}"
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(close.status(), StatusCode::NO_CONTENT);
+    assert!(sessions.live_session_summaries().is_empty());
+    assert_eq!(stream.next("session_status_changed").await["active"], false);
+    assert_eq!(stream.next("session_list").await["sessions"], json!([]));
     sessions.shutdown();
+    sessions.join().await;
     server_task.abort();
 }
 

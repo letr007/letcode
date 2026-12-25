@@ -7,7 +7,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub(crate) struct InteractionId(u128);
@@ -59,7 +59,7 @@ impl std::error::Error for InteractionError {}
 pub(crate) struct Interactions {
     pub(crate) manager: SessionManager,
     closed: Arc<AtomicBool>,
-    events: Option<mpsc::WeakUnboundedSender<SessionTransportEvent>>,
+    events: Option<super::subscription::WeakEventSender>,
 }
 
 enum Reply {
@@ -193,10 +193,13 @@ impl Drop for Wait<'_> {
 }
 
 impl Interactions {
-    pub(crate) fn new(manager: SessionManager, events: SessionTransportEventSender) -> Self {
+    pub(crate) fn new(
+        manager: SessionManager,
+        events: impl Into<SessionTransportEventSender>,
+    ) -> Self {
         Self {
             manager,
-            events: Some(events.downgrade()),
+            events: Some(events.into().downgrade()),
             ..Self::default()
         }
     }

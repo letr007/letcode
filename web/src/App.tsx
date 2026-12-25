@@ -266,7 +266,8 @@ export function App() {
   });
 
   const connectionLabel = () => {
-    if (!store.snapshot || store.workspaceTransition) {
+    if (store.workspaceTransition || !store.workspaces.some((item) =>
+      item.id === store.activeWorkspaceId && item.status === "running")) {
       return null;
     }
     switch (store.connectionStatus) {
@@ -366,7 +367,9 @@ export function App() {
               </div>
 
               <div class="flex min-w-0 items-center gap-2.5">
-                <SessionHeading />
+                <Show when={store.snapshot || store.sessionTransition?.kind === "switch"}>
+                  <SessionHeading />
+                </Show>
 
                 <Show when={connectionLabel()}>
                   {(label) => (

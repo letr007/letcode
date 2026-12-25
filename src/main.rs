@@ -547,6 +547,7 @@ fn spawn_server_session(
 
     engine_config.sessions_dir = sessions_dir.to_path_buf();
     engine_config.manager = manager.clone();
+    engine_config.follow_selection = false;
 
     match resume_session_id {
         None => {
@@ -704,6 +705,7 @@ fn session_engine_config(
 ) -> session::SessionEngineConfig {
     session::SessionEngineConfig {
         manager: Default::default(),
+        follow_selection: true,
         sessions_dir: config.global.sessions_dir.clone(),
         startup_notices,
         submit_while_running: config.global.submit_while_running,

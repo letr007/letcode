@@ -691,22 +691,37 @@ async fn new_session_cancels_a_running_shell_and_records_it_in_the_old_session()
             .ingress
             .submit(SessionCommand::RunShell {
                 id: "shell-long".into(),
-                command: "sleep 60".into(),
+                command: "printf ready; exec sleep 60".into(),
             })
             .expect("submit long shell");
+        let mut output = String::new();
         loop {
             match harness.events.recv().await.expect("engine event stream") {
                 SessionTransportEvent::UserShellStarted { id, session_id, .. }
                     if id == "shell-long" =>
                 {
                     assert_eq!(session_id, old_session_id);
-                    break;
+                }
+                SessionTransportEvent::UserShellOutput { id, chunk, .. } if id == "shell-long" => {
+                    output.push_str(&chunk);
+                    if output == "ready" {
+                        break;
+                    }
                 }
                 SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
                 _ => {}
             }
         }
 
+        let mut attached = harness.ingress.handle().subscribe().unwrap();
+        assert!(attached.view.user_shells.contains_key("shell-long"));
+        assert_eq!(
+            attached.view.output.shells["shell-long"]
+                .chunks()
+                .map(|(_, chunk)| chunk)
+                .collect::<String>(),
+            "ready"
+        );
         harness
             .ingress
             .submit(SessionCommand::RunShell {
@@ -758,6 +773,23 @@ async fn new_session_cancels_a_running_shell_and_records_it_in_the_old_session()
                 _ => {}
             }
         };
+        let mut saw_completion = false;
+        while let Some(event) = attached.events.recv().await {
+            match event {
+                SessionTransportEvent::UserShellFinished { id, .. } if id == "shell-long" => {
+                    saw_completion = true;
+                }
+                SessionTransportEvent::UserShellOutput { .. }
+                | SessionTransportEvent::SessionStarted { .. } => {
+                    panic!("unexpected event on the old subscription: {event:?}")
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_completion);
+        let next = harness.ingress.handle().subscribe().unwrap();
+        assert!(next.view.user_shells.is_empty());
+        assert!(next.view.output.shells.is_empty());
         assert_ne!(new_session_id, old_session_id);
         assert!(
             harness.requests.lock().expect("record requests").is_empty(),
@@ -776,10 +808,8 @@ async fn new_session_cancels_a_running_shell_and_records_it_in_the_old_session()
             .expect("the old session records the shell completion")
             .expect("the cancelled shell is recorded as a result");
         assert!(finished.cancelled);
-        assert!(
-            finished.stdout.text.is_empty() && finished.stderr.text.is_empty(),
-            "the cancelled sleep produced no output: {finished:?}"
-        );
+        assert_eq!(finished.stdout.text, "ready");
+        assert!(finished.stderr.text.is_empty());
 
         let new_path = harness
             .transcript

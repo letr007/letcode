@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::Result;
 use tokio::sync::{broadcast, watch};
@@ -16,7 +15,7 @@ use super::protocol::{
 };
 use super::push::PushManager;
 
-const GLOBAL_BROADCAST_CAPACITY: usize = 256;
+pub(super) const GLOBAL_BROADCAST_CAPACITY: usize = 256;
 
 pub struct SpawnedServerSession {
     pub engine: SessionEngine,
@@ -32,15 +31,32 @@ pub struct SpawnedServerSession {
 pub type ServerSessionFactory =
     Arc<dyn Fn(Option<String>) -> Result<SpawnedServerSession> + Send + Sync>;
 
-pub(crate) struct RemovedLiveSession {
-    pub bridge: Arc<ServerBridge>,
-    pub engine: Option<SessionEngine>,
+#[derive(Clone)]
+pub(super) enum ListUpdate {
+    Status(Arc<SessionStatusChange>),
+    Refresh,
 }
 
 struct ManagedSession {
     bridge: Arc<ServerBridge>,
     engine: Option<SessionEngine>,
-    created_at_ms: u64,
+}
+
+impl ManagedSession {
+    async fn join(self) {
+        self.bridge.join().await;
+        if let Some(engine) = self.engine
+            && let Err(error) = engine.join().await
+        {
+            tracing::warn!(%error, "session engine shutdown failed");
+        }
+    }
+}
+
+enum Removal<'a> {
+    Close(Option<&'a str>),
+    Exited(&'a Arc<ServerBridge>),
+    Delete,
 }
 
 struct SessionTemplate {
@@ -51,10 +67,11 @@ struct SessionTemplate {
 
 pub(crate) struct SessionManager {
     sessions: RwLock<HashMap<String, ManagedSession>>,
-    default_session_id: RwLock<String>,
+    default_session_id: RwLock<Option<String>>,
+    closing: Mutex<HashMap<String, watch::Receiver<bool>>>,
     factory: Option<ServerSessionFactory>,
     template: Option<SessionTemplate>,
-    global_tx: broadcast::Sender<SessionStatusChange>,
+    global_tx: broadcast::Sender<ListUpdate>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -62,25 +79,27 @@ impl SessionManager {
     #[cfg(test)]
     pub(crate) fn from_single(bridge: Arc<ServerBridge>) -> Arc<Self> {
         let initial_id = bridge.current_session_id();
-        let (global_tx, _) = broadcast::channel(GLOBAL_BROADCAST_CAPACITY);
+        let global_tx = bridge.global_tx.clone();
         let (shutdown_tx, _) = watch::channel(false);
         let mut sessions = HashMap::new();
         sessions.insert(
             initial_id.clone(),
             ManagedSession {
-                bridge,
+                bridge: bridge.clone(),
                 engine: None,
-                created_at_ms: now_unix_ms(),
             },
         );
-        Arc::new(Self {
+        let manager = Arc::new(Self {
             sessions: RwLock::new(sessions),
-            default_session_id: RwLock::new(initial_id),
+            default_session_id: RwLock::new(Some(initial_id)),
+            closing: Mutex::new(HashMap::new()),
             factory: None,
             template: None,
             global_tx,
             shutdown_tx,
-        })
+        });
+        bridge.attach(&manager);
+        manager
     }
 
     pub(crate) fn new(
@@ -99,49 +118,33 @@ impl SessionManager {
         let session_id = initial.session_id.clone();
         let ingress = engine.take_ingress();
         let event_rx = engine.take_event_egress().into_receiver();
-        let bridge = ServerBridge::start_with_shared(
-            ingress,
-            event_rx,
-            initial,
-            push,
-            Some(global_tx.clone()),
-        );
+        let bridge =
+            ServerBridge::start_with_shared(ingress, event_rx, initial, push, global_tx.clone());
         let mut sessions = HashMap::new();
         sessions.insert(
             session_id.clone(),
             ManagedSession {
-                bridge,
+                bridge: bridge.clone(),
                 engine: Some(engine),
-                created_at_ms: now_unix_ms(),
             },
         );
-        Arc::new(Self {
+        let manager = Arc::new(Self {
             sessions: RwLock::new(sessions),
-            default_session_id: RwLock::new(session_id),
+            default_session_id: RwLock::new(Some(session_id)),
+            closing: Mutex::new(HashMap::new()),
             factory,
             template: Some(template),
             global_tx,
             shutdown_tx,
-        })
+        });
+        bridge.attach(&manager);
+        manager
     }
 
-    pub(crate) fn current_session_id(&self) -> String {
-        if self.factory.is_none()
-            && let Ok(sessions) = self.sessions.read()
-            && let Some(entry) = sessions.values().next()
-        {
-            return entry.bridge.current_session_id();
-        }
-        self.default_session_id
-            .read()
-            .expect("default_session_id lock poisoned")
-            .clone()
-    }
-
-    pub(crate) fn resolve_session_id(&self, requested: Option<&str>) -> String {
+    pub(crate) fn resolve_session_id(&self, requested: Option<&str>) -> Result<String, ApiError> {
         match requested.map(str::trim).filter(|s| !s.is_empty()) {
-            None | Some("current") => self.current_session_id(),
-            Some(other) => other.to_string(),
+            None | Some("current") => Ok(self.bridge_for(None)?.current_session_id()),
+            Some(other) => Ok(other.to_owned()),
         }
     }
 
@@ -158,7 +161,7 @@ impl SessionManager {
                     .read()
                     .expect("default_session_id lock poisoned")
                     .clone();
-                if let Some(entry) = sessions.get(&default_id) {
+                if let Some(entry) = default_id.as_ref().and_then(|id| sessions.get(id)) {
                     return Ok(entry.bridge.clone());
                 }
                 sessions
@@ -200,7 +203,7 @@ impl SessionManager {
     }
 
     pub(crate) async fn create_session(
-        &self,
+        self: &Arc<Self>,
     ) -> Result<Option<SessionActivatedResponse>, ApiError> {
         let Some(factory) = self.factory.clone() else {
             self.bridge_for(None)?.new_session()?;
@@ -213,12 +216,12 @@ impl SessionManager {
 
         let (_, bridge) = self.register_spawned_session(spawned)?;
         let snapshot = bridge.snapshot();
-        let _ = self.global_tx.send(bridge.status_change_snapshot());
+        bridge.notify_global_status();
         Ok(Some(snapshot.into()))
     }
 
     pub(crate) async fn open_session(
-        &self,
+        self: &Arc<Self>,
         session_id: String,
     ) -> Result<Option<SessionActivatedResponse>, ApiError> {
         let session_id = session_id.trim().to_string();
@@ -235,7 +238,7 @@ impl SessionManager {
             *self
                 .default_session_id
                 .write()
-                .expect("default_session_id lock poisoned") = snapshot.session.id.clone();
+                .expect("default_session_id lock poisoned") = Some(snapshot.session.id.clone());
             return Ok(Some(snapshot.into()));
         }
 
@@ -247,6 +250,8 @@ impl SessionManager {
                 let message = error.to_string();
                 if message.contains("not found") || message.contains("no session") {
                     ApiError::not_found(message)
+                } else if message.contains("session transcript is already open for writing") {
+                    ApiError::conflict(message)
                 } else {
                     ApiError::internal(message)
                 }
@@ -254,12 +259,12 @@ impl SessionManager {
 
         let (_, bridge) = self.register_spawned_session(spawned)?;
         let snapshot = bridge.snapshot();
-        let _ = self.global_tx.send(bridge.status_change_snapshot());
+        bridge.notify_global_status();
         Ok(Some(snapshot.into()))
     }
 
     fn register_spawned_session(
-        &self,
+        self: &Arc<Self>,
         mut spawned: SpawnedServerSession,
     ) -> Result<(String, Arc<ServerBridge>), ApiError> {
         let template = self
@@ -277,7 +282,7 @@ impl SessionManager {
                 *self
                     .default_session_id
                     .write()
-                    .expect("default_session_id lock poisoned") = session_id.clone();
+                    .expect("default_session_id lock poisoned") = Some(session_id.clone());
                 return Ok((session_id, bridge));
             }
         }
@@ -303,7 +308,7 @@ impl SessionManager {
             event_rx,
             initial,
             template.push.clone(),
-            Some(self.global_tx.clone()),
+            self.global_tx.clone(),
         );
         if spawned.context_branch.is_some()
             || !spawned.todos.is_empty()
@@ -326,7 +331,7 @@ impl SessionManager {
             *self
                 .default_session_id
                 .write()
-                .expect("default_session_id lock poisoned") = session_id.clone();
+                .expect("default_session_id lock poisoned") = Some(session_id.clone());
             return Ok((session_id, existing_bridge));
         }
         sessions.insert(
@@ -334,14 +339,14 @@ impl SessionManager {
             ManagedSession {
                 bridge: bridge.clone(),
                 engine: Some(spawned.engine),
-                created_at_ms: now_unix_ms(),
             },
         );
-        drop(sessions);
         *self
             .default_session_id
             .write()
-            .expect("default_session_id lock poisoned") = session_id.clone();
+            .expect("default_session_id lock poisoned") = Some(session_id.clone());
+        drop(sessions);
+        bridge.attach(self);
         Ok((session_id, bridge))
     }
 
@@ -378,222 +383,119 @@ impl SessionManager {
         ))
     }
 
-    pub(crate) async fn prepare_delete_session(
+    pub(super) fn close_session(
         &self,
-        session_id: &str,
-    ) -> Result<Option<RemovedLiveSession>, ApiError> {
-        if session_id == "current" {
-            return Err(ApiError::conflict("cannot delete the active session"));
-        }
+        id: &str,
+        instance_id: Option<&str>,
+    ) -> Result<(), ApiError> {
+        self.remove(id, Removal::Close(instance_id))?
+            .ok_or_else(|| ApiError::not_found(format!("session not loaded: {id}")))?;
+        Ok(())
+    }
 
-        let target_key = {
-            let mut sessions = self.sessions.write().expect("sessions lock poisoned");
-            let matched_key = if sessions.contains_key(session_id) {
-                Some(session_id.to_string())
-            } else if self.factory.is_none() {
-                sessions
-                    .iter()
-                    .find(|(_, entry)| entry.bridge.current_session_id() == session_id)
-                    .map(|(k, _)| k.clone())
-            } else {
-                None
-            };
-            let Some(key) = matched_key else {
-                return Ok(None);
-            };
-            if self.factory.is_none() {
-                return Err(ApiError::conflict("cannot delete the only active session"));
-            }
-            if sessions
-                .get(&key)
-                .is_some_and(|entry| entry.bridge.status() != SessionRunStatus::Idle)
-            {
+    pub(super) fn engine_exited(&self, bridge: &Arc<ServerBridge>) {
+        let id = bridge.current_session_id();
+        if let Err(error) = self.remove(&id, Removal::Exited(bridge)) {
+            tracing::warn!(?error, "failed to remove stopped session");
+        }
+    }
+
+    pub(super) async fn prepare_delete_session(&self, id: &str) -> Result<bool, ApiError> {
+        let Some(mut done) = self.remove(id, Removal::Delete)? else {
+            return Ok(false);
+        };
+        done.wait_for(|&finished| finished)
+            .await
+            .map_err(|_| ApiError::internal("session cleanup interrupted"))?;
+        Ok(true)
+    }
+
+    fn remove(
+        &self,
+        id: &str,
+        removal: Removal<'_>,
+    ) -> Result<Option<watch::Receiver<bool>>, ApiError> {
+        if id == "current" {
+            return Err(ApiError::conflict("an explicit session ID is required"));
+        }
+        let mut sessions = self.sessions.write().expect("sessions lock poisoned");
+        let target = if self.factory.is_none() {
+            sessions
+                .iter()
+                .find(|(_, entry)| entry.bridge.current_session_id() == id)
+        } else {
+            sessions.get_key_value(id)
+        };
+        let mut closing = self.closing.lock().expect("closing sessions lock poisoned");
+        closing.retain(|_, done| !*done.borrow());
+        let Some((key, entry)) = target else {
+            return Ok(match removal {
+                Removal::Delete => closing.get(id).cloned(),
+                _ => None,
+            });
+        };
+        match removal {
+            Removal::Close(instance_id) => entry.bridge.ensure_instance(instance_id)?,
+            Removal::Exited(bridge) if !Arc::ptr_eq(&entry.bridge, bridge) => return Ok(None),
+            Removal::Delete if entry.bridge.status() != SessionRunStatus::Idle => {
                 return Err(ApiError::conflict(
                     "cannot delete a session while a turn or compaction is running",
                 ));
             }
-            if sessions.len() > 1 {
-                let removed = sessions.remove(&key).expect("matched session must exist");
-                let fallback_default = sessions.keys().next().cloned();
-                drop(sessions);
-
-                if let Some(next_id) = fallback_default {
-                    let mut default_id = self
-                        .default_session_id
-                        .write()
-                        .expect("default_session_id lock poisoned");
-                    if *default_id == session_id || *default_id == key {
-                        *default_id = next_id;
-                    }
-                }
-
-                return Ok(Some(RemovedLiveSession {
-                    bridge: removed.bridge,
-                    engine: removed.engine,
-                }));
-            }
-            key
-        };
-
-        let factory = self
-            .factory
-            .clone()
-            .ok_or_else(|| ApiError::conflict("cannot delete the only active session"))?;
-        let spawned = tokio::task::spawn_blocking(move || factory(None))
-            .await
-            .map_err(|error| {
-                ApiError::internal(format!("failed to create replacement session: {error}"))
-            })?
-            .map_err(|error| ApiError::internal(error.to_string()))?;
-
-        let (replacement_id, replacement_bridge) = self.register_spawned_session(spawned)?;
-        if replacement_id == target_key {
-            return Err(ApiError::internal(
-                "replacement session collided with deleted session",
-            ));
+            Removal::Delete | Removal::Exited(_) => {}
         }
-
-        let outcome = {
-            let mut sessions = self.sessions.write().expect("sessions lock poisoned");
-            match sessions.get(&target_key) {
-                None => {
-                    let unused = (sessions.len() > 1)
-                        .then(|| sessions.remove(&replacement_id))
-                        .flatten();
-                    let fallback = sessions.keys().next().cloned();
-                    drop(sessions);
-                    if let Some(next_id) = fallback {
-                        let mut default_id = self
-                            .default_session_id
-                            .write()
-                            .expect("default_session_id lock poisoned");
-                        if *default_id == replacement_id {
-                            *default_id = next_id;
-                        }
-                    }
-                    Err((unused, None))
-                }
-                Some(entry) if entry.bridge.status() != SessionRunStatus::Idle => {
-                    let unused = (sessions.len() > 1)
-                        .then(|| sessions.remove(&replacement_id))
-                        .flatten();
-                    drop(sessions);
-                    *self
-                        .default_session_id
-                        .write()
-                        .expect("default_session_id lock poisoned") = target_key.clone();
-                    Err((
-                        unused,
-                        Some(ApiError::conflict(
-                            "cannot delete a session while a turn or compaction is running",
-                        )),
-                    ))
-                }
-                Some(_) => {
-                    let removed = sessions
-                        .remove(&target_key)
-                        .expect("matched session must exist");
-                    let fallback_default = if sessions.contains_key(&replacement_id) {
-                        Some(replacement_id.clone())
-                    } else {
-                        sessions.keys().next().cloned()
-                    };
-                    drop(sessions);
-                    if let Some(next_id) = fallback_default {
-                        let mut default_id = self
-                            .default_session_id
-                            .write()
-                            .expect("default_session_id lock poisoned");
-                        if *default_id == session_id || *default_id == target_key {
-                            *default_id = next_id;
-                        }
-                    }
-                    Ok(RemovedLiveSession {
-                        bridge: removed.bridge,
-                        engine: removed.engine,
-                    })
-                }
-            }
-        };
-
-        match outcome {
-            Ok(removed) => {
-                let _ = self
-                    .global_tx
-                    .send(replacement_bridge.status_change_snapshot());
-                Ok(Some(removed))
-            }
-            Err((unused, error)) => {
-                if let Some(unused) = unused {
-                    unused.bridge.shutdown();
-                    unused.bridge.join().await;
-                    if let Some(engine) = unused.engine {
-                        let _ = engine.join().await;
-                    }
-                }
-                match error {
-                    Some(err) => Err(err),
-                    None => Ok(None),
-                }
-            }
+        let key = key.clone();
+        let removed = sessions.remove(&key).expect("matched session must exist");
+        let mut default_id = self
+            .default_session_id
+            .write()
+            .expect("default_session_id lock poisoned");
+        if default_id.as_ref() == Some(&key) {
+            *default_id = sessions.keys().next().cloned();
         }
-    }
-
-    pub(crate) fn notify_session_deleted(&self, session_id: &str) {
-        let _ = self.global_tx.send(SessionStatusChange {
-            session_id: session_id.to_string(),
-            status: SessionRunStatus::Idle,
-            title: None,
-            pending_permissions_count: 0,
-            pending_questions_count: 0,
-            deleted: true,
+        removed.bridge.shutdown();
+        self.notify_inactive(id, false);
+        let (finished, done) = watch::channel(false);
+        closing.insert(id.to_owned(), done.clone());
+        let refresh = !matches!(removal, Removal::Delete) && !removed.bridge.has_content();
+        let updates = self.global_tx.clone();
+        tokio::spawn(async move {
+            removed.join().await;
+            if refresh {
+                let _ = updates.send(ListUpdate::Refresh);
+            }
+            finished.send_replace(true);
         });
+        Ok(Some(done))
     }
 
-    pub(crate) fn live_statuses(&self) -> HashMap<String, SessionStatusChange> {
+    pub(super) fn notify_inactive(&self, id: &str, deleted: bool) {
+        let _ = self
+            .global_tx
+            .send(ListUpdate::Status(Arc::new(SessionStatusChange {
+                session_id: id.to_owned(),
+                status: SessionRunStatus::Idle,
+                title: None,
+                pending_permissions_count: 0,
+                pending_questions_count: 0,
+                active: false,
+                deleted,
+                session: None,
+            })));
+    }
+
+    pub(crate) fn live_session_summaries(&self) -> HashMap<String, SessionSummaryView> {
         let sessions = self.sessions.read().expect("sessions lock poisoned");
         sessions
             .values()
             .map(|entry| {
-                let change = entry.bridge.status_change_snapshot();
-                (change.session_id.clone(), change)
+                let summary = entry.bridge.summary();
+                (summary.id.clone(), summary)
             })
             .collect()
     }
 
-    pub(crate) fn live_session_summaries(&self) -> Vec<SessionSummaryView> {
-        let sessions = self.sessions.read().expect("sessions lock poisoned");
-        sessions
-            .values()
-            .map(|entry| {
-                let snapshot = entry.bridge.snapshot();
-                let has_accepted_prompt = entry.bridge.has_unconfirmed_submission();
-                let is_empty_draft = snapshot.session.title.is_none()
-                    && snapshot.session.status == SessionRunStatus::Idle
-                    && snapshot.active_turn.is_none()
-                    && snapshot.shells.is_empty()
-                    && snapshot.queued_prompts.is_empty()
-                    && snapshot.pending_permissions.is_empty()
-                    && snapshot.pending_questions.is_empty()
-                    && !has_accepted_prompt;
-                SessionSummaryView {
-                    id: snapshot.session.id,
-                    title: snapshot.session.title,
-                    model: Some(snapshot.settings.model_id),
-                    workspace_root: Some(snapshot.workspace_dir),
-                    updated_at_ms: Some(entry.created_at_ms),
-                    archived: false,
-                    status: snapshot.session.status,
-                    pending_permissions_count: snapshot.pending_permissions.len(),
-                    pending_questions_count: snapshot.pending_questions.len(),
-                    active: true,
-                    is_empty_draft,
-                }
-            })
-            .collect()
-    }
-
-    pub(crate) fn subscribe_global(&self) -> broadcast::Receiver<SessionStatusChange> {
+    pub(super) fn subscribe_global(&self) -> broadcast::Receiver<ListUpdate> {
         self.global_tx.subscribe()
     }
 
@@ -618,16 +520,8 @@ impl SessionManager {
     }
 
     pub(crate) fn shutdown(&self) {
-        let _ = self.shutdown_tx.send(true);
-        let loaded = {
-            let sessions = self.sessions.read().expect("sessions lock poisoned");
-            sessions
-                .iter()
-                .map(|(session_id, entry)| (session_id.clone(), entry.bridge.clone()))
-                .collect::<Vec<_>>()
-        };
-        for (session_id, bridge) in loaded {
-            crate::tool::background::end_session(&session_id);
+        self.shutdown_tx.send_replace(true);
+        for bridge in self.all_bridges() {
             bridge.shutdown();
         }
     }
@@ -638,11 +532,13 @@ impl SessionManager {
             sessions.drain().map(|(_, entry)| entry).collect::<Vec<_>>()
         };
         for entry in drained {
-            entry.bridge.join().await;
-            if let Some(engine) = entry.engine
-                && let Err(error) = engine.join().await
-            {
-                tracing::warn!(%error, "session engine shutdown failed");
+            entry.join().await;
+        }
+        let closing =
+            std::mem::take(&mut *self.closing.lock().expect("closing sessions lock poisoned"));
+        for (id, mut done) in closing {
+            if done.wait_for(|&finished| finished).await.is_err() {
+                tracing::warn!(session_id = %id, "session cleanup interrupted");
             }
         }
     }
@@ -655,11 +551,4 @@ impl SessionManager {
             .map(|entry| entry.bridge.clone())
             .collect()
     }
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
 }

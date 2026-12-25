@@ -248,7 +248,7 @@ pub(crate) fn session_engine_command_as_session_command(
 }
 
 pub(crate) fn send_setting_change_failed(
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: &SessionTransportEventSender,
     command: crate::session::SessionCommand,
     message: impl Into<String>,
 ) {
@@ -274,7 +274,7 @@ pub(crate) enum ActiveSessionOperation<T> {
 pub(crate) fn handle_active_turn_command(
     command: SessionEngineCommand,
     parked_commands: &mut VecDeque<SessionEngineCommand>,
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: &SessionTransportEventSender,
     transcript: &Arc<StdMutex<TranscriptRecorder>>,
     subagent_runtime: &SubagentPool,
     background_deliveries: &mut std::collections::HashMap<String, BackgroundDelivery>,
@@ -490,7 +490,7 @@ pub(super) fn discard_queued_peer_messages(commands: &mut VecDeque<SessionEngine
 pub(crate) fn park_active_turn_command(
     parked_commands: &mut VecDeque<SessionEngineCommand>,
     command: SessionEngineCommand,
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: &SessionTransportEventSender,
     change_notice_sent: &mut bool,
 ) {
     let first_parked = !*change_notice_sent;
@@ -676,7 +676,7 @@ where
 /// after this drain.
 pub(crate) fn forward_queued_runner_events(
     runner_event_rx: &mut mpsc::UnboundedReceiver<SessionTransportEvent>,
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: &SessionTransportEventSender,
 ) {
     loop {
         match runner_event_rx.try_recv() {

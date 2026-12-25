@@ -311,6 +311,12 @@ export async function renameSession(target: SessionTarget, title: string): Promi
   });
 }
 
+export async function closeSession(target: SessionTarget): Promise<void> {
+  await request<void>(instancePath(`/v1/sessions/${encodeURIComponent(target.session_id)}/close`, target), {
+    method: "POST",
+  });
+}
+
 export async function deleteSession(sessionId: string): Promise<void> {
   await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}`, {
     method: "DELETE",

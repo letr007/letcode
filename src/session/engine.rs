@@ -36,6 +36,7 @@ use super::handle::Lease;
 pub use super::handle::SessionEngineIngress;
 use super::interaction::Interactions;
 use super::navigation::Navigation;
+use super::subscription::{Publication, SessionTransportEventSender, SessionView};
 
 mod config_reload;
 mod control;
@@ -91,6 +92,7 @@ pub struct SessionEngine {
 #[derive(Debug, Clone)]
 pub struct SessionEngineConfig {
     pub(crate) manager: super::SessionManager,
+    pub(crate) follow_selection: bool,
     pub sessions_dir: PathBuf,
     pub startup_notices: Vec<String>,
     pub submit_while_running: crate::configuration::SubmitWhileRunning,
@@ -122,7 +124,7 @@ pub struct SessionEngineConfig {
 }
 
 /// Initial presentation data projected while the engine takes ownership.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SessionEngineProjection {
     pub session_id: String,
     pub session_title: Option<String>,
@@ -135,6 +137,19 @@ pub struct SessionEngineProjection {
     pub fake_client: Option<crate::fake::FakeClient>,
 }
 
+impl SessionEngineConfig {
+    fn model_label(&self, agent: &Agent) -> String {
+        agent
+            .primary_route()
+            .and_then(|route| {
+                self.providers
+                    .get(&route.provider)
+                    .map(|provider| provider.model_label(&route.model))
+            })
+            .unwrap_or_else(|| agent.route_display_name())
+    }
+}
+
 impl SessionEngine {
     #[cfg(test)]
     pub(crate) fn new() -> (Self, SessionEngineIngress, SessionEngineEventEgress) {
@@ -143,6 +158,7 @@ impl SessionEngine {
         let ingress = SessionEngineIngress::new(
             "test".into(),
             Interactions::default(),
+            Publication::new(SessionView::new(Default::default())),
             control_tx.clone(),
             SubagentPool::new(),
         );
@@ -173,6 +189,7 @@ impl SessionEngine {
         let ingress = SessionEngineIngress::new(
             "test".into(),
             Interactions::default(),
+            Publication::new(SessionView::new(Default::default())),
             control_tx.clone(),
             SubagentPool::new(),
         );
@@ -203,33 +220,39 @@ impl SessionEngine {
         // Bind the initial session before any turn can prepare history work.
         rehydrate_agent_from_transcript(&mut agent, &transcript)?;
         agent.set_redaction_enabled(snapshot.config.global.redact);
-        let model_id = agent.route_display_name();
-        let api_key_configured = route_has_api_key(&config.route_api_key_configured, &model_id);
-        let permission_mode_label = agent.permission_mode().to_string();
-        let fast_mode_tier = agent.fast_mode().and_then(|mode| mode.tier());
         let (session_id, session_title) = initial_session_metadata(&transcript)?;
-        let projection = SessionEngineProjection {
-            session_id,
+        let view = SessionView::installed(
+            &agent,
+            session_id.clone(),
             session_title,
-            model_id,
+            agent.runtime_context()?,
             model_label,
-            permission_mode_label,
-            redact_enabled: agent.redaction_enabled(),
-            fast_mode_tier,
-            api_key_configured,
-            fake_client: agent.fake_client(),
-        };
-        let (control_tx, control_rx) = mpsc::unbounded_channel();
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        report_load_errors(&event_tx, std::mem::take(&mut config.startup_notices));
-        register_background_shell_notifier(
-            Some(projection.session_id.as_str()),
-            &control_tx,
-            &event_tx,
+            route_has_api_key(
+                &config.route_api_key_configured,
+                &agent.route_display_name(),
+            ),
         );
-        let title_event_tx = event_tx.clone();
+        let (control_tx, control_rx) = mpsc::unbounded_channel();
+        let publication = Publication::new(view);
+        let event_tx = SessionTransportEventSender::Live(publication.clone());
         let subagent_runtime = SubagentPool::new();
         let interactions = Interactions::new(config.manager.clone(), event_tx.clone());
+        let ingress = SessionEngineIngress::new(
+            session_id,
+            interactions,
+            publication.clone(),
+            control_tx.clone(),
+            subagent_runtime.clone(),
+        );
+        let initial = if config.follow_selection {
+            publication.subscribe(true)
+        } else {
+            ingress.handle().subscribe()?
+        };
+        let projection = initial.view.projection;
+        let event_rx = initial.events;
+        report_load_errors(&event_tx, std::mem::take(&mut config.startup_notices));
+        let title_event_tx = event_tx.clone();
         let updates = control_tx.clone();
         let config_subscription = snapshot.subscribe(move |update| {
             let _ = updates.send(SessionEngineControl::Command(
@@ -244,7 +267,7 @@ impl SessionEngine {
             let _ = mcp_tools_tx.send(result);
         });
         let child_live_text = crate::session::child_view::ChildLiveText::default();
-        let (child_event_tx, child_event_rx) = mpsc::unbounded_channel();
+        let (child_event_tx, child_event_rx) = SessionTransportEventSender::channel();
         spawn_child_event_forwarder(child_event_rx, event_tx.clone());
         // The Jev backend records its reviews in a `reviewer` child session through
         // the same pool the expert backend uses. It is resolved here, where the
@@ -266,12 +289,7 @@ impl SessionEngine {
                 })
             })
             .transpose()?;
-        let ingress = SessionEngineIngress::new(
-            projection.session_id.clone(),
-            interactions,
-            control_tx.clone(),
-            subagent_runtime.clone(),
-        );
+        register_background_shell_notifier(Some(ingress.handle().id()), &control_tx, &event_tx);
         let task = tokio::spawn(run_engine_loop(
             agent,
             Arc::clone(&transcript),
@@ -422,7 +440,7 @@ fn missing_api_key_error(api_key_hint: &str) -> ErrorEvent {
 }
 
 fn send_missing_api_key_error(
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: &SessionTransportEventSender,
     route_display_name: &str,
     provider_api_key_hints: &indexmap::IndexMap<String, String>,
     api_key_hint: &str,
@@ -434,7 +452,7 @@ fn send_missing_api_key_error(
     });
 }
 
-fn report_load_errors(tx: &mpsc::UnboundedSender<SessionTransportEvent>, errors: Vec<String>) {
+fn report_load_errors(tx: &SessionTransportEventSender, errors: Vec<String>) {
     for message in errors {
         let _ = tx.send(SessionTransportEvent::Notice(NoticeEvent::new(
             message,
@@ -548,7 +566,7 @@ pub(crate) fn derive_interrupt_request(
 }
 
 fn send_rehydrated_runtime_context(
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: &SessionTransportEventSender,
     agent: &Agent,
 ) -> Result<()> {
     let context = agent.runtime_context()?;
@@ -562,7 +580,7 @@ fn send_rehydrated_runtime_context(
 }
 
 pub(crate) fn emit_child_terminal(
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: &SessionTransportEventSender,
     child_session_id: &str,
 ) {
     let _ = session_transport_tx.send(SessionTransportEvent::ChildSessionEvent {
@@ -575,7 +593,7 @@ pub(crate) fn emit_child_terminal(
 
 /// Emits the child-scope terminal for a run whose executor was dropped by cancellation or timeout.
 pub(crate) fn emit_dropped_child_terminal(
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: &SessionTransportEventSender,
     summary: &crate::subagent::SubagentRunSummary,
 ) {
     if matches!(
@@ -588,7 +606,7 @@ pub(crate) fn emit_dropped_child_terminal(
 
 /// Emits a child-scope terminal for every run whose executor was dropped before publishing one.
 fn emit_dropped_child_terminals(
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: &SessionTransportEventSender,
     subagent_runtime: &SubagentPool,
     runs: &[SubagentJob],
     background_deliveries: &mut HashMap<String, BackgroundDelivery>,
@@ -732,7 +750,7 @@ where
 pub(crate) async fn run_manual_compaction(
     agent: &mut Agent,
     transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: &SessionTransportEventSender,
     sessions_dir: &std::path::Path,
     control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
     deferred_commands: &mut VecDeque<SessionEngineCommand>,
@@ -1028,9 +1046,7 @@ pub(crate) struct VisibleChildViewState {
 
 fn apply_engine_view_child(
     transcript: &std::sync::Arc<std::sync::Mutex<crate::session::TranscriptRecorder>>,
-    session_transport_tx: &tokio::sync::mpsc::UnboundedSender<
-        crate::session::SessionTransportEvent,
-    >,
+    session_transport_tx: &SessionTransportEventSender,
     sessions_dir: Option<&std::path::Path>,
     navigation: crate::command::ChildNavigation,
     anchor_child_session_id: Option<&str>,
@@ -1129,7 +1145,7 @@ fn resolve_visible_child_view(
 
 async fn refresh_visible_child_session_view(
     transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: &SessionTransportEventSender,
     sessions_dir: &std::path::Path,
     visible_child_session_id: &mut Option<String>,
     visible_child_view_state: &mut Option<VisibleChildViewState>,
@@ -1257,7 +1273,7 @@ async fn refresh_visible_child_session_view(
 
 fn spawn_child_event_forwarder(
     mut child_event_rx: mpsc::UnboundedReceiver<SessionTransportEvent>,
-    session_transport_tx: mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: SessionTransportEventSender,
 ) {
     tokio::spawn(async move {
         while let Some(event) = child_event_rx.recv().await {
@@ -1322,11 +1338,11 @@ async fn run_engine_loop(
     mcp_tools_rx: mpsc::UnboundedReceiver<Vec<mcp::McpServerDiscovery>>,
     mut control_rx: mpsc::UnboundedReceiver<SessionEngineControl>,
     control_tx: mpsc::UnboundedSender<SessionEngineControl>,
-    session_transport_tx: mpsc::UnboundedSender<SessionTransportEvent>,
-    title_event_tx: mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: SessionTransportEventSender,
+    title_event_tx: SessionTransportEventSender,
     subagent_runtime: SubagentPool,
     child_live_text: crate::session::child_view::ChildLiveText,
-    child_event_tx: mpsc::UnboundedSender<SessionTransportEvent>,
+    child_event_tx: SessionTransportEventSender,
 ) {
     let mut interactions = lease.interactions();
     let mut agent = agent;
@@ -1366,7 +1382,7 @@ async fn run_engine_loop(
         }
     };
     let peer_client = peer_runtime.client();
-    let (peer_title_tx, mut peer_title_rx) = mpsc::unbounded_channel();
+    let (peer_title_tx, mut peer_title_rx) = SessionTransportEventSender::channel();
     let mut mcp_tools_rx = Some(mcp_tools_rx);
     // The auto-review service reads both maps from outside the engine loop, so
     // they become shared handles here and leave the configuration value empty.
@@ -1669,9 +1685,18 @@ async fn run_engine_loop(
                                     .with_message_id(NoticeId::FastModeAutoDisabled),
                                 ));
                             }
-                            let _ = session_transport_tx.send(SessionTransportEvent::ModelChanged {
-                                model_id: model_id.clone(),
-                            });
+                            let api_key_configured = active_route_has_api_key(
+                                &agent, &route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner()),
+                            );
+                            let _ = session_transport_tx.send_with_view(
+                                SessionTransportEvent::ModelChanged { model_id: model_id.clone() },
+                                |view| {
+                                    view.projection.model_label = config.model_label(&agent);
+                                    view.projection.api_key_configured = api_key_configured;
+                                    view.projection.fast_mode_tier = agent.fast_mode().and_then(|mode| mode.tier());
+                                    view.reasoning_effort = agent.reasoning_effort();
+                                },
+                            );
                             if let Some(effort) = agent.reasoning_effort() {
                                 let _ = session_transport_tx.send(
                                     SessionTransportEvent::ReasoningEffortChanged { effort },
@@ -2264,8 +2289,19 @@ async fn run_engine_loop(
                             }
                             prepared_install.commit(&mut agent, &transcript, config.new_session_permission_mode).1
                         };
-                        interactions = match lease.replace(
+                        let restored_fake_client =
+                            crate::projection::restore_latest_fake_client(&resumed_event_records);
+                        agent.set_fake_client(restored_fake_client);
+                        let view = SessionView::installed(
+                            &agent,
                             resumed_event_session_id.clone(),
+                            session_title_from_records(&resumed_event_records),
+                            runtime_context.clone(),
+                            config.model_label(&agent),
+                            active_route_has_api_key(&agent, &route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner())),
+                        );
+                        interactions = match lease.replace(
+                            view,
                             || retire_queued_commands(&mut deferred_commands, &mut control_rx),
                         ) {
                             Ok(next) => next,
@@ -2303,9 +2339,6 @@ async fn run_engine_loop(
                                 .with_message_id(NoticeId::FastModeAutoDisabled),
                             ));
                         }
-                        let restored_fake_client =
-                            crate::projection::restore_latest_fake_client(&resumed_event_records);
-                        agent.set_fake_client(restored_fake_client);
                         let _ = session_transport_tx.send(
                             SessionTransportEvent::FakeClientChanged {
                                 client: restored_fake_client,
@@ -2409,6 +2442,7 @@ async fn run_engine_loop(
                                 }
                             };
                         let new_session_id = prepared_install.session().session_id.clone();
+                        let runtime_context = prepared_install.session().runtime_context.clone();
                         let started_event = SessionTransportEvent::SessionStarted {
                             session_id: new_session_id.clone(),
                             records: prepared_install.session().snapshot.records.clone(),
@@ -2438,8 +2472,17 @@ async fn run_engine_loop(
                         }
                         let new_session_fake_client = agent.fake_client();
                         prepared_install.commit(&mut agent, &transcript);
-                        interactions = match lease.replace(
+                        agent.set_fake_client(new_session_fake_client);
+                        let view = SessionView::installed(
+                            &agent,
                             new_session_id,
+                            None,
+                            runtime_context,
+                            config.model_label(&agent),
+                            active_route_has_api_key(&agent, &route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner())),
+                        );
+                        interactions = match lease.replace(
+                            view,
                             || retire_queued_commands(&mut deferred_commands, &mut control_rx),
                         ) {
                             Ok(next) => next,
@@ -2450,7 +2493,6 @@ async fn run_engine_loop(
                             &control_tx,
                             &session_transport_tx,
                         );
-                        agent.set_fake_client(new_session_fake_client);
                         let inherited_reasoning_effort = agent.reasoning_effort();
                         if let Err(error) = transcript
                             .lock()
@@ -2531,7 +2573,7 @@ async fn run_engine_loop(
                 let turn_continuation_queue = Arc::new(StdMutex::new(
                     crate::agent::TurnContinuationQueue::default(),
                 ));
-                let (runner_event_tx, mut runner_event_rx) = mpsc::unbounded_channel();
+                let (runner_event_tx, mut runner_event_rx) = SessionTransportEventSender::channel();
                 let runner = AgentRunner::with_transcript(
                     runner_event_tx,
                     transcript.clone(),
@@ -3292,7 +3334,7 @@ pub(crate) fn observe_background_subagent_completion(
     transcript: &Arc<StdMutex<TranscriptRecorder>>,
     subagent_runtime: &SubagentPool,
     background_deliveries: &mut HashMap<String, BackgroundDelivery>,
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: &SessionTransportEventSender,
     parent_session_id: &str,
     parent_tool_call_id: Option<String>,
     result: &Result<crate::subagent::SubagentRunSummary, String>,
@@ -3344,7 +3386,7 @@ fn cancel_active_subagents(
     transcript: &Arc<StdMutex<TranscriptRecorder>>,
     subagent_runtime: &SubagentPool,
     background_deliveries: &mut HashMap<String, BackgroundDelivery>,
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: &SessionTransportEventSender,
 ) {
     let cancelled = subagent_runtime.cancel_active_forced();
     if cancelled.is_empty() {
@@ -3374,7 +3416,7 @@ fn cancel_active_subagents(
 fn register_background_shell_notifier(
     session_id: Option<&str>,
     control_tx: &mpsc::UnboundedSender<SessionEngineControl>,
-    event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    event_tx: &SessionTransportEventSender,
 ) {
     let control_tx = control_tx.clone();
     let event_tx = event_tx.clone();

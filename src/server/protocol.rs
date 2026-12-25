@@ -309,7 +309,15 @@ pub(crate) struct ActiveToolView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arguments: Option<String>,
     pub status: String,
-    pub output: String,
+    #[serde(serialize_with = "serialize_tool_output")]
+    pub output: crate::session::output::OutputWindow,
+}
+
+fn serialize_tool_output<S: serde::Serializer>(
+    window: &crate::session::output::OutputWindow,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&window.chunks().map(|(_, chunk)| chunk).collect::<String>())
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -540,7 +548,10 @@ pub(crate) struct SessionStatusChange {
     pub title: Option<String>,
     pub pending_permissions_count: usize,
     pub pending_questions_count: usize,
+    pub active: bool,
     pub deleted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionSummaryView>,
 }
 
 #[derive(Debug, Clone, Serialize)]

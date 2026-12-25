@@ -11,6 +11,7 @@ use crate::redact::Redactor;
 use crate::session::SessionTransportEvent;
 use crate::session::TranscriptRecorder;
 use crate::session::navigation::Fork;
+use crate::session::runner::SessionTransportEventSender;
 use crate::tool::command::{ShellProcess, ShellResult};
 
 use super::control::{SessionEngineCommand, SessionEngineControl};
@@ -44,7 +45,7 @@ impl UserShells {
         reply: Option<oneshot::Sender<Result<()>>>,
         root: &Path,
         transcript: &Arc<Mutex<TranscriptRecorder>>,
-        events: &mpsc::UnboundedSender<SessionTransportEvent>,
+        events: &SessionTransportEventSender,
         controls: &mpsc::UnboundedSender<SessionEngineControl>,
         session_id: String,
     ) -> Option<(String, u64)> {
@@ -76,7 +77,7 @@ impl UserShells {
         command: String,
         root: &Path,
         transcript: &Arc<Mutex<TranscriptRecorder>>,
-        events: &mpsc::UnboundedSender<SessionTransportEvent>,
+        events: &SessionTransportEventSender,
         controls: &mpsc::UnboundedSender<SessionEngineControl>,
     ) -> Result<Option<(String, u64)>> {
         ensure!(!id.trim().is_empty(), "shell request id is empty");

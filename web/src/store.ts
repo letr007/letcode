@@ -135,7 +135,6 @@ let deferredRecoveryGeneration: number | null = null;
 let wakeLockSentinel: WakeLockSentinel | null = null;
 let listenersBound = false;
 let lastDraftSessionId: string | undefined;
-const pendingDeletes = new Set<string>();
 
 function currentDraftId(): string | undefined {
   const id = currentSessionId();
@@ -1249,7 +1248,6 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         outcomeLabel[p.outcome] ?? t("store.outcome.generic", { outcome: p.outcome }),
         `turn-${envelope.seq}`,
       );
-      void refreshSessions();
       break;
     }
   }
@@ -1288,7 +1286,6 @@ function handleSessionSwitched(payload: SessionSwitchedPayload): void {
       s.childSessions = [];
     }));
     cacheCurrentSession();
-    void refreshSessions();
     void refreshChildSessions();
     return;
   }
@@ -1313,50 +1310,83 @@ function handleSessionSwitched(payload: SessionSwitchedPayload): void {
   void verifyAuthAndReconnect();
 }
 
-function applySessionStatusChange(change: SessionStatusChange): void {
-  if (change.deleted) {
-    if (store.activeWorkspaceId) submissions.clear(store.activeWorkspaceId, change.session_id);
-    sessionCache.delete(change.session_id);
-    if (lastDraftSessionId === change.session_id) {
-      lastDraftSessionId = undefined;
+export function deselectSession(): void {
+  if (!currentTarget() || store.sessionTransition) return;
+  lastDraftSessionId = currentDraftId() ?? lastDraftSessionId;
+  cacheCurrentSession();
+  showSessionList();
+}
+
+function showSessionList(): void {
+  selection.commit(null, selection.begin());
+  deferredRecoveryGeneration = null;
+  resetStreamText();
+  resetOutputRate();
+  clearPendingSessionRequests();
+  setStore(produce((s) => {
+    s.snapshot = null;
+    s.attachedSkills = [];
+    s.messages = [];
+    s.nextBefore = null;
+    s.childSessions = [];
+    s.sessionTransition = null;
+    s.messageActionPending = null;
+    s.retryBanner = null;
+    s.compactionPreview = null;
+  }));
+  openEventStream(null);
+}
+
+function sessionEnded(id: string, deleted: boolean): void {
+  const workspace = store.activeWorkspaceId;
+  if (workspace) {
+    if (deleted) {
+      submissions.clear(workspace, id);
+      composerDrafts.clearSession(workspace, id);
+    } else {
+      submissions.close(workspace, id);
     }
-    setStore("sessions", (prev) => prev.filter((item) => item.id !== change.session_id));
-    if (pendingDeletes.has(change.session_id)) {
+  }
+  sessionCache.delete(id);
+  if (lastDraftSessionId === id) lastDraftSessionId = undefined;
+  setStore(produce((s) => {
+    const row = s.sessions.find((entry) => entry.id === id);
+    if (!row) return;
+    if (deleted || row.is_empty_draft) {
+      s.sessions = s.sessions.filter((entry) => entry.id !== id);
+    } else {
+      row.active = false;
+      row.status = "idle";
+      row.pending_permissions_count = 0;
+      row.pending_questions_count = 0;
+    }
+  }));
+  if (currentSessionId() === id) showSessionList();
+}
+
+function applySessionStatusChange(change: SessionStatusChange): void {
+  if (change.deleted || change.active === false) {
+    sessionEnded(change.session_id, change.deleted);
+    return;
+  }
+  setStore(produce((s) => {
+    const row = s.sessions.find((entry) => entry.id === change.session_id);
+    if (!row) {
+      if (change.session) s.sessions.unshift(change.session);
       return;
     }
-    if (currentSessionId() === change.session_id) {
-      selection.commit(null, selection.begin());
-      deferredRecoveryGeneration = null;
-      setStore("sessionTransition", null);
-      void verifyAuthAndReconnect();
-    }
-    return;
-  }
-
-  const exists = store.sessions.some((item) => item.id === change.session_id);
-  if (!exists) {
-    void refreshSessions();
-    return;
-  }
-
-  setStore(
-    produce((s) => {
-      const target = s.sessions.find((item) => item.id === change.session_id);
-      if (!target) return;
-      target.status = change.status;
-      target.pending_permissions_count = change.pending_permissions_count;
-      target.pending_questions_count = change.pending_questions_count;
-      target.active = true;
-      if (change.title && change.title.trim().length > 0) {
-        target.title = change.title;
-      }
-    }),
-  );
+    if (change.session) Object.assign(row, change.session);
+    row.status = change.status;
+    row.pending_permissions_count = change.pending_permissions_count;
+    row.pending_questions_count = change.pending_questions_count;
+    row.active = true;
+    if (change.title) row.title = change.title;
+  }));
 }
 
 function openEventStream(
-  target: SessionTarget,
-  afterSeq: number,
+  target: SessionTarget | null,
+  afterSeq = 0,
   resuming = false,
   view: ServerSnapshot | null = store.snapshot,
 ): void {
@@ -1370,11 +1400,14 @@ function openEventStream(
           setStore("connectionStatus", event.status);
         }
         break;
+      case "session_list":
+        setStore("sessions", reconcile(event.list.sessions, { key: "id" }));
+        break;
       case "session_status":
         applySessionStatusChange(event.change);
         break;
       case "envelope":
-        if (!isCurrentTarget(target)) return;
+        if (!target || !isCurrentTarget(target)) return;
         setStore("connectionStatus", "connected");
         if (event.envelope.type === "session_switched") {
           handleSessionSwitched(event.envelope.payload as SessionSwitchedPayload);
@@ -1383,12 +1416,10 @@ function openEventStream(
         }
         break;
       case "caught_up":
+        if (!target) return;
         if (synced) void submissions.retryUnknown(target);
         else if (submissions.unknown(target).length) stream.reconnect();
-        if (resuming) {
-          void refreshSessions();
-          void refreshChildSessions();
-        }
+        if (resuming) void refreshChildSessions();
         break;
       case "resync_required":
         void verifyAuthAndReconnect();
@@ -1414,6 +1445,21 @@ async function reconnectSelectedStream(): Promise<void> {
   if (!canReconnect() || stream.hasConnection() || recovery?.generation === generation
     || reconnectingGeneration === generation || store.sessionTransition) return;
 
+  if (!currentSessionId()) {
+    reconnectingGeneration = generation;
+    try {
+      await api.fetchSessions();
+    } catch (err) {
+      if (selection.isCurrent(generation) && err instanceof ApiClientError && err.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+    } finally {
+      if (reconnectingGeneration === generation) reconnectingGeneration = null;
+    }
+    if (selection.isCurrent(generation) && canReconnect()) openEventStream(null);
+    return;
+  }
   const target = currentTarget();
   const cursor = target && stream.cursorFor(target);
   if (!target || cursor === undefined) {
@@ -1438,8 +1484,7 @@ async function reconnectSelectedStream(): Promise<void> {
     if (err instanceof ApiClientError && err.status === 401) {
       handleUnauthorized();
     } else if (err instanceof ApiClientError && err.status === 404) {
-      if (store.activeWorkspaceId) submissions.close(store.activeWorkspaceId, target.session_id);
-      await verifyAuthAndReconnect();
+      sessionEnded(target.session_id, false);
     } else {
       openEventStream(target, cursor, true, null);
     }
@@ -1475,19 +1520,12 @@ function finishSessionTransition(generation: number): void {
   }
 }
 
-type SessionPrefetch = {
-  history?: Awaited<ReturnType<typeof api.fetchSessionMessages>>;
-  sessions?: Awaited<ReturnType<typeof api.fetchSessions>>;
-  children?: Awaited<ReturnType<typeof api.fetchSessionChildren>>;
-};
-
 async function activateSessionSnapshot(
   snapshot: ServerSnapshot,
   generation: number,
-  prefetch?: SessionPrefetch,
 ): Promise<void> {
   const sid = snapshot.session.id;
-  const replaced = store.snapshot?.session.id === sid && store.snapshot.instance_id !== snapshot.instance_id;
+  const replaced = !isCurrentTarget(snapshotTarget(snapshot));
   if (!selection.commit(sid, generation)) return;
   resetStreamText();
   stream.stop();
@@ -1509,11 +1547,9 @@ async function activateSessionSnapshot(
   openEventStream(snapshotTarget(snapshot), snapshot.latest_seq);
 
   try {
-    const [history, sessionsResp, childrenResp] = await Promise.all([
-      (!replaced && prefetch?.history) || api.fetchSessionMessages(sid),
-      prefetch?.sessions ?? api.fetchSessions(sid),
-      (!replaced && prefetch?.children) ||
-        api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
+    const [history, childrenResp] = await Promise.all([
+      api.fetchSessionMessages(sid),
+      api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
     if (generation !== selection.generation) {
       return;
@@ -1522,7 +1558,6 @@ async function activateSessionSnapshot(
       produce((s) => {
         s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
-        s.sessions = sessionsResp.sessions ?? [];
         s.childSessions = childrenResp.children ?? [];
       }),
     );
@@ -1540,23 +1575,21 @@ function recoverSelectedSession(view?: ServerSnapshot): Promise<void> {
   stream.reset(null, 0);
   const promise = (async () => {
     const snapshot = view ?? await selection.resolve(generation);
-    if (!snapshot) return;
-    const sid = snapshot.session.id;
-    const previous = currentSessionId();
-    if (store.activeWorkspaceId && previous && previous !== sid) {
-      submissions.close(store.activeWorkspaceId, previous);
+    if (snapshot === undefined) return;
+    if (!snapshot) {
+      const id = currentSessionId();
+      if (id) sessionEnded(id, false);
+      else showSessionList();
+      return;
     }
-    const [history, sessionsResp, childrenResp] = await Promise.all([
+    const sid = snapshot.session.id;
+    const [history, childrenResp] = await Promise.all([
       api.fetchSessionMessages(sid),
-      api.fetchSessions(sid),
       api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
     if (!selection.isCurrent(generation)) return;
     const changedInstance = !isCurrentTarget(snapshotTarget(snapshot));
     selection.commit(sid, changedInstance ? selection.begin() : generation);
-    if (sessionsResp.sessions.some((item) => item.id === sid && item.is_empty_draft)) {
-      lastDraftSessionId = sid;
-    }
     resetStreamText();
     if (changedInstance) {
       clearPendingSessionRequests();
@@ -1573,7 +1606,6 @@ function recoverSelectedSession(view?: ServerSnapshot): Promise<void> {
         s.messageActionPending = null;
         s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
-        s.sessions = sessionsResp.sessions;
         s.childSessions = childrenResp.children ?? [];
       }),
     );
@@ -1599,9 +1631,8 @@ async function reloadCurrentSessionData(): Promise<void> {
       return;
     }
     const sid = snapshot.session.id;
-    const [history, sessionsResp, childrenResp] = await Promise.all([
+    const [history, childrenResp] = await Promise.all([
       api.fetchSessionMessages(sid),
-      api.fetchSessions(sid),
       api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
     if (!selection.isCurrent(generation) || !isCurrentTarget(target)) {
@@ -1618,7 +1649,6 @@ async function reloadCurrentSessionData(): Promise<void> {
         s.messageActionPending = null;
         s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
         s.nextBefore = history.next_before ?? null;
-        s.sessions = sessionsResp.sessions ?? [];
         s.childSessions = childrenResp.children ?? [];
       }),
     );
@@ -1661,7 +1691,6 @@ function handleUnauthorized(): void {
   clearPendingSessionRequests();
   sessionCache.clear();
   lastDraftSessionId = undefined;
-  pendingDeletes.clear();
   setStore(
     produce((s) => {
       s.authStatus = "unauthenticated";
@@ -1727,6 +1756,7 @@ function errorMessage(err: unknown): string {
 }
 
 function applyWorkspaceScope(workspaceId: string): void {
+  if (store.activeWorkspaceId !== workspaceId) lastDraftSessionId = undefined;
   const workspace = store.workspaces.find((item) => item.id === workspaceId);
   setWorkspaceScope(workspaceId, !!workspace?.remote_url);
   selection.useWorkspace(workspaceId);
@@ -1808,7 +1838,6 @@ async function activateWorkspace(
 ): Promise<boolean> {
   if (options.workspace) updateWorkspace(options.workspace);
   applyWorkspaceScope(workspaceId);
-  if (options.sessionId) selection.prefer(options.sessionId);
   setStore(
     produce((s) => {
       s.activeWorkspaceId = workspaceId;
@@ -1854,14 +1883,18 @@ async function activateWorkspace(
   }
 
   const generation = selection.begin();
-  const snapshot = await selection.resolve(generation);
+  const snapshot = await selection.resolve(generation, options.sessionId ?? undefined);
   if (revision !== workspaceRevision || !selection.isCurrent(generation)) return false;
-  if (!snapshot) return false;
+  if (!snapshot) {
+    const id = options.sessionId ?? currentSessionId();
+    if (id) submissions.close(workspaceId, id);
+    showSessionList();
+    return true;
+  }
 
   const sid = snapshot.session.id;
-  const [history, sessionsResp, childrenResp] = await Promise.all([
+  const [history, childrenResp] = await Promise.all([
     api.fetchSessionMessages(sid),
-    api.fetchSessions(sid),
     api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
   ]);
   if (revision !== workspaceRevision || !selection.isCurrent(generation)) return false;
@@ -1874,7 +1907,6 @@ async function activateWorkspace(
       s.messageActionPending = null;
       s.messages = (history.messages ?? []).map(normalizeHistoryMessage);
       s.nextBefore = history.next_before ?? null;
-      s.sessions = sessionsResp.sessions ?? [];
       s.childSessions = childrenResp.children ?? [];
       s.retryBanner = null;
       s.compactionPreview = null;
@@ -2396,18 +2428,6 @@ async function updateRemoteClient(
   }
 }
 
-export async function refreshSessions(): Promise<void> {
-  const generation = selection.generation;
-  const sid = currentSessionId();
-  try {
-    const resp = await api.fetchSessions(sid);
-    if (generation !== selection.generation || sid !== currentSessionId()) return;
-    setStore("sessions", resp.sessions);
-  } catch (err) {
-    if (selection.isCurrent(generation)) handleActionError(err);
-  }
-}
-
 export async function loadEarlierMessages(): Promise<void> {
   const before = store.nextBefore;
   if (before === null || store.loadingEarlier) {
@@ -2682,7 +2702,7 @@ async function inheritSessionSettings(
 }
 
 export async function startNewSession(): Promise<void> {
-  if (store.sessionTransition || !store.activeWorkspaceId || !store.snapshot) return;
+  if (store.sessionTransition || store.workspaceTransition || !canReconnect()) return;
   const generation = selection.begin();
   setStore("messageActionPending", null);
   setStore("sessionTransition", { kind: "create" });
@@ -2695,18 +2715,18 @@ export async function startNewSession(): Promise<void> {
         if (draftId === currentSessionId()) return;
         const resumed = await api.resumeSession(draftId);
         if (generation === selection.generation && resumed?.snapshot) {
-          await activateSessionSnapshot(resumed.snapshot, generation, { sessions: list });
+          await activateSessionSnapshot(resumed.snapshot, generation);
         }
         return;
       }
     }
-    const inheritedSettings = sessionSettingsToInherit(store.snapshot.settings);
+    const inheritedSettings = store.snapshot && sessionSettingsToInherit(store.snapshot.settings);
     const activated = await api.createSession();
     if (generation !== selection.generation) return;
     if (activated?.snapshot) {
       lastDraftSessionId = activated.session_id;
       await activateSessionSnapshot(activated.snapshot, generation);
-      if (generation === selection.generation) {
+      if (inheritedSettings && generation === selection.generation) {
         await inheritSessionSettings(inheritedSettings, generation);
       }
     }
@@ -2745,23 +2765,21 @@ export async function switchSession(sessionId: string): Promise<void> {
     );
   }
   try {
-    const [activated, history, childrenResp] = await Promise.all([
-      api.resumeSession(sessionId),
-      api.fetchSessionMessages(sessionId).catch(() => undefined),
-      api.fetchSessionChildren(sessionId).catch(() => undefined),
-    ]);
-    if (generation !== selection.generation) {
-      return;
-    }
-    if (activated?.snapshot) {
-      await activateSessionSnapshot(activated.snapshot, generation, {
-        history,
-        children: childrenResp,
-      });
+    const activated = await api.resumeSession(sessionId);
+    if (selection.isCurrent(generation) && activated?.snapshot) {
+      await activateSessionSnapshot(activated.snapshot, generation);
     }
   } catch (err) {
-    if (generation === selection.generation) {
-      handleActionError(err);
+    if (!selection.isCurrent(generation)) return;
+    handleActionError(err);
+    if (!canReconnect()) return;
+    if (err instanceof ApiClientError && err.status === 404) {
+      sessionEnded(sessionId, false);
+      if (selection.isCurrent(generation)) showSessionList();
+    } else if (!currentSessionId()) {
+      openEventStream(null);
+    } else {
+      setStore("connectionStatus", "reconnecting");
     }
   } finally {
     finishSessionTransition(generation);
@@ -2795,36 +2813,38 @@ export async function renameSession(
   }
 }
 
+export async function closeSession(): Promise<void> {
+  const target = currentTarget();
+  if (!target || store.sessionTransition) return;
+  const generation = selection.begin();
+  setStore("sessionTransition", { kind: "close", sessionId: target.session_id });
+  try {
+    await api.closeSession(target);
+    if (selection.isCurrent(generation) && isCurrentTarget(target)) sessionEnded(target.session_id, false);
+  } catch (err) {
+    if (!selection.isCurrent(generation)) return;
+    if (err instanceof ApiClientError && err.status === 404) sessionEnded(target.session_id, false);
+    else handleInstanceError(target, err);
+  } finally {
+    finishSessionTransition(generation);
+  }
+}
+
 export async function removeSession(sessionId: string): Promise<boolean> {
-  const wasCurrent = currentSessionId() === sessionId;
   const workspaceId = store.activeWorkspaceId;
-  pendingDeletes.add(sessionId);
   try {
     await api.deleteSession(sessionId);
-    if (workspaceId) submissions.clear(workspaceId, sessionId);
-    composerDrafts.clearSession(workspaceId, sessionId);
-    if (workspaceId !== store.activeWorkspaceId) return true;
-    sessionCache.delete(sessionId);
-    if (lastDraftSessionId === sessionId) {
-      lastDraftSessionId = undefined;
-    }
-    setStore("sessions", (prev) => prev.filter((item) => item.id !== sessionId));
-    showNotice(t("sidebar.deletedNotice"));
-    if (wasCurrent && (currentSessionId() === sessionId || !currentSessionId())) {
-      const next = store.sessions.find((item) => item.id !== sessionId);
-      if (next) {
-        await switchSession(next.id);
-      } else {
-        selection.commit(null, selection.begin());
-        await recoverSelectedSession();
-      }
+    if (workspaceId !== store.activeWorkspaceId) {
+      if (workspaceId) submissions.clear(workspaceId, sessionId);
+      composerDrafts.clearSession(workspaceId, sessionId);
+    } else {
+      sessionEnded(sessionId, true);
+      showNotice(t("sidebar.deletedNotice"));
     }
     return true;
   } catch (err) {
-    handleActionError(err);
+    if (workspaceId === store.activeWorkspaceId) handleActionError(err);
     return false;
-  } finally {
-    pendingDeletes.delete(sessionId);
   }
 }
 

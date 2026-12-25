@@ -1,6 +1,7 @@
 use super::engine::SessionEngineControl;
 use super::handle::{Endpoint, SessionClosed, SessionHandle, SessionInstanceId};
 use super::interaction::{InteractionId, Pending};
+use super::subscription::SessionView;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
@@ -53,16 +54,19 @@ impl SessionManager {
     pub(super) fn replace(
         &self,
         current: &SessionHandle,
-        id: String,
+        view: SessionView,
         drain: impl FnOnce(),
     ) -> Result<SessionHandle, SessionClosed> {
         let mut sessions = self.sessions.lock().expect("session registry poisoned");
         ensure_active(&sessions, current)?;
         current.0.interactions.close();
         drain();
+        let id = view.projection.session_id.clone();
+        current.0.publication.replace(view);
         let endpoint = Arc::new(Endpoint {
             session_id: id,
             instance_id: SessionInstanceId::new(),
+            publication: current.0.publication.clone(),
             interactions: current.0.interactions.reopen(),
             control: current.0.control.clone(),
             subagents: current.0.subagents.clone(),
@@ -90,6 +94,7 @@ impl SessionManager {
         ensure_active(&sessions, handle)?;
         sessions.remove(handle.id());
         handle.0.interactions.close();
+        handle.0.publication.close();
         Ok(())
     }
 }

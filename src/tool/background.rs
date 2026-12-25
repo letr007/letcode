@@ -566,6 +566,7 @@ pub(crate) fn end_session(session_id: &str) {
     let mut removed = Vec::new();
     {
         let mut registry = lock(registry());
+        registry.notifiers.remove(&Some(session_id.to_owned()));
         for id in registry.task_ids(session_id) {
             if let Some(task) = registry.tasks.remove(&id) {
                 removed.push(task);

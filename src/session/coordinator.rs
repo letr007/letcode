@@ -21,9 +21,11 @@ use crate::session::event::{ErrorEvent, NoticeEvent, NoticeId};
 use crate::session::navigation::{Navigation, NavigationFailure};
 use crate::session::restore::restored_messages_from_protocol_frames;
 use crate::session::runner::SessionTransportEvent;
+use crate::session::runner::SessionTransportEventSender;
 use crate::session::settings::{apply_permission_mode, apply_reasoning_effort};
 use crate::user_content::UserMessageContent;
 
+#[cfg(test)]
 use tokio::sync::mpsc;
 
 /// Outcome of attempting to run a [`SessionCommand`] as idle session work.
@@ -75,7 +77,7 @@ impl SessionCoordinator {
         command: SessionCommand,
         agent: &mut Agent,
         transcript: &Arc<Mutex<TranscriptRecorder>>,
-        event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+        event_tx: &SessionTransportEventSender,
         sessions_dir: Option<&Path>,
         live_text: &ChildLiveText,
     ) -> Result<IdleDispatch> {
@@ -94,7 +96,7 @@ impl SessionCoordinator {
         command: SessionCommand,
         agent: &mut Agent,
         transcript: &Arc<Mutex<TranscriptRecorder>>,
-        event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+        event_tx: &SessionTransportEventSender,
         sessions_dir: Option<&Path>,
         live_text: &ChildLiveText,
         mut prepare_history: F,
@@ -302,7 +304,7 @@ impl SessionCoordinator {
     fn dispatch_navigation<F>(
         agent: &mut Agent,
         transcript: &Arc<Mutex<TranscriptRecorder>>,
-        event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+        event_tx: &SessionTransportEventSender,
         request: Navigation,
         prepare_history: &mut F,
     ) -> Result<IdleDispatch>
@@ -331,7 +333,7 @@ impl SessionCoordinator {
     pub(super) fn navigate_entry(
         agent: &mut Agent,
         transcript: &Arc<Mutex<TranscriptRecorder>>,
-        event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+        event_tx: &SessionTransportEventSender,
         session_id: &str,
         navigation: Navigation,
     ) -> Result<Option<UserMessageContent>> {
@@ -352,7 +354,7 @@ impl SessionCoordinator {
     fn navigate_history<F>(
         agent: &mut Agent,
         transcript: &Arc<Mutex<TranscriptRecorder>>,
-        event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+        event_tx: &SessionTransportEventSender,
         request: Navigation,
         expected_session: Option<&str>,
         prepare_history: &mut F,
@@ -478,7 +480,7 @@ impl SessionCoordinator {
     /// Safe to call while a turn holds `&mut Agent` (navigation-only path).
     pub(crate) fn emit_view_parent(
         transcript: &Arc<Mutex<TranscriptRecorder>>,
-        event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+        event_tx: &SessionTransportEventSender,
         sessions_dir: Option<&Path>,
     ) {
         let dir = match sessions_dir.map(Path::to_path_buf) {
@@ -511,7 +513,7 @@ impl SessionCoordinator {
     /// Returns the selected child session id when a child view was emitted.
     pub(crate) fn emit_view_child(
         transcript: &Arc<Mutex<TranscriptRecorder>>,
-        event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+        event_tx: &SessionTransportEventSender,
         sessions_dir: Option<&Path>,
         navigation: crate::command::ChildNavigation,
         anchor_child_session_id: Option<&str>,

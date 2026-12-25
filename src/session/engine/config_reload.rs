@@ -58,7 +58,7 @@ pub(crate) fn apply_config_reload(
     config: &AppConfig,
     route_api_key_configured: &mut indexmap::IndexMap<String, bool>,
     provider_api_key_hints: &mut indexmap::IndexMap<String, String>,
-    event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    event_tx: &SessionTransportEventSender,
 ) -> Result<()> {
     apply_model_settings(
         agent,
@@ -83,7 +83,7 @@ fn apply_model_settings(
     config: &AppConfig,
     route_api_key_configured: &mut indexmap::IndexMap<String, bool>,
     provider_api_key_hints: &mut indexmap::IndexMap<String, String>,
-    event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    event_tx: &SessionTransportEventSender,
 ) -> Result<()> {
     let catalog_event = model_catalog_updated_event(config);
     let next_runtime_catalog = config.runtime_catalog.clone();
@@ -384,7 +384,15 @@ fn apply_model_settings(
     engine_config.new_session_subagents_policy = config.subagents.clone();
     agent.set_resolved_runtime_catalog(Some(next_runtime_catalog.clone()));
     engine_config.runtime_catalog = next_runtime_catalog;
-    let _ = event_tx.send(SessionTransportEvent::ModelCatalogUpdated(catalog_event));
+    let _ = event_tx.send_with_view(
+        SessionTransportEvent::ModelCatalogUpdated(catalog_event),
+        |view| {
+            view.projection.model_label = engine_config.model_label(agent);
+            view.projection.api_key_configured =
+                active_route_has_api_key(agent, route_api_key_configured);
+            view.reasoning_effort = agent.reasoning_effort();
+        },
+    );
     for (agent_name, model_ids) in changed_expert_allowed_models {
         let _ = event_tx.send(SessionTransportEvent::ExpertAllowedModelsChanged {
             agent_name,

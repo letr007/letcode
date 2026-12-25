@@ -453,10 +453,11 @@ async fn assert_sse_connected(
         text.contains("HTTP/1.1 200"),
         "SSE did not return 200: {text}"
     );
-    assert!(
-        text.contains("event: connected"),
-        "SSE did not emit connected: {text}"
-    );
+    let list = text
+        .find("event: session_list")
+        .expect("initial session list");
+    let connected = text.find("event: connected").expect("detail subscription");
+    assert!(list < connected, "{text}");
 }
 
 struct ModelServer {
@@ -937,6 +938,63 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
     )
     .await;
     wait_for_message(&supervisor, &beta, &beta_session, BETA_SECOND_CONTENT).await;
+
+    let beta_url = format!("/w/{beta}/v1/sessions/{beta_session}");
+    let (status, body) = http(
+        supervisor.address,
+        "POST",
+        &format!("{beta_url}/close?instance_id={beta_instance}"),
+        None,
+    )
+    .await;
+    expect_status(status, 204, "close beta session", &body);
+    let (status, body) = http(
+        supervisor.address,
+        "GET",
+        &format!("/w/{beta}/v1/state"),
+        None,
+    )
+    .await;
+    expect_status(status, 404, "beta worker has no active session", &body);
+    let reopened = timeout(IO_TIMEOUT, async {
+        loop {
+            let (status, body) = http(
+                supervisor.address,
+                "POST",
+                &format!("{beta_url}/resume"),
+                None,
+            )
+            .await;
+            if status == 409 {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                continue;
+            }
+            expect_status(status, 200, "resume beta in the same worker", &body);
+            break json_body(&body, "reopened beta");
+        }
+    })
+    .await
+    .expect("beta transcript writer should be released");
+    assert_eq!(reopened["session_id"], beta_session);
+    let reopened_instance = reopened["instance_id"].as_str().unwrap();
+    assert_ne!(reopened_instance, beta_instance);
+    wait_for_message(&supervisor, &beta, &beta_session, BETA_SECOND_CONTENT).await;
+    let (status, body) = http(
+        supervisor.address,
+        "POST",
+        &format!("{beta_url}/close?instance_id={reopened_instance}"),
+        None,
+    )
+    .await;
+    expect_status(status, 204, "close reopened beta", &body);
+    let (status, body) = http(supervisor.address, "DELETE", &beta_url, None).await;
+    expect_status(status, 204, "delete beta after close", &body);
+    assert!(
+        !sandbox
+            .sessions
+            .join(format!("{beta_session}.jsonl"))
+            .exists()
+    );
 
     let path = format!("/v1/workspaces/{alpha}/start");
     let (status, body) = http(supervisor.address, "POST", &path, None).await;

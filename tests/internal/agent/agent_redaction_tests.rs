@@ -68,7 +68,8 @@ fn mixed_history_keeps_its_representation_in_requests_and_journal() {
             agent.prelude = vec![PromptMessage::system("Do not change system@example.com")];
             crate::session::engine::rehydrate_agent_from_transcript(&mut agent, &transcript)
                 .unwrap();
-            let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (event_tx, mut event_rx) =
+                crate::session::runner::SessionTransportEventSender::channel();
             let runner = crate::session::AgentRunner::with_transcript(event_tx, transcript.clone());
             runner
                 .run_prompt(

@@ -1147,7 +1147,8 @@ parallel_tool_calls = true
             let root_id = recorder.session_id().to_string();
             let recorder = Arc::new(Mutex::new(recorder));
             let runtime = SubagentPool::new();
-            let (events, _event_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (events, _event_rx) =
+                crate::session::runner::SessionTransportEventSender::channel();
             let (control_tx, mut control_rx) = tokio::sync::mpsc::unbounded_channel();
             let runner = if sender_backed {
                 crate::session::runner::AgentRunner::with_transcript(

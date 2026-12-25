@@ -2,6 +2,8 @@ import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup
 import { Portal } from "solid-js/web";
 import { type I18nKey, formatRelativeTime, t } from "../i18n";
 import {
+  closeSession,
+  deselectSession,
   redo,
   removeSession,
   renameSession,
@@ -110,6 +112,9 @@ export function SessionSidebar(props: SessionSidebarProps) {
   let longPressOpened = false;
   let suppressClickUntil = 0;
 
+  const workspaceRunning = () => store.workspaces.some(
+    (entry) => entry.id === store.activeWorkspaceId && entry.status === "running",
+  );
   const isIdle = () => store.snapshot?.session.status === "idle";
   const currentId = () => store.snapshot?.session.id ?? "";
 
@@ -230,7 +235,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
     setContextMenuClosing(false);
     setConfirmingDelete(false);
     const width = 176;
-    const height = 96;
+    const height = item.id === currentId() ? 168 : 96;
     setContextMenu({
       x: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
       y: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
@@ -412,7 +417,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
         <button
           type="button"
           ref={newSessionButton}
-          disabled={!store.snapshot || store.sessionTransition !== null}
+          disabled={!workspaceRunning() || store.workspaceTransition || !!store.sessionTransition}
           onClick={() => {
             if (store.sessionTransition) return;
             void startNewSession();
@@ -478,7 +483,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
               }
             >
               <div class="px-3 py-6 text-center text-xs text-[var(--text-muted)]">
-                {store.snapshot ? t("sidebar.empty") : t("workspace.inactiveSessions")}
+                {workspaceRunning() ? t("sidebar.empty") : t("workspace.inactiveSessions")}
               </div>
             </Show>
           }
@@ -806,6 +811,40 @@ export function SessionSidebar(props: SessionSidebarProps) {
                       </svg>
                       <span>{t("sidebar.rename")}</span>
                     </button>
+                    <Show when={menu().sessionId === currentId()}>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-session-action="deselect"
+                        disabled={!!store.sessionTransition}
+                        onClick={() => {
+                          closeContextMenu();
+                          deselectSession();
+                        }}
+                        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-40"
+                      >
+                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M9 5H4v11h11v-5M10 10l6-6M11 4h5v5" />
+                        </svg>
+                        <span>{t("sidebar.deselect")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-session-action="close"
+                        disabled={!!store.sessionTransition}
+                        onClick={() => {
+                          closeContextMenu();
+                          void closeSession();
+                        }}
+                        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-40"
+                      >
+                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
+                          <path stroke-linecap="round" d="M5 5l10 10M15 5 5 15" />
+                        </svg>
+                        <span>{t("sidebar.closeSession")}</span>
+                      </button>
+                    </Show>
                     <button
                       type="button"
                       role="menuitem"

@@ -34,11 +34,12 @@ afterEach(() => {
 const snapshot = (id) => ({ session: { id }, latest_seq: 4 });
 const missing = () => Response.json({ error: { code: "not_found", message: "missing" } }, { status: 404 });
 
-test("an unloaded session resumes without selecting a different session", async () => {
+test("a missing selection stays inactive until the history is explicitly opened", async () => {
   const selection = new SessionSelection();
   respond = (path) => path.endsWith("/resume")
     ? Response.json({ snapshot: snapshot("A") }) : missing();
-  assert.equal((await selection.resolve(selection.begin())).session.id, "A");
+  assert.equal(await selection.resolve(selection.begin()), null);
+  assert.equal((await selection.resolve(selection.begin(), "A")).session.id, "A");
   assert.deepEqual(requests, [["/v1/state?session_id=A", "GET"], ["/v1/sessions/A/resume", "POST"]]);
 });
 

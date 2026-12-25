@@ -268,7 +268,7 @@ parallel_tool_calls = true
             };
             agent.set_resolved_runtime_catalog(Some(catalog));
             agent.set_model_route_authority(ModelRoute::new("test", "model"), route);
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
             let mut runner = AgentRunner::new(tx);
             runner.child_session_id = child_session_id.map(str::to_owned);
             let result = timeout(

@@ -77,9 +77,9 @@ tools = true
         let runtime = SubagentPool::new();
         let (_mcp, mcp_rx) = mpsc::unbounded_channel();
         let (control, control_rx) = mpsc::unbounded_channel();
-        let (events, mut event_rx) = mpsc::unbounded_channel();
-        let (title, _titles) = mpsc::unbounded_channel();
-        let lease = Lease(SessionEngineIngress::new(root.clone(), Interactions::new(settings.manager.clone(), events.clone()), control.clone(), runtime.clone()));
+        let (events, mut event_rx) = crate::session::runner::SessionTransportEventSender::channel();
+        let (title, _titles) = crate::session::runner::SessionTransportEventSender::channel();
+        let lease = Lease(SessionEngineIngress::new(root.clone(), Interactions::new(settings.manager.clone(), events.clone()), Publication::new(SessionView::new(Default::default())), control.clone(), runtime.clone()));
         let task = tokio::spawn(run_engine_loop(agent, transcript.clone(), settings, lease, None, mcp_rx, control_rx, control.clone(), events.clone(), title, runtime.clone(), Default::default(), events));
         control.send(SessionEngineControl::Command(SessionEngineCommand::Prompt(crate::user_content::UserMessageSubmission::new("initial", crate::user_content::UserMessageContent::from("initial"))))).unwrap();
         loop {
@@ -156,7 +156,7 @@ tools = true
         task.await.unwrap();
         assert!(runtime.enqueue_member_message(&sessions, &records, &root, "late").unwrap_err().to_string().contains("stopping"));
         assert!(!runtime.is_running());
-        let (notifications, _notification_rx) = mpsc::unbounded_channel();
+        let (notifications, _notification_rx) = SessionTransportEventSender::channel();
         let mut deliveries = HashMap::new();
         for result in [Ok(run_summary("late-run", "late-child", "explorer", SubagentStatus::Completed)), Err("late failure".into())] {
             assert!(!observe_background_subagent_completion(&transcript, &runtime, &mut deliveries, &notifications, &root, None, &result));

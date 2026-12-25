@@ -29,7 +29,7 @@ fn rename_records_title_and_announces_it() {
         .expect("recorder")
         .session_id()
         .to_string();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
 
     assert_eq!(
         SessionCoordinator::dispatch_idle_command(
@@ -74,7 +74,7 @@ fn fast_mode_toggle_changes_memory_without_config_write() {
     std::fs::write(&fast_mode_path, "not a config file").expect("create config file");
     let before = std::fs::read_to_string(&fast_mode_path).expect("read config before toggle");
     agent.set_fast_mode(crate::fast_mode::FastMode::load(&fast_mode_path, false));
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
 
     assert_eq!(
         SessionCoordinator::dispatch_idle_command(
@@ -126,7 +126,7 @@ fn history_with_a_different_model() -> (Arc<Mutex<TranscriptRecorder>>, Agent) {
 #[test]
 fn history_navigation_keeps_the_current_model_and_fast_mode_tier() {
     let (transcript, mut agent) = history_with_a_different_model();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
 
     SessionCoordinator::dispatch_idle_command(
         SessionCommand::NavigateHistory {
@@ -161,7 +161,7 @@ fn navigation_commit_failure_keeps_fast_mode_unchanged() {
         crate::event_store::read_records(recorder.path()).expect("read initial records")
     };
     FAIL_HISTORY_NAVIGATION_COMMIT.with(|fail| fail.set(true));
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
 
     SessionCoordinator::dispatch_idle_command(
         SessionCommand::NavigateHistory {
@@ -202,7 +202,7 @@ fn history_prepare_failure_prevents_navigation_commit() {
         crate::event_store::read_records(recorder.path()).expect("records before navigation")
     };
     let mut agent = test_agent();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
 
     SessionCoordinator::dispatch_idle_command_with_history_prepare(
         SessionCommand::NavigateHistory {
@@ -237,7 +237,7 @@ fn undo_at_history_start_reports_history_at_start() {
         recorder.record_user_message("first").expect("first user");
     }
     let mut agent = test_agent();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
     assert_eq!(
         SessionCoordinator::dispatch_idle_command(
             SessionCommand::Undo,
@@ -279,7 +279,7 @@ fn navigation_install_is_infallible_after_precommit_validation() {
         recorder.record_user_message("first").expect("first user");
     }
     let mut agent = test_agent();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
     assert_eq!(
         SessionCoordinator::dispatch_idle_command(
             SessionCommand::NavigateHistory {
@@ -335,7 +335,7 @@ fn undo_preserves_the_current_permission_and_reasoning_effort() {
     agent
         .set_reasoning_effort(ModelReasoningEffort::High)
         .unwrap();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
 
     dispatch_navigation(SessionCommand::Undo, &mut agent, &transcript, &tx, &mut rx);
 
@@ -354,7 +354,7 @@ fn dispatch_navigation(
     command: SessionCommand,
     agent: &mut Agent,
     transcript: &Arc<Mutex<TranscriptRecorder>>,
-    tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    tx: &crate::session::runner::SessionTransportEventSender,
     rx: &mut mpsc::UnboundedReceiver<SessionTransportEvent>,
 ) {
     assert_eq!(
@@ -400,7 +400,7 @@ fn durable_navigation_reopens_with_multilevel_redo_and_preserves_siblings_on_new
         (recorder.path().to_owned(), recorder.session_id().to_owned())
     };
     let mut agent = test_agent();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
 
     for (command, target_sequence, redo_stack) in [
         (SessionCommand::Undo, 3, vec![5]),
@@ -537,7 +537,7 @@ fn undo_and_redo_follow_turn_and_shell_completion_boundaries_across_branches() {
 
     let mut transcript = temp_transcript();
     let mut agent = test_agent();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
     {
         let mut recorder = transcript.lock().unwrap();
         recorder.record_user_message("first").unwrap();
@@ -700,7 +700,7 @@ fn manual_compaction_at_a_history_cursor_forks_on_commit_and_preserves_redo() {
         )
     };
     let mut agent = test_agent();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
     dispatch_navigation(SessionCommand::Undo, &mut agent, &transcript, &tx, &mut rx);
     let branch = {
         let mut recorder = transcript.lock().unwrap();
@@ -775,7 +775,7 @@ fn selecting_a_tool_batch_retains_the_last_result_when_forking() {
     use crate::session::journal::persist_turn_start;
     let transcript = temp_transcript();
     let mut agent = test_agent();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
     let (assistant, last_result) = {
         let mut recorder = transcript.lock().unwrap();
         persist_turn_start(

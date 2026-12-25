@@ -241,7 +241,7 @@ fn active_turn_rejects_retry_from_history_without_parking() {
     let transcript = Arc::new(StdMutex::new(
         crate::session::TranscriptRecorder::create(&base_dir).expect("create transcript"),
     ));
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
     let mut parked = VecDeque::new();
     let mut background_deliveries = HashMap::new();
     let mut change_notice_sent = false;
@@ -291,7 +291,7 @@ fn active_turn_rename_records_the_title_without_parking() {
         .expect("recorder")
         .session_id()
         .to_string();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
     let mut parked = VecDeque::new();
     let mut background_deliveries = HashMap::new();
     let mut change_notice_sent = false;

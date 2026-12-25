@@ -8258,7 +8258,8 @@ fn deferred_toggles_retain_each_operation() {
 
 #[test]
 fn parked_commands_stay_before_later_deferred_commands() {
-    let (session_tx, mut session_rx) = mpsc::unbounded_channel();
+    let (session_tx, mut session_rx) =
+        crate::session::runner::SessionTransportEventSender::channel();
     let mut parked_commands = VecDeque::new();
     let mut change_notice_sent = false;
     let mut deferred_commands = VecDeque::from([SessionEngineCommand::SetPermissionMode(
@@ -8403,7 +8404,8 @@ mod integration_tests {
     async fn completed_operation_forwards_queued_events_before_done() {
         let (_control_tx, mut control_rx) = mpsc::unbounded_channel();
         let (runner_tx, mut runner_rx) = mpsc::unbounded_channel();
-        let (session_tx, mut session_rx) = mpsc::unbounded_channel();
+        let (session_tx, mut session_rx) =
+            crate::session::runner::SessionTransportEventSender::channel();
         let mut deferred_commands = VecDeque::new();
         let operation = async {
             runner_tx
@@ -8452,7 +8454,8 @@ mod integration_tests {
 
     #[test]
     fn a_background_completion_does_not_suppress_the_queued_change_notice() {
-        let (session_tx, mut session_rx) = mpsc::unbounded_channel();
+        let (session_tx, mut session_rx) =
+            crate::session::runner::SessionTransportEventSender::channel();
         let mut parked_commands = VecDeque::new();
         let mut change_notice_sent = false;
         enqueue_deferred_command(
@@ -8482,7 +8485,8 @@ mod integration_tests {
 
     #[test]
     fn active_turn_reject_is_not_parked_by_engine() {
-        let (session_tx, mut session_rx) = mpsc::unbounded_channel();
+        let (session_tx, mut session_rx) =
+            crate::session::runner::SessionTransportEventSender::channel();
         let mut parked_commands = VecDeque::new();
         let mut change_notice_sent = false;
         let (_dir, transcript) = test_transcript("active-turn-reject", Vec::new());
@@ -8508,7 +8512,8 @@ mod integration_tests {
 
     #[test]
     fn active_turn_reports_a_background_completion_before_parking_it() {
-        let (session_tx, mut session_rx) = mpsc::unbounded_channel();
+        let (session_tx, mut session_rx) =
+            crate::session::runner::SessionTransportEventSender::channel();
         let mut parked_commands = VecDeque::new();
         let mut change_notice_sent = false;
         let (_dir, transcript) = test_transcript("active-turn-completion", Vec::new());
@@ -8548,7 +8553,8 @@ mod integration_tests {
 
     #[test]
     fn busy_phases_refuse_history_navigation_with_one_policy() {
-        let (session_tx, mut session_rx) = mpsc::unbounded_channel();
+        let (session_tx, mut session_rx) =
+            crate::session::runner::SessionTransportEventSender::channel();
         let mut parked_commands = VecDeque::new();
         let mut change_notice_sent = false;
         let (_dir, transcript) = test_transcript("busy-history-navigation", Vec::new());
@@ -9222,7 +9228,7 @@ mod integration_tests {
         runtime.state_mut().add_composer_skill("inspect".into());
         let draft = runtime.state().composer_content();
         let mut agent = test_agent();
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
         let mut dispatch = |command| {
             crate::session::SessionCoordinator::dispatch_idle_command(
                 command,

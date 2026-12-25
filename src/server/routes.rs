@@ -19,6 +19,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::stream::Stream;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
@@ -44,8 +45,8 @@ use super::auth::{
     AuthError, AuthManager, build_clear_cookie, build_session_cookie, is_secure_request,
     random_token,
 };
-use super::bridge::ReplayResult;
-use super::manager::SessionManager;
+use super::bridge::{ReplayResult, ServerBridge};
+use super::manager::{ListUpdate, SessionManager};
 use super::protocol::{
     AgentsCatalogResponse, ApiError, AttachmentUploadResponse, ChildSessionMessagesResponse,
     ChildSessionView, ChildSessionsResponse, ConfigEdits, ConfigEntryView, ConfigSnapshotResponse,
@@ -262,6 +263,7 @@ fn worker_routes(settings: MethodRouter<AppState>) -> Router<AppState> {
         .route("/v1/questions/{request_id}", post(respond_question))
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}/resume", post(resume_session))
+        .route("/v1/sessions/{id}/close", post(close_session))
         .route(
             "/v1/sessions/{id}",
             patch(rename_session).delete(delete_session),
@@ -639,7 +641,6 @@ async fn get_state(
     State(state): State<AppState>,
     Query(query): Query<SessionQuery>,
 ) -> Result<Json<super::protocol::ServerSnapshot>, ApiError> {
-    let bridge = state.sessions.bridge_for(query.session_id.as_deref())?;
     let workspace_dir = state.workspace_dir.clone();
     let branch = tokio::task::spawn_blocking(move || {
         super::bridge::read_workspace_git_branch(&workspace_dir)
@@ -648,6 +649,7 @@ async fn get_state(
     .ok()
     .flatten();
     state.sessions.refresh_runtime_status(branch);
+    let bridge = state.sessions.bridge_for(query.session_id.as_deref())?;
     Ok(Json(bridge.snapshot()))
 }
 
@@ -664,149 +666,40 @@ async fn sse_events(
     headers: HeaderMap,
     Query(query): Query<EventsQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
-    let bridge = state.sessions.bridge_for(query.session_id.as_deref())?;
-    let header_cursor = headers
+    let bridge = query
+        .session_id
+        .as_deref()
+        .map(|id| state.sessions.bridge_for(Some(id)))
+        .transpose()?;
+    let after_seq = headers
         .get("last-event-id")
         .and_then(|v| v.to_str().ok())
-        .and_then(|raw| raw.trim().parse::<u64>().ok());
-    let after_seq = header_cursor.or(query.after_seq);
-
-    let guard = bridge.register_sse_client();
-    let (instance_id, latest_seq, replay, mut rx) =
-        bridge.replay_and_subscribe(query.instance_id.as_deref(), after_seq);
-    let mut global_rx = state.sessions.subscribe_global();
-    let mut shutdown_rx = bridge.subscribe_shutdown();
-    let mut manager_shutdown_rx = state.sessions.subscribe_shutdown();
-    let (tx, stream_rx) = mpsc::channel::<Result<Event, Infallible>>(128);
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .or(query.after_seq);
+    let mut shutdown = state.sessions.subscribe_shutdown();
+    let (initial, changes) = subscribe_list(&state).await?;
+    let (tx, stream_rx) = mpsc::channel(128);
 
     tokio::spawn(async move {
-        let _guard = guard;
-        if *shutdown_rx.borrow() || *manager_shutdown_rx.borrow() {
+        if tx.send(Ok(initial)).await.is_err() {
             return;
         }
-        let mut last_sent_seq = match replay {
-            None => {
-                let data =
-                    json!({ "instance_id": instance_id, "latest_seq": latest_seq }).to_string();
-                let event = Event::default()
-                    .event("connected")
-                    .id(latest_seq.to_string())
-                    .data(data);
-                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event)
-                    .await
-                {
-                    return;
+        tokio::select! {
+            _ = shutdown.wait_for(|&stopped| stopped) => {}
+            _ = tx.closed() => {}
+            _ = stream_session_list(&state, &tx, changes) => {}
+            _ = async {
+                let Some(bridge) = bridge else {
+                    return std::future::pending().await;
+                };
+                let mut closed = bridge.subscribe_shutdown();
+                let _guard = bridge.register_sse_client();
+                tokio::select! {
+                    biased;
+                    _ = closed.wait_for(|&stopped| stopped) => {}
+                    _ = stream_session_details(&bridge, &tx, query.instance_id.as_deref(), after_seq) => {}
                 }
-                latest_seq
-            }
-            Some(ReplayResult::ResyncRequired { latest_seq, reason }) => {
-                let data = json!({ "instance_id": instance_id, "latest_seq": latest_seq, "reason": reason }).to_string();
-                let event = Event::default().event("resync_required").data(data);
-                send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event).await;
-                return;
-            }
-            Some(ReplayResult::Events(events)) => {
-                let mut cursor = after_seq.unwrap_or(0);
-                for envelope in events {
-                    cursor = envelope.seq;
-                    if let Ok(data) = serde_json::to_string(envelope.as_ref()) {
-                        let event = Event::default()
-                            .event(envelope.event_type.as_str())
-                            .id(envelope.seq.to_string())
-                            .data(data);
-                        if !send_sse_or_shutdown(
-                            &tx,
-                            &mut shutdown_rx,
-                            &mut manager_shutdown_rx,
-                            event,
-                        )
-                        .await
-                        {
-                            return;
-                        }
-                    }
-                }
-                let data = json!({ "instance_id": instance_id, "latest_seq": cursor }).to_string();
-                let event = Event::default()
-                    .event("connected")
-                    .id(cursor.to_string())
-                    .data(data);
-                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event)
-                    .await
-                {
-                    return;
-                }
-                cursor
-            }
-        };
-
-        loop {
-            tokio::select! {
-                _ = async {
-                    let _ = shutdown_rx.wait_for(|&stopped| stopped).await;
-                } => break,
-                _ = async {
-                    let _ = manager_shutdown_rx.wait_for(|&stopped| stopped).await;
-                } => break,
-                _ = tx.closed() => break,
-                received = rx.recv() => {
-                    match received {
-                        Ok(envelope) => {
-                            if envelope.instance_id != instance_id {
-                                let event = Event::default().event("resync_required").data(json!({
-                                    "instance_id": envelope.instance_id,
-                                    "latest_seq": envelope.seq,
-                                    "reason": "instance_changed",
-                                }).to_string());
-                                send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event).await;
-                                break;
-                            }
-                            if envelope.seq <= last_sent_seq {
-                                continue;
-                            }
-                            last_sent_seq = envelope.seq;
-                            if let Ok(data) = serde_json::to_string(envelope.as_ref()) {
-                                let event = Event::default()
-                                    .event(envelope.event_type.as_str())
-                                    .id(envelope.seq.to_string())
-                                    .data(data);
-                                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event).await {
-                                    break;
-                                }
-                            }
-                        }
-                        Err(RecvError::Lagged(_)) => {
-                            let snapshot = bridge.snapshot();
-                            let data = json!({
-                                "instance_id": snapshot.instance_id,
-                                "latest_seq": snapshot.latest_seq,
-                                "reason": "stream_lagged",
-                            })
-                            .to_string();
-                            let event = Event::default().event("resync_required").data(data);
-                            send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event).await;
-                            break;
-                        }
-                        Err(RecvError::Closed) => break,
-                    }
-                }
-                global_received = global_rx.recv() => {
-                    match global_received {
-                        Ok(change) => {
-                            if let Ok(data) = serde_json::to_string(&change) {
-                                let event = Event::default()
-                                    .event("session_status_changed")
-                                    .data(data);
-                                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event).await {
-                                    break;
-                                }
-                            }
-                        }
-                        Err(RecvError::Lagged(_)) => {}
-                        Err(RecvError::Closed) => {}
-                    }
-                }
-            }
+            } => {}
         }
     });
 
@@ -817,21 +710,126 @@ async fn sse_events(
     ))
 }
 
-async fn send_sse_or_shutdown(
+async fn subscribe_list(
+    state: &AppState,
+) -> Result<(Event, broadcast::Receiver<ListUpdate>), ApiError> {
+    let changes = state.sessions.subscribe_global();
+    let list = session_list(state).await?;
+    let event = Event::default()
+        .event("session_list")
+        .json_data(list)
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    Ok((event, changes))
+}
+
+async fn stream_session_list(
+    state: &AppState,
     tx: &mpsc::Sender<Result<Event, Infallible>>,
-    shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
-    manager_shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
-    event: Event,
-) -> bool {
-    tokio::select! {
-        biased;
-        _ = async {
-            let _ = shutdown_rx.wait_for(|&stopped| stopped).await;
-        } => false,
-        _ = async {
-            let _ = manager_shutdown_rx.wait_for(|&stopped| stopped).await;
-        } => false,
-        sent = tx.send(Ok(event)) => sent.is_ok(),
+    mut changes: broadcast::Receiver<ListUpdate>,
+) {
+    loop {
+        let event = match changes.recv().await {
+            Ok(ListUpdate::Status(change)) => Event::default()
+                .event("session_status_changed")
+                .json_data(change.as_ref())
+                .expect("serializable session status"),
+            Ok(ListUpdate::Refresh) | Err(RecvError::Lagged(_)) => {
+                match subscribe_list(state).await {
+                    Ok((list, next)) => {
+                        changes = next;
+                        list
+                    }
+                    Err(error) => {
+                        tracing::warn!(?error, "session list refresh failed");
+                        return;
+                    }
+                }
+            }
+            Err(RecvError::Closed) => return,
+        };
+        if tx.send(Ok(event)).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn stream_session_details(
+    bridge: &ServerBridge,
+    tx: &mpsc::Sender<Result<Event, Infallible>>,
+    requested: Option<&str>,
+    after_seq: Option<u64>,
+) {
+    let (instance_id, latest_seq, replay, mut updates) =
+        bridge.replay_and_subscribe(requested, after_seq);
+    let detail = |envelope: &super::protocol::ServerEventEnvelope| {
+        Event::default()
+            .event(envelope.event_type.as_str())
+            .id(envelope.seq.to_string())
+            .json_data(envelope)
+            .expect("serializable session event")
+    };
+    let resync = |id: &str, seq: u64, reason: &str| {
+        Event::default().event("resync_required").data(
+            json!({
+                "instance_id": id, "latest_seq": seq, "reason": reason,
+            })
+            .to_string(),
+        )
+    };
+    match replay {
+        Some(ReplayResult::ResyncRequired { latest_seq, reason }) => {
+            let _ = tx.send(Ok(resync(&instance_id, latest_seq, reason))).await;
+            return;
+        }
+        Some(ReplayResult::Events(events)) => {
+            for envelope in events {
+                if tx.send(Ok(detail(&envelope))).await.is_err() {
+                    return;
+                }
+            }
+        }
+        None => {}
+    }
+    let connected = Event::default()
+        .event("connected")
+        .id(latest_seq.to_string())
+        .data(json!({ "instance_id": instance_id, "latest_seq": latest_seq }).to_string());
+    if tx.send(Ok(connected)).await.is_err() {
+        return;
+    }
+    let mut cursor = latest_seq;
+    loop {
+        match updates.recv().await {
+            Ok(event) if event.instance_id != instance_id => {
+                let _ = tx
+                    .send(Ok(resync(
+                        &event.instance_id,
+                        event.seq,
+                        "instance_changed",
+                    )))
+                    .await;
+                return;
+            }
+            Ok(event) if event.seq > cursor => {
+                cursor = event.seq;
+                if tx.send(Ok(detail(&event))).await.is_err() {
+                    return;
+                }
+            }
+            Ok(_) => {}
+            Err(RecvError::Lagged(_)) => {
+                let snapshot = bridge.snapshot();
+                let _ = tx
+                    .send(Ok(resync(
+                        &snapshot.instance_id,
+                        snapshot.latest_seq,
+                        "stream_lagged",
+                    )))
+                    .await;
+                return;
+            }
+            Err(RecvError::Closed) => return,
+        }
     }
 }
 
@@ -1021,7 +1019,7 @@ async fn list_shells(
     }
     let resolved_id = state
         .sessions
-        .resolve_session_id(query.session_id.as_deref());
+        .resolve_session_id(query.session_id.as_deref())?;
     let sessions_dir = state.sessions_dir.clone();
     let id_for_task = resolved_id.clone();
     let mut shells =
@@ -1122,11 +1120,11 @@ async fn get_usage_report(
 
 async fn list_sessions(
     State(state): State<AppState>,
-    Query(query): Query<SessionQuery>,
 ) -> Result<Json<SessionListResponse>, ApiError> {
-    let viewer_session_id = state
-        .sessions
-        .resolve_session_id(query.session_id.as_deref());
+    session_list(&state).await.map(Json)
+}
+
+async fn session_list(state: &AppState) -> Result<SessionListResponse, ApiError> {
     let sessions_dir = state.sessions_dir.clone();
     let workspace_root = crate::event_store::workspace_root(&state.workspace_dir);
     let summaries = tokio::task::spawn_blocking(move || merged_session_summaries(&sessions_dir))
@@ -1134,11 +1132,9 @@ async fn list_sessions(
         .map_err(|error| ApiError::internal(format!("session list join failed: {error}")))?
         .map_err(|error| ApiError::internal(error.to_string()))?;
 
-    let live_statuses = state.sessions.live_statuses();
-    let live_summaries = state.sessions.live_session_summaries();
-    let mut seen_ids = std::collections::HashSet::new();
+    let mut live_summaries = state.sessions.live_session_summaries();
 
-    let mut sessions: Vec<SessionSummaryView> = summaries
+    let sessions = summaries
         .into_iter()
         .filter(|summary| {
             summary
@@ -1147,14 +1143,14 @@ async fn list_sessions(
                 .is_none_or(|ws| ws == workspace_root)
         })
         .map(|summary| {
-            seen_ids.insert(summary.session_id.clone());
             let live_path = state
                 .sessions_dir
                 .join(format!("{}.jsonl", summary.session_id));
             let disk_title = summary
                 .title
                 .map(|title| crate::redact::restore_session_text(&summary.session_id, &title));
-            let live = live_statuses.get(&summary.session_id);
+            let live = live_summaries.remove(&summary.session_id);
+            let live = live.as_ref();
             let title = live.and_then(|status| status.title.clone()).or(disk_title);
             SessionSummaryView {
                 id: summary.session_id,
@@ -1170,18 +1166,11 @@ async fn list_sessions(
                 is_empty_draft: false,
             }
         })
-        .collect();
-
-    let mut extra_live: Vec<SessionSummaryView> = live_summaries
-        .into_iter()
-        .filter(|item| !seen_ids.contains(&item.id))
-        .filter(|item| !item.is_empty_draft || item.id == viewer_session_id)
-        .collect();
-    extra_live.sort_by_key(|item| std::cmp::Reverse(item.updated_at_ms));
-    extra_live.extend(sessions);
-    sessions = extra_live;
-
-    Ok(Json(SessionListResponse { sessions }))
+        .collect::<Vec<_>>();
+    let mut active: Vec<_> = live_summaries.into_values().collect();
+    active.sort_by_key(|item| std::cmp::Reverse(item.updated_at_ms));
+    active.extend(sessions);
+    Ok(SessionListResponse { sessions: active })
 }
 
 async fn create_session(State(state): State<AppState>) -> Result<Response, ApiError> {
@@ -1214,6 +1203,17 @@ async fn rename_session(
     Ok(StatusCode::OK)
 }
 
+async fn close_session(
+    State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .sessions
+        .close_session(&session_id, query.instance_id.as_deref())?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn delete_session(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
@@ -1222,15 +1222,7 @@ async fn delete_session(
     if session_id.is_empty() {
         return Err(ApiError::bad_request("session_id must not be empty"));
     }
-    let removed = state.sessions.prepare_delete_session(&session_id).await?;
-    let removed_live = removed.is_some();
-    if let Some(removed) = removed {
-        removed.bridge.shutdown();
-        removed.bridge.join().await;
-        if let Some(engine) = removed.engine {
-            let _ = engine.join().await;
-        }
-    }
+    let removed_live = state.sessions.prepare_delete_session(&session_id).await?;
     let sessions_dir = state.sessions_dir.clone();
     let delete_id = session_id.clone();
     tokio::task::spawn_blocking(move || delete_session_family(&sessions_dir, &delete_id))
@@ -1253,7 +1245,7 @@ async fn delete_session(
                 ApiError::internal(message)
             }
         })?;
-    state.sessions.notify_session_deleted(&session_id);
+    state.sessions.notify_inactive(&session_id, true);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1268,7 +1260,7 @@ async fn get_session_messages(
     AxumPath(session_id): AxumPath<String>,
     Query(query): Query<MessagesQuery>,
 ) -> Result<Json<SessionMessagesResponse>, ApiError> {
-    let resolved_id = state.sessions.resolve_session_id(Some(&session_id));
+    let resolved_id = state.sessions.resolve_session_id(Some(&session_id))?;
     let sessions_dir = state.sessions_dir.clone();
     let id_for_task = resolved_id.clone();
     let all_messages = tokio::task::spawn_blocking(move || {
@@ -1300,7 +1292,7 @@ async fn get_session_children(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
 ) -> Result<Json<ChildSessionsResponse>, ApiError> {
-    let resolved_id = state.sessions.resolve_session_id(Some(&session_id));
+    let resolved_id = state.sessions.resolve_session_id(Some(&session_id))?;
     let sessions_dir = state.sessions_dir.clone();
     let id_for_task = resolved_id.clone();
     let mut children = tokio::task::spawn_blocking(move || {
@@ -1356,7 +1348,7 @@ async fn get_child_session_messages(
     State(state): State<AppState>,
     AxumPath((session_id, child_id)): AxumPath<(String, String)>,
 ) -> Result<Json<ChildSessionMessagesResponse>, ApiError> {
-    let resolved_parent = state.sessions.resolve_session_id(Some(&session_id));
+    let resolved_parent = state.sessions.resolve_session_id(Some(&session_id))?;
     let child_id_clean = child_id.trim().to_string();
     if child_id_clean.is_empty()
         || child_id_clean.contains('/')
@@ -1419,7 +1411,7 @@ async fn get_session_history(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
 ) -> Result<Json<SessionHistoryResponse>, ApiError> {
-    let session_id = state.sessions.resolve_session_id(Some(&session_id));
+    let session_id = state.sessions.resolve_session_id(Some(&session_id))?;
     let sessions_dir = state.sessions_dir.clone();
     let history = tokio::task::spawn_blocking(move || {
         let records = load_session_records(&sessions_dir, &session_id)?;
@@ -4014,7 +4006,7 @@ async fn get_session_attachment(
     State(state): State<AppState>,
     AxumPath((session_id, attachment_id)): AxumPath<(String, String)>,
 ) -> Result<Response, ApiError> {
-    let resolved_id = state.sessions.resolve_session_id(Some(&session_id));
+    let resolved_id = state.sessions.resolve_session_id(Some(&session_id))?;
     let sessions_dir = state.sessions_dir.clone();
     let attachment = tokio::task::spawn_blocking(move || {
         let records = load_session_records(&sessions_dir, &resolved_id)?;

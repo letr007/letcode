@@ -22,7 +22,7 @@ fn reload_for_test(
     engine_config: &mut SessionEngineConfig,
     route_api_key_configured: &mut indexmap::IndexMap<String, bool>,
     provider_api_key_hints: &mut indexmap::IndexMap<String, String>,
-    event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    event_tx: &crate::session::runner::SessionTransportEventSender,
 ) -> Result<()> {
     let config = AppConfig::load_from_path(&engine_config.mcp_config_path)?;
     apply_config_reload(
@@ -162,7 +162,7 @@ fn child_interrupted(event: SessionTransportEvent) -> Option<String> {
 
 #[test]
 fn dropped_child_terminal_only_fires_for_dropped_statuses() {
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
     emit_dropped_child_terminal(
         &tx,
         &run_summary("run", "child", "explorer", SubagentStatus::Completed),
@@ -291,7 +291,7 @@ fn persisting_an_assistant_message_drops_its_live_prefix_before_the_continuation
 
 #[test]
 fn missing_api_key_error_emits_error_then_one_turn_finished() {
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
     send_missing_api_key_error(
         &tx,
         "expert/shared",
@@ -330,6 +330,7 @@ fn test_engine_config(
 ) -> SessionEngineConfig {
     SessionEngineConfig {
         manager: Default::default(),
+        follow_selection: true,
         sessions_dir: std::path::PathBuf::new(),
         startup_notices: Vec::new(),
         submit_while_running: crate::configuration::SubmitWhileRunning::default(),
@@ -532,7 +533,7 @@ mod integration_tests {
             active_job("run-historian", "child-historian", "historian"),
         ];
 
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
         let mut notified = std::collections::HashMap::new();
         emit_dropped_child_terminals(&tx, &runtime, &runs, &mut notified);
 
@@ -564,7 +565,7 @@ mod integration_tests {
             active_job("run-cancelled", "child-cancelled", "explorer"),
         ];
 
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
         let mut notified = std::collections::HashMap::new();
         emit_dropped_child_terminals(&tx, &runtime, &runs, &mut notified);
         assert_eq!(
@@ -614,7 +615,7 @@ mod integration_tests {
             (SubagentStatus::Completed, None, true, false),
         ] {
             let child = format!("child-{status:?}").to_lowercase();
-            let (tx, mut rx) = mpsc::unbounded_channel();
+            let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
             let mut notified = std::collections::HashMap::new();
             let result = Ok(run_summary(
                 &format!("run-{child}"),
@@ -657,7 +658,7 @@ mod integration_tests {
     fn background_completion_reaches_the_ui_when_delivery_is_rejected() {
         let runtime = SubagentPool::new();
         let transcript = parent_transcript(&temp_sessions_dir());
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
         let mut notified = std::collections::HashMap::new();
         let result = Ok(run_summary(
             "run-elsewhere",
@@ -797,6 +798,7 @@ max_depth = 4
                 "Current".into(),
                 SessionEngineConfig {
                     manager: Default::default(),
+                    follow_selection: true,
                     sessions_dir: config.global.sessions_dir.clone(),
                     startup_notices: Vec::new(),
                     submit_while_running: crate::configuration::SubmitWhileRunning::default(),
@@ -1155,7 +1157,7 @@ base_url = "http://{address}"
                 let mut agent = Agent::new("model", 1, 1);
                 agent.apply_prepared_route(factory.prepare_route(ModelRoute::new("test", "model")).unwrap());
                 agent.set_primary_route_factory(factory);
-                let (title_tx, mut title_rx) = mpsc::unbounded_channel();
+                let (title_tx, mut title_rx) = crate::session::runner::SessionTransportEventSender::channel();
                 let runner = AgentRunner::silent_with_transcript(transcript.clone())
                     .with_session_title_event_sender(title_tx);
                 let turn = tokio::spawn(async move {
@@ -1440,6 +1442,7 @@ base_url = "http://127.0.0.1:1"
                 SessionEngine::start(agent, transcript, "model".into(), settings, &watched(&config)).unwrap();
             let ingress = engine.take_ingress();
             let original = ingress.handle();
+            let mut original_events = original.subscribe().unwrap().events;
             let manager = ingress.manager().clone();
             let mut events = engine.take_event_egress().into_receiver();
 
@@ -1472,6 +1475,9 @@ base_url = "http://127.0.0.1:1"
             }
 
             assert_eq!(ingress.instance_id(), original.instance_id());
+            let snapshot = original.subscribe().unwrap().view;
+            assert_eq!(snapshot.projection.permission_mode_label, "auto");
+            assert!(!original_events.is_closed());
             ingress
                 .submit_transitional(SessionEngineCommand::ResumeSession(
                     resumed_session_id.clone(),
@@ -1512,6 +1518,16 @@ base_url = "http://127.0.0.1:1"
             assert!(manager.get(&projection.session_id).is_none());
             let current = manager.get(&resumed_session_id).unwrap();
             assert_ne!(original.instance_id(), current.instance_id());
+            assert!(original.subscribe().is_err());
+            assert!(original_events.is_closed());
+            while let Some(event) = original_events.recv().await {
+                if let SessionTransportEvent::SessionResumed { session_id, .. } = event {
+                    assert_eq!(session_id, original.id());
+                }
+            }
+            let snapshot = current.subscribe().unwrap().view;
+            assert_eq!(snapshot.projection.session_id, resumed_session_id);
+            assert_eq!(snapshot.projection.permission_mode_label, "safe");
             assert!(original.submit(SessionCommand::Interrupt).is_err());
             assert!(manager.close(&original).is_err());
             assert_eq!(current.instance_id(), ingress.instance_id());
@@ -1532,7 +1548,10 @@ base_url = "http://127.0.0.1:1"
             assert!(manager.close(&original).is_err());
             assert!(manager.get(&resumed_session_id).is_none());
             assert!(current.submit(SessionCommand::Interrupt).is_err());
+            let last = reopened.subscribe().unwrap();
+            assert_eq!(last.view.projection.session_id, original.id());
             manager.close(&reopened).unwrap();
+            assert!(last.events.is_closed());
             assert!(manager.get(original.id()).is_none());
             assert!(reopened.submit(SessionCommand::Interrupt).is_err());
             engine.join().await.unwrap();
@@ -1548,7 +1567,7 @@ base_url = "http://127.0.0.1:1"
         add_child(&parent, &sessions_dir, "run-1", 1);
         let visible_child = add_child(&parent, &sessions_dir, "run-2", 2);
 
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
         let mut visible_child_session_id = Some(visible_child.clone());
         let mut view_state = None;
         let mut cache = None;
@@ -1815,7 +1834,7 @@ base_url = "http://127.0.0.1:1/v1"
         agent.set_primary_route(initial.active_route());
         let mut keys = std::mem::take(&mut engine_config.route_api_key_configured);
         let mut hints = std::mem::take(&mut engine_config.provider_api_key_hints);
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
         apply_config_reload(
             &mut agent,
             &mut engine_config,
@@ -1997,7 +2016,8 @@ base_url = "http://127.0.0.1:1/v1"
         let mut route_api_key_configured =
             std::mem::take(&mut engine_config.route_api_key_configured);
         let mut provider_api_key_hints = std::mem::take(&mut engine_config.provider_api_key_hints);
-        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let (event_tx, mut event_rx) =
+            crate::session::runner::SessionTransportEventSender::channel();
 
         assert!(
             reload_for_test(
@@ -2188,7 +2208,8 @@ base_url = "http://127.0.0.1:1/v1"
         let mut route_api_key_configured =
             std::mem::take(&mut engine_config.route_api_key_configured);
         let mut provider_api_key_hints = std::mem::take(&mut engine_config.provider_api_key_hints);
-        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let (event_tx, mut event_rx) =
+            crate::session::runner::SessionTransportEventSender::channel();
         reload_for_test(
             &mut agent,
             &mut engine_config,
@@ -2259,7 +2280,8 @@ base_url = "http://127.0.0.1:1/v1"
         let mut provider_api_key_hints = indexmap::IndexMap::new();
         let mut new_session_default_route = current_route.clone();
         let mut runtime_catalog = initial_config.runtime_catalog.clone();
-        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let (event_tx, mut event_rx) =
+            crate::session::runner::SessionTransportEventSender::channel();
 
         fs::write(
             &path,
@@ -2408,7 +2430,8 @@ base_url = "http://127.0.0.1:1/v1"
         let mut provider_api_key_hints = indexmap::IndexMap::new();
         let mut new_session_default_route = current_route.clone();
         let mut runtime_catalog = initial_config.runtime_catalog.clone();
-        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let (event_tx, mut event_rx) =
+            crate::session::runner::SessionTransportEventSender::channel();
 
         let changed = r#"
             config_version = 1
@@ -2560,7 +2583,7 @@ base_url = "http://127.0.0.1:1/v1"
         let mut provider_api_key_hints = indexmap::IndexMap::new();
         let mut new_session_default_route = route.clone();
         let mut runtime_catalog = initial_config.runtime_catalog.clone();
-        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = crate::session::runner::SessionTransportEventSender::channel();
 
         let changed = initial.replace(
             "https://old.example.invalid/v1",
@@ -2696,7 +2719,8 @@ base_url = "http://127.0.0.1:1/v1"
         let mut provider_api_key_hints = indexmap::IndexMap::new();
         let mut new_session_default_route = active_route.clone();
         let mut runtime_catalog = initial_config.runtime_catalog.clone();
-        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let (event_tx, mut event_rx) =
+            crate::session::runner::SessionTransportEventSender::channel();
 
         fs::write(&path, initial.replace("model = \"a\"", "model = \"b\""))
             .expect("write default-only config");
@@ -2811,7 +2835,8 @@ base_url = "http://127.0.0.1:1/v1"
         let mut provider_api_key_hints = indexmap::IndexMap::new();
         let mut new_session_default_route = primary_route.clone();
         let mut runtime_catalog = initial_config.runtime_catalog.clone();
-        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let (event_tx, mut event_rx) =
+            crate::session::runner::SessionTransportEventSender::channel();
 
         fs::write(
             &path,

@@ -358,7 +358,7 @@ max_output_tokens=4096
                 )?.snapshot)
             }));
             agent.reload_runtime_snapshot_from_provider().unwrap();
-            let (tx,_rx)=tokio::sync::mpsc::unbounded_channel();
+            let (tx,_rx)=crate::session::runner::SessionTransportEventSender::channel();
             let pool=crate::subagent::SubagentPool::new();
             let runtime=Arc::new(crate::session::historian::historian_runtime(pool.clone(),directory.path().into(),recorder.clone(),tx,crate::session::child_view::ChildLiveText::default()));
             agent.historian_runtime=Some(runtime.clone());

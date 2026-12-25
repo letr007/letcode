@@ -204,3 +204,27 @@ test("a changed instance between the state read and handshake requires a new vie
   assert.equal(stream.cursorFor(old), 50);
   assert.equal(events.at(-1).type, "resync_required");
 });
+
+test("a list-only connection never carries or advances a detail cursor", () => {
+  resetMocks();
+  const stream = new SessionStream();
+  const events = [];
+  const listener = (event) => events.push(event);
+  stream.connect(target("s1"), 5, listener);
+  const previous = MockEventSource.instances[0];
+  stream.connect(null, 0, listener);
+  const list = MockEventSource.instances[1];
+  assert.equal(previous.closed, true);
+  assert.equal(list.url, "/v1/events");
+  previous.dispatchJson("session_list", { sessions: [{ id: "old" }] });
+  list.dispatchJson("session_list", { sessions: [] });
+  list.dispatchJson("session_status_changed", { session_id: "s2", active: true });
+  list.dispatchJson("session_list", { sessions: [{ id: "s2" }] });
+  list.dispatchJson("assistant_delta", envelope(6, "s1"));
+  assert.deepEqual(events.slice(2), [
+    { type: "session_list", list: { sessions: [] } },
+    { type: "session_status", change: { session_id: "s2", active: true } },
+    { type: "session_list", list: { sessions: [{ id: "s2" }] } },
+  ]);
+  assert.equal(stream.cursorFor(target("s1")), undefined);
+});

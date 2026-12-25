@@ -30,7 +30,7 @@ fn historian_summary(status: SubagentStatus) -> crate::subagent::SubagentRunSumm
 
 #[test]
 fn dropped_historian_run_emits_a_child_terminal_only_when_dropped() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
     emit_historian_terminal_on_drop(&tx, &Ok(historian_summary(SubagentStatus::Completed)));
     assert!(
         rx.try_recv().is_err(),
