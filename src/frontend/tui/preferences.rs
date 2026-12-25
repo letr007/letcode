@@ -52,10 +52,6 @@ pub struct TuiPreferences {
     pub language: Option<String>,
     #[serde(default)]
     pub fake_installation_id: Option<String>,
-    #[serde(default)]
-    pub fast_mode: bool,
-    #[serde(default)]
-    pub fast_mode_tier: Option<String>,
 }
 
 impl Default for TuiPreferences {
@@ -71,8 +67,6 @@ impl Default for TuiPreferences {
             tools_display: ToolsDisplayMode::default(),
             language: None,
             fake_installation_id: None,
-            fast_mode: false,
-            fast_mode_tier: None,
         }
     }
 }

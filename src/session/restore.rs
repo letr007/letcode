@@ -14,7 +14,7 @@ use crate::projection::{
 use crate::session::child_view::list_child_sessions_for_parent;
 use crate::session::lifecycle::{cleanup_replaced_empty_session, replace_live_transcript};
 use crate::session::permission::PermissionMode;
-use crate::session::{TranscriptRecorder, sync_recorder_branch};
+use crate::session::{NoticeEvent, NoticeId, TranscriptRecorder, sync_recorder_branch};
 
 /// Attempts to open a transcript whose archive state may change while a
 /// background archive pass is running.
@@ -241,21 +241,6 @@ impl PreparedRestoredRoute {
     }
 }
 
-pub(crate) fn prepare_restored_fast_mode(
-    agent: &Agent,
-    route: Option<&PreparedRestoredRoute>,
-) -> Option<crate::session::fast_mode::PreparedFastModeDisable> {
-    match route {
-        Some(PreparedRestoredRoute::Prepared { route, .. }) => {
-            agent.prepare_fast_disable_for_route(route.resolved_route())
-        }
-        Some(PreparedRestoredRoute::ModelOnly(_)) => None,
-        None => {
-            agent.prepare_fast_disable_for_route(agent.resolved_model_route().map(AsRef::as_ref))
-        }
-    }
-}
-
 pub(crate) fn prepare_restored_model_route(
     agent: &Agent,
     latest_model: Option<&str>,
@@ -318,20 +303,46 @@ pub(crate) fn apply_prepared_restored_route(
     }
 }
 
-pub(crate) fn apply_restored_reasoning_effort(
+pub(crate) fn apply_route_settings(
     agent: &mut Agent,
     records: &[TranscriptRecord],
-) -> Option<String> {
+) -> Vec<NoticeEvent> {
     let model_id = agent.route_display_name();
-    let effort = crate::projection::restore_latest_reasoning_effort(records, &model_id)?;
-    match agent.set_reasoning_effort(effort.clone()) {
-        Ok(()) => None,
-        Err(error) => Some(format!(
-            "saved reasoning effort '{}' is unavailable for model '{}': {error}; using the model default",
-            effort.as_str(),
-            model_id
-        )),
+    let mut notices = Vec::new();
+    agent.clear_session_reasoning_efforts();
+    if let Some(effort) = crate::projection::restore_latest_reasoning_effort(records, &model_id)
+        && agent.set_reasoning_effort(effort.clone()).is_err()
+    {
+        let effort = effort.as_str();
+        let message = format!(
+            "Saved reasoning effort '{effort}' is unavailable for model '{model_id}'. Using the model default."
+        );
+        notices.push(
+            NoticeEvent::info(message)
+                .with_message_id(NoticeId::SavedReasoningEffortUnavailable)
+                .with_args([("model", model_id.as_str()), ("effort", effort)]),
+        );
     }
+    if let Some(mode) = agent.fast_mode() {
+        let saved = crate::projection::restore_latest_fast_mode(records, &model_id);
+        if let Some(Some(tier)) = saved
+            && !agent.fast_mode_tier_supported(tier)
+        {
+            mode.set(None);
+            let tier = tier.as_str();
+            let message = format!(
+                "Saved fast mode '{tier}' is unavailable for model '{model_id}'. Fast mode is off."
+            );
+            notices.push(
+                NoticeEvent::info(message)
+                    .with_message_id(NoticeId::SavedFastModeUnavailable)
+                    .with_args([("model", model_id.as_str()), ("tier", tier)]),
+            );
+        } else {
+            mode.restore(saved);
+        }
+    }
+    notices
 }
 
 #[cfg(test)]
@@ -352,7 +363,6 @@ pub struct PreparedRoutedResumeInstall {
     runtime_snapshot: crate::projection::runtime_context::RuntimeSnapshot,
     memory_snapshot: Option<MemorySnapshot>,
     token_usage: crate::session::event::TokenUsageEvent,
-    prepared_fast_mode_disable: Option<crate::session::fast_mode::PreparedFastModeDisable>,
     old_path: std::path::PathBuf,
     new_path: std::path::PathBuf,
 }
@@ -391,7 +401,6 @@ pub fn prepare_routed_resume_install(
     agent
         .prepare_new_session_permission_reset()
         .map_err(ResumeInstallError::new)?;
-    let prepared_fast_mode_disable = prepare_restored_fast_mode(agent, route.as_ref());
     let old_path = live
         .lock()
         .map_err(|_| ResumeInstallError::new(anyhow::anyhow!("transcript recorder poisoned")))?
@@ -404,7 +413,6 @@ pub fn prepare_routed_resume_install(
         runtime_snapshot,
         memory_snapshot,
         token_usage: restored_usage_event(usage, prompt_composition),
-        prepared_fast_mode_disable,
         old_path,
         new_path,
     })
@@ -415,42 +423,32 @@ impl PreparedRoutedResumeInstall {
         &self.prepared
     }
 
-    pub(crate) fn fast_mode_auto_disabled(&self) -> bool {
-        self.prepared_fast_mode_disable.is_some()
-    }
-
     pub(crate) fn commit(
         self,
         agent: &mut Agent,
         live: &Arc<Mutex<TranscriptRecorder>>,
         permission_mode: PermissionMode,
-    ) -> (bool, crate::session::event::TokenUsageEvent) {
+    ) -> (Vec<NoticeEvent>, crate::session::event::TokenUsageEvent) {
         let Self {
             prepared,
             route,
             runtime_snapshot,
             memory_snapshot,
             token_usage,
-            prepared_fast_mode_disable,
             old_path,
             new_path,
         } = self;
-        let fast_mode_auto_disabled = prepared_fast_mode_disable.is_some();
-        if let Some(prepared_fast_mode_disable) = prepared_fast_mode_disable {
-            prepared_fast_mode_disable.commit();
-        }
+        apply_prepared_restored_route(agent, route);
+        let notices = apply_route_settings(agent, prepared.recorder.records());
         let old_path_at_commit = replace_live_transcript(live, prepared.recorder)
             .expect("live transcript lock must remain healthy after preparation");
         debug_assert_eq!(old_path_at_commit, old_path);
-        agent.clear_session_reasoning_efforts();
-        apply_prepared_restored_route(agent, route);
         agent.set_permission_mode(permission_mode);
-        let _ = apply_restored_reasoning_effort(agent, &prepared.snapshot.records);
         agent.set_subagents_policy(prepared.subagents_policy);
         agent.install_new_session_runtime_snapshot(runtime_snapshot, prepared.snapshot.max_turn_id);
         agent.install_memory_snapshot(memory_snapshot);
         let _ = cleanup_replaced_empty_session(old_path, &new_path);
-        (fast_mode_auto_disabled, token_usage)
+        (notices, token_usage)
     }
 }
 
@@ -459,7 +457,10 @@ pub fn install_prepared_routed_resume_for_agent(
     agent: &mut Agent,
     live: &Arc<Mutex<TranscriptRecorder>>,
     prepared: PreparedResume,
-) -> std::result::Result<(bool, crate::session::event::TokenUsageEvent), ResumeInstallError> {
+) -> std::result::Result<
+    (Vec<NoticeEvent>, crate::session::event::TokenUsageEvent),
+    ResumeInstallError,
+> {
     let prepared = prepare_routed_resume_install(agent, live, prepared, None, None)?;
     Ok(prepared.commit(agent, live, PermissionMode::Default))
 }

@@ -342,6 +342,7 @@ impl TranscriptTimelineProjection {
             | TranscriptEvent::FoldedOutputMetadata { .. }
             | TranscriptEvent::TurnStarted(_)
             | TranscriptEvent::ModelChanged { .. }
+            | TranscriptEvent::FastModeChanged { .. }
             | TranscriptEvent::ReasoningEffortChanged { .. }
             | TranscriptEvent::PermissionModeChanged { .. }
             | TranscriptEvent::FakeClientChanged { .. }

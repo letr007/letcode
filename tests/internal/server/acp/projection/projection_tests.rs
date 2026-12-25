@@ -268,6 +268,7 @@ fn events_without_an_acp_counterpart_project_to_nothing() {
     assert!(
         projection
             .project(&SessionTransportEvent::ModelChanged {
+                fast_mode_tier: None,
                 reasoning_effort: None,
                 model_id: "provider/model".to_string(),
             })

@@ -149,10 +149,6 @@ impl ModelRequestMetadata {
 
         self.reasoning_efforts.clone()
     }
-
-    pub fn allows_reasoning_effort(&self, effort: &ModelReasoningEffort) -> bool {
-        self.selectable_reasoning_efforts().contains(effort)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -970,6 +970,13 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
                 && record["effort"] == "deep")
     );
     assert!(
+        records
+            .iter()
+            .any(|record| record["kind"] == "fast_mode_changed"
+                && record["model_id"] == initial["model_id"]
+                && record["tier"] == initial["fast_mode"])
+    );
+    assert!(
         records.iter().any(
             |record| record["kind"] == "fake_client_changed" && record["new_client"] == "codex"
         )

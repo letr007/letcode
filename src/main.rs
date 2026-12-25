@@ -48,7 +48,7 @@ use workspace::Workspace;
 #[tokio::main]
 async fn main() -> Result<()> {
     if env::args().nth(1).as_deref() == Some("__workspace-worker") {
-        return server::web::run_worker(fast_preferences).await;
+        return server::web::run_worker().await;
     }
     let options = CliOptions::parse()?;
     dotenvy::dotenv().ok();
@@ -122,21 +122,13 @@ async fn main() -> Result<()> {
             .map_err(|error| anyhow!("failed to persist fake installation id: {error}"))?,
     };
     if matches!(options.entry_mode, EntryMode::Acp) {
-        let factory = manager.factory(
-            configuration,
-            guidance,
-            installation_id,
-            fast_preferences,
-            false,
-        );
+        let factory = manager.factory(configuration, guidance, installation_id, false);
         return server::acp::run(manager, factory, options.fake_client).await;
     }
     let startup = session::SessionStartup {
         snapshot,
         guidance,
         installation_id,
-        fast_mode_tier: preferences.fast_mode_tier,
-        fast_mode: preferences.fast_mode,
         follow_selection: true,
     };
     let session::StartedSession {
@@ -245,11 +237,6 @@ async fn run_server(cli: &server::web::ServerCliOptions, config_path: PathBuf) -
         frontend::cli::print_server_banner(startup, language);
     })
     .await
-}
-
-fn fast_preferences(config_dir: &Path) -> (Option<String>, bool) {
-    let preferences = frontend::tui::preferences::TuiPreferences::load_from_dir(config_dir);
-    (preferences.fast_mode_tier, preferences.fast_mode)
 }
 
 fn ensure_installation_id(

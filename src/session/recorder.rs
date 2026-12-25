@@ -174,6 +174,14 @@ impl TranscriptRecorder {
         })
     }
 
+    pub(crate) fn record_fast_mode_changed(
+        &mut self,
+        model_id: String,
+        tier: Option<crate::model::service_tier::FastModeTier>,
+    ) -> Result<()> {
+        self.append(TranscriptEvent::FastModeChanged { model_id, tier })
+    }
+
     pub fn record_reasoning_effort_changed(
         &mut self,
         model_id: impl Into<String>,

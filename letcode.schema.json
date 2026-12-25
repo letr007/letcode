@@ -708,7 +708,7 @@
         "service_tier": {
           "type": "string",
           "enum": ["default", "auto", "priority", "flex", "fast", "ultrafast", "standby"],
-          "description": "Requested service tier. Omitted leaves paid tiers off."
+          "description": "Default service tier for this route. Omitting it leaves paid tiers off. A session can override it with /fast."
         }
       }
     },

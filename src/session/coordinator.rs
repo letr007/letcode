@@ -144,52 +144,51 @@ impl SessionCoordinator {
             SessionCommand::SetModel(_) | SessionCommand::SetExpertAllowedModels { .. } => {
                 Ok(IdleDispatch::NotIdle)
             }
-            SessionCommand::SetFastMode(tier) => {
-                let Some(_) = agent.fast_mode() else {
+            SessionCommand::SetFastMode(_) | SessionCommand::ToggleFastMode => {
+                let Some(mode) = agent.fast_mode() else {
                     let _ = event_tx.send(SessionTransportEvent::Notice(
                         NoticeEvent::info("Fast mode unavailable")
                             .with_message_id(NoticeId::FastModeUnavailable),
                     ));
                     return Ok(IdleDispatch::Handled);
                 };
-                match agent.set_fast_mode_tier(tier) {
-                    true => {
-                        let _ = event_tx.send(SessionTransportEvent::FastModeChanged {
-                            enabled: tier.is_some(),
-                        });
-                        let _ = event_tx.send(SessionTransportEvent::FastModeTierChanged { tier });
-                    }
-                    false => {
-                        let _ = event_tx.send(SessionTransportEvent::Notice(
-                            NoticeEvent::info("Fast mode unavailable for current model")
-                                .with_message_id(NoticeId::FastModeUnavailableForModel),
-                        ));
-                    }
-                }
-                Ok(IdleDispatch::Handled)
-            }
-            SessionCommand::ToggleFastMode => {
-                let Some(_) = agent.fast_mode() else {
+                let tier = if let SessionCommand::SetFastMode(tier) = command {
+                    tier
+                } else {
+                    mode.toggled_tier()
+                };
+                if tier.is_some_and(|tier| !agent.fast_mode_tier_supported(tier)) {
                     let _ = event_tx.send(SessionTransportEvent::Notice(
-                        NoticeEvent::info("Fast mode unavailable")
-                            .with_message_id(NoticeId::FastModeUnavailable),
+                        NoticeEvent::info("Fast mode unavailable for current model")
+                            .with_message_id(NoticeId::FastModeUnavailableForModel),
                     ));
                     return Ok(IdleDispatch::Handled);
-                };
-                match agent.toggle_fast_mode() {
-                    crate::session::fast_mode::FastModeToggle::Unavailable => {
-                        let _ = event_tx.send(SessionTransportEvent::Notice(
-                            NoticeEvent::info("Fast mode unavailable for current model")
-                                .with_message_id(NoticeId::FastModeUnavailableForModel),
-                        ));
-                    }
-                    toggle => {
-                        let enabled = toggle == crate::session::fast_mode::FastModeToggle::Enabled;
-                        let tier = agent.fast_mode().and_then(|mode| mode.tier());
-                        let _ = event_tx.send(SessionTransportEvent::FastModeChanged { enabled });
-                        let _ = event_tx.send(SessionTransportEvent::FastModeTierChanged { tier });
-                    }
                 }
+                let result = {
+                    let model_id = agent.route_display_name();
+                    let mut recorder = transcript
+                        .lock()
+                        .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+                    if crate::projection::restore_latest_fast_mode(recorder.records(), &model_id)
+                        == Some(tier)
+                    {
+                        Ok(())
+                    } else {
+                        recorder.record_fast_mode_changed(model_id, tier)
+                    }
+                };
+                if let Err(error) = result {
+                    let _ = event_tx.send(SessionTransportEvent::SettingChangeFailed { command });
+                    let _ = event_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!(
+                        "failed to set fast mode: {error}"
+                    ))));
+                    return Ok(IdleDispatch::Handled);
+                }
+                mode.set(tier);
+                let _ = event_tx.send(SessionTransportEvent::FastModeChanged {
+                    enabled: tier.is_some(),
+                });
+                let _ = event_tx.send(SessionTransportEvent::FastModeTierChanged { tier });
                 Ok(IdleDispatch::Handled)
             }
             SessionCommand::SetFakeClient(client) => {

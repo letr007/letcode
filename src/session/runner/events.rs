@@ -118,6 +118,7 @@ pub(crate) enum SessionTransportEvent {
     },
     ModelChanged {
         model_id: String,
+        fast_mode_tier: Option<crate::model::service_tier::FastModeTier>,
         reasoning_effort: Option<ModelReasoningEffort>,
     },
     ExpertAllowedModelsChanged {

@@ -179,7 +179,9 @@ impl SessionView {
             ModelChanged {
                 model_id,
                 reasoning_effort,
+                fast_mode_tier,
             } => {
+                self.projection.fast_mode_tier = *fast_mode_tier;
                 self.projection.model_id = model_id.clone();
                 self.reasoning_effort = reasoning_effort.clone();
             }

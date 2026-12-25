@@ -592,19 +592,10 @@ impl Agent {
         }
     }
 
-    pub(crate) fn toggle_fast_mode(&self) -> crate::session::fast_mode::FastModeToggle {
-        let Some(fast_mode) = self.fast_mode.as_ref() else {
-            return crate::session::fast_mode::FastModeToggle::Unavailable;
-        };
-        if fast_mode.tier().is_none()
-            && !self.fast_mode_tier_supported(crate::model::service_tier::FastModeTier::Fast)
-        {
-            return crate::session::fast_mode::FastModeToggle::Unavailable;
-        }
-        fast_mode.toggle()
-    }
-
-    fn fast_mode_tier_supported(&self, tier: crate::model::service_tier::FastModeTier) -> bool {
+    pub(crate) fn fast_mode_tier_supported(
+        &self,
+        tier: crate::model::service_tier::FastModeTier,
+    ) -> bool {
         self.resolved_model_route()
             .is_some_and(|route| crate::model::service_tier::supports_fast_mode(route, tier))
     }
@@ -628,18 +619,6 @@ impl Agent {
         }
         fast_mode.set(None);
         Ok(true)
-    }
-
-    pub(crate) fn prepare_fast_disable_for_route(
-        &self,
-        route: Option<&ResolvedModelRoute>,
-    ) -> Option<crate::session::fast_mode::PreparedFastModeDisable> {
-        let mode = self.fast_mode.as_ref()?;
-        let tier = mode.tier()?;
-        if crate::model::service_tier::supports_fast_mode(route?, tier) {
-            return None;
-        }
-        mode.prepare_disable()
     }
 
     /// Returns whether request preparation auto-disabled Fast Mode.
@@ -894,6 +873,7 @@ impl Agent {
         self.invalidate_request_projection();
     }
 
+    #[cfg(test)]
     pub(crate) fn set_model_route_authority(
         &mut self,
         route: ModelRoute,
@@ -935,15 +915,22 @@ impl Agent {
     }
 
     pub fn set_reasoning_effort(&mut self, effort: ModelReasoningEffort) -> Result<()> {
-        let metadata = self.active_model_metadata();
-        let selectable = metadata.selectable_reasoning_efforts();
+        self.validate_reasoning_effort(&effort)?;
+        self.install_reasoning_effort(effort);
+        Ok(())
+    }
+
+    pub(crate) fn validate_reasoning_effort(&self, effort: &ModelReasoningEffort) -> Result<()> {
+        let selectable = self
+            .model_metadata_for(&self.model)
+            .selectable_reasoning_efforts();
         if selectable.is_empty() {
             bail!(
                 "model '{}' does not support configurable reasoning",
                 self.model
             );
         }
-        if !metadata.allows_reasoning_effort(&effort) {
+        if !selectable.contains(effort) {
             let available = selectable
                 .into_iter()
                 .map(|effort| format!("{effort:?}").to_ascii_lowercase())
@@ -954,10 +941,13 @@ impl Agent {
                 self.model
             );
         }
+        Ok(())
+    }
+
+    pub(crate) fn install_reasoning_effort(&mut self, effort: ModelReasoningEffort) {
         self.session_reasoning_efforts
             .insert(self.active_reasoning_effort_key(), effort);
         self.invalidate_request_projection();
-        Ok(())
     }
 
     pub(crate) fn prepare_new_session_permission_reset(&self) -> Result<()> {

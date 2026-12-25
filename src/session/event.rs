@@ -338,6 +338,8 @@ pub struct NoticeEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeId {
     ChangeQueued,
+    SavedReasoningEffortUnavailable,
+    SavedFastModeUnavailable,
     FastModeAutoDisabled,
     FastModeUnavailable,
     FastModeUnavailableForModel,
@@ -363,6 +365,8 @@ impl NoticeId {
     #[cfg(test)]
     pub const ALL: &'static [Self] = &[
         Self::ChangeQueued,
+        Self::SavedReasoningEffortUnavailable,
+        Self::SavedFastModeUnavailable,
         Self::FastModeAutoDisabled,
         Self::FastModeUnavailable,
         Self::FastModeUnavailableForModel,
@@ -387,6 +391,8 @@ impl NoticeId {
     pub const fn key(self) -> &'static str {
         match self {
             Self::ChangeQueued => "notice.change_queued",
+            Self::SavedReasoningEffortUnavailable => "notice.saved_reasoning_effort_unavailable",
+            Self::SavedFastModeUnavailable => "notice.saved_fast_mode_unavailable",
             Self::FastModeAutoDisabled => "notice.fast_mode_auto_disabled",
             Self::FastModeUnavailable => "notice.fast_mode_unavailable",
             Self::FastModeUnavailableForModel => "notice.fast_mode_unavailable_for_model",

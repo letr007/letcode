@@ -150,7 +150,6 @@ impl Runtime {
                 .active_protocol_frames(),
         );
         let resumed_event_records = prepared_install.session().snapshot.records.clone();
-        let fast_mode_auto_disabled = prepared_install.fast_mode_auto_disabled();
         let resumed_title = session_title_from_records(&resumed_event_records);
 
         let peer_session = self
@@ -164,17 +163,15 @@ impl Runtime {
         self.stop_tasks("resuming session").await?;
         let restored_fake_client =
             crate::projection::restore_latest_fake_client(&resumed_event_records);
-        let (next, token_usage) = match self.lease.replace(
+        let (next, (notices, token_usage)) = match self.lease.replace(
             &self.transcript,
             || {
                 peer_session.publish()?;
-                let token_usage = prepared_install
-                    .commit(
-                        &mut self.agent,
-                        &self.transcript,
-                        self.config.new_session_permission_mode,
-                    )
-                    .1;
+                let (notices, token_usage) = prepared_install.commit(
+                    &mut self.agent,
+                    &self.transcript,
+                    self.config.new_session_permission_mode,
+                );
                 self.agent.set_fake_client(restored_fake_client);
                 let mut view = SessionView::installed(
                     &self.agent,
@@ -197,7 +194,7 @@ impl Runtime {
                         .expect("transcript recorder poisoned")
                         .records(),
                 );
-                Ok((view, token_usage))
+                Ok((view, (notices, token_usage)))
             },
             || self.commands.retire_session(),
         ) {
@@ -211,9 +208,12 @@ impl Runtime {
             let runner = self.runner(self.events.clone(), None);
             runner.install_swarm(&mut self.agent, swarm);
         }
-        if fast_mode_auto_disabled {
-            self.fast_mode_disabled();
-        }
+        crate::session::engine::report_notices(&self.events, notices);
+        let _ = self
+            .events
+            .send(SessionTransportEvent::FastModeTierChanged {
+                tier: self.agent.fast_mode().and_then(|mode| mode.tier()),
+            });
         let _ = self.events.send(SessionTransportEvent::FakeClientChanged {
             client: restored_fake_client,
         });
@@ -279,6 +279,11 @@ impl Runtime {
             .unwrap_or_default();
         let new_session_fake_client = self.agent.fake_client();
         let inherited_reasoning_effort = prepared_route.reasoning_effort_for(&self.agent);
+        let inherited_fast_mode = self
+            .agent
+            .fast_mode()
+            .filter(|_| self.agent.primary_route() == Some(&new_session_route))
+            .and_then(|mode| mode.tier_override());
         let prepared = crate::session::lifecycle::prepare_new_session_with_settings(
             &self.config.sessions_dir,
             new_session_route.display_name(),
@@ -286,6 +291,9 @@ impl Runtime {
             &self.config.new_session_subagents_policy,
             |recorder| {
                 recorder.record_fake_client_changed(None, new_session_fake_client)?;
+                if let Some(tier) = inherited_fast_mode {
+                    recorder.record_fast_mode_changed(new_session_route.display_name(), tier)?;
+                }
                 if let Some(effort) = inherited_reasoning_effort.clone() {
                     recorder.record_reasoning_effort_changed(
                         new_session_route.display_name(),
@@ -342,6 +350,9 @@ impl Runtime {
                 peer_session.publish()?;
                 prepared_install.commit(&mut self.agent, &self.transcript, delete_id.is_none());
                 self.agent.set_fake_client(new_session_fake_client);
+                if let Some(mode) = self.agent.fast_mode() {
+                    mode.restore(inherited_fast_mode);
+                }
                 let mut view = SessionView::installed(
                     &self.agent,
                     new_session_id,
@@ -385,6 +396,7 @@ impl Runtime {
         let _ = self.events.send(started_event);
         report_load_errors(&self.events, memory_errors);
         let _ = self.events.send(SessionTransportEvent::ModelChanged {
+            fast_mode_tier: self.agent.fast_mode().and_then(|mode| mode.tier()),
             model_id: new_session_model_id,
             reasoning_effort: self.agent.reasoning_effort(),
         });

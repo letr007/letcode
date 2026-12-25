@@ -125,7 +125,7 @@ fn model_route_apply_failure_restores_the_persisted_route() {
     agent.set_primary_route(previous_route.clone());
     let mut persisted_routes = Vec::new();
 
-    let error = persist_and_apply_model_route_with(
+    persist_and_apply_model_route_with(
         &mut agent,
         &transcript,
         selected_route.clone(),
@@ -137,7 +137,6 @@ fn model_route_apply_failure_restores_the_persisted_route() {
     )
     .expect_err("poisoned transcript must prevent route application");
 
-    assert!(!error.fast_mode_auto_disabled());
     assert_eq!(persisted_routes, [selected_route, previous_route]);
     assert_eq!(agent.model(), "gpt-5.5");
     assert_eq!(
@@ -165,15 +164,9 @@ fn model_route_persistence_failure_leaves_live_agent_unchanged() {
         std::collections::HashMap::new(),
         crate::configuration::RetryConfig::default(),
     );
-    let error = apply_model_route_with(
-        &mut agent,
-        &transcript,
-        ModelRoute::new("expert", "claude-4"),
-        prepared_route,
-    )
-    .expect_err("poisoned transcript must fail before applying the route");
+    apply_model_route(&mut agent, &transcript, prepared_route)
+        .expect_err("poisoned transcript must fail before applying the route");
 
-    assert!(!error.fast_mode_auto_disabled());
     assert_eq!(agent.model(), "gpt-5.5");
     assert_eq!(
         agent.primary_route(),
@@ -182,7 +175,7 @@ fn model_route_persistence_failure_leaves_live_agent_unchanged() {
 }
 
 #[test]
-fn model_route_fast_mode_auto_disable_is_memory_only() {
+fn a_failed_model_switch_keeps_the_current_fast_mode() {
     let (base_dir, transcript, session_id) = temp_transcript();
     let fast_mode_path = base_dir.join("letcode.toml");
     std::fs::write(
@@ -212,14 +205,11 @@ protocol = "responses"
     let _ = join.join();
 
     let target = ModelRoute::new("expert", "gpt-5.5");
-    let resolved = agent.resolved_model_route_for(&target).unwrap();
     let prepared = agent.prepare_primary_route(target.clone()).unwrap();
-    let error =
-        apply_model_route_with_authority(&mut agent, &transcript, target, resolved, prepared)
-            .expect_err("poisoned transcript must prevent route application");
+    apply_model_route(&mut agent, &transcript, prepared)
+        .expect_err("poisoned transcript must prevent route application");
 
-    assert!(error.fast_mode_auto_disabled());
-    assert!(!agent.fast_mode_enabled());
+    assert!(agent.fast_mode_enabled());
     assert_eq!(
         std::fs::read_to_string(&fast_mode_path).expect("read config after apply"),
         before

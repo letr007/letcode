@@ -1,7 +1,7 @@
 use std::future::IntoFuture;
 use std::io::Write;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -61,7 +61,7 @@ impl ServerInitialState {
     }
 }
 
-pub(crate) async fn run(fast_preferences: fn(&Path) -> (Option<String>, bool)) -> Result<()> {
+pub(crate) async fn run() -> Result<()> {
     if std::env::args().len() != 2 {
         bail!("workspace worker accepts its bootstrap through stdin");
     }
@@ -98,13 +98,7 @@ pub(crate) async fn run(fast_preferences: fn(&Path) -> (Option<String>, bool)) -
         Arc::clone(&guidance.workspace),
         config.global.sessions_dir.clone(),
     );
-    let factory = manager.factory(
-        configuration,
-        guidance,
-        bootstrap.installation_id,
-        fast_preferences,
-        false,
-    );
+    let factory = manager.factory(configuration, guidance, bootstrap.installation_id, false);
     let create = factory.clone();
     let spawned =
         tokio::task::spawn_blocking(move || create(SessionLaunch::Create(Default::default())))

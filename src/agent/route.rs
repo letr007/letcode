@@ -127,8 +127,8 @@ impl PreparedPrimaryRoute {
             })
     }
 
-    pub(crate) fn resolved_route(&self) -> Option<&ResolvedModelRoute> {
-        self.runtime_route.as_deref()
+    pub(crate) fn route(&self) -> &ModelRoute {
+        &self.route
     }
 
     #[cfg(test)]

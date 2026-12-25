@@ -121,7 +121,7 @@ mod integration_tests {
             .prepare_route(route.clone())
             .expect("route should prepare");
         agent.set_primary_route_factory(factory);
-        session::settings::apply_model_route_with(&mut agent, &recorder, route, prepared_route)
+        session::settings::apply_model_route(&mut agent, &recorder, prepared_route)
             .expect("route switch");
 
         assert_eq!(agent.model(), "shared");

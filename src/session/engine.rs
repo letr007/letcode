@@ -75,7 +75,7 @@ pub struct SessionEngineConfig {
     pub(crate) manager: super::SessionManager,
     pub(crate) follow_selection: bool,
     pub sessions_dir: PathBuf,
-    pub startup_notices: Vec<String>,
+    pub startup_notices: Vec<NoticeEvent>,
     pub submit_while_running: SubmitWhileRunning,
     /// Routes keyed by their provider-qualified display name (`provider/model`).
     pub model_routes: indexmap::IndexMap<String, ModelRoute>,
@@ -285,7 +285,7 @@ impl SessionEngine {
             ingress.handle().subscribe()?
         };
         let event_rx = initial.events;
-        report_load_errors(&event_tx, std::mem::take(&mut config.startup_notices));
+        report_notices(&event_tx, std::mem::take(&mut config.startup_notices));
         let updates = ingress.clone();
         let config_subscription = snapshot.subscribe(move |update| {
             let _ = updates.send_internal(SessionEngineCommand::ConfigUpdate(update));
@@ -456,11 +456,20 @@ fn send_missing_api_key_error(
 }
 
 fn report_load_errors(tx: &SessionTransportEventSender, errors: Vec<String>) {
-    for message in errors {
-        let _ = tx.send(SessionTransportEvent::Notice(NoticeEvent::new(
-            message,
-            NoticeKind::RecoverableError,
-        )));
+    report_notices(
+        tx,
+        errors
+            .into_iter()
+            .map(|message| NoticeEvent::new(message, NoticeKind::RecoverableError)),
+    );
+}
+
+fn report_notices(
+    tx: &SessionTransportEventSender,
+    notices: impl IntoIterator<Item = NoticeEvent>,
+) {
+    for notice in notices {
+        let _ = tx.send(SessionTransportEvent::Notice(notice));
     }
 }
 

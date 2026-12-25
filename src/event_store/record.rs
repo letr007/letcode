@@ -604,6 +604,10 @@ pub enum TranscriptEvent {
         previous_model: String,
         new_model: String,
     },
+    FastModeChanged {
+        model_id: String,
+        tier: Option<crate::model::service_tier::FastModeTier>,
+    },
     ReasoningEffortChanged {
         model_id: String,
         effort: ModelReasoningEffort,

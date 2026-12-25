@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use super::ResolvedModelRoute;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum FastModeTier {
     Fast,
     Ultrafast,

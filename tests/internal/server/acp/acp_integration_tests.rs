@@ -117,7 +117,6 @@ fn sessions(config: &AppConfig) -> (SessionManager, SessionFactory) {
         Configuration::watch(config.clone()).unwrap(),
         guidance,
         "acp-test".into(),
-        |_| (None, false),
         false,
     );
     (manager, factory)

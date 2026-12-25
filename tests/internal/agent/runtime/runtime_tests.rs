@@ -2574,7 +2574,7 @@ fn child_fast_mode_inherits_value_without_sharing_changes() {
         let child = AgentFactory::create_child(&parent, &AgentTemplate::explorer());
         assert_eq!(child.fast_mode_enabled(), enabled);
 
-        mode.toggle();
+        mode.set(mode.toggled_tier());
         assert_eq!(parent.fast_mode_enabled(), !enabled);
         assert_eq!(child.fast_mode_enabled(), enabled);
     }

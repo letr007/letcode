@@ -823,7 +823,7 @@ backend = "jev"
     }
 
     #[tokio::test]
-    async fn new_session_inherits_current_model_expert_fake_and_reasoning_settings() {
+    async fn new_session_inherits_current_route_and_expert_settings() {
         tokio::time::timeout(Duration::from_secs(10), async {
             let directory = tempfile::tempdir().unwrap();
             let config_path = directory.path().join("letcode.toml");
@@ -868,6 +868,9 @@ max_depth = 4
                     .unwrap(),
             );
             agent.set_primary_route_factory(primary_factory);
+            let mode = crate::session::fast_mode::FastMode::new(None);
+            mode.set(None);
+            agent.set_fast_mode(mode);
             agent.set_fake_client(Some(crate::model::fake::FakeClient::Codex));
             agent
                 .set_reasoning_effort(ModelReasoningEffort::High)
@@ -975,6 +978,10 @@ max_depth = 4
                         assert_eq!(
                             crate::projection::restore_latest_fake_client(&records),
                             Some(crate::model::fake::FakeClient::Codex)
+                        );
+                        assert_eq!(
+                            crate::projection::restore_latest_fast_mode(&records, "test/current"),
+                            Some(None)
                         );
                         assert_eq!(
                             crate::projection::restore_latest_reasoning_effort(

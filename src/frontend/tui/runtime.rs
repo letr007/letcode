@@ -1038,17 +1038,18 @@ impl TuiRuntime {
             }
             SessionTransportEvent::FastModeChanged { enabled } => {
                 self.state.set_fast_mode_enabled(*enabled);
-                self.persist_fast_mode(*enabled);
             }
             SessionTransportEvent::FastModeTierChanged { tier } => {
                 self.state
                     .set_fast_mode_tier(tier.map(|value| value.as_str().to_string()));
-                self.persist_fast_mode_tier(tier.map(|value| value.as_str().to_string()));
             }
             SessionTransportEvent::ModelChanged {
                 model_id,
                 reasoning_effort,
+                fast_mode_tier,
             } => {
+                self.state
+                    .set_fast_mode_tier(fast_mode_tier.map(|tier| tier.as_str().to_owned()));
                 self.current_turn_output_tokens = 0;
                 self.apply_restored_model(model_id.clone());
                 self.state

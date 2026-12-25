@@ -438,7 +438,7 @@ fn routed_resume_switches_the_provider_route() {
         TranscriptRecorder::create(&sessions_dir).expect("create live transcript"),
     ));
     let prepared = prepare_resume_package(&sessions_dir, session_id).expect("prepare resume");
-    let (fast_mode_auto_disabled, token_usage) =
+    let (notices, token_usage) =
         install_prepared_routed_resume_for_agent(&mut agent, &live, prepared)
             .expect("install routed resume");
     assert_eq!(agent.primary_route(), Some(&expected_route));
@@ -458,7 +458,7 @@ fn routed_resume_switches_the_provider_route() {
         Some(crate::agent::request_builder::ModelReasoningEffort::Medium),
         "resuming a different session must use the restored route default instead of the previous session effort"
     );
-    assert!(!fast_mode_auto_disabled);
+    assert!(notices.is_empty());
     assert_eq!(token_usage.output_tokens, 0);
 }
 
@@ -1031,47 +1031,55 @@ fn prepare_resume_repairs_orphaned_turn_on_selected_branch() {
 }
 
 #[test]
-fn restored_models_reconcile_session_fast_mode() {
-    for (restored_model, expected_enabled) in [("claude-4", false), ("gpt-5.5-mini", true)] {
-        let sessions_dir = temp_dir();
-        let mut recorder = TranscriptRecorder::create(&sessions_dir).expect("create transcript");
+fn restoring_a_session_applies_its_own_fast_mode_or_the_route_default() {
+    use crate::model::service_tier::FastModeTier::Fast;
+    use crate::session::fast_mode::FastMode;
+    for (model, saved, expected, unavailable) in [
+        ("gpt-5.5-mini", None, None, false),
+        ("gpt-5.5-mini", Some(None), Some(None), false),
+        ("gpt-5.5-mini", Some(Some(Fast)), Some(Some(Fast)), false),
+        ("claude-4", Some(Some(Fast)), Some(None), true),
+    ] {
+        let sessions_dir = tempfile::tempdir().unwrap();
+        let mut recorder = TranscriptRecorder::create(sessions_dir.path()).unwrap();
+        let route = format!("primary/{model}");
+        recorder.record_session_started(&route).unwrap();
         recorder
-            .record_session_started("gpt-5.5")
-            .expect("record session start");
+            .record_reasoning_effort_changed(
+                "primary/gpt-5.5",
+                crate::model::ModelReasoningEffort::High,
+            )
+            .unwrap();
         recorder
-            .record_model_changed("gpt-5.5", restored_model)
-            .expect("record model change");
-        let session_id = recorder.session_id().to_string();
+            .record_fast_mode_changed("primary/gpt-5.5".into(), Some(Fast))
+            .unwrap();
+        if let Some(tier) = saved {
+            recorder.record_fast_mode_changed(route, tier).unwrap();
+        }
+        let session_id = recorder.session_id().to_owned();
         drop(recorder);
-
         let mut agent = crate::session::service_tier_fixture::routed_agent();
-        let fast_mode_path = sessions_dir.join("letcode.toml");
-        std::fs::write(
-            &fast_mode_path,
-            r#"config_version = 1
-active_provider = "primary"
-
-[providers.primary]
-base_url = "https://primary.invalid/v1"
-api_key = "primary-key"
-protocol = "responses"
-[providers.primary.models."gpt-5.5"]
-"#,
-        )
-        .expect("write Fast Mode config");
-        let fast_mode = crate::session::fast_mode::FastMode::load(fast_mode_path, true);
-        agent.set_fast_mode(fast_mode);
+        agent.set_fast_mode(FastMode::new(Some(Fast)));
         let live = Arc::new(Mutex::new(
-            TranscriptRecorder::create(&sessions_dir).expect("create live transcript"),
+            TranscriptRecorder::create(sessions_dir.path()).unwrap(),
         ));
-        let prepared = prepare_resume_package(&sessions_dir, session_id).expect("prepare resume");
-
-        let (auto_disabled, _) =
-            install_prepared_routed_resume_for_agent(&mut agent, &live, prepared)
-                .expect("install resume");
-        assert_eq!(auto_disabled, !expected_enabled);
-        assert_eq!(agent.model(), restored_model);
-        assert_eq!(agent.fast_mode_enabled(), expected_enabled);
+        let prepared = prepare_resume_package(sessions_dir.path(), session_id).unwrap();
+        let (notices, _) =
+            install_prepared_routed_resume_for_agent(&mut agent, &live, prepared).unwrap();
+        assert_eq!(agent.model(), model);
+        assert_eq!(agent.fast_mode().unwrap().tier_override(), expected);
+        assert_eq!(!notices.is_empty(), unavailable);
+        let other = agent
+            .prepare_primary_route(ModelRoute::new("primary", "gpt-5.5"))
+            .unwrap();
+        let notices =
+            crate::session::settings::apply_model_route(&mut agent, &live, other).unwrap();
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(
+            agent.reasoning_effort(),
+            Some(crate::model::ModelReasoningEffort::High)
+        );
+        assert_eq!(agent.fast_mode().unwrap().tier(), Some(Fast));
     }
 }
 

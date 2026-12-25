@@ -748,6 +748,19 @@ pub(crate) fn restore_latest_fake_client_projection(
     client
 }
 
+pub(crate) fn restore_latest_fast_mode(
+    records: &[TranscriptRecord],
+    model_id: &str,
+) -> Option<Option<crate::model::service_tier::FastModeTier>> {
+    records.iter().rev().find_map(|record| match &record.event {
+        TranscriptEvent::FastModeChanged {
+            model_id: recorded_model,
+            tier,
+        } if recorded_model == model_id => Some(*tier),
+        _ => None,
+    })
+}
+
 pub(crate) fn restore_latest_reasoning_effort_projection(
     records: &[TranscriptRecord],
     model_id: &str,

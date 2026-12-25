@@ -368,6 +368,7 @@ pub(crate) fn requires_durable_commit(event: &TranscriptEvent) -> bool {
             | TranscriptEvent::SessionSubagentsPolicy { .. }
             | TranscriptEvent::SubagentActivated { .. }
             | TranscriptEvent::ModelChanged { .. }
+            | TranscriptEvent::FastModeChanged { .. }
             | TranscriptEvent::ReasoningEffortChanged { .. }
             | TranscriptEvent::SubagentLifecycle { .. }
             | TranscriptEvent::SubagentResult { .. }

@@ -8,24 +8,9 @@ pub struct FastMode {
     state: Mutex<Option<Option<FastModeTier>>>,
 }
 
-pub(crate) struct PreparedFastModeDisable {
-    mode: Arc<FastMode>,
-}
-
 impl FastMode {
-    pub fn restore(
-        saved: Option<&str>,
-        enabled: bool,
-        route: Option<&crate::model::ResolvedModelRoute>,
-    ) -> Arc<Self> {
-        let requested = match saved {
-            Some(name) => FastModeTier::parse(name),
-            None => enabled.then_some(FastModeTier::Fast),
-        };
-        let tier = requested.filter(|&tier| {
-            route.is_some_and(|route| crate::model::service_tier::supports_fast_mode(route, tier))
-        });
-        Self::new(tier)
+    pub(crate) fn restore(&self, tier: Option<Option<FastModeTier>>) {
+        *self.state() = tier;
     }
 
     pub fn new(tier: Option<FastModeTier>) -> Arc<Self> {
@@ -63,21 +48,8 @@ impl FastMode {
         true
     }
 
-    pub fn toggle(&self) -> FastModeToggle {
-        let mut state = self.state();
-        if state.flatten().is_some() {
-            *state = Some(None);
-            FastModeToggle::Disabled
-        } else {
-            *state = Some(Some(FastModeTier::Fast));
-            FastModeToggle::Enabled
-        }
-    }
-
-    pub(crate) fn prepare_disable(self: &Arc<Self>) -> Option<PreparedFastModeDisable> {
-        self.tier().map(|_| PreparedFastModeDisable {
-            mode: Arc::clone(self),
-        })
+    pub(crate) fn toggled_tier(&self) -> Option<FastModeTier> {
+        self.tier().is_none().then_some(FastModeTier::Fast)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, Option<Option<FastModeTier>>> {
@@ -85,20 +57,6 @@ impl FastMode {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
-}
-
-impl PreparedFastModeDisable {
-    pub(crate) fn commit(self) {
-        let mut state = self.mode.state();
-        *state = Some(None);
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FastModeToggle {
-    Enabled,
-    Disabled,
-    Unavailable,
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow};
@@ -32,8 +32,6 @@ pub(crate) struct SessionStartup {
     pub snapshot: ConfigSnapshot,
     pub guidance: Arc<Guidance>,
     pub installation_id: String,
-    pub fast_mode_tier: Option<String>,
-    pub fast_mode: bool,
     pub follow_selection: bool,
 }
 
@@ -78,19 +76,15 @@ impl SessionManager {
         configuration: Configuration,
         guidance: Arc<Guidance>,
         installation_id: String,
-        fast_preferences: fn(&Path) -> (Option<String>, bool),
         follow_selection: bool,
     ) -> SessionFactory {
         let manager = self.clone();
         Arc::new(move |launch| {
             let snapshot = configuration.snapshot();
-            let (fast_mode_tier, fast_mode) = fast_preferences(&snapshot.config.config_dir);
             let startup = SessionStartup {
                 snapshot,
                 guidance: Arc::clone(&guidance),
                 installation_id: installation_id.clone(),
-                fast_mode_tier,
-                fast_mode,
                 follow_selection,
             };
             match launch {
@@ -106,7 +100,8 @@ impl SessionManager {
         settings: SessionInitialSettings,
     ) -> Result<StartedSession> {
         let (mut agent, config) = startup.prepare(self, settings.model_id.as_deref())?;
-        let default_effort = agent.reasoning_effort();
+        let initial_effort = settings.reasoning_effort.clone();
+        let initial_fast_mode = settings.fast_mode;
         let default_mode = agent.permission_mode();
         settings.apply(&mut agent)?;
 
@@ -120,10 +115,11 @@ impl SessionManager {
                 agent.permission_mode().to_string(),
             )?;
         }
-        if let Some(effort) = agent.reasoning_effort()
-            && Some(&effort) != default_effort.as_ref()
-        {
+        if let Some(effort) = initial_effort {
             recorder.record_reasoning_effort_changed(agent.route_display_name(), effort)?;
+        }
+        if let Some(tier) = initial_fast_mode {
+            recorder.record_fast_mode_changed(agent.route_display_name(), tier)?;
         }
         if let Some(client) = agent.fake_client() {
             recorder.record_fake_client_changed(None, Some(client))?;
@@ -133,18 +129,18 @@ impl SessionManager {
 
     pub(crate) fn resume(&self, startup: SessionStartup, id: &str) -> Result<StartedSession> {
         let id = resolve_session_prefix(self.sessions_dir(), id)?;
-        let (mut agent, config) = startup.prepare(self, None)?;
+        let (mut agent, mut config) = startup.prepare(self, None)?;
         let prepared = prepare_resume_package(self.sessions_dir(), id)?;
         let route = restore::prepare_restored_model_route(
             &agent,
             prepared.snapshot.latest_model.as_deref(),
             Some(&config.new_session_default_route),
         );
-        if let Some(disable) = restore::prepare_restored_fast_mode(&agent, route.as_ref()) {
-            disable.commit();
-        }
         restore::apply_prepared_restored_route(&mut agent, route);
-        let _ = restore::apply_restored_reasoning_effort(&mut agent, &prepared.snapshot.records);
+        config.startup_notices.extend(restore::apply_route_settings(
+            &mut agent,
+            prepared.recorder.records(),
+        ));
         agent.set_subagents_policy(prepared.subagents_policy);
         agent.set_fake_client(restore_latest_fake_client(&prepared.snapshot.records));
         startup.start(agent, config, prepared.recorder, Some(prepared.snapshot))
@@ -202,11 +198,7 @@ impl SessionStartup {
         )?;
         agent.bind_session_storage(manager.tool_storage());
         agent.install_memory_snapshot(memory);
-        agent.set_fast_mode(FastMode::restore(
-            self.fast_mode_tier.as_deref(),
-            self.fast_mode,
-            config.runtime_catalog.route(&route.provider, &route.model),
-        ));
+        agent.set_fast_mode(FastMode::new(None));
         agent.set_permission_mode(config.permissions.mode);
         agent.set_subagents_policy(config.subagents.clone());
         agent.set_compaction_config(config.global.compaction.clone());
@@ -310,7 +302,10 @@ fn build_engine_config(
         manager,
         follow_selection,
         sessions_dir,
-        startup_notices,
+        startup_notices: startup_notices
+            .into_iter()
+            .map(|message| super::NoticeEvent::new(message, super::NoticeKind::RecoverableError))
+            .collect(),
         submit_while_running: config.global.submit_while_running,
         model_routes: config
             .providers

@@ -114,6 +114,7 @@ pub(super) fn resolve_branch_path(
                         | TranscriptEvent::SessionTitle { .. }
                         | TranscriptEvent::SessionRedaction { .. }
                         | TranscriptEvent::ModelChanged { .. }
+                        | TranscriptEvent::FastModeChanged { .. }
                         | TranscriptEvent::ReasoningEffortChanged { .. }
                         | TranscriptEvent::PermissionModeChanged { .. }
                         | TranscriptEvent::FakeClientChanged { .. }

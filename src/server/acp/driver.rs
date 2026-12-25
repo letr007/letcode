@@ -474,6 +474,7 @@ impl Driver {
             SessionTransportEvent::ModelChanged {
                 model_id,
                 reasoning_effort,
+                ..
             } => {
                 self.state.adopt_model(&model_id);
                 self.state.adopt_reasoning_effort(reasoning_effort);

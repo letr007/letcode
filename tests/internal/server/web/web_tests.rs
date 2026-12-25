@@ -2267,6 +2267,7 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
 
     h.event_tx
         .send(SessionTransportEvent::ModelChanged {
+            fast_mode_tier: None,
             model_id: "test/no-reasoning".into(),
             reasoning_effort: None,
         })

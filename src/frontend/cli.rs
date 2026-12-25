@@ -1472,6 +1472,7 @@ fn present_transport_event(
         SessionTransportEvent::ModelChanged {
             model_id,
             reasoning_effort,
+            ..
         } => {
             marker.model_changed = true;
             view.model_id = model_id;

@@ -221,7 +221,7 @@ Projection 根据分支创建事件重建分支拓扑。会话级事件对所有
 - `SessionStarted` 和 `ModelChanged` 确定最后生效的模型。
 - `FakeClientChanged` 的最后一条记录确定整个会话的[客户端仿真模式](fake.md#运行与动态切换)，包括关闭状态。
 - `ReasoningEffortChanged` 按 `provider/model` 分组，每条路由取最后一次记录的思考深度。
-- 快速模式变更按 `provider/model` 分组，每条路由取最后一次记录的档位或关闭状态。
+- `FastModeChanged` 按 `provider/model` 分组，每条路由取最后一次记录的档位。`tier` 为 `null` 表示用户明确关闭了快速模式。
 
 主分支名为 `main`。同一会话的分支共用日志序号。`ContextBranchCreated` 用 `base_sequence` 标记派生位置。
 

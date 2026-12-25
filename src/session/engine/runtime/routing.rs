@@ -4,9 +4,7 @@ use crate::session::engine::{
     apply_config_reload, missing_api_key_error, reviewer_policy_changed, route_api_key_hint,
     route_has_api_key, send_setting_change_failed,
 };
-use crate::session::{
-    ErrorEvent, NoticeEvent, NoticeId, SessionCommand, SessionTransportEvent, TokenUsageEvent,
-};
+use crate::session::{ErrorEvent, SessionCommand, SessionTransportEvent, TokenUsageEvent};
 use std::sync::Arc;
 
 impl Runtime {
@@ -166,16 +164,6 @@ impl Runtime {
             });
     }
 
-    pub(super) fn fast_mode_disabled(&self) {
-        let _ = self
-            .events
-            .send(SessionTransportEvent::FastModeChanged { enabled: false });
-        let _ = self.events.send(SessionTransportEvent::Notice(
-            NoticeEvent::info("Fast mode auto-disabled: current model is unavailable")
-                .with_message_id(NoticeId::FastModeAutoDisabled),
-        ));
-    }
-
     pub(super) fn set_model(&mut self, model: String) {
         let Some(route) = self.config.model_routes.get(&model).cloned() else {
             send_setting_change_failed(
@@ -186,21 +174,7 @@ impl Runtime {
             return;
         };
         let model_id = route.display_name();
-        let resolved_route = match self.agent.resolved_model_route_for(&route) {
-            Some(resolved_route) => resolved_route,
-            None => {
-                send_setting_change_failed(
-                    &self.events,
-                    SessionCommand::SetModel(model.clone()),
-                    format!(
-                        "resolved runtime route is unavailable: {}",
-                        route.display_name()
-                    ),
-                );
-                return;
-            }
-        };
-        let prepared_route = match self.agent.prepare_primary_route(route.clone()) {
+        let prepared_route = match self.agent.prepare_primary_route(route) {
             Ok(prepared_route) => prepared_route,
             Err(error) => {
                 send_setting_change_failed(
@@ -211,28 +185,23 @@ impl Runtime {
                 return;
             }
         };
-        match crate::session::settings::apply_model_route_with_authority(
+        match crate::session::settings::apply_model_route(
             &mut self.agent,
             &self.transcript,
-            route.clone(),
-            resolved_route,
             prepared_route,
         ) {
-            Ok(fast_mode_auto_disabled) => {
-                if fast_mode_auto_disabled {
-                    self.fast_mode_disabled();
-                }
+            Ok(notices) => {
+                crate::session::engine::report_notices(&self.events, notices);
                 let api_key_configured = self.has_credentials();
                 let _ = self.events.send_with_view(
                     SessionTransportEvent::ModelChanged {
+                        fast_mode_tier: self.agent.fast_mode().and_then(|mode| mode.tier()),
                         model_id: model_id.clone(),
                         reasoning_effort: self.agent.reasoning_effort(),
                     },
                     |view| {
                         view.projection.model_label = self.config.model_label(&self.agent);
                         view.projection.api_key_configured = api_key_configured;
-                        view.projection.fast_mode_tier =
-                            self.agent.fast_mode().and_then(|mode| mode.tier());
                     },
                 );
                 if let Some(effort) = self.agent.reasoning_effort() {
@@ -275,9 +244,6 @@ impl Runtime {
                 }
             }
             Err(error) => {
-                if error.fast_mode_auto_disabled() {
-                    self.fast_mode_disabled();
-                }
                 send_setting_change_failed(
                     &self.events,
                     SessionCommand::SetModel(model.clone()),

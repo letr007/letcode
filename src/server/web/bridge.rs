@@ -1707,8 +1707,10 @@ impl ServerBridge {
             SessionTransportEvent::ModelChanged {
                 model_id,
                 reasoning_effort,
+                fast_mode_tier,
             } => {
                 let mut state = self.state.write().expect("bridge state lock poisoned");
+                state.settings.fast_mode = fast_mode_tier.map(|tier| tier.as_str().to_owned());
                 state.settings.model_id = model_id.clone();
                 state.settings.reasoning_effort =
                     reasoning_effort.map(|effort| effort.as_str().to_owned());
