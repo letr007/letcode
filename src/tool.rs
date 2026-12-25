@@ -44,7 +44,7 @@ pub(crate) use delegation::{
     SubagentPathScope, delegation_scope_denial, is_delegation_path_scoped_tool,
     normalize_subagent_input, subagent_parameters_schema,
 };
-pub use handler::{ToolExecutionContext, ToolHandler};
+pub use handler::{ToolExecutionContext, ToolHandler, ToolOrigin, ToolSpec};
 pub use output::{ToolOutputEmitter, ToolOutputStream};
 pub(crate) use paths::canonical_subagent_observed_path;
 pub(crate) use prepare::{PreparedToolCall, ToolPreparation, ToolPreparationError};

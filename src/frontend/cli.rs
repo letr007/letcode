@@ -83,7 +83,7 @@ impl CliView {
     }
 
     fn load_settings(&mut self, config: &AppConfig) {
-        for agent_name in crate::agent::delegation::supported_agent_names() {
+        for agent_name in crate::configuration::supported_agent_names() {
             let allowed = config
                 .agents
                 .allowed_models_for(agent_name)
@@ -655,7 +655,7 @@ async fn interactive_loop(
                 );
             }
             ReplCommand::AgentsShow => {
-                let experts = crate::agent::delegation::supported_agent_names().collect::<Vec<_>>();
+                let experts = crate::configuration::supported_agent_names().collect::<Vec<_>>();
                 if experts.is_empty() {
                     println!("{}", t.t("cli.no_experts"));
                     continue;
@@ -1814,7 +1814,7 @@ enum ReplCommand {
     ModelShow,
     ModelSet(String),
     ToggleFastMode,
-    SetFastMode(Option<crate::session::fast_mode::FastModeTier>),
+    SetFastMode(Option<crate::model::service_tier::FastModeTier>),
     Sessions,
     ResumeShow,
     Resume(String),

@@ -2,7 +2,7 @@ use crate::agent::request_builder::prompt_plan::{
     PromptPlan, PromptSegmentContent, PromptSegmentRole,
 };
 use crate::agent::request_builder::{
-    ModelReasoningEffort, ModelReasoningSummary, ModelRequestMetadata, ModelTextVerbosity, ToolSpec,
+    ModelReasoningEffort, ModelReasoningSummary, ModelRequestMetadata, ModelTextVerbosity,
 };
 use crate::model::{
     CacheIntent, CacheRetention, ContentPart, ControlSegment, ControlSegmentKind,
@@ -10,6 +10,7 @@ use crate::model::{
     ReasoningEffort, ReasoningIntent, ReasoningSummary, ResolvedModelRoute, StablePrefixMetadata,
     ToolDefinition, Verbosity, sha256_hex,
 };
+use crate::tool::ToolSpec;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 impl From<&crate::model::ModelConfig> for crate::agent::request_builder::ModelRequestMetadata {

@@ -88,7 +88,7 @@ pub(super) fn compact_for_request_pressure<'a, E, Efut>(
     agent: &'a mut Agent,
     protocol: ApiProtocol,
     turn: &'a AgentTurnContext,
-    tool_definitions: &'a [crate::agent::request_builder::ToolSpec],
+    tool_definitions: &'a [crate::tool::ToolSpec],
     on_event: &'a mut E,
 ) -> BoxFuture<'a, Result<PreparedRequestBuild>>
 where
@@ -324,7 +324,7 @@ fn pressure_successor_request(
     agent: &mut Agent,
     protocol: ApiProtocol,
     turn: &AgentTurnContext,
-    tool_definitions: &[crate::agent::request_builder::ToolSpec],
+    tool_definitions: &[crate::tool::ToolSpec],
 ) -> Result<PreparedRequestBuild> {
     let epoch_preview = turn.preview(agent, protocol, tool_definitions)?;
     Ok(PreparedRequestBuild {
@@ -341,7 +341,7 @@ pub(super) async fn compact_for_request_pressure_with_callback(
     agent: &mut Agent,
     protocol: ApiProtocol,
     turn: &AgentTurnContext,
-    tool_definitions: &[crate::agent::request_builder::ToolSpec],
+    tool_definitions: &[crate::tool::ToolSpec],
     on_event: &mut EventCallback<'_>,
 ) -> Result<PreparedRequestBuild>
 where
@@ -541,7 +541,7 @@ pub(super) async fn prepare_request_build<E, Efut>(
     agent: &mut Agent,
     protocol: ApiProtocol,
     turn: &AgentTurnContext,
-    tool_definitions: &[crate::agent::request_builder::ToolSpec],
+    tool_definitions: &[crate::tool::ToolSpec],
     on_event: &mut E,
 ) -> Result<PreparedRequestBuild>
 where

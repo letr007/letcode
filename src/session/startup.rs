@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, anyhow};
 use indexmap::IndexMap;
 
-use crate::agent::delegation::supported_agent_names;
 use crate::agent::request_builder::ModelReasoningEffort;
 use crate::agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory as _};
+use crate::configuration::supported_agent_names;
 use crate::configuration::{self, AppConfig, ConfigSnapshot, Configuration};
 use crate::event_store::{TranscriptRecord, workspace_root};
 use crate::guidance::Guidance;

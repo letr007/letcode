@@ -123,14 +123,14 @@ fn apply_model_settings(
             .is_some_and(|provider| !provider.api_key.trim().is_empty());
         next_route_api_key_configured.insert(previous_active_route.display_name(), configured);
     }
-    let next_expert_default_routes = crate::agent::delegation::supported_agent_names()
+    let next_expert_default_routes = crate::configuration::supported_agent_names()
         .filter_map(|name| {
             config
                 .expert_route_for(name)
                 .map(|route| (name.to_string(), route))
         })
         .collect::<indexmap::IndexMap<_, _>>();
-    let next_expert_allowed_models = crate::agent::delegation::supported_agent_names()
+    let next_expert_allowed_models = crate::configuration::supported_agent_names()
         .map(|name| {
             (
                 name.to_string(),
@@ -207,7 +207,7 @@ fn apply_model_settings(
         None
     };
     let expert_factory = crate::session::subagent::ExpertRouteFactory::new_with_policies(
-        crate::agent::delegation::supported_agent_names().map(|name| {
+        crate::configuration::supported_agent_names().map(|name| {
             (
                 name.to_string(),
                 next_expert_default_routes.get(name).cloned(),

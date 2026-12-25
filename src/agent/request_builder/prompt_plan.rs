@@ -2,6 +2,7 @@ use crate::agent::request_builder::{
     BudgetReport, HistoryItem, ModelRequestMetadata, PromptMessage, PromptMessageOrigin,
     PromptRole, ProtectedContextPolicy, ToolSpec, estimate_history_item_tokens,
 };
+use crate::event_store::PromptCompositionEntry;
 use crate::projection::protocol_frames::{ProtocolFrame, ProtocolFrameItem};
 use crate::projection::runtime_context::{
     PromptContributorKind, RuntimeFrameProvenance, RuntimeSnapshot, RuntimeSource,
@@ -239,16 +240,6 @@ pub(crate) struct PromptPlanTokenReport {
     pub cacheable_prefix_tokens: u64,
     pub stable_after_boundary_tokens: u64,
     pub first_volatile_index: Option<usize>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PromptCompositionEntry {
-    #[serde(default, alias = "key")]
-    pub category: String,
-    #[serde(default, alias = "tokens")]
-    pub estimated_tokens: u64,
-    #[serde(default)]
-    pub segments: usize,
 }
 
 impl PromptPlan {

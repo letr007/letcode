@@ -12,10 +12,10 @@ use tokio::time::{Instant, Sleep};
 
 use crate::agent::request_builder::ModelReasoningEffort;
 use crate::model::fake::FakeClient;
+use crate::model::service_tier::FastModeTier;
 use crate::projection::restore_latest_todo_snapshot;
 use crate::projection::user_content::{UserMessageContent, UserMessageSubmission};
 use crate::projection::workflow_state::TodoStatus;
-use crate::session::fast_mode::FastModeTier;
 use crate::session::tasks::{SessionTaskKind, SessionTasks};
 use crate::session::{
     InteractionError, InteractionId, InteractionOutcome, PermissionRequestEvent,

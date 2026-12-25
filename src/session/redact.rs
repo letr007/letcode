@@ -201,7 +201,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 pub(crate) use masker::Masker;
-pub(crate) use masker::split_placeholder;
 
 pub(crate) type RestoreMap = map::Values;
 pub(crate) type SessionMap = Arc<Mutex<map::Map>>;
@@ -471,6 +470,28 @@ pub(crate) fn session_text_restorer(session_id: &str) -> impl Fn(&str) -> String
     move |text| match &values {
         Some(values) => restore_text(values, text),
         None => text.to_owned(),
+    }
+}
+
+pub(crate) fn model_output_restorer(
+    session_id: Option<&str>,
+) -> Option<Arc<dyn crate::model::runtime::ModelOutputRestorer>> {
+    let redactor = installed()?;
+    Some(session_restore_map(&redactor, session_id)?)
+}
+
+impl crate::model::runtime::ModelOutputRestorer for RestoreMap {
+    fn restore_text(&self, text: &str) -> String {
+        restore_text(self, text)
+    }
+
+    fn restore_value(&self, value: &mut serde_json::Value) {
+        restore_value(self, value)
+    }
+
+    fn restore_delta<'a>(&self, text: &'a str) -> (String, &'a str) {
+        let (head, tail) = masker::split_placeholder(text);
+        (restore_text(self, head), tail)
     }
 }
 

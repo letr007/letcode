@@ -457,11 +457,17 @@ impl<E> From<ModelAttemptFailure> for ModelAttemptError<E> {
     }
 }
 
+pub(crate) trait ModelOutputRestorer: Send + Sync {
+    fn restore_text(&self, text: &str) -> String;
+    fn restore_value(&self, value: &mut serde_json::Value);
+    fn restore_delta<'a>(&self, text: &'a str) -> (String, &'a str);
+}
+
 pub(crate) struct ModelPreparedRequest<'route> {
     route: &'route ResolvedModelRoute,
     wire: PreparedHttpRequest,
     inspection: PreparedRequestInspection,
-    restore: Option<Arc<crate::session::redact::RestoreMap>>,
+    restore: Option<Arc<dyn ModelOutputRestorer>>,
 }
 
 impl ModelPreparedRequest<'_> {
@@ -496,7 +502,7 @@ impl ModelRuntime {
         input: &ModelRequestInput,
         stable_input: Option<&ModelRequestInput>,
         decorator: Option<&FakeRequestDecorator>,
-        restore: Option<Arc<crate::session::redact::RestoreMap>>,
+        restore: Option<Arc<dyn ModelOutputRestorer>>,
     ) -> Result<ModelPreparedRequest<'route>, ModelFailure> {
         let encode = |input: &ModelRequestInput| {
             let request = route.binding.prepare_request(input)?;
@@ -689,7 +695,7 @@ impl ModelRuntime {
         route: &ResolvedModelRoute,
         input: &ModelRequestInput,
         observer: &mut dyn ModelEventObserver<E>,
-        restore: Option<Arc<crate::session::redact::RestoreMap>>,
+        restore: Option<Arc<dyn ModelOutputRestorer>>,
     ) -> Result<ModelAttemptResult, ModelAttemptError<E>> {
         let request = Self::prepare(route, input, None, None, restore).map_err(|failure| {
             ModelAttemptFailure {
@@ -901,7 +907,7 @@ enum RestoreStream {
 
 #[derive(Default)]
 struct AttemptAccumulator {
-    restore: Option<Arc<crate::session::redact::RestoreMap>>,
+    restore: Option<Arc<dyn ModelOutputRestorer>>,
     restore_carry: BTreeMap<RestoreStream, String>,
     usage: ModelAttemptUsage,
     order: Vec<AssistantPartKey>,
@@ -944,10 +950,10 @@ impl AttemptAccumulator {
             }
             ModelEvent::ReasoningDone { text, .. }
             | ModelEvent::ReasoningSummaryDone { text, .. } => {
-                *text = crate::session::redact::restore_text(values, text);
+                *text = values.restore_text(text);
             }
             ModelEvent::ToolDone { arguments, .. } => {
-                crate::session::redact::restore_value(values, arguments);
+                values.restore_value(arguments);
             }
             _ => {}
         }
@@ -955,14 +961,13 @@ impl AttemptAccumulator {
 
     fn restore_text(
         &mut self,
-        values: &crate::session::redact::RestoreMap,
+        values: &dyn ModelOutputRestorer,
         stream: RestoreStream,
         delta: &str,
     ) -> String {
         let mut buffer = self.restore_carry.remove(&stream).unwrap_or_default();
         buffer.push_str(delta);
-        let (head, tail) = crate::session::redact::split_placeholder(&buffer);
-        let restored = crate::session::redact::restore_text(values, head);
+        let (restored, tail) = values.restore_delta(&buffer);
         if !tail.is_empty() {
             self.restore_carry.insert(stream, tail.to_string());
         }

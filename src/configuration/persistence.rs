@@ -107,7 +107,7 @@ pub fn persist_expert_settings(
     routes: &[ModelRoute],
     fallback_to_main: Option<bool>,
 ) -> Result<()> {
-    if !crate::agent::delegation::supported_agent_names().any(|name| name == agent_name) {
+    if !crate::configuration::supported_agent_names().any(|name| name == agent_name) {
         bail!("unknown expert '{agent_name}'");
     }
 

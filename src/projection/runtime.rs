@@ -1,6 +1,6 @@
-use crate::agent::request_builder::HistoryItem;
 use crate::event_store::{ChildSessionSummary, TranscriptEvent, TranscriptRecord};
 use crate::projection::context_view::{ContextViewProjection, project_context_view_unvalidated};
+use crate::projection::protocol_frames::ProtocolItem as HistoryItem;
 use crate::projection::protocol_frames::analyze_history_items;
 use crate::projection::runtime_context::{
     ActiveContextMetadata, FrameVisibility, PromptContributorKind, PromptContributorPlaceholder,

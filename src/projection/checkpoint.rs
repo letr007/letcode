@@ -5,12 +5,12 @@ use super::{
     resolve_branch_context, restore_history_projection, runtime_projection_records,
 };
 #[cfg(test)]
-use crate::agent::request_builder::HistoryItem;
-#[cfg(test)]
 use crate::event_store::LogicalCheckpointSourceSpanV1;
 use crate::event_store::{LogicalCheckpointAuditSourceV1, LogicalCheckpointEventV1};
 #[cfg(test)]
 use crate::projection::context_view::{self, ContextBlockKind, ContextBlockSource};
+#[cfg(test)]
+use crate::projection::protocol_frames::ProtocolItem as HistoryItem;
 use crate::projection::protocol_frames::analyze_history_items;
 use serde::Serialize;
 #[cfg(test)]

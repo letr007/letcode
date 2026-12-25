@@ -13,13 +13,13 @@ use super::{
     restore_latest_model_projection, restore_latest_todo_snapshot, restore_max_turn_id_projection,
 };
 #[cfg(test)]
-use crate::agent::request_builder::HistoryItem;
-#[cfg(test)]
 use crate::event_store::ConversationMessage;
 use crate::event_store::{ChildSessionSummary, TranscriptRecord};
 #[cfg(test)]
 use crate::projection::context_view::{self, ContextViewProjection};
 use crate::projection::protocol_frames::ProtocolFrame;
+#[cfg(test)]
+use crate::projection::protocol_frames::ProtocolItem as HistoryItem;
 #[cfg(test)]
 use crate::projection::protocol_frames::history_items_to_frames;
 use crate::projection::runtime_context::RuntimeSnapshot;

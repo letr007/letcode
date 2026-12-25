@@ -6,7 +6,7 @@ use super::{
     NormalizedSubagentInput, ToolEffectKind, ToolRegistry, normalize_subagent_input,
     subagent_parameters_schema, tool_class,
 };
-use crate::agent::request_builder::ToolSpec;
+use super::{ToolOrigin, ToolSpec};
 use crate::configuration::{ModelRoute, SubagentMode};
 use crate::tool::names;
 
@@ -147,7 +147,7 @@ impl ToolRegistry {
                     description: entry.tool_description.to_string(),
                     parameters,
                     strict: true,
-                    origin: crate::agent::request_builder::ToolOrigin::Builtin,
+                    origin: ToolOrigin::Builtin,
                 }
             }));
         specs.extend(subagent_control_tool_specs(mode));
@@ -305,7 +305,7 @@ fn subagent_control_tool_specs(mode: SubagentMode) -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
             strict: true,
-            origin: crate::agent::request_builder::ToolOrigin::Builtin,
+            origin: ToolOrigin::Builtin,
         },
         ToolSpec {
             name: names::TOOL_AGENT_STATUS.into(),
@@ -327,21 +327,21 @@ fn subagent_control_tool_specs(mode: SubagentMode) -> Vec<ToolSpec> {
                 subagent_run_id_schema()
             },
             strict: mode != SubagentMode::Swarm,
-            origin: crate::agent::request_builder::ToolOrigin::Builtin,
+            origin: ToolOrigin::Builtin,
         },
         ToolSpec {
             name: names::TOOL_AGENT_WAIT.into(),
             description: "Bring one active background subagent run to the foreground and block until it reaches a terminal state.".into(),
             parameters: subagent_run_id_schema(),
             strict: true,
-            origin: crate::agent::request_builder::ToolOrigin::Builtin,
+            origin: ToolOrigin::Builtin,
         },
         ToolSpec {
             name: names::TOOL_AGENT_CANCEL.into(),
             description: "Request cancellation of one active subagent run by run_id.".into(),
             parameters: subagent_run_id_schema(),
             strict: true,
-            origin: crate::agent::request_builder::ToolOrigin::Builtin,
+            origin: ToolOrigin::Builtin,
         },
     ];
     if mode == SubagentMode::Swarm {
@@ -353,7 +353,7 @@ fn subagent_control_tool_specs(mode: SubagentMode) -> Vec<ToolSpec> {
                 "message":{"type":"string","minLength":1}
             },"required":["session_id","message"],"additionalProperties":false}),
             strict: true,
-            origin: crate::agent::request_builder::ToolOrigin::Builtin,
+            origin: ToolOrigin::Builtin,
         });
     }
     specs

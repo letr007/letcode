@@ -12,7 +12,7 @@ use super::{
     classify_tool, code_analysis, command, config_validate, context_history, echo, fs, git,
     question, search, tool_class, web_fetch, workflow,
 };
-use crate::agent::request_builder::ToolSpec;
+use super::{ToolOrigin, ToolSpec};
 use crate::projection::context_history::{HistoryCursor, HistorySearchEntry};
 use crate::workspace::Workspace;
 use futures_util::future::BoxFuture;
@@ -159,7 +159,7 @@ impl ToolRegistry {
     pub(crate) fn bind_mcp(&mut self) -> super::ToolMcpCatalog {
         let (catalog, receiver) = super::ToolMcpCatalog::new();
         self.tools
-            .retain(|_, tool| tool.origin() != crate::agent::request_builder::ToolOrigin::Mcp);
+            .retain(|_, tool| tool.origin() != ToolOrigin::Mcp);
         self.mcp = Some(receiver);
         catalog
     }
@@ -173,7 +173,7 @@ impl ToolRegistry {
         }
         let current = receiver.borrow_and_update();
         self.tools
-            .retain(|_, tool| tool.origin() != crate::agent::request_builder::ToolOrigin::Mcp);
+            .retain(|_, tool| tool.origin() != ToolOrigin::Mcp);
         self.tools.extend(
             current
                 .iter()

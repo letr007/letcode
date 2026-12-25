@@ -620,12 +620,12 @@ fn stable_fnv1a_64(input: &str) -> u64 {
 
 #[cfg(test)]
 pub(crate) fn group_16_runtime_snapshot() -> RuntimeSnapshot {
-    use crate::agent::request_builder::HistoryToolCall;
     use crate::projection::context_view::{
         ContextBlock, ContextBlockId, ContextBlockKind, ContextBlockSource, ContextViewOperation,
         ContextViewState, SummaryArtifact,
     };
     use crate::projection::protocol_frames::ProtocolFrameItem;
+    use crate::projection::protocol_frames::ProtocolToolCall as HistoryToolCall;
     use crate::projection::runtime_context::{
         FrameVisibility, RuntimeFrame, RuntimeFrameIdSeed, RuntimeFrameKind,
         RuntimeFrameProvenance, RuntimeSource,

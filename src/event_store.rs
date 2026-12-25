@@ -22,11 +22,10 @@ pub(crate) use record::{
 };
 pub use record::{
     BackgroundShellResult, ContextCompactionEvent, ConversationMessage, ConversationRole,
-    HistorianExchangeEvent, HistoryNavigationOperation, LlmRequestErrorClass, LlmRequestTelemetry,
-    LlmRequestTelemetryPhase, NormalizedSubagentInput, ProviderUsageCompleteness,
-    StructuredSubagentResult, SubagentFailureKind, SubagentJob, SubagentRunSummary, SubagentStatus,
-    SwarmMember, TokenUsageEstimate, ToolError, ToolExecutionSummaryEvent, ToolResult,
-    TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord, TurnFinalizedEvent,
+    HistorianExchangeEvent, HistoryNavigationOperation, NormalizedSubagentInput,
+    PromptCompositionEntry, StructuredSubagentResult, SubagentFailureKind, SubagentJob,
+    SubagentRunSummary, SubagentStatus, SwarmMember, ToolError, ToolExecutionSummaryEvent,
+    ToolResult, TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord, TurnFinalizedEvent,
     TurnStartedEvent, ValidationAdvisory,
 };
 pub use record::{
@@ -66,10 +65,12 @@ pub(crate) use tests::sync_failing_sink;
 pub(crate) use writer::{EventTransaction, EventWriter, TranscriptWriterLock};
 
 #[cfg(test)]
-use crate::agent::request_builder::{HistoryItem, HistoryToolCall};
-#[cfg(test)]
 use crate::projection::context_tree::state::{
     ContextBlockRef, ContextNodeId, ContextNodeStatus, ContextSourceRef, ContextTreeOp,
+};
+#[cfg(test)]
+use crate::projection::protocol_frames::{
+    ProtocolItem as HistoryItem, ProtocolToolCall as HistoryToolCall,
 };
 #[cfg(test)]
 use crate::projection::user_content::UserMessageContent;

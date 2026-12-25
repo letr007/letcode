@@ -23,11 +23,11 @@ mod session;
 mod tool;
 mod workspace;
 
-use agent::delegation::supported_agent_names;
 #[cfg(test)]
 use agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory as _};
 use anyhow::{Context, Result, anyhow};
 use configuration::AppConfig;
+use configuration::supported_agent_names;
 use frontend::cli::{CliOptions, EntryMode, USAGE};
 use frontend::tui::runtime::{AvailableExpert, AvailableModel};
 use guidance::Guidance;

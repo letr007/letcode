@@ -1,8 +1,29 @@
 use serde::{Deserialize, Serialize};
 
-use crate::session::fast_mode::FastModeTier;
-
 use super::ResolvedModelRoute;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FastModeTier {
+    Fast,
+    Ultrafast,
+}
+
+impl FastModeTier {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Ultrafast => "ultrafast",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "fast" => Some(Self::Fast),
+            "ultrafast" => Some(Self::Ultrafast),
+            _ => None,
+        }
+    }
+}
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default,

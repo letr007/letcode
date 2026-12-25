@@ -1,7 +1,7 @@
+use crate::agent::{LlmRequestTelemetry, LlmRequestTelemetryPhase, ProviderUsageCompleteness};
 use crate::event_store::{
     BackgroundShellResult, ContextCompactionEvent, EventTransaction, EventWriter,
-    HistorianExchangeEvent, InternalContinuationSource, LlmRequestTelemetry,
-    LlmRequestTelemetryPhase, NormalizedSubagentInput, ProviderUsageCompleteness,
+    HistorianExchangeEvent, InternalContinuationSource, NormalizedSubagentInput,
     ROOT_CONTEXT_BRANCH_ID, StructuredSubagentResult, SwarmMember, ToolExecutionSummaryEvent,
     ToolResult, TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord, TurnFinalizedEvent,
     ValidationAdvisory, read_records, truncate_text,

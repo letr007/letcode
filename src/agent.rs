@@ -1,7 +1,6 @@
 mod audit;
 mod catalog;
 pub(crate) mod compaction;
-pub(crate) mod delegation;
 mod events;
 mod factory;
 mod fake_context;
@@ -35,8 +34,9 @@ pub(crate) use crate::tool::subagent::{
 };
 pub(crate) use catalog::{AgentFactory, AgentTemplate};
 pub(crate) use events::{
-    AgentEvent, LlmRequestTelemetryPhase, LlmRetryLifecycle, ManualCompactionOutcome,
-    ModelStreamIssueKind, PromptCompositionEntry, TokenUsageEstimate,
+    AgentEvent, LlmRequestTelemetry, LlmRequestTelemetryPhase, LlmRetryLifecycle,
+    ManualCompactionOutcome, ModelStreamIssueKind, PromptCompositionEntry,
+    ProviderUsageCompleteness, TokenUsageEstimate,
 };
 pub(crate) use factory::{SubagentChildFactory, SubagentDelegate};
 pub(crate) use history_runtime::{HistorianFailure, HistoryCoordinator, HistoryWork};
@@ -49,7 +49,7 @@ pub(crate) use crate::event_store::{CompactionCheckpoint, CompactionFileOperatio
 #[cfg(test)]
 pub(crate) use events::{
     CompactionBlocker, CompactionNoProgress, CompactionTrigger, ContextCompactionEvent,
-    LlmRequestErrorClass, LlmRequestTelemetry, ProviderUsageCompleteness,
-    ToolExecutionSummaryEvent, TurnFinalizedEvent, TurnStartedEvent, ValidationAdvisory,
+    LlmRequestErrorClass, ToolExecutionSummaryEvent, TurnFinalizedEvent, TurnStartedEvent,
+    ValidationAdvisory,
 };
 pub(crate) use protocol_stream::ResolvedTurnDriver as AgentTurnDriver;

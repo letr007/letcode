@@ -41,7 +41,7 @@ fn advertised_commands_dispatch_the_commands_the_engine_confirms() {
     assert_eq!(
         request("/fast fast"),
         SlashRequest::Command(SessionCommand::SetFastMode(Some(
-            crate::session::fast_mode::FastModeTier::Fast
+            crate::model::service_tier::FastModeTier::Fast
         )))
     );
     assert_eq!(

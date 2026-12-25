@@ -66,14 +66,14 @@ fn fast_command_selects_a_service_tier() {
     assert_eq!(
         parse_command("/fast fast"),
         Ok(CommandIntent::FastSet(Some(
-            crate::session::fast_mode::FastModeTier::Fast
+            crate::model::service_tier::FastModeTier::Fast
         )))
     );
     assert_eq!(parse_command("/fast off"), Ok(CommandIntent::FastSet(None)));
     assert_eq!(
         parse_command("/fast ultrafast"),
         Ok(CommandIntent::FastSet(Some(
-            crate::session::fast_mode::FastModeTier::Ultrafast
+            crate::model::service_tier::FastModeTier::Ultrafast
         )))
     );
 }

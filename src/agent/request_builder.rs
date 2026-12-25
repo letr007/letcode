@@ -3,6 +3,7 @@ pub use crate::model::{
     AnthropicThinkingConfig, AnthropicThinkingMode, ModelReasoningEffort, ModelReasoningSummary,
     ModelTextVerbosity, PromptCacheConfig, PromptCacheRetention,
 };
+use crate::observability::CacheUsageReport;
 use anyhow::Result;
 mod history_budget;
 pub(crate) mod prompt_plan;
@@ -28,12 +29,12 @@ use crate::projection::runtime_context::{PromptContributorKind, RuntimeSnapshot}
 
 #[cfg(test)]
 use crate::projection::user_content::{UserAttachment, UserMessageContent};
+use crate::tool::{ToolOrigin, ToolSpec};
 #[cfg(test)]
 use crate::{
     projection::protocol_frames::history_items_to_frames,
     projection::runtime_context::RuntimeFrameIdSeed,
 };
-use serde_json::Value;
 
 #[cfg(test)]
 use crate::agent::request_builder::prompt_plan::{PromptPlanBuildInput, build_prompt_plan};
@@ -152,29 +153,6 @@ impl ModelRequestMetadata {
     pub fn allows_reasoning_effort(&self, effort: &ModelReasoningEffort) -> bool {
         self.selectable_reasoning_efforts().contains(effort)
     }
-}
-
-/// Producer-defined tool origin; never infer it from tool names or descriptions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ToolOrigin {
-    #[default]
-    Builtin,
-    Mcp,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ToolSpec {
-    pub name: String,
-    pub description: String,
-    pub parameters: Value,
-    #[serde(default = "default_tool_strict")]
-    pub strict: bool,
-    #[serde(skip)]
-    pub origin: ToolOrigin,
-}
-
-fn default_tool_strict() -> bool {
-    true
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,6 +339,27 @@ impl BudgetReport {
 pub struct BuildResult {
     pub budget: BudgetReport,
     pub prompt_plan: PromptPlan,
+}
+
+impl BuildResult {
+    pub(crate) fn cache_usage_report(&self) -> CacheUsageReport {
+        CacheUsageReport {
+            configured: false,
+            hint_serialized: false,
+            retention_sent: None,
+            stable_prefix_segments: self
+                .prompt_plan
+                .stable_prefix_end
+                .map_or(0, |index| index + 1),
+            stable_prompt_tokens: self.budget.plan_stable_prompt_tokens,
+            volatile_prompt_tokens: self.budget.plan_volatile_prompt_tokens,
+            cacheable_prefix_tokens: self.budget.plan_cacheable_prefix_tokens,
+            stable_after_boundary_tokens: self.budget.plan_stable_after_boundary_tokens,
+            local_prefix_fingerprint: None,
+            routing_key: None,
+            actual_cached_tokens: None,
+        }
+    }
 }
 
 /// Process-local, complete logical units used only to compare adjacent final

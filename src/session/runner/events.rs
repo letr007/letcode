@@ -114,7 +114,7 @@ pub(crate) enum SessionTransportEvent {
         enabled: bool,
     },
     FastModeTierChanged {
-        tier: Option<crate::session::fast_mode::FastModeTier>,
+        tier: Option<crate::model::service_tier::FastModeTier>,
     },
     ModelChanged {
         model_id: String,

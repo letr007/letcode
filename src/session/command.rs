@@ -1,6 +1,6 @@
 use crate::agent::request_builder::ModelReasoningEffort;
+use crate::model::service_tier::FastModeTier;
 use crate::projection::user_content::UserMessageSubmission;
-use crate::session::fast_mode::FastModeTier;
 use crate::session::permission::PermissionMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

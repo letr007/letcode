@@ -22,7 +22,6 @@ use crate::model::runtime::{
     ModelTurnContext,
 };
 use crate::model::{ModelEvent, ModelFailure, ModelMessage, TerminalStatus};
-use crate::observability::CacheUsageReport;
 use crate::projection::runtime_context::{
     FrameVisibility, RuntimeFrame, RuntimeFrameIdSeed, RuntimeFrameKind, RuntimeFrameProvenance,
     RuntimeSnapshot, RuntimeSource,
@@ -915,9 +914,7 @@ where
                 project(&stable)
             })
             .transpose()?;
-        let restore = crate::session::redact::installed().and_then(|redactor| {
-            crate::session::redact::session_restore_map(&redactor, self.agent.session_id())
-        });
+        let restore = crate::session::redact::model_output_restorer(self.agent.session_id());
         let request = context.prepare(&input, stable_input.as_ref(), restore)?;
         let inspection = request.inspection();
         let observation =
@@ -1069,7 +1066,7 @@ where
                     )
                     .ok()
                 });
-                let mut cache_report = CacheUsageReport::from_build(&prepared.build);
+                let mut cache_report = prepared.build.cache_usage_report();
                 if self.cache_details_present {
                     cache_report = cache_report.with_actual_cached_tokens(usage.cached_tokens);
                 }
@@ -1296,7 +1293,7 @@ async fn prepare_protocol_stream_request<E, Efut>(
     agent: &mut Agent,
     protocol: ApiProtocol,
     turn: &mut AgentTurnContext,
-    tool_definitions: &[crate::agent::request_builder::ToolSpec],
+    tool_definitions: &[crate::tool::ToolSpec],
     on_event: &mut E,
 ) -> Result<crate::agent::compaction::PreparedRequestBuild>
 where
@@ -1311,7 +1308,7 @@ async fn prepare_canonical_protocol_stream_request<E, Efut>(
     agent: &mut Agent,
     protocol: ApiProtocol,
     turn: &mut AgentTurnContext,
-    tool_definitions: &[crate::agent::request_builder::ToolSpec],
+    tool_definitions: &[crate::tool::ToolSpec],
     on_event: &mut E,
 ) -> Result<crate::agent::compaction::PreparedRequestBuild>
 where
@@ -1383,7 +1380,7 @@ pub(super) async fn prepare_canonical_protocol_stream_request_for_test<E, Efut>(
     agent: &mut Agent,
     protocol: ApiProtocol,
     turn: &mut AgentTurnContext,
-    tool_definitions: &[crate::agent::request_builder::ToolSpec],
+    tool_definitions: &[crate::tool::ToolSpec],
     on_event: &mut E,
 ) -> Result<crate::agent::compaction::PreparedRequestBuild>
 where
@@ -1398,7 +1395,7 @@ async fn compact_for_request_pressure<E, Efut>(
     agent: &mut Agent,
     protocol: ApiProtocol,
     turn: &mut AgentTurnContext,
-    tool_definitions: &[crate::agent::request_builder::ToolSpec],
+    tool_definitions: &[crate::tool::ToolSpec],
     on_event: &mut E,
 ) -> Result<crate::agent::compaction::PreparedRequestBuild>
 where

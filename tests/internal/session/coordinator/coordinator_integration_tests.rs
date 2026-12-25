@@ -103,7 +103,7 @@ fn fast_mode_toggle_changes_memory_without_config_write() {
     assert!(matches!(
         rx.try_recv().expect("tier event"),
         SessionTransportEvent::FastModeTierChanged {
-            tier: Some(crate::session::fast_mode::FastModeTier::Fast)
+            tier: Some(crate::model::service_tier::FastModeTier::Fast)
         }
     ));
     assert!(rx.try_recv().is_err());
@@ -121,7 +121,7 @@ fn history_with_a_different_model() -> (Arc<Mutex<TranscriptRecorder>>, Agent) {
     }
     let mut agent = crate::session::service_tier_fixture::routed_agent();
     agent.set_fast_mode(crate::session::fast_mode::FastMode::new(Some(
-        crate::session::fast_mode::FastModeTier::Fast,
+        crate::model::service_tier::FastModeTier::Fast,
     )));
     (transcript, agent)
 }
@@ -146,7 +146,7 @@ fn history_navigation_keeps_the_current_model_and_fast_mode_tier() {
     assert_eq!(agent.model(), "gpt-5.5");
     assert_eq!(
         agent.fast_mode().unwrap().tier(),
-        Some(crate::session::fast_mode::FastModeTier::Fast)
+        Some(crate::model::service_tier::FastModeTier::Fast)
     );
     assert!(matches!(
         rx.try_recv().expect("navigation result"),

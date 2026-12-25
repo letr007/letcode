@@ -109,7 +109,7 @@ Tool 报告操作的执行状态。已执行（`Executed`）表示处理器运�
 ## 源码索引
 
 - `src/tool/registry.rs` 注册工具，按作用域提供目录，分发流式调用。
-- `src/tool/handler.rs` 定义单次调用的处理接口和执行上下文。
+- `src/tool/handler.rs` 定义工具规格、来源、单次调用的处理接口和执行上下文。
 - `src/tool/output.rs` 定义输出流和工具结果的构造方法。
 - `src/tool/peer.rs` 定义本机会话发现和消息发送接口。
 - `src/tool/context_history.rs` 在 SessionManager 返回的历史条目中检索和展开原文。

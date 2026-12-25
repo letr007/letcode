@@ -77,6 +77,20 @@ pub struct AgentsConfig {
     pub historian: AgentConfig,
 }
 
+pub(crate) fn supported_agent_names() -> impl Iterator<Item = &'static str> {
+    [
+        "explorer",
+        "fixer",
+        "oracle",
+        "designer",
+        "librarian",
+        "general",
+        "reviewer",
+        "historian",
+    ]
+    .into_iter()
+}
+
 impl AgentsConfig {
     pub fn route_for(&self, agent_name: &str) -> Option<&ModelRoute> {
         self.config_for(agent_name)

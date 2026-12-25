@@ -1,13 +1,14 @@
+use crate::agent::request_builder::LogicalRequestObservation;
 use crate::agent::request_builder::{
     HistoryItem, PromptMessage, ProtectedContextPolicy, RequestBuilderInput,
     SelectedPromptRequestInput, build_request_from_selected_prompt, build_request_with_policy,
     effective_input_budget_tokens, observe_logical_request,
 };
-use crate::agent::request_builder::{LogicalRequestObservation, ToolSpec};
 use crate::agent::runtime::Agent;
 use crate::configuration::ApiProtocol;
 use crate::projection::runtime_context::FrameVisibility;
 use crate::projection::user_content::UserMessageContent;
+use crate::tool::ToolSpec;
 use anyhow::{Result, ensure};
 
 #[cfg_attr(test, derive(Default))]
@@ -89,7 +90,7 @@ pub(super) struct ActiveEpoch {
     request_shape_digest: String,
     pub(super) observation: crate::agent::request_builder::LogicalRequestObservation,
     pub(super) committed_plan: crate::agent::request_builder::prompt_plan::PromptPlan,
-    tools: Vec<crate::agent::request_builder::ToolSpec>,
+    tools: Vec<ToolSpec>,
     protocol_frontier_count: usize,
     protocol_frontier_token: u64,
     protocol_append_generation: u64,
@@ -173,7 +174,7 @@ impl Agent {
         &self,
         protocol: ApiProtocol,
         turn: &AgentTurnContext,
-        tools: &[crate::agent::request_builder::ToolSpec],
+        tools: &[ToolSpec],
     ) -> Result<ActiveEpochPreparation> {
         let Some(previous) = turn.active_epoch.as_ref() else {
             return Ok(ActiveEpochPreparation::ColdRequired(
@@ -257,7 +258,7 @@ impl Agent {
         &self,
         _protocol: ApiProtocol,
         turn_prelude: &[PromptMessage],
-        tools: &[crate::agent::request_builder::ToolSpec],
+        tools: &[ToolSpec],
     ) -> Result<ActiveEpochPreview> {
         let model = self.active_model_metadata();
         let policy = ProtectedContextPolicy::from_configured_reserve(
@@ -283,7 +284,7 @@ impl Agent {
     fn preview_warm_active_epoch(
         &self,
         _protocol: ApiProtocol,
-        tools: &[crate::agent::request_builder::ToolSpec],
+        tools: &[ToolSpec],
         previous: &ActiveEpoch,
         suffix: &[crate::projection::protocol_frames::ProtocolFrame],
     ) -> Result<ActiveEpochPreview> {
@@ -366,7 +367,7 @@ impl Agent {
     fn active_epoch_preview_from_build(
         &self,
         build: crate::agent::request_builder::BuildResult,
-        tools: &[crate::agent::request_builder::ToolSpec],
+        tools: &[ToolSpec],
         _transition: ActiveEpochTransition,
     ) -> Result<ActiveEpochPreview> {
         let observation = observe_logical_request(&build);

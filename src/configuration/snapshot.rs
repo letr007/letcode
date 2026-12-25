@@ -80,7 +80,7 @@ impl AppConfig {
     }
 
     pub fn expert_route_for(&self, agent_name: &str) -> Option<ModelRoute> {
-        if !crate::agent::delegation::supported_agent_names().any(|name| name == agent_name) {
+        if !crate::configuration::supported_agent_names().any(|name| name == agent_name) {
             return None;
         }
         self.agents
@@ -91,7 +91,7 @@ impl AppConfig {
     }
 
     pub fn expert_reasoning_efforts(&self) -> IndexMap<String, ModelReasoningEffort> {
-        crate::agent::delegation::supported_agent_names()
+        crate::configuration::supported_agent_names()
             .filter_map(|agent_name| {
                 self.agents
                     .reasoning_effort_for(agent_name)

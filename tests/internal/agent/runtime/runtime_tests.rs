@@ -602,13 +602,13 @@ fn append_active_epoch_history(agent: &mut Agent, history: Vec<HistoryItem>) {
     }
 }
 
-fn active_epoch_tools() -> Vec<crate::agent::request_builder::ToolSpec> {
-    vec![crate::agent::request_builder::ToolSpec {
+fn active_epoch_tools() -> Vec<crate::tool::ToolSpec> {
+    vec![crate::tool::ToolSpec {
         name: "lookup".into(),
         description: "Lookup a value".into(),
         parameters: json!({"type": "object", "properties": {"key": {"type": "string"}}}),
         strict: true,
-        origin: crate::agent::request_builder::ToolOrigin::Builtin,
+        origin: crate::tool::ToolOrigin::Builtin,
     }]
 }
 

@@ -141,6 +141,7 @@ Session 根据错误类别、剩余预算和输入策略[决定是否恢复](ses
 ## 当前源码入口
 
 - `src/agent/runtime.rs` 维护当前 Agent 的模型、工具目录和运行设置。
+- `src/agent/events.rs` 定义迭代期间的输出事件和模型请求统计。
 - `src/agent/factory.rs` 按专家模板创建子代理，定义委派和任务控制接口。
 - `src/agent/route.rs` 准备模型路由和请求参数。
 - `src/agent/snapshot.rs` 将已提交的上下文投影应用到 Agent。

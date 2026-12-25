@@ -27,9 +27,9 @@ use super::routes::{
 use super::supervisor::local_access_url;
 use crate::agent::request_builder::{HistoryToolCall, ModelReasoningEffort};
 use crate::event_store::{TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord};
+use crate::model::service_tier::FastModeTier;
 use crate::projection::user_content::{UserMessageContent, UserSkillMaterial};
 use crate::session::engine::{SessionEngineCommand, SessionEngineControl};
-use crate::session::fast_mode::FastModeTier;
 use crate::session::permission::PermissionMode;
 use crate::session::runner::{
     ModelCatalogEntry, ModelCatalogReasoning, SessionTransportEventSender,

@@ -2,6 +2,9 @@ use super::*;
 
 #[test]
 fn writable_templates_match_catalog_contracts() {
+    for internal in ["reviewer", "historian"] {
+        assert!(crate::tool::subagent::subagent_tool_name_for_agent_name(internal).is_none());
+    }
     for entry in SUBAGENT_CATALOG {
         let template = AgentTemplate::from_name(entry.agent_name).expect("catalog template");
         let writable = matches!(entry.agent_name, "fixer" | "general");

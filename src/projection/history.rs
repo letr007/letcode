@@ -1,6 +1,6 @@
 use super::checkpoint::{render_checkpoint_continuation_v1, render_checkpoint_v1};
-use crate::agent::request_builder::HistoryItem;
 use crate::event_store::{LogicalCheckpointSourceSpanV1, TranscriptEvent, TranscriptRecord};
+use crate::projection::protocol_frames::ProtocolItem as HistoryItem;
 use crate::projection::protocol_frames::analyze_history_items;
 use crate::projection::runtime_context::SourceSpan;
 use sha2::{Digest, Sha256};
@@ -751,7 +751,7 @@ pub(crate) fn restore_latest_fake_client_projection(
 pub(crate) fn restore_latest_reasoning_effort_projection(
     records: &[TranscriptRecord],
     model_id: &str,
-) -> Option<crate::agent::request_builder::ModelReasoningEffort> {
+) -> Option<crate::model::ModelReasoningEffort> {
     records.iter().rev().find_map(|record| match &record.event {
         TranscriptEvent::ReasoningEffortChanged {
             model_id: recorded_model,

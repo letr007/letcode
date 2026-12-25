@@ -4,8 +4,8 @@ use super::{
     SessionContextCursor, branch, resolve_branch_context, restore_history_projection,
     runtime_projection_records,
 };
-use crate::agent::request_builder::HistoryItem;
 use crate::event_store::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord};
+use crate::projection::protocol_frames::ProtocolItem as HistoryItem;
 use anyhow::ensure;
 
 /// Resolves each branch tip and validates the replacement events visible on

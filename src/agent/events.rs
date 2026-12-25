@@ -1,3 +1,4 @@
+use crate::configuration::ApiProtocol;
 use crate::projection::workflow_state::TodoItem;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -6,8 +7,7 @@ use crate::projection::protocol_frames::AssistantPart;
 use crate::tool::{ToolOutputStream, ToolResult};
 
 pub use crate::event_store::{
-    ContextCompactionEvent, LlmRequestErrorClass, LlmRequestTelemetry, LlmRequestTelemetryPhase,
-    ProviderUsageCompleteness, TokenUsageEstimate, ToolExecutionSummaryEvent, TurnFinalizedEvent,
+    ContextCompactionEvent, PromptCompositionEntry, ToolExecutionSummaryEvent, TurnFinalizedEvent,
     TurnStartedEvent, ValidationAdvisory,
 };
 
@@ -65,8 +65,113 @@ pub type ManualCompactionOutcome = CompactionAttemptOutcome;
 
 pub use crate::observability::CacheUsageReport;
 
-pub type PromptCompositionEntry =
-    crate::agent::request_builder::prompt_plan::PromptCompositionEntry;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenUsageEstimate {
+    pub used_tokens: u64,
+    pub context_window_tokens: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderUsageCompleteness {
+    Complete,
+    UsageMissing,
+    CacheDetailsMissing,
+}
+
+impl ProviderUsageCompleteness {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::UsageMissing => "usage_missing",
+            Self::CacheDetailsMissing => "cache_details_missing",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LlmRequestTelemetry {
+    pub logical_request_id: String,
+    pub turn_id: u64,
+    pub iteration: usize,
+    pub attempt: usize,
+    pub phase: LlmRequestTelemetryPhase,
+    pub model: String,
+    pub protocol: ApiProtocol,
+    pub context_window_tokens: u64,
+    pub input_budget_tokens: u64,
+    pub estimated_request_tokens: u64,
+    pub estimated_prelude_tokens: u64,
+    pub estimated_protected_tokens: u64,
+    pub protected_safe_ceiling_tokens: u64,
+    pub protected_reserve_tokens: u64,
+    pub estimated_unaddressable_protected_tokens: u64,
+    pub estimated_retained_history_tokens: u64,
+    pub estimated_tools_tokens: u64,
+    pub estimated_required_fallback_tokens: u64,
+    pub original_history_items: usize,
+    pub retained_history_items: usize,
+    pub dropped_history_items: usize,
+    pub truncated: bool,
+    pub prompt_segment_count: usize,
+    pub prompt_contributor_count: usize,
+    pub prompt_composition: Vec<PromptCompositionEntry>,
+    pub prompt_stable_prefix_hash: Option<String>,
+    pub cache_first_volatile_index: Option<usize>,
+    pub cache_configured: bool,
+    pub cache_hint_serialized: bool,
+    pub cache_retention_sent: Option<crate::configuration::PromptCacheRetention>,
+    pub cache_stable_prefix_segments: usize,
+    pub cache_stable_prompt_tokens: u64,
+    pub cache_volatile_prompt_tokens: u64,
+    pub cacheable_prefix_tokens: u64,
+    pub cache_stable_after_boundary_tokens: u64,
+    pub local_prefix_fingerprint: Option<String>,
+    pub routing_key: Option<String>,
+    pub tool_call_count_before: usize,
+    pub tool_definitions_count: usize,
+    pub adjacent_lcp_units: Option<usize>,
+    pub adjacent_lcp_bytes: Option<u64>,
+    pub adjacent_lcp_estimated_tokens: Option<u64>,
+    pub current_unit_count: usize,
+    pub first_breaker: Option<crate::agent::request_builder::LogicalRequestBreaker>,
+    pub cohort_comparable: bool,
+    pub cohort_changed: bool,
+    pub usage: Option<TokenUsageEstimate>,
+    pub usage_completeness: ProviderUsageCompleteness,
+    pub cache_write_tokens: Option<u64>,
+    pub provider_response_id: Option<String>,
+    pub error_class: Option<LlmRequestErrorClass>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlmRequestTelemetryPhase {
+    Prepared,
+    Completed,
+    Failed,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlmRequestErrorClass {
+    RequestCreation,
+    StreamRead,
+    ProtocolValidation,
+    ProviderTerminal,
+}
+
+impl LlmRequestErrorClass {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::RequestCreation => "request_creation",
+            Self::StreamRead => "stream_read",
+            Self::ProtocolValidation => "protocol_validation",
+            Self::ProviderTerminal => "provider_terminal",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LlmRetryLifecycle {

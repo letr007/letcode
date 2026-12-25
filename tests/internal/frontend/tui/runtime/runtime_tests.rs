@@ -8493,7 +8493,7 @@ service_tier = true
                 .handle_input_action(InputAction::DialogAccept)
                 .expect("accept fast tier"),
             Some(crate::session::SessionCommand::SetFastMode(Some(
-                crate::session::fast_mode::FastModeTier::Fast
+                crate::model::service_tier::FastModeTier::Fast
             )))
         ));
         assert!(!runtime.state().dialog_is_open());

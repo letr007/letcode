@@ -14,7 +14,7 @@ letcode 采用模块化单体架构。12 个组件按职责分为 5 组。逻辑
 | Runtime | [Model](#model)、[Tool](#tool)、[Workspace](#workspace)、[Guidance](#guidance) | 接入模型服务，执行工具，管理工作环境、指令、技能与记忆 |
 | Infrastructure | [Configuration](#configuration)、[Observability](#observability) | 管理配置，汇总运行指标和诊断信息 |
 
-实线箭头表示组件依赖，虚线箭头表示实时观测数据的流向。运行时，Tool 通过自己定义的接口请求会话操作，Session 提供实现。
+实线箭头表示主要调用关系，虚线箭头表示实时观测数据的流向。Tool 定义[会话操作接口](components/tools.md#调用分发与会话操作)，Model 定义[响应内容还原接口](components/model-runtime.md#响应组装与交付)。Session 提供这两类接口的实现。
 
 ```mermaid
 flowchart TD

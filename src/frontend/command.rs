@@ -1,7 +1,7 @@
 use crate::agent::request_builder::ModelReasoningEffort;
 use crate::configuration::PermissionMode;
+use crate::model::service_tier::FastModeTier;
 use crate::projection::user_content::{UserMessageContent, UserMessageSubmission};
-use crate::session::fast_mode::FastModeTier;
 use crate::session::{ChildNavigation, SessionCommand};
 use serde::{Deserialize, Serialize};
 

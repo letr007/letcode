@@ -3159,7 +3159,7 @@ impl TuiRuntime {
         }
     }
 
-    fn current_route_fast_modes(&self) -> Vec<crate::session::fast_mode::FastModeTier> {
+    fn current_route_fast_modes(&self) -> Vec<crate::model::service_tier::FastModeTier> {
         let Some(config_path) = self.config_path.as_deref() else {
             return Vec::new();
         };
@@ -3195,14 +3195,14 @@ impl TuiRuntime {
             self.state.t("runtime.fast_mode_off"),
             Some(self.state.t("runtime.fast_mode_off_desc")),
         )];
-        if tiers.contains(&crate::session::fast_mode::FastModeTier::Fast) {
+        if tiers.contains(&crate::model::service_tier::FastModeTier::Fast) {
             items.push(DialogItem::new(
                 "fast",
                 self.state.t("runtime.fast_mode_fast"),
                 Some(self.state.t("runtime.fast_mode_fast_desc")),
             ));
         }
-        if tiers.contains(&crate::session::fast_mode::FastModeTier::Ultrafast) {
+        if tiers.contains(&crate::model::service_tier::FastModeTier::Ultrafast) {
             items.push(DialogItem::new(
                 "ultrafast",
                 self.state.t("runtime.fast_mode_ultrafast"),
@@ -3635,7 +3635,7 @@ impl TuiRuntime {
                 let tier = if selected.id == "off" {
                     Some(None)
                 } else {
-                    crate::session::fast_mode::FastModeTier::parse(&selected.id).map(Some)
+                    crate::model::service_tier::FastModeTier::parse(&selected.id).map(Some)
                 };
                 let Some(tier) = tier else {
                     return Ok(None);

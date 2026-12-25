@@ -1,27 +1,5 @@
+use crate::model::service_tier::FastModeTier;
 use std::sync::{Arc, Mutex};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FastModeTier {
-    Fast,
-    Ultrafast,
-}
-
-impl FastModeTier {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Fast => "fast",
-            Self::Ultrafast => "ultrafast",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "fast" => Some(Self::Fast),
-            "ultrafast" => Some(Self::Ultrafast),
-            _ => None,
-        }
-    }
-}
 
 /// `None` means the session never chose a tier; `Some(None)` is an explicit off
 /// that overrides the model's configured default.

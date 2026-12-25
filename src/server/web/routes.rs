@@ -1758,7 +1758,7 @@ fn build_agents_catalog(
     revision: String,
     config: &crate::configuration::AppConfig,
 ) -> AgentsCatalogResponse {
-    let experts = crate::agent::delegation::supported_agent_names()
+    let experts = crate::configuration::supported_agent_names()
         .map(|agent_name| {
             let route = config.expert_route_for(agent_name);
             ExpertAgentView {
@@ -1813,7 +1813,7 @@ async fn global_update_agent_models(
             &payload.revision,
             |mut document| {
                 let agent_name = name.trim();
-                if !crate::agent::delegation::supported_agent_names()
+                if !crate::configuration::supported_agent_names()
                     .any(|supported| supported == agent_name)
                 {
                     anyhow::bail!("unknown expert agent: {agent_name}");
@@ -2854,7 +2854,7 @@ fn build_config_snapshot(
                                 let fast_modes: Vec<&str> =
                                     crate::model::service_tier::available_fast_modes(route)
                                         .into_iter()
-                                        .map(crate::session::fast_mode::FastModeTier::as_str)
+                                        .map(crate::model::service_tier::FastModeTier::as_str)
                                         .collect();
                                 serde_json::json!({
                                     "fast_modes": fast_modes,

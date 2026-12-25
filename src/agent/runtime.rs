@@ -574,7 +574,7 @@ impl Agent {
 
     pub(crate) fn set_fast_mode_tier(
         &self,
-        tier: Option<crate::session::fast_mode::FastModeTier>,
+        tier: Option<crate::model::service_tier::FastModeTier>,
     ) -> bool {
         let Some(fast_mode) = self.fast_mode.as_ref() else {
             return false;
@@ -590,14 +590,14 @@ impl Agent {
             return crate::session::fast_mode::FastModeToggle::Unavailable;
         };
         if fast_mode.tier().is_none()
-            && !self.fast_mode_tier_supported(crate::session::fast_mode::FastModeTier::Fast)
+            && !self.fast_mode_tier_supported(crate::model::service_tier::FastModeTier::Fast)
         {
             return crate::session::fast_mode::FastModeToggle::Unavailable;
         }
         fast_mode.toggle()
     }
 
-    fn fast_mode_tier_supported(&self, tier: crate::session::fast_mode::FastModeTier) -> bool {
+    fn fast_mode_tier_supported(&self, tier: crate::model::service_tier::FastModeTier) -> bool {
         self.resolved_model_route()
             .is_some_and(|route| crate::model::service_tier::supports_fast_mode(route, tier))
     }
@@ -769,7 +769,7 @@ impl Agent {
     }
 
     #[cfg(test)]
-    pub(crate) fn tool_definitions_for_test(&self) -> Vec<crate::agent::request_builder::ToolSpec> {
+    pub(crate) fn tool_definitions_for_test(&self) -> Vec<crate::tool::ToolSpec> {
         self.tool_definitions()
     }
 
@@ -1218,7 +1218,7 @@ impl Agent {
             .map(|_| self.subagents_policy().mode)
     }
 
-    pub(super) fn tool_definitions(&self) -> Vec<crate::agent::request_builder::ToolSpec> {
+    pub(super) fn tool_definitions(&self) -> Vec<crate::tool::ToolSpec> {
         self.tools
             .specs_with_subagents(self.delegation_mode(), |agent_name| {
                 self.subagent_child_factory

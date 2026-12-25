@@ -427,7 +427,7 @@ impl SessionCoordinator {
         let protocol_frames = runtime_snapshot.active_protocol_frames();
         agent.install_validated_runtime_snapshot(runtime_snapshot);
         agent.restore_turn_sequence(snapshot.max_turn_id);
-        let expert_models = crate::agent::delegation::supported_agent_names()
+        let expert_models = crate::configuration::supported_agent_names()
             .filter_map(|name| {
                 let template = crate::agent::AgentTemplate::from_name(name)?;
                 let route = crate::agent::AgentFactory::resolve_subagent_route(

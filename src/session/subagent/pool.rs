@@ -1575,10 +1575,7 @@ impl SubagentPool {
                 "read-only caller cannot delegate writable work"
             );
         }
-        if crate::agent::delegation::DELEGATION_EXPERTS
-            .iter()
-            .any(|expert| expert.agent_name == template.name)
-        {
+        if crate::tool::subagent::subagent_catalog_entry_by_agent_name(&template.name).is_some() {
             let reply_contract = if swarm_parent.is_some() {
                 "你的最终回复会原样交给委派方。"
             } else {
@@ -2361,10 +2358,8 @@ where
     } = started;
 
     let swarm = child_agent.subagents_policy().mode == crate::configuration::SubagentMode::Swarm;
-    let plain_result = swarm
-        && crate::agent::delegation::DELEGATION_EXPERTS
-            .iter()
-            .any(|expert| expert.agent_name == agent_name);
+    let plain_result =
+        swarm && crate::tool::subagent::subagent_catalog_entry_by_agent_name(&agent_name).is_some();
     let workspace = Arc::clone(child_agent.workspace());
     let effective_scope = child_agent.delegation_scope().cloned();
     let cancellation_requested = cancel_rx.try_recv().is_ok();

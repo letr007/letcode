@@ -1,3 +1,4 @@
+use super::ToolOrigin;
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use futures_util::stream::{self, StreamExt};
@@ -176,8 +177,8 @@ impl ToolHandler for McpTool {
         false
     }
 
-    fn origin(&self) -> crate::agent::request_builder::ToolOrigin {
-        crate::agent::request_builder::ToolOrigin::Mcp
+    fn origin(&self) -> ToolOrigin {
+        ToolOrigin::Mcp
     }
 
     fn permission_class(&self) -> ToolPermissionClass {

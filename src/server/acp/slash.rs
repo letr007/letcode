@@ -5,8 +5,8 @@ use agent_client_protocol::schema::v1::{
 
 use super::session_state::parse_reasoning_effort;
 use crate::model::ModelReasoningEffort;
+use crate::model::service_tier::FastModeTier;
 use crate::session::SessionCommand;
-use crate::session::fast_mode::FastModeTier;
 use crate::session::permission::PermissionMode;
 
 struct SlashCommand {

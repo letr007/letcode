@@ -34,6 +34,8 @@ Model 提供回合级上下文，Session 在回合开始时取得并持有它。
 
 Model 为每次传输尝试创建响应累积器。累积器按协议解码后的顺序组织消息边界、文本、推理和工具调用，保留各内容项的协议原生状态。实时事件在消费后即可释放。调用方从结构化响应中直接取得最终内容和统计信息。
 
+会话有[脱敏映射](storage.md#数据归属与存储)时，Session 提供本次请求使用的还原接口。Model 分别缓存正文和各条推理流末尾尚未收齐的占位符，在交付增量前还原完整内容。工具参数收齐后，Model 只还原其中的字符串值。
+
 | 交付时机 | Model 交付的内容 | Agent 的处理方式 |
 | --- | --- | --- |
 | 接收响应期间 | 文本和推理增量、工具调用进度、用量等事件 | 转发实时输出，收到完整调用参数后判断能否[提前执行工具](agent.md#流式响应期间提前执行工具) |
@@ -111,6 +113,7 @@ Model 定义[配置解析接口](configuration.md#模型配置的解析与校验
 - `src/model/request.rs` 和 `src/model/event.rs` 定义请求和响应事件。
 - `src/model/route.rs` 解析路由并创建模型目录。
 - `src/model/settings.rs` 解析服务商设置、模型能力和默认值。
+- `src/model/service_tier.rs` 将快速模式映射到协议支持的服务档位。
 - `src/model/metadata.rs` 根据已解析的路由生成服务商和模型信息。
 - `src/model/adapters.rs` 注册内置协议，具体实现位于同名目录。
 - `src/agent/model_request.rs` 将 Prompt 计划转换为内部请求。

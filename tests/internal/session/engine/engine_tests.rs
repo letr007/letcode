@@ -1877,7 +1877,7 @@ base_url = "http://127.0.0.1:1/v1"
         let mut expert_default_routes =
             indexmap::IndexMap::from([(String::from("explorer"), route.clone())]);
 
-        let mut expert_allowed_models = crate::agent::delegation::supported_agent_names()
+        let mut expert_allowed_models = crate::configuration::supported_agent_names()
             .map(|name| (name.to_string(), Vec::new()))
             .collect();
         let mut expert_reasoning_efforts = indexmap::IndexMap::new();
@@ -2054,14 +2054,14 @@ base_url = "http://127.0.0.1:1/v1"
 
         let mut model_routes = indexmap::IndexMap::from([(route.display_name(), route.clone())]);
         let mut route_api_key_configured = indexmap::IndexMap::from([(route.display_name(), true)]);
-        let mut expert_default_routes = crate::agent::delegation::supported_agent_names()
+        let mut expert_default_routes = crate::configuration::supported_agent_names()
             .filter_map(|name| {
                 config
                     .expert_route_for(name)
                     .map(|route| (name.to_string(), route))
             })
             .collect();
-        let mut expert_allowed_models = crate::agent::delegation::supported_agent_names()
+        let mut expert_allowed_models = crate::configuration::supported_agent_names()
             .map(|name| (name.to_string(), Vec::new()))
             .collect();
         let mut expert_reasoning_efforts = indexmap::IndexMap::new();
@@ -2164,7 +2164,7 @@ base_url = "http://127.0.0.1:1/v1"
         let mut route_api_key_configured = indexmap::IndexMap::new();
         let mut expert_default_routes = indexmap::IndexMap::new();
 
-        let mut expert_allowed_models = crate::agent::delegation::supported_agent_names()
+        let mut expert_allowed_models = crate::configuration::supported_agent_names()
             .map(|name| (name.to_string(), Vec::new()))
             .collect();
         let mut expert_reasoning_efforts = indexmap::IndexMap::new();
@@ -2314,7 +2314,7 @@ base_url = "http://127.0.0.1:1/v1"
         ]);
         let mut expert_default_routes = indexmap::IndexMap::new();
 
-        let mut expert_allowed_models = crate::agent::delegation::supported_agent_names()
+        let mut expert_allowed_models = crate::configuration::supported_agent_names()
             .map(|name| (name.to_string(), Vec::new()))
             .collect();
         let mut expert_reasoning_efforts = indexmap::IndexMap::new();
@@ -2467,7 +2467,7 @@ base_url = "http://127.0.0.1:1/v1"
         let mut route_api_key_configured = indexmap::IndexMap::from([(route.display_name(), true)]);
         let mut expert_default_routes = indexmap::IndexMap::new();
 
-        let mut expert_allowed_models = crate::agent::delegation::supported_agent_names()
+        let mut expert_allowed_models = crate::configuration::supported_agent_names()
             .map(|name| (name.to_string(), Vec::new()))
             .collect();
         let mut expert_reasoning_efforts = indexmap::IndexMap::new();
@@ -2603,7 +2603,7 @@ base_url = "http://127.0.0.1:1/v1"
         ]);
         let mut expert_default_routes = indexmap::IndexMap::new();
 
-        let mut expert_allowed_models = crate::agent::delegation::supported_agent_names()
+        let mut expert_allowed_models = crate::configuration::supported_agent_names()
             .map(|name| (name.to_string(), Vec::new()))
             .collect();
         let mut expert_reasoning_efforts = indexmap::IndexMap::new();
@@ -2719,7 +2719,7 @@ base_url = "http://127.0.0.1:1/v1"
         let mut route_api_key_configured = indexmap::IndexMap::new();
         let mut expert_default_routes = indexmap::IndexMap::new();
 
-        let mut expert_allowed_models = crate::agent::delegation::supported_agent_names()
+        let mut expert_allowed_models = crate::configuration::supported_agent_names()
             .map(|name| (name.to_string(), Vec::new()))
             .collect();
         let mut expert_reasoning_efforts = indexmap::IndexMap::new();

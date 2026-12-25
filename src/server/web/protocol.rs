@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::model::fake::FakeClient;
-use crate::session::fast_mode::FastModeTier;
+use crate::model::service_tier::FastModeTier;
 use crate::session::permission::PermissionMode;
 use crate::session::settings::SessionInitialSettings;
 use crate::session::subagent::StructuredSubagentResult;

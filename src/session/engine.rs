@@ -113,7 +113,7 @@ pub struct SessionEngineProjection {
     pub model_label: String,
     pub permission_mode_label: String,
     pub redact_enabled: bool,
-    pub fast_mode_tier: Option<crate::session::fast_mode::FastModeTier>,
+    pub fast_mode_tier: Option<crate::model::service_tier::FastModeTier>,
     pub api_key_configured: bool,
     pub fake_client: Option<crate::model::fake::FakeClient>,
 }

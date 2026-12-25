@@ -78,7 +78,7 @@ impl Runtime {
             model_ids: model_ids.to_vec(),
             fallback_to_main,
         };
-        if !crate::agent::delegation::supported_agent_names().any(|name| name == agent_name) {
+        if !crate::configuration::supported_agent_names().any(|name| name == agent_name) {
             send_setting_change_failed(
                 &self.events,
                 attempted(),
@@ -107,7 +107,7 @@ impl Runtime {
         let mut updated_allowed_models = self.config.expert_allowed_models.clone();
         updated_allowed_models.insert(agent_name.to_owned(), routes.clone());
         let expert_factory = match crate::session::subagent::ExpertRouteFactory::new_with_policies(
-            crate::agent::delegation::supported_agent_names().map(|name| {
+            crate::configuration::supported_agent_names().map(|name| {
                 (
                     name.to_string(),
                     self.config.expert_default_routes.get(name).cloned(),

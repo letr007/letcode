@@ -1,7 +1,9 @@
-use crate::agent::request_builder::{HistoryItem, HistoryToolCall};
 #[cfg(test)]
 use crate::event_store::{ConversationMessage, ConversationRole};
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
+use crate::projection::protocol_frames::{
+    ProtocolItem as HistoryItem, ProtocolToolCall as HistoryToolCall,
+};
 use anyhow::{Context, Result};
 #[cfg(test)]
 use anyhow::{anyhow, ensure};
@@ -97,7 +99,7 @@ pub fn restore_latest_fake_client(
 pub fn restore_latest_reasoning_effort(
     records: &[TranscriptRecord],
     model_id: &str,
-) -> Option<crate::agent::request_builder::ModelReasoningEffort> {
+) -> Option<crate::model::ModelReasoningEffort> {
     super::restore_latest_reasoning_effort_projection(records, model_id)
 }
 

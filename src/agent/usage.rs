@@ -12,7 +12,6 @@ use crate::agent::request_builder::{
 use crate::agent::runtime::Agent;
 use crate::configuration::ApiProtocol;
 use crate::model::ResolvedModelRoute;
-use crate::observability::CacheUsageReport;
 use crate::projection::runtime_context::{FrameVisibility, RuntimeSnapshot};
 use anyhow::Result;
 use std::collections::HashMap;
@@ -263,7 +262,7 @@ impl Agent {
         memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
     ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
         let mut tools = self.tool_definitions();
-        tools.retain(|tool| tool.origin != crate::agent::request_builder::ToolOrigin::Mcp);
+        tools.retain(|tool| tool.origin != crate::tool::ToolOrigin::Mcp);
         self.estimate_session_usage(
             model_id,
             model_catalog,
@@ -294,7 +293,7 @@ impl Agent {
         runtime_route: Option<&ResolvedModelRoute>,
         runtime_snapshot: &RuntimeSnapshot,
         mut prelude: Vec<PromptMessage>,
-        tools: Vec<crate::agent::request_builder::ToolSpec>,
+        tools: Vec<crate::tool::ToolSpec>,
         enforce_budget: bool,
     ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
         let mut model = model_catalog
@@ -390,7 +389,7 @@ impl LlmRequestTelemetry {
         observation: AdjacentRequestObservation,
     ) -> Self {
         let budget = build.budget;
-        let cache = CacheUsageReport::from_build(build);
+        let cache = build.cache_usage_report();
         let plan = build.prompt_plan.token_report();
         Self {
             logical_request_id,

@@ -13,7 +13,7 @@ pub(crate) struct SessionInitialSettings {
     pub model_id: Option<String>,
     pub reasoning_effort: Option<ModelReasoningEffort>,
     pub permission_mode: Option<PermissionMode>,
-    pub fast_mode: Option<Option<crate::session::fast_mode::FastModeTier>>,
+    pub fast_mode: Option<Option<crate::model::service_tier::FastModeTier>>,
     pub fake_client: Option<Option<crate::model::fake::FakeClient>>,
 }
 

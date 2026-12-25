@@ -81,7 +81,7 @@ impl<'route> ModelTurnContext<'route> {
         &self,
         input: &ModelRequestInput,
         stable_input: Option<&ModelRequestInput>,
-        restore: Option<Arc<crate::session::redact::RestoreMap>>,
+        restore: Option<Arc<dyn super::ModelOutputRestorer>>,
     ) -> Result<ModelPreparedRequest<'route>, ModelFailure> {
         ModelRuntime::prepare(
             self.route,

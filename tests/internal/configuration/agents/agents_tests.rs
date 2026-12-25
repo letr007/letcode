@@ -10,12 +10,6 @@ fn historian_uses_the_existing_optional_expert_route_shape() {
     assert_eq!(historian.model.as_deref(), Some("small"));
     assert!(AgentsConfig::default().config_for("historian").is_some());
     assert!(AgentsConfig::default().route_for("historian").is_none());
-    assert!(crate::agent::delegation::is_system_expert("historian"));
-    assert!(
-        !crate::agent::delegation::DELEGATION_EXPERTS
-            .iter()
-            .any(|expert| expert.agent_name == "historian")
-    );
 }
 
 #[test]
@@ -31,4 +25,24 @@ fn historian_fallback_is_opt_in_and_exclusive_to_historian() {
     );
     assert!(parse("fallback_to_main = false", "reviewer").is_err());
     assert!(toml::from_str::<RawAgentConfig>("fallback_to_main = 'yes'").is_err());
+}
+
+#[test]
+fn supported_agent_names_follow_the_expert_picker_order() {
+    let names = supported_agent_names().collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            "explorer",
+            "fixer",
+            "oracle",
+            "designer",
+            "librarian",
+            "general",
+            "reviewer",
+            "historian"
+        ]
+    );
+    let config = AgentsConfig::default();
+    assert!(names.iter().all(|name| config.config_for(name).is_some()));
 }

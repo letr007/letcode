@@ -1,4 +1,3 @@
-use super::CacheUsageReport;
 use crate::agent::request_builder::{
     ModelRequestMetadata, PromptMessage, PromptMessageOrigin, TestRequestBuilderInput,
     build_test_request,
@@ -27,7 +26,7 @@ fn cache_reports_keep_prefix_estimates_separate_from_provider_hits() {
         })
         .unwrap();
         let tokens = build.prompt_plan.token_report();
-        let report = CacheUsageReport::from_build(&build);
+        let report = build.cache_usage_report();
         assert_eq!(tokens.first_volatile_index, boundary);
         assert_eq!(report.stable_prefix_segments, prefix_len);
         assert_eq!(

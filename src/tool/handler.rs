@@ -9,7 +9,29 @@ use super::{
     PreparedApplyPatch, PreparedWritableLeaf, QuestionCallback, ToolOutputEmitter, ToolParallelism,
     ToolPermissionClass, ToolResult, background, bound_path, classify_tool, registry,
 };
-use crate::agent::request_builder::ToolSpec;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToolOrigin {
+    #[default]
+    Builtin,
+    Mcp,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub parameters: Value,
+    #[serde(default = "default_tool_strict")]
+    pub strict: bool,
+    #[serde(skip)]
+    pub origin: ToolOrigin,
+}
+
+fn default_tool_strict() -> bool {
+    true
+}
 
 #[async_trait]
 pub trait ToolHandler: Send + Sync {
@@ -23,8 +45,8 @@ pub trait ToolHandler: Send + Sync {
         true
     }
 
-    fn origin(&self) -> crate::agent::request_builder::ToolOrigin {
-        crate::agent::request_builder::ToolOrigin::Builtin
+    fn origin(&self) -> ToolOrigin {
+        ToolOrigin::Builtin
     }
 
     fn permission_class(&self) -> ToolPermissionClass {
