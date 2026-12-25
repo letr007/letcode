@@ -300,7 +300,11 @@ impl<'a> Scheduler<'a> {
             };
             progress.iterations += 1;
             match outcome {
-                AgentIterationOutcome::ResponseCompleted(terminal) => {
+                AgentIterationOutcome::ResponseCompleted {
+                    terminal,
+                    tool_calls,
+                } => {
+                    progress.tool_calls = progress.tool_calls.saturating_add(tool_calls);
                     let next = self.decide(Boundary::Response, can_continue).await?;
                     driver.report_terminal(terminal).await?;
                     if self.member_waiting()? {

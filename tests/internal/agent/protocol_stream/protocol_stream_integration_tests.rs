@@ -475,11 +475,25 @@ async fn early_tool_start_propagates_the_journal_error() {
     );
 }
 
-#[tokio::test]
-async fn each_iteration_records_its_early_read_once_when_the_call_id_is_reused() {
-    use axum::http::{StatusCode, header};
-    use serde_json::{Value, json};
+fn response_call(id: &str, name: &str, args: Value) -> String {
+    use serde_json::json;
+    let item = format!("item-{id}");
+    let args = args.to_string();
+    [
+        json!({"type":"response.output_item.added","item":{"type":"function_call","id":item,"call_id":id,"name":name}}),
+        json!({"type":"response.function_call_arguments.done","item_id":item,"arguments":args}),
+        json!({"type":"response.output_item.done","item":{"type":"function_call","id":item,"call_id":id,"name":name,"arguments":args}}),
+    ]
+    .iter()
+    .map(|event| format!("data: {event}\n\n"))
+    .collect()
+}
 
+async fn scripted_responses(
+    workspace: &std::path::Path,
+    responses: impl IntoIterator<Item = (axum::http::StatusCode, String)>,
+) -> (Agent, tokio::task::JoinHandle<()>, Arc<Mutex<Vec<Value>>>) {
+    use axum::http::header;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut route = (*recovery_route()).clone();
     route.endpoint = format!("http://{}/v1/responses", listener.local_addr().unwrap());
@@ -495,40 +509,7 @@ async fn each_iteration_records_its_early_read_once_when_the_call_id_is_reused()
         .bind(route.bind_input().unwrap())
         .unwrap();
 
-    let call = |id: &str, name: &str, args: Value| {
-        let item = format!("item-{id}");
-        let args = args.to_string();
-        [
-            json!({"type":"response.output_item.added","item":{"type":"function_call","id":item,"call_id":id,"name":name}}),
-            json!({"type":"response.function_call_arguments.done","item_id":item,"arguments":args}),
-            json!({"type":"response.output_item.done","item":{"type":"function_call","id":item,"call_id":id,"name":name,"arguments":args}}),
-        ].iter().map(|event| format!("data: {event}\n\n")).collect::<String>()
-    };
-    let read = |offset| {
-        call(
-            "read",
-            "fs__read",
-            json!({"path": "input.txt", "offset": offset, "limit": 1}),
-        )
-    };
-    let write = call(
-        "write",
-        "fs__write",
-        json!({"path": "output.txt", "content": "proposed"}),
-    );
-    let completed =
-        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
-    let responses = Arc::new(Mutex::new(VecDeque::from([
-        (StatusCode::SERVICE_UNAVAILABLE, String::new()),
-        (StatusCode::OK, read(1) + &write + completed),
-        (StatusCode::OK, read(2)),
-        (
-            StatusCode::OK,
-            format!(
-                "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"done\"}}\n\n{completed}"
-            ),
-        ),
-    ])));
+    let responses = Arc::new(Mutex::new(responses.into_iter().collect::<VecDeque<_>>()));
     let requests = Arc::new(Mutex::new(Vec::new()));
     let received = Arc::clone(&requests);
     let app = axum::Router::new().route(
@@ -550,16 +531,103 @@ async fn each_iteration_records_its_early_read_once_when_the_call_id_is_reused()
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    let workspace = tempfile::tempdir().unwrap();
-    std::fs::write(workspace.path().join("input.txt"), "first\nsecond\n").unwrap();
     let mut agent = Agent::for_workspace(
         "model",
         3,
         3,
-        Arc::new(crate::workspace::Workspace::open(workspace.path()).unwrap()),
+        Arc::new(crate::workspace::Workspace::open(workspace).unwrap()),
     );
     agent.set_permission_mode(PermissionMode::Default);
     agent.set_model_route_authority(ModelRoute::new("test", "model"), Arc::new(route));
+    (agent, server, requests)
+}
+
+#[tokio::test]
+async fn output_limit_keeps_the_early_result_and_cancels_the_unstarted_call() {
+    use serde_json::json;
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::write(workspace.path().join("input.txt"), "sample").unwrap();
+    let read = response_call(
+        "read",
+        "fs__read",
+        json!({"path":"input.txt","offset":1,"limit":1}),
+    );
+    let write = response_call(
+        "write",
+        "fs__write",
+        json!({"path":"output.txt","content":"proposed"}),
+    );
+    let limit = json!({"type":"response.incomplete","response":{
+        "status":"incomplete", "incomplete_details":{"reason":"max_output_tokens"}
+    }});
+    let body = format!(
+        "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"checking\"}}\n\n{read}{write}data: {limit}\n\n"
+    );
+    let (mut agent, server, _) =
+        scripted_responses(workspace.path(), [(axum::http::StatusCode::OK, body)]).await;
+    agent.begin_turn(|_| Ok(())).unwrap();
+    let mut cancelled = Vec::new();
+    let reply = crate::session::scheduler::run_turn(
+        &mut agent,
+        "read the file".into(),
+        &Mutex::default(),
+        None,
+        |_| std::future::ready(Ok(())),
+        |event| {
+            if let AgentEvent::ToolCallCancelled { call_id, .. } = event {
+                cancelled.push(call_id);
+            }
+            std::future::ready(Ok(()))
+        },
+        |_| async { panic!("unexpected approval request") },
+        |_, _| Ok(()),
+    )
+    .await
+    .unwrap();
+    server.abort();
+    assert_eq!(reply, "checking");
+    assert_eq!(cancelled, ["write"]);
+    assert!(matches!(agent.history_for_test().as_slice(), [
+        HistoryItem::UserMessage { .. },
+        HistoryItem::AssistantTurn { parts },
+        HistoryItem::ToolOutput { call_id, .. },
+    ] if call_id == "read" && crate::projection::protocol_frames::assistant_parts_calls(parts)
+        .map(|call| call.call_id.as_str()).eq(["read"])));
+}
+
+#[tokio::test]
+async fn each_iteration_records_its_early_read_once_when_the_call_id_is_reused() {
+    use axum::http::StatusCode;
+    use serde_json::json;
+
+    let read = |offset| {
+        response_call(
+            "read",
+            "fs__read",
+            json!({"path": "input.txt", "offset": offset, "limit": 1}),
+        )
+    };
+    let write = response_call(
+        "write",
+        "fs__write",
+        json!({"path": "output.txt", "content": "proposed"}),
+    );
+    let completed =
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+    let responses = [
+        (StatusCode::SERVICE_UNAVAILABLE, String::new()),
+        (StatusCode::OK, read(1) + &write + completed),
+        (StatusCode::OK, read(2)),
+        (
+            StatusCode::OK,
+            format!(
+                "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"done\"}}\n\n{completed}"
+            ),
+        ),
+    ];
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::write(workspace.path().join("input.txt"), "first\nsecond\n").unwrap();
+    let (mut agent, server, requests) = scripted_responses(workspace.path(), responses).await;
     agent.begin_turn(|_| Ok(())).unwrap();
     let mut offsets = Vec::new();
     let mut attempts = Vec::new();
@@ -829,14 +897,7 @@ async fn rejecting_an_incomplete_tool_batch_keeps_a_reasoning_only_turn_out_of_h
         ],
         ..ModelAttemptSnapshot::default()
     };
-    let failure = ModelFailure::new(
-        crate::model::FailurePhase::Decode,
-        crate::model::FailureKind::MalformedResponse,
-    )
-    .with_code("invalid_completions_event");
-    AgentIterationDriver::reject_tool_batch(&mut driver, &partial, &failure)
-        .await
-        .unwrap();
+    assert_eq!(driver.finish_partial_batch(&partial).await.unwrap(), 0);
     assert!(driver.agent.history_for_test().is_empty());
     let cancelled = events
         .lock()

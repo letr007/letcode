@@ -45,12 +45,11 @@ pub(crate) trait AgentIterationDriver: ModelAttemptObserver {
         self.reconcile_pending_tools().await
     }
 
-    async fn reject_tool_batch(
+    async fn finish_partial_batch(
         &mut self,
         _partial: &ModelAttemptSnapshot,
-        _failure: &ModelFailure,
-    ) -> Result<(), ModelFailure> {
-        Ok(())
+    ) -> Result<usize, ModelFailure> {
+        Ok(0)
     }
 
     async fn persist_assistant(&mut self, assistant: &ModelMessage) -> Result<bool, ModelFailure>;
@@ -102,7 +101,10 @@ pub(super) fn failure_with_cleanup(failure: ModelFailure, cleanup: ModelFailure)
 }
 
 pub(crate) enum AgentIterationOutcome {
-    ResponseCompleted(TerminalStatus),
+    ResponseCompleted {
+        terminal: TerminalStatus,
+        tool_calls: usize,
+    },
     ToolBatchCompleted {
         tool_calls: usize,
     },
@@ -164,10 +166,18 @@ pub(crate) async fn run_iteration(
     {
         let failure = tool_limit_failure();
         context.reset_chain().await;
-        if let Err(cleanup) = driver.reject_tool_batch(&result.snapshot, &failure).await {
+        if let Err(cleanup) = driver.finish_partial_batch(&result.snapshot).await {
             return Err(failure_with_cleanup(failure, cleanup).into());
         }
         return Err(failure.into());
+    }
+    if result.terminal == TerminalStatus::Length && tool_calls > 0 {
+        context.reset_chain().await;
+        let tool_calls = driver.finish_partial_batch(&result.snapshot).await?;
+        return Ok(AgentIterationOutcome::ResponseCompleted {
+            terminal: result.terminal,
+            tool_calls,
+        });
     }
 
     match driver.persist_assistant(&result.snapshot.assistant).await {
@@ -188,7 +198,10 @@ pub(crate) async fn run_iteration(
         }
         return Ok(AgentIterationOutcome::ToolBatchCompleted { tool_calls });
     }
-    Ok(AgentIterationOutcome::ResponseCompleted(result.terminal))
+    Ok(AgentIterationOutcome::ResponseCompleted {
+        terminal: result.terminal,
+        tool_calls: 0,
+    })
 }
 
 async fn abort_iteration(

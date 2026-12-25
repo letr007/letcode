@@ -559,42 +559,42 @@ where
             .map(|_| ())
     }
 
-    async fn reject_tool_batch_impl(
+    async fn commit_response(
         &mut self,
-        partial: &ModelAttemptSnapshot,
-        failure: &ModelFailure,
-    ) -> std::result::Result<(), ModelFailure> {
-        let executed = self.async_call_ids();
-        let persist_error = self
-            .persist_partial_assistant_filtered(&partial.assistant, Some(&executed))
-            .await;
-        let reconcile_error = if persist_error.is_ok() || self.attempt_assistant_persisted {
-            self.count_recovered_tool_calls = false;
-            self.reconcile_pending_tools().await.err()
-        } else {
-            self.drain_pending_tools().await.err()
-        };
-        let pending_ordered = self.unexecuted_tool_calls(partial, &executed);
-        let cancel_error = emit_pending_tool_call_cancellations(&pending_ordered, self.on_event)
+        assistant: &ModelMessage,
+        allowed_call_ids: Option<&BTreeSet<String>>,
+    ) -> std::result::Result<bool, ModelFailure> {
+        let recorded = self
+            .record_assistant_turn(assistant, allowed_call_ids)
+            .await?;
+        if let (Some(prepared), Some(usage)) = (&self.prepared, self.usage) {
+            let mut cache_report = prepared.build.cache_usage_report();
+            if self.cache_details_present {
+                cache_report = cache_report.with_actual_cached_tokens(usage.cached_tokens);
+            }
+            cache_report.configured = prepared.telemetry.cache_configured;
+            cache_report.hint_serialized = prepared.telemetry.cache_hint_serialized;
+            cache_report.retention_sent = prepared.telemetry.cache_retention_sent;
+            cache_report.stable_prefix_segments = prepared.telemetry.cache_stable_prefix_segments;
+            cache_report.local_prefix_fingerprint =
+                prepared.telemetry.local_prefix_fingerprint.clone();
+            cache_report.routing_key = prepared.telemetry.routing_key.clone();
+            (self.on_event)(AgentEvent::TokenUsageUpdated {
+                used_tokens: usage.used_tokens,
+                context_window_tokens: usage.context_window_tokens,
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                output_duration_ms: self.output_duration_ms,
+                cached_tokens: usage.cached_tokens,
+                cache_report: Some(cache_report),
+            })
             .await
-            .err()
-            .map(|error| runtime_failure(crate::model::FailurePhase::Finish, error));
-        let errors = [persist_error.err(), reconcile_error, cancel_error]
-            .into_iter()
-            .flatten()
-            .map(|error| error.to_string())
-            .collect::<Vec<_>>();
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(runtime_failure(
-                crate::model::FailurePhase::Finish,
-                format!(
-                    "{failure}; failed to reject tool batch cleanly: {}",
-                    errors.join("; ")
-                ),
-            ))
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         }
+        if let Some(usage) = self.usage {
+            self.agent.install_provider_usage_anchor(usage);
+        }
+        Ok(recorded)
     }
 }
 
@@ -996,12 +996,43 @@ where
             .await
     }
 
-    async fn reject_tool_batch(
+    async fn finish_partial_batch(
         &mut self,
         partial: &ModelAttemptSnapshot,
-        failure: &ModelFailure,
-    ) -> std::result::Result<(), ModelFailure> {
-        self.reject_tool_batch_impl(partial, failure).await
+    ) -> std::result::Result<usize, ModelFailure> {
+        let executed = self.async_call_ids();
+        let persist_error = self
+            .commit_response(&partial.assistant, Some(&executed))
+            .await;
+        let reconcile_error = if persist_error.is_ok() || self.attempt_assistant_persisted {
+            self.count_recovered_tool_calls = false;
+            self.reconcile_pending_tools().await.err()
+        } else {
+            self.drain_pending_tools().await.err()
+        };
+        let pending_ordered = self.unexecuted_tool_calls(partial, &executed);
+        let cancel_error = emit_pending_tool_call_cancellations(&pending_ordered, self.on_event)
+            .await
+            .err()
+            .map(|error| runtime_failure(crate::model::FailurePhase::Finish, error));
+        let errors = [persist_error.err(), reconcile_error, cancel_error]
+            .into_iter()
+            .flatten()
+            .map(|error| error.to_string())
+            .collect::<Vec<_>>();
+        if !errors.is_empty() {
+            return Err(runtime_failure(
+                crate::model::FailurePhase::Finish,
+                format!("failed to finish partial tool batch: {}", errors.join("; ")),
+            ));
+        }
+        if !executed.is_empty() {
+            self.tool_call_count = self.tool_call_count.saturating_add(executed.len());
+            (self.on_event)(AgentEvent::ToolCallBatchFinished)
+                .await
+                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
+        }
+        Ok(executed.len())
     }
 
     async fn interrupt_iteration(
@@ -1062,35 +1093,7 @@ where
         &mut self,
         assistant: &ModelMessage,
     ) -> std::result::Result<bool, ModelFailure> {
-        let recorded = self.record_assistant_turn(assistant, None).await?;
-        if let (Some(prepared), Some(usage)) = (&self.prepared, self.usage) {
-            let mut cache_report = prepared.build.cache_usage_report();
-            if self.cache_details_present {
-                cache_report = cache_report.with_actual_cached_tokens(usage.cached_tokens);
-            }
-            cache_report.configured = prepared.telemetry.cache_configured;
-            cache_report.hint_serialized = prepared.telemetry.cache_hint_serialized;
-            cache_report.retention_sent = prepared.telemetry.cache_retention_sent;
-            cache_report.stable_prefix_segments = prepared.telemetry.cache_stable_prefix_segments;
-            cache_report.local_prefix_fingerprint =
-                prepared.telemetry.local_prefix_fingerprint.clone();
-            cache_report.routing_key = prepared.telemetry.routing_key.clone();
-            (self.on_event)(AgentEvent::TokenUsageUpdated {
-                used_tokens: usage.used_tokens,
-                context_window_tokens: usage.context_window_tokens,
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                output_duration_ms: self.output_duration_ms,
-                cached_tokens: usage.cached_tokens,
-                cache_report: Some(cache_report),
-            })
-            .await
-            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
-        }
-        if let Some(usage) = self.usage {
-            self.agent.install_provider_usage_anchor(usage);
-        }
-        Ok(recorded)
+        self.commit_response(assistant, None).await
     }
 
     async fn execute_tools(
