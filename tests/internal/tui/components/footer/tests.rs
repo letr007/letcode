@@ -201,7 +201,7 @@ fn footer_uses_token_usage_from_active_child_view() {
     );
     state.apply_child_session_event(
         "child-session",
-        crate::tui::SessionEvent::TokenUsage(crate::session::TokenUsageEvent::with_breakdown(
+        crate::session::SessionEvent::TokenUsage(crate::session::TokenUsageEvent::with_breakdown(
             700, 1_000, 600, 100, 0,
         )),
     );

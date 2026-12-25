@@ -595,7 +595,7 @@ impl SessionTransportEventSender {
             return None;
         };
         match command {
-            SessionEngineCommand::Prompt(_) => None,
+            SessionEngineCommand::Request(super::SessionCommand::SubmitPrompt(_)) => None,
             SessionEngineCommand::PeerMessage(peer) => {
                 let mut state = publication.0.lock().expect("session publication poisoned");
                 state.remove(|item| matches!(item, SessionQueueItem::Peer(message) if Arc::ptr_eq(message, peer)));

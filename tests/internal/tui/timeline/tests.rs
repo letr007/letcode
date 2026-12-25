@@ -38,7 +38,7 @@ fn quick_reasoning_completion_keeps_title_transition_until_animation_finishes() 
     let start = std::time::Instant::now();
     let mut timeline = Timeline::new();
     timeline.push_reasoning_delta(ReasoningDeltaEvent::at("reasoning-1", "First", start));
-    timeline.finalize_reasoning(crate::tui::events::ReasoningDoneEvent::at(
+    timeline.finalize_reasoning(crate::session::ReasoningDoneEvent::at(
         "reasoning-1",
         "First",
         start + std::time::Duration::from_millis(20),
@@ -48,7 +48,7 @@ fn quick_reasoning_completion_keeps_title_transition_until_animation_finishes() 
         "Second",
         start + std::time::Duration::from_millis(30),
     ));
-    timeline.finalize_reasoning(crate::tui::events::ReasoningDoneEvent::at(
+    timeline.finalize_reasoning(crate::session::ReasoningDoneEvent::at(
         "reasoning-2",
         "Second",
         start + std::time::Duration::from_millis(50),
@@ -81,14 +81,14 @@ fn reasoning_done_without_delta_refreshes_preceding_compact_item() {
     let start = std::time::Instant::now();
     let mut timeline = Timeline::new();
     timeline.push_reasoning_delta(ReasoningDeltaEvent::at("reasoning-1", "First", start));
-    timeline.finalize_reasoning(crate::tui::events::ReasoningDoneEvent::at(
+    timeline.finalize_reasoning(crate::session::ReasoningDoneEvent::at(
         "reasoning-1",
         "First",
         start + std::time::Duration::from_millis(100),
     ));
     let preceding_revision = timeline.item_revisions()[0];
 
-    timeline.finalize_reasoning(crate::tui::events::ReasoningDoneEvent::at(
+    timeline.finalize_reasoning(crate::session::ReasoningDoneEvent::at(
         "reasoning-without-delta",
         "Second",
         start + std::time::Duration::from_millis(200),
@@ -107,7 +107,7 @@ fn reused_reasoning_item_id_finalizes_the_latest_streaming_item() {
     let start = std::time::Instant::now();
     let mut timeline = Timeline::new();
     timeline.push_reasoning_delta(ReasoningDeltaEvent::at("reused", "First draft", start));
-    timeline.finalize_reasoning(crate::tui::events::ReasoningDoneEvent::at(
+    timeline.finalize_reasoning(crate::session::ReasoningDoneEvent::at(
         "reused",
         "First final",
         start + std::time::Duration::from_millis(100),
@@ -117,7 +117,7 @@ fn reused_reasoning_item_id_finalizes_the_latest_streaming_item() {
         "Second draft",
         start + std::time::Duration::from_millis(200),
     ));
-    timeline.finalize_reasoning(crate::tui::events::ReasoningDoneEvent::at(
+    timeline.finalize_reasoning(crate::session::ReasoningDoneEvent::at(
         "reused",
         "Second final",
         start + std::time::Duration::from_millis(500),
@@ -140,12 +140,12 @@ fn reasoning_done_records_duration_and_missing_start_stays_unknown() {
     let start = std::time::Instant::now();
     let mut timeline = Timeline::new();
     timeline.push_reasoning_delta(ReasoningDeltaEvent::at("reasoning-1", "Draft", start));
-    timeline.finalize_reasoning(crate::tui::events::ReasoningDoneEvent::at(
+    timeline.finalize_reasoning(crate::session::ReasoningDoneEvent::at(
         "reasoning-1",
         "Final",
         start + std::time::Duration::from_millis(725),
     ));
-    timeline.finalize_reasoning(crate::tui::events::ReasoningDoneEvent::at(
+    timeline.finalize_reasoning(crate::session::ReasoningDoneEvent::at(
         "reasoning-without-delta",
         "Recovered",
         start + std::time::Duration::from_secs(1),

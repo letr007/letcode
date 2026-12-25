@@ -743,7 +743,9 @@ mod integration_tests {
                             .is_some_and(|turn| !turn.accepted && turn.error.is_none())
                     );
                     let Some(crate::session::engine::SessionEngineControl::Command(
-                        crate::session::engine::SessionEngineCommand::Prompt(prompt),
+                        crate::session::engine::SessionEngineCommand::Request(
+                            crate::session::SessionCommand::SubmitPrompt(prompt),
+                        ),
                     )) = engine.recv_control().await
                     else {
                         panic!("expected prompt command");

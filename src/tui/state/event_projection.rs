@@ -151,8 +151,8 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
         }
         SessionEvent::Notice(notice) => {
             let kind = match notice.kind {
-                crate::tui::events::NoticeKind::Info => ToastKind::Info,
-                crate::tui::events::NoticeKind::RecoverableError => ToastKind::Error,
+                crate::session::NoticeKind::Info => ToastKind::Info,
+                crate::session::NoticeKind::RecoverableError => ToastKind::Error,
             };
             *projection.toast = Some(ToastState::new(
                 notice.message,
@@ -425,17 +425,17 @@ pub(super) fn project_context_pane(records: &[TranscriptRecord]) -> Result<Conte
 
 pub(super) fn context_update_is_accepted(
     pane: &ContextPaneState,
-    update: &crate::tui::events::RuntimeContextUpdatedEvent,
+    update: &crate::session::RuntimeContextUpdatedEvent,
 ) -> bool {
     let Some(cached) = &pane.runtime_context else {
         return true;
     };
     match update.disposition {
-        crate::tui::events::RuntimeContextDisposition::ReplaceScope => {
+        crate::session::RuntimeContextDisposition::ReplaceScope => {
             cached.session_id != update.context.session_id
                 || update.context.context_scope_revision > cached.context_scope_revision
         }
-        crate::tui::events::RuntimeContextDisposition::Advance => {
+        crate::session::RuntimeContextDisposition::Advance => {
             cached.session_id == update.context.session_id
                 && cached.active_context.branch_id == update.context.active_context.branch_id
                 && cached.context_scope_revision == update.context.context_scope_revision
@@ -447,9 +447,9 @@ pub(super) fn context_update_is_accepted(
 pub(super) fn apply_runtime_context(
     pane: &mut ContextPaneState,
     context: RuntimeActiveContext,
-    disposition: crate::tui::events::RuntimeContextDisposition,
+    disposition: crate::session::RuntimeContextDisposition,
 ) {
-    if disposition == crate::tui::events::RuntimeContextDisposition::ReplaceScope {
+    if disposition == crate::session::RuntimeContextDisposition::ReplaceScope {
         // Inspection is local to a scope. Clear it before the new projection is
         // installed so a coincidental ID cannot carry it across a checkout.
         pane.open_detail = None;
@@ -522,7 +522,7 @@ pub(crate) fn context_dialog_items(context: &ContextPaneState) -> Vec<DialogItem
 
 pub(super) fn rebuild_active_context_picker(
     state: &mut TuiState,
-    disposition: crate::tui::events::RuntimeContextDisposition,
+    disposition: crate::session::RuntimeContextDisposition,
 ) {
     let items = context_dialog_items(state.active_context());
     let Some(dialog) = state
@@ -532,7 +532,7 @@ pub(super) fn rebuild_active_context_picker(
     else {
         return;
     };
-    let preserve = disposition == crate::tui::events::RuntimeContextDisposition::Advance;
+    let preserve = disposition == crate::session::RuntimeContextDisposition::Advance;
     let selected_id = preserve
         .then(|| dialog.selected_item().map(|item| item.id.clone()))
         .flatten();

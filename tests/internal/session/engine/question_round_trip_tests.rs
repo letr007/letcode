@@ -103,14 +103,18 @@ async fn serve_question_stub(listener: tokio::net::TcpListener) -> Vec<serde_jso
 
 #[tokio::test]
 async fn question_tool_round_trip_returns_answers_to_the_model_and_completes_the_turn() {
-    question_round_trip(SessionEngineCommand::Prompt("ask me a question".into())).await;
+    question_round_trip(SessionEngineCommand::Request(
+        crate::session::SessionCommand::SubmitPrompt("ask me a question".into()),
+    ))
+    .await;
 }
 
 #[tokio::test]
 async fn background_results_can_start_an_interactive_turn() {
-    question_round_trip(SessionEngineCommand::ContinueSession(BackgroundCompletion::Subagent(
-        Err("the background task could not finish".into()),
-    ))).await;
+    question_round_trip(SessionEngineCommand::ContinueSession(
+        BackgroundCompletion::Subagent(Err("the background task could not finish".into())),
+    ))
+    .await;
 }
 
 async fn question_round_trip(trigger: SessionEngineCommand) {
@@ -184,7 +188,13 @@ tools = true
         let mut engine_tasks = JoinSet::new();
         let manager = settings.manager.clone();
         let lease = Lease(SessionEngineIngress::new(
-            transcript.lock().unwrap().session_id().to_owned(), manager.clone(), events.clone(), Publication::new(SessionView::new(Default::default())), control.clone(), runtime.clone(), std::sync::Weak::new(),
+            transcript.lock().unwrap().session_id().to_owned(),
+            manager.clone(),
+            events.clone(),
+            Publication::new(SessionView::new(Default::default())),
+            control.clone(),
+            runtime.clone(),
+            std::sync::Weak::new(),
         ));
         engine_tasks.spawn(runtime::run(
             agent,
@@ -210,9 +220,12 @@ tools = true
                     assert_eq!(request, expected_question_request());
                     question_requests += 1;
                     manager
-                        .answer_question(id, QuestionResponse {
-                            answers: vec![vec!["Local".into()]],
-                        })
+                        .answer_question(
+                            id,
+                            QuestionResponse {
+                                answers: vec![vec!["Local".into()]],
+                            },
+                        )
                         .expect("question answer accepted");
                 }
                 SessionTransportEvent::TurnFinished { outcome } => {

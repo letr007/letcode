@@ -1,5 +1,6 @@
 use super::*;
-use crate::tui::{AppPhase, PermissionRequestEvent};
+use crate::session::PermissionRequestEvent;
+use crate::tui::AppPhase;
 use crate::user_content::UserAttachment;
 use crossterm::event::MouseButton;
 

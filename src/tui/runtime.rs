@@ -23,7 +23,6 @@ use crate::user_content::{UserAttachment, UserMessageSubmission};
 use crate::command::{ThoughtsDisplayMode, ToolsDisplayMode};
 
 use super::catalog::{mcp_dialog_items, mcp_tool_dialog_items, skill_dialog_items};
-use super::events::{ErrorEvent, SessionEvent};
 use super::help::HelpState;
 use super::input::{
     InputAction, apply_edit_action, map_key_event, map_mouse_event, map_paste_event,
@@ -48,6 +47,7 @@ use crate::session::{
     SessionEngineIngress, SessionInstanceId, SessionManager, SessionQueue, SessionQueueItem,
     SessionResumeSource, SessionSetting, SessionTransportEvent,
 };
+use crate::session::{ErrorEvent, SessionCommand, SessionEvent};
 use assistant::{
     AssistantDeltaStream, AssistantTypewriter, assistant_delta_event, assistant_delta_parts,
     assistant_stream_end,
@@ -87,8 +87,6 @@ mod queued_prompt;
 #[cfg(test)]
 #[path = "../../tests/internal/tui/runtime/session_cleanup.rs"]
 mod session_cleanup;
-#[path = "runtime/session_command_adapter.rs"]
-mod session_command_adapter;
 #[path = "runtime/session_dialog.rs"]
 mod session_dialog;
 #[path = "runtime/session_picker.rs"]
@@ -146,9 +144,6 @@ impl SessionEventBudget {
     }
 }
 
-/// Compatibility alias: session commands are owned by the backend boundary.
-pub type RuntimeCommand = crate::session::SessionCommand;
-
 fn child_navigation_anchor(state: &TuiState) -> Option<String> {
     state
         .child_view_metadata()
@@ -158,7 +153,7 @@ fn child_navigation_anchor(state: &TuiState) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SubmittedCommand {
     LocalOnly,
-    Runtime(RuntimeCommand),
+    Runtime(SessionCommand),
 }
 
 enum SessionDeleteOutcome {
@@ -1678,7 +1673,7 @@ impl TuiRuntime {
         self.state.timeline.remove_queued_user_message_previews();
     }
 
-    pub fn handle_input_action(&mut self, action: InputAction) -> Result<Option<RuntimeCommand>> {
+    pub fn handle_input_action(&mut self, action: InputAction) -> Result<Option<SessionCommand>> {
         if !matches!(
             action,
             InputAction::Interrupt
@@ -1842,15 +1837,15 @@ impl TuiRuntime {
                     CHILD_NAVIGATION_PREFIX_TIMEOUT_TICKS;
                 Ok(None)
             }
-            InputAction::ChildFirst => Ok(Some(RuntimeCommand::ViewChild {
+            InputAction::ChildFirst => Ok(Some(SessionCommand::ViewChild {
                 navigation: SharedChildNavigation::First,
                 anchor_child_session_id: None,
             })),
-            InputAction::ChildNext => Ok(Some(RuntimeCommand::ViewChild {
+            InputAction::ChildNext => Ok(Some(SessionCommand::ViewChild {
                 navigation: SharedChildNavigation::Next,
                 anchor_child_session_id: None,
             })),
-            InputAction::ChildPrev => Ok(Some(RuntimeCommand::ViewChild {
+            InputAction::ChildPrev => Ok(Some(SessionCommand::ViewChild {
                 navigation: SharedChildNavigation::Prev,
                 anchor_child_session_id: None,
             })),
@@ -1874,7 +1869,7 @@ impl TuiRuntime {
                 if self.state.is_read_only_child_view() {
                     self.state.restore_parent_timeline_view();
                 }
-                Ok(Some(RuntimeCommand::ViewParent))
+                Ok(Some(SessionCommand::ViewParent))
             }
             InputAction::QuestionPrevTab => {
                 if let Some(question) = self.state.pending_question.as_mut() {
@@ -2454,15 +2449,15 @@ impl TuiRuntime {
         self.engine_turn_is_active() || self.state.has_running_child_session()
     }
 
-    fn history_command_is_unavailable(&self, command: &crate::session::SessionCommand) -> bool {
+    fn history_command_is_unavailable(&self, command: &SessionCommand) -> bool {
         matches!(
             command,
-            crate::session::SessionCommand::ShowHistoryTree
-                | crate::session::SessionCommand::Undo
-                | crate::session::SessionCommand::Redo
-                | crate::session::SessionCommand::NavigateHistory { .. }
-                | crate::session::SessionCommand::SelectHistoryEntry { .. }
-                | crate::session::SessionCommand::SubmitPromptFromHistory { .. }
+            SessionCommand::ShowHistoryTree
+                | SessionCommand::Undo
+                | SessionCommand::Redo
+                | SessionCommand::NavigateHistory { .. }
+                | SessionCommand::SelectHistoryEntry { .. }
+                | SessionCommand::SubmitPromptFromHistory { .. }
         ) && self.history_navigation_is_unavailable()
     }
 
@@ -2473,7 +2468,7 @@ impl TuiRuntime {
             || !self.queued_prompts.is_empty()
     }
 
-    fn handle_submit(&mut self) -> Result<Option<RuntimeCommand>> {
+    fn handle_submit(&mut self) -> Result<Option<SessionCommand>> {
         if self.state.pending_permission.is_some() || self.state.pending_question.is_some() {
             return Ok(None);
         }
@@ -2542,7 +2537,7 @@ impl TuiRuntime {
         }
         let active_turn_disposition = session_command
             .as_ref()
-            .map(crate::session::SessionCommand::active_turn_disposition);
+            .map(SessionCommand::active_turn_disposition);
         let active_turn_local_rejected = matches!(
             &parsed_command,
             Ok(CommandIntent::Exit | CommandIntent::ResumeShow)
@@ -2577,7 +2572,7 @@ impl TuiRuntime {
                 {
                     let submission = UserMessageSubmission::new(next_submission_id(), content);
                     self.record_prompt_submission(submission.clone(), true);
-                    return Ok(Some(RuntimeCommand::SubmitPrompt(submission)));
+                    return Ok(Some(SessionCommand::SubmitPrompt(submission)));
                 }
                 Some(crate::session::ActiveTurnCommandDisposition::Reject)
                 | Some(crate::session::ActiveTurnCommandDisposition::Interrupt)
@@ -2612,7 +2607,7 @@ impl TuiRuntime {
         let submission = UserMessageSubmission::new(next_submission_id(), content);
         self.record_prompt_submission(submission.clone(), false);
 
-        Ok(Some(RuntimeCommand::SubmitPrompt(submission)))
+        Ok(Some(SessionCommand::SubmitPrompt(submission)))
     }
 
     fn select_session_draft(&mut self, id: &str) {
@@ -2733,7 +2728,7 @@ impl TuiRuntime {
         self.input_history.draft = None;
     }
 
-    fn handle_shell_submit(&mut self) -> Result<Option<RuntimeCommand>> {
+    fn handle_shell_submit(&mut self) -> Result<Option<SessionCommand>> {
         let command = self
             .state
             .input_buffer
@@ -2765,7 +2760,7 @@ impl TuiRuntime {
             next_submission_id()
         );
         self.record_shell_submission(&command);
-        Ok(Some(RuntimeCommand::RunShell { id, command }))
+        Ok(Some(SessionCommand::RunShell { id, command }))
     }
 
     fn record_shell_submission(&mut self, command: &str) {
@@ -2803,7 +2798,7 @@ impl TuiRuntime {
         self.state.toast = None;
     }
 
-    fn remove_last_queued_prompt(&mut self) -> Option<RuntimeCommand> {
+    fn remove_last_queued_prompt(&mut self) -> Option<SessionCommand> {
         if self.state.is_read_only_child_view() {
             return None;
         }
@@ -2812,19 +2807,19 @@ impl TuiRuntime {
             return None;
         }
 
-        Some(RuntimeCommand::CancelQueuedPrompt(prompt.id.clone()))
+        Some(SessionCommand::CancelQueuedPrompt(prompt.id.clone()))
     }
 
-    fn handle_cancel_user_shell(&mut self) -> Result<Option<RuntimeCommand>> {
+    fn handle_cancel_user_shell(&mut self) -> Result<Option<SessionCommand>> {
         let Some(id) = self.active_user_shells.last().cloned() else {
             return Ok(None);
         };
         self.state
             .show_toast(self.state.t("runtime.cancelling_shell"), ToastKind::Info);
-        Ok(Some(RuntimeCommand::CancelShell { id }))
+        Ok(Some(SessionCommand::CancelShell { id }))
     }
 
-    fn handle_interrupt(&mut self) -> Result<Option<RuntimeCommand>> {
+    fn handle_interrupt(&mut self) -> Result<Option<SessionCommand>> {
         if !self.has_cancellable_work() {
             self.interrupt_confirmation_pending = false;
             return Ok(None);
@@ -2845,10 +2840,10 @@ impl TuiRuntime {
         self.state.seal_active_reasoning(std::time::Instant::now());
         self.state
             .show_toast(self.state.t("runtime.interrupting"), ToastKind::Info);
-        Ok(Some(RuntimeCommand::Interrupt))
+        Ok(Some(SessionCommand::Interrupt))
     }
 
-    fn handle_shortcut_command(&mut self, intent: CommandIntent) -> Result<Option<RuntimeCommand>> {
+    fn handle_shortcut_command(&mut self, intent: CommandIntent) -> Result<Option<SessionCommand>> {
         self.handle_parsed_command(Ok(intent))?;
         Ok(None)
     }
@@ -2935,9 +2930,9 @@ impl TuiRuntime {
 
     fn handle_backend_session_command(
         &mut self,
-        command: crate::session::SessionCommand,
+        command: SessionCommand,
     ) -> Result<Option<SubmittedCommand>> {
-        use crate::session::SessionCommand;
+        use SessionCommand;
 
         match command {
             SessionCommand::SubmitPrompt(_) | SessionCommand::SubmitPromptFromHistory { .. } => {
@@ -2951,10 +2946,10 @@ impl TuiRuntime {
                 Ok(Some(SubmittedCommand::Runtime(command)))
             }
             SessionCommand::ToggleFastMode => Ok(Some(SubmittedCommand::Runtime(
-                RuntimeCommand::ToggleFastMode,
+                SessionCommand::ToggleFastMode,
             ))),
             SessionCommand::SetFastMode(tier) => Ok(Some(SubmittedCommand::Runtime(
-                RuntimeCommand::SetFastMode(tier),
+                SessionCommand::SetFastMode(tier),
             ))),
             SessionCommand::SetReasoningEffort(effort) => {
                 Ok(Some(self.set_reasoning_effort_command(effort)))
@@ -2963,14 +2958,14 @@ impl TuiRuntime {
                 Ok(Some(self.set_permission_mode_command(mode)))
             }
             SessionCommand::SetFakeClient(client) => Ok(Some(SubmittedCommand::Runtime(
-                RuntimeCommand::SetFakeClient(client),
+                SessionCommand::SetFakeClient(client),
             ))),
-            SessionCommand::Compact => Ok(Some(SubmittedCommand::Runtime(RuntimeCommand::Compact))),
+            SessionCommand::Compact => Ok(Some(SubmittedCommand::Runtime(SessionCommand::Compact))),
             SessionCommand::ShowHistoryTree => Ok(Some(SubmittedCommand::Runtime(
-                RuntimeCommand::ShowHistoryTree,
+                SessionCommand::ShowHistoryTree,
             ))),
-            SessionCommand::Undo => Ok(Some(SubmittedCommand::Runtime(RuntimeCommand::Undo))),
-            SessionCommand::Redo => Ok(Some(SubmittedCommand::Runtime(RuntimeCommand::Redo))),
+            SessionCommand::Undo => Ok(Some(SubmittedCommand::Runtime(SessionCommand::Undo))),
+            SessionCommand::Redo => Ok(Some(SubmittedCommand::Runtime(SessionCommand::Redo))),
             command @ (SessionCommand::NavigateHistory { .. }
             | SessionCommand::SelectHistoryEntry { .. }) => {
                 Ok(Some(SubmittedCommand::Runtime(command)))
@@ -2980,14 +2975,14 @@ impl TuiRuntime {
                 self.state
                     .show_toast(self.state.t("runtime.resuming_session"), ToastKind::Info);
                 Ok(Some(SubmittedCommand::Runtime(
-                    RuntimeCommand::ResumeSession(session_id),
+                    SessionCommand::ResumeSession(session_id),
                 )))
             }
             SessionCommand::RenameSession(title) => Ok(Some(SubmittedCommand::Runtime(
-                RuntimeCommand::RenameSession(title),
+                SessionCommand::RenameSession(title),
             ))),
             SessionCommand::NewSession => {
-                Ok(Some(SubmittedCommand::Runtime(RuntimeCommand::NewSession)))
+                Ok(Some(SubmittedCommand::Runtime(SessionCommand::NewSession)))
             }
             SessionCommand::ViewChild {
                 navigation,
@@ -3000,14 +2995,14 @@ impl TuiRuntime {
                     && self.state.transcript_view.is_child()
                 {
                     self.state.restore_parent_timeline_view();
-                    Ok(Some(SubmittedCommand::Runtime(RuntimeCommand::ViewParent)))
+                    Ok(Some(SubmittedCommand::Runtime(SessionCommand::ViewParent)))
                 } else {
                     let navigation = if navigation == SharedChildNavigation::Toggle {
                         SharedChildNavigation::First
                     } else {
                         navigation
                     };
-                    Ok(Some(SubmittedCommand::Runtime(RuntimeCommand::ViewChild {
+                    Ok(Some(SubmittedCommand::Runtime(SessionCommand::ViewChild {
                         navigation,
                         anchor_child_session_id,
                     })))
@@ -3017,16 +3012,16 @@ impl TuiRuntime {
                 if self.state.transcript_view.is_child() {
                     self.state.restore_parent_timeline_view();
                 }
-                Ok(Some(SubmittedCommand::Runtime(RuntimeCommand::ViewParent)))
+                Ok(Some(SubmittedCommand::Runtime(SessionCommand::ViewParent)))
             }
             SessionCommand::ToggleMcpServer(server_name) => Ok(Some(SubmittedCommand::Runtime(
-                RuntimeCommand::ToggleMcpServer(server_name),
+                SessionCommand::ToggleMcpServer(server_name),
             ))),
             SessionCommand::CancelQueuedPrompt(submission_id) => Ok(Some(
-                SubmittedCommand::Runtime(RuntimeCommand::CancelQueuedPrompt(submission_id)),
+                SubmittedCommand::Runtime(SessionCommand::CancelQueuedPrompt(submission_id)),
             )),
             SessionCommand::Interrupt => {
-                Ok(Some(SubmittedCommand::Runtime(RuntimeCommand::Interrupt)))
+                Ok(Some(SubmittedCommand::Runtime(SessionCommand::Interrupt)))
             }
         }
     }
@@ -3286,7 +3281,7 @@ impl TuiRuntime {
         &mut self,
         client: Option<crate::fake::FakeClient>,
     ) -> SubmittedCommand {
-        SubmittedCommand::Runtime(RuntimeCommand::SetFakeClient(client))
+        SubmittedCommand::Runtime(SessionCommand::SetFakeClient(client))
     }
 
     fn show_theme_dialog(&mut self) {
@@ -3532,7 +3527,7 @@ impl TuiRuntime {
         }
     }
 
-    fn handle_dialog_accept(&mut self) -> Result<Option<RuntimeCommand>> {
+    fn handle_dialog_accept(&mut self) -> Result<Option<SessionCommand>> {
         if let Some(dialog) = self.state.dialog()
             && dialog.kind == DialogKind::SessionRename
         {
@@ -3547,7 +3542,7 @@ impl TuiRuntime {
                 return Ok(None);
             }
             self.state.close_dialog();
-            return Ok(Some(RuntimeCommand::RenameSession(title)));
+            return Ok(Some(SessionCommand::RenameSession(title)));
         }
 
         let Some((kind, selected)) = self.state.dialog().and_then(|dialog| {
@@ -3563,13 +3558,11 @@ impl TuiRuntime {
         match kind {
             DialogKind::ModelPicker => {
                 self.state.close_dialog();
-                self.handle_backend_session_command(crate::session::SessionCommand::SetModel(
-                    selected.id,
-                ))
-                .map(|command| match command {
-                    Some(SubmittedCommand::Runtime(command)) => Some(command),
-                    Some(SubmittedCommand::LocalOnly) | None => None,
-                })
+                self.handle_backend_session_command(SessionCommand::SetModel(selected.id))
+                    .map(|command| match command {
+                        Some(SubmittedCommand::Runtime(command)) => Some(command),
+                        Some(SubmittedCommand::LocalOnly) | None => None,
+                    })
             }
             DialogKind::AgentPicker => {
                 self.show_expert_model_dialog(selected.id)?;
@@ -3601,7 +3594,7 @@ impl TuiRuntime {
                 let query = dialog.expert_primary_query.clone().unwrap_or_default();
                 let selected_agent = dialog.expert_primary_selected_agent.clone();
                 self.show_agents_dialog_with_state(query, selected_agent);
-                Ok(Some(RuntimeCommand::SetExpertAllowedModels {
+                Ok(Some(SessionCommand::SetExpertAllowedModels {
                     agent_name,
                     model_ids,
                     fallback_to_main,
@@ -3619,7 +3612,7 @@ impl TuiRuntime {
                     "yolo" => PermissionMode::Yolo,
                     _ => PermissionMode::Default,
                 };
-                Ok(Some(RuntimeCommand::SetPermissionMode(mode)))
+                Ok(Some(SessionCommand::SetPermissionMode(mode)))
             }
             DialogKind::ReasoningPicker => {
                 self.state.close_dialog();
@@ -3631,7 +3624,7 @@ impl TuiRuntime {
                     );
                     return Ok(None);
                 }
-                Ok(Some(RuntimeCommand::SetReasoningEffort(effort)))
+                Ok(Some(SessionCommand::SetReasoningEffort(effort)))
             }
             DialogKind::DisplayPicker => {
                 self.state.close_dialog();
@@ -3655,7 +3648,7 @@ impl TuiRuntime {
                 let Some(tier) = tier else {
                     return Ok(None);
                 };
-                Ok(Some(RuntimeCommand::SetFastMode(tier)))
+                Ok(Some(SessionCommand::SetFastMode(tier)))
             }
             DialogKind::FakePicker => {
                 self.state.close_dialog();
@@ -3669,9 +3662,9 @@ impl TuiRuntime {
                 self.state.close_dialog();
                 if self.state.session_id.as_deref() == Some(selected.id.as_str()) {
                     self.state.restore_parent_timeline_view();
-                    Ok(Some(RuntimeCommand::ViewParent))
+                    Ok(Some(SessionCommand::ViewParent))
                 } else {
-                    Ok(Some(RuntimeCommand::ViewChild {
+                    Ok(Some(SessionCommand::ViewChild {
                         navigation: SharedChildNavigation::Session(selected.id),
                         anchor_child_session_id: None,
                     }))
@@ -3679,7 +3672,7 @@ impl TuiRuntime {
             }
             DialogKind::SessionPicker => {
                 self.state.close_dialog();
-                Ok(Some(RuntimeCommand::ResumeSession(selected.id)))
+                Ok(Some(SessionCommand::ResumeSession(selected.id)))
             }
             DialogKind::SessionRename => {
                 unreachable!("session rename is handled before selection")
@@ -3708,7 +3701,7 @@ impl TuiRuntime {
                     return Ok(None);
                 }
                 self.state.close_dialog();
-                Ok(Some(RuntimeCommand::SelectHistoryEntry {
+                Ok(Some(SessionCommand::SelectHistoryEntry {
                     entry_id: selected.id,
                 }))
             }
@@ -3798,7 +3791,7 @@ impl TuiRuntime {
     }
 
     fn set_permission_mode_command(&mut self, mode: PermissionMode) -> SubmittedCommand {
-        SubmittedCommand::Runtime(RuntimeCommand::SetPermissionMode(mode))
+        SubmittedCommand::Runtime(SessionCommand::SetPermissionMode(mode))
     }
 
     fn set_reasoning_effort_command(&mut self, effort: ModelReasoningEffort) -> SubmittedCommand {
@@ -3808,16 +3801,16 @@ impl TuiRuntime {
             );
             return SubmittedCommand::LocalOnly;
         }
-        SubmittedCommand::Runtime(RuntimeCommand::SetReasoningEffort(effort))
+        SubmittedCommand::Runtime(SessionCommand::SetReasoningEffort(effort))
     }
 
-    fn cycle_reasoning_effort_command(&mut self) -> Option<RuntimeCommand> {
+    fn cycle_reasoning_effort_command(&mut self) -> Option<SessionCommand> {
         let efforts = self.active_reasoning_efforts();
         let Some(next) = next_reasoning_effort(&efforts, self.current_reasoning_effort()) else {
             self.push_command_notice(self.state.t("runtime.no_configurable_reasoning"));
             return None;
         };
-        Some(RuntimeCommand::SetReasoningEffort(next))
+        Some(SessionCommand::SetReasoningEffort(next))
     }
 
     fn active_reasoning_efforts(&self) -> Vec<ModelReasoningEffort> {
@@ -4123,7 +4116,7 @@ impl TuiRuntime {
         attached
     }
 
-    pub(crate) fn paste_text(&mut self, text: String) -> Result<Option<RuntimeCommand>> {
+    pub(crate) fn paste_text(&mut self, text: String) -> Result<Option<SessionCommand>> {
         if self.accepts_file_attachments()
             && let Some(paths) = dropped_file_paths(&text)
             && self.attach_files(&paths)
@@ -4531,7 +4524,7 @@ pub async fn run_tui(
             runtime.state.show_toast(message, ToastKind::Info);
             command_dispatch::dispatch_command(
                 &mut runtime,
-                RuntimeCommand::ResumeSession(session_id),
+                SessionCommand::ResumeSession(session_id),
                 &ingress,
                 true,
             );

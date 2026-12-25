@@ -289,7 +289,7 @@ impl TuiRuntime {
             return Ok(Some(SubmittedCommand::LocalOnly));
         };
 
-        Ok(Some(SubmittedCommand::Runtime(RuntimeCommand::SetModel(
+        Ok(Some(SubmittedCommand::Runtime(SessionCommand::SetModel(
             model.id,
         ))))
     }

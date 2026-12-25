@@ -3,25 +3,18 @@
 use super::*;
 use std::collections::VecDeque;
 
-/// Backend-private command payload for the session executor.
-///
-/// This is intentionally crate-private: frontend code submits
-/// [`SessionCommand`] through [`SessionEngineIngress`] instead.
 #[derive(Debug)]
 pub(crate) enum SessionEngineCommand {
+    Request(SessionCommand),
     IdleRequest {
         command: SessionCommand,
         reply: tokio::sync::oneshot::Sender<Result<()>>,
     },
     ConfigUpdate(crate::configuration::ConfigUpdate),
-    Prompt(crate::user_content::UserMessageSubmission),
     RunShell {
         id: String,
         command: String,
         reply: Option<tokio::sync::oneshot::Sender<Result<()>>>,
-    },
-    CancelShell {
-        id: String,
     },
     UserShellFinished {
         session_id: String,
@@ -49,41 +42,13 @@ pub(crate) enum SessionEngineCommand {
         generation: u64,
     },
     ContinueSession(BackgroundCompletion),
-    Compact,
-    ShowHistoryTree,
     SelectHistoryEntry {
+        session_id: String,
         entry_id: String,
-        reply: Option<(
-            String,
+        reply:
             tokio::sync::oneshot::Sender<Result<Option<crate::user_content::UserMessageContent>>>,
-        )>,
     },
-    Undo,
-    Redo,
-    NavigateHistory {
-        target_entry_id: String,
-    },
-    ViewChild {
-        navigation: crate::session::ChildNavigation,
-        anchor_child_session_id: Option<String>,
-    },
-    ViewParent,
-    SetPermissionMode(crate::permission::PermissionMode),
-    SetModel(String),
-    SetExpertAllowedModels {
-        agent_name: String,
-        model_ids: Vec<String>,
-        fallback_to_main: Option<bool>,
-    },
-    ToggleFastMode,
-    SetFastMode(Option<crate::fast_mode::FastModeTier>),
-    SetReasoningEffort(crate::request_builder::ModelReasoningEffort),
-    SetFakeClient(Option<crate::fake::FakeClient>),
-    ResumeSession(String),
-    RenameSession(String),
-    NewSession,
     DeleteCurrentSession,
-    ToggleMcpServer(String),
     #[cfg(test)]
     InspectHistory(tokio::sync::oneshot::Sender<Vec<crate::request_builder::HistoryItem>>),
 }
@@ -104,9 +69,7 @@ impl SessionEngineCommand {
             return Self::IdleRequest { command, reply };
         }
         match command {
-            SessionCommand::SubmitPrompt(prompt) => Self::Prompt(prompt),
             SessionCommand::RunShell { id, command } => Self::RunShell { id, command, reply },
-            SessionCommand::CancelShell { id } => Self::CancelShell { id },
             SessionCommand::SubmitPromptFromHistory {
                 target_entry_id,
                 prompt,
@@ -121,45 +84,7 @@ impl SessionEngineCommand {
                     reply,
                 })
             }
-            SessionCommand::Compact => Self::Compact,
-            SessionCommand::ShowHistoryTree => Self::ShowHistoryTree,
-            SessionCommand::Undo => Self::Undo,
-            SessionCommand::SelectHistoryEntry { entry_id } => Self::SelectHistoryEntry {
-                entry_id,
-                reply: None,
-            },
-            SessionCommand::Redo => Self::Redo,
-            SessionCommand::NavigateHistory { target_entry_id } => {
-                Self::NavigateHistory { target_entry_id }
-            }
-            SessionCommand::ViewChild {
-                navigation,
-                anchor_child_session_id,
-            } => Self::ViewChild {
-                navigation,
-                anchor_child_session_id,
-            },
-            SessionCommand::ViewParent => Self::ViewParent,
-            SessionCommand::SetPermissionMode(mode) => Self::SetPermissionMode(mode),
-            SessionCommand::SetModel(model) => Self::SetModel(model),
-            SessionCommand::SetExpertAllowedModels {
-                agent_name,
-                model_ids,
-                fallback_to_main,
-            } => Self::SetExpertAllowedModels {
-                agent_name,
-                model_ids,
-                fallback_to_main,
-            },
-            SessionCommand::ToggleFastMode => Self::ToggleFastMode,
-            SessionCommand::SetFastMode(tier) => Self::SetFastMode(tier),
-            SessionCommand::SetReasoningEffort(effort) => Self::SetReasoningEffort(effort),
-            SessionCommand::SetFakeClient(client) => Self::SetFakeClient(client),
-            SessionCommand::ResumeSession(session_id) => Self::ResumeSession(session_id),
-            SessionCommand::RenameSession(title) => Self::RenameSession(title),
-            SessionCommand::NewSession => Self::NewSession,
-            SessionCommand::ToggleMcpServer(server_name) => Self::ToggleMcpServer(server_name),
-            SessionCommand::Interrupt => unreachable!("interrupt has its own ingress intent"),
+            command => Self::Request(command),
         }
     }
 }
@@ -172,100 +97,6 @@ pub(crate) enum SessionEngineControl {
     Shutdown,
 }
 
-/// Map private session transport commands that the session coordinator owns as idle work.
-pub(crate) fn session_engine_command_as_session_command(
-    command: &SessionEngineCommand,
-) -> Option<crate::session::SessionCommand> {
-    match command {
-        SessionEngineCommand::IdleRequest { command, .. } => Some(command.clone()),
-        SessionEngineCommand::ShowHistoryTree => {
-            Some(crate::session::SessionCommand::ShowHistoryTree)
-        }
-        SessionEngineCommand::Undo => Some(crate::session::SessionCommand::Undo),
-        SessionEngineCommand::SelectHistoryEntry { entry_id, .. } => {
-            Some(crate::session::SessionCommand::SelectHistoryEntry {
-                entry_id: entry_id.clone(),
-            })
-        }
-        SessionEngineCommand::Redo => Some(crate::session::SessionCommand::Redo),
-        SessionEngineCommand::NavigateHistory { target_entry_id } => {
-            Some(crate::session::SessionCommand::NavigateHistory {
-                target_entry_id: target_entry_id.clone(),
-            })
-        }
-        SessionEngineCommand::SetPermissionMode(mode) => {
-            Some(crate::session::SessionCommand::SetPermissionMode(*mode))
-        }
-        SessionEngineCommand::ToggleFastMode => {
-            Some(crate::session::SessionCommand::ToggleFastMode)
-        }
-        SessionEngineCommand::SetFastMode(tier) => {
-            Some(crate::session::SessionCommand::SetFastMode(*tier))
-        }
-        SessionEngineCommand::SetReasoningEffort(effort) => Some(
-            crate::session::SessionCommand::SetReasoningEffort(effort.clone()),
-        ),
-        SessionEngineCommand::SetFakeClient(client) => {
-            Some(crate::session::SessionCommand::SetFakeClient(*client))
-        }
-        SessionEngineCommand::ViewParent => Some(crate::session::SessionCommand::ViewParent),
-        SessionEngineCommand::ViewChild {
-            navigation,
-            anchor_child_session_id,
-        } => Some(crate::session::SessionCommand::ViewChild {
-            navigation: navigation.clone(),
-            anchor_child_session_id: anchor_child_session_id.clone(),
-        }),
-        SessionEngineCommand::RunShell { id, command, .. } => Some(SessionCommand::RunShell {
-            id: id.clone(),
-            command: command.clone(),
-        }),
-        SessionEngineCommand::CancelShell { id } => {
-            Some(SessionCommand::CancelShell { id: id.clone() })
-        }
-        SessionEngineCommand::ConfigUpdate(_)
-        | SessionEngineCommand::UserShellFinished { .. }
-        | SessionEngineCommand::BackgroundSubagentCompleted { .. }
-        | SessionEngineCommand::BackgroundShellCompleted { .. }
-        | SessionEngineCommand::ContinueSession(_) => None,
-        SessionEngineCommand::Compact => Some(crate::session::SessionCommand::Compact),
-        SessionEngineCommand::SetModel(model) => {
-            Some(crate::session::SessionCommand::SetModel(model.clone()))
-        }
-        SessionEngineCommand::SetExpertAllowedModels {
-            agent_name,
-            model_ids,
-            fallback_to_main,
-        } => Some(crate::session::SessionCommand::SetExpertAllowedModels {
-            agent_name: agent_name.clone(),
-            model_ids: model_ids.clone(),
-            fallback_to_main: *fallback_to_main,
-        }),
-        SessionEngineCommand::ResumeSession(session_id) => Some(
-            crate::session::SessionCommand::ResumeSession(session_id.clone()),
-        ),
-        SessionEngineCommand::RenameSession(title) => {
-            Some(crate::session::SessionCommand::RenameSession(title.clone()))
-        }
-        SessionEngineCommand::NewSession | SessionEngineCommand::DeleteCurrentSession => {
-            Some(crate::session::SessionCommand::NewSession)
-        }
-        SessionEngineCommand::ToggleMcpServer(server_name) => Some(
-            crate::session::SessionCommand::ToggleMcpServer(server_name.clone()),
-        ),
-        SessionEngineCommand::CancelQueuedPrompt(request) => Some(
-            crate::session::SessionCommand::CancelQueuedPrompt(request.submission_id.clone()),
-        ),
-        SessionEngineCommand::Prompt(_)
-        | SessionEngineCommand::SubmitPromptFromHistory { .. }
-        | SessionEngineCommand::CancelPrompt(_)
-        | SessionEngineCommand::PeerMessage(_)
-        | SessionEngineCommand::SwarmMessageReady { .. } => None,
-        #[cfg(test)]
-        SessionEngineCommand::InspectHistory(_) => None,
-    }
-}
-
 pub(crate) fn send_setting_change_failed(
     session_transport_tx: &SessionTransportEventSender,
     command: crate::session::SessionCommand,
@@ -274,12 +105,6 @@ pub(crate) fn send_setting_change_failed(
     let message = message.into();
     let _ = session_transport_tx.send(SessionTransportEvent::SettingChangeFailed { command });
     let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(message)));
-}
-
-pub(crate) fn session_engine_command_as_idle_session_command(
-    command: &SessionEngineCommand,
-) -> Option<crate::session::SessionCommand> {
-    session_engine_command_as_session_command(command).filter(|command| command.schedule().idle)
 }
 
 pub(super) enum ActiveSessionOperation<T> {
@@ -321,15 +146,19 @@ fn active_disposition(
     command: &SessionEngineCommand,
 ) -> crate::session::ActiveTurnCommandDisposition {
     use crate::session::ActiveTurnCommandDisposition;
-    if matches!(
-        command,
+    match command {
+        SessionEngineCommand::Request(request)
+        | SessionEngineCommand::IdleRequest {
+            command: request, ..
+        } => request.active_turn_disposition(),
         SessionEngineCommand::SubmitPromptFromHistory { .. }
-    ) {
-        return ActiveTurnCommandDisposition::Reject;
+        | SessionEngineCommand::SelectHistoryEntry { .. }
+        | SessionEngineCommand::DeleteCurrentSession => ActiveTurnCommandDisposition::Reject,
+        SessionEngineCommand::RunShell { .. }
+        | SessionEngineCommand::CancelQueuedPrompt(_)
+        | SessionEngineCommand::UserShellFinished { .. } => ActiveTurnCommandDisposition::Immediate,
+        _ => ActiveTurnCommandDisposition::Defer,
     }
-    session_engine_command_as_session_command(command)
-        .map(|command| command.active_turn_disposition())
-        .unwrap_or(ActiveTurnCommandDisposition::Defer)
 }
 
 pub(super) fn reject_busy(
@@ -356,13 +185,10 @@ pub(super) fn reject_busy(
         } => {
             let _ = reply.send(Err(anyhow!(history)));
         }
-        SessionEngineCommand::SelectHistoryEntry {
-            reply: Some((_, reply)),
-            ..
-        } => {
+        SessionEngineCommand::SelectHistoryEntry { reply, .. } => {
             let _ = reply.send(Err(anyhow!(history)));
         }
-        SessionEngineCommand::Undo | SessionEngineCommand::Redo => {
+        SessionEngineCommand::Request(SessionCommand::Undo | SessionCommand::Redo) => {
             let notice = NoticeEvent::info(history);
             let _ = events.send(SessionTransportEvent::Notice(if compacting {
                 notice
@@ -370,14 +196,19 @@ pub(super) fn reject_busy(
                 notice.with_message_id(NoticeId::HistoryNavigationUnavailable)
             }));
         }
-        SessionEngineCommand::ShowHistoryTree
-        | SessionEngineCommand::NavigateHistory { .. }
-        | SessionEngineCommand::SelectHistoryEntry { .. }
+        SessionEngineCommand::Request(
+            SessionCommand::ShowHistoryTree
+            | SessionCommand::NavigateHistory { .. }
+            | SessionCommand::SelectHistoryEntry { .. },
+        )
         | SessionEngineCommand::SubmitPromptFromHistory { .. } => {
             let _ = events.send(SessionTransportEvent::Error(ErrorEvent::new(history)));
         }
         _ => {
-            if matches!(command, SessionEngineCommand::Compact) {
+            if matches!(
+                command,
+                SessionEngineCommand::Request(SessionCommand::Compact)
+            ) {
                 let _ = events.send(SessionTransportEvent::ManualCompactionStarted);
             }
             let notice = NoticeEvent::info(busy);
@@ -424,7 +255,7 @@ fn cancel_prompt_before(
     end: usize,
 ) -> bool {
     let Some(index) = commands.iter().take(end).position(
-        |command| matches!(command, SessionEngineCommand::Prompt(prompt) if prompt.id == id),
+        |command| matches!(command, SessionEngineCommand::Request(SessionCommand::SubmitPrompt(prompt)) if prompt.id == id),
     ) else {
         return false;
     };
@@ -525,7 +356,8 @@ impl CommandQueue {
         self.parked.iter().any(|command| {
             matches!(
                 command,
-                SessionEngineCommand::Prompt(_) | SessionEngineCommand::PeerMessage(_)
+                SessionEngineCommand::Request(SessionCommand::SubmitPrompt(_))
+                    | SessionEngineCommand::PeerMessage(_)
             )
         })
     }
@@ -567,7 +399,7 @@ impl CommandQueue {
         match command {
             SessionEngineCommand::ConfigUpdate(_)
             | SessionEngineCommand::SwarmMessageReady { .. }
-            | SessionEngineCommand::Prompt(_)
+            | SessionEngineCommand::Request(SessionCommand::SubmitPrompt(_))
             | SessionEngineCommand::PeerMessage(_) => self.parked.push_back(command),
             SessionEngineCommand::CancelQueuedPrompt(request) => {
                 let end = self.parked.len();
@@ -645,19 +477,19 @@ impl CommandQueue {
             match self.next_idle().await? {
                 IdleSessionOperation::Command(command)
                     if mcp_phase == mcp::Phase::Updating
-                        || matches!(command, SessionEngineCommand::ToggleMcpServer(_))
-                            && (mcp_phase == mcp::Phase::Discovering || subagents.is_running()) =>
+                        || matches!(
+                            command,
+                            SessionEngineCommand::Request(SessionCommand::ToggleMcpServer(_))
+                        ) && (mcp_phase == mcp::Phase::Discovering
+                            || subagents.is_running()) =>
                 {
                     self.pending.push_front(command);
                 }
                 operation => return Some(operation),
             }
             if let Some(index) = self.pending.iter().position(|command| {
-                matches!(command, SessionEngineCommand::UserShellFinished { .. })
-                    || session_engine_command_as_session_command(command).is_some_and(|command| {
-                        command.active_turn_disposition()
-                            == crate::session::ActiveTurnCommandDisposition::Immediate
-                    })
+                active_disposition(command)
+                    == crate::session::ActiveTurnCommandDisposition::Immediate
             }) {
                 return self
                     .pending
@@ -684,8 +516,9 @@ impl CommandQueue {
             match self.incoming.recv().await? {
                 SessionEngineControl::Command(
                     command @ (SessionEngineCommand::PeerMessage(_)
-                    | SessionEngineCommand::Prompt(_)
-                    | SessionEngineCommand::ToggleMcpServer(_)),
+                    | SessionEngineCommand::Request(
+                        SessionCommand::SubmitPrompt(_) | SessionCommand::ToggleMcpServer(_),
+                    )),
                 ) => {
                     self.enqueue(command);
                 }
@@ -779,25 +612,27 @@ impl CommandQueue {
             if let Some(index) = self.pending.iter().position(|command| {
                 matches!(
                     command,
-                    SessionEngineCommand::ViewChild { .. }
-                        | SessionEngineCommand::ViewParent
-                        | SessionEngineCommand::CancelQueuedPrompt(_)
+                    SessionEngineCommand::Request(
+                        SessionCommand::ViewChild { .. } | SessionCommand::ViewParent
+                    ) | SessionEngineCommand::CancelQueuedPrompt(_)
                 ) || active_disposition(command)
                     == crate::session::ActiveTurnCommandDisposition::Reject
             }) {
                 return match self.pending.remove(index).unwrap() {
-                    SessionEngineCommand::ViewChild {
+                    SessionEngineCommand::Request(SessionCommand::ViewChild {
                         navigation,
                         anchor_child_session_id,
-                    } => ManualCompactionOperation::Navigation(
+                    }) => ManualCompactionOperation::Navigation(
                         ManualCompactionNavigation::ViewChild {
                             navigation,
                             anchor_child_session_id,
                         },
                     ),
-                    SessionEngineCommand::ViewParent => ManualCompactionOperation::Navigation(
-                        ManualCompactionNavigation::ViewParent,
-                    ),
+                    SessionEngineCommand::Request(SessionCommand::ViewParent) => {
+                        ManualCompactionOperation::Navigation(
+                            ManualCompactionNavigation::ViewParent,
+                        )
+                    }
                     SessionEngineCommand::CancelQueuedPrompt(request) => {
                         let removed =
                             cancel_prompt_before(&mut self.pending, &request.submission_id, index);

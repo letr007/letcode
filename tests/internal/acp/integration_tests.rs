@@ -1157,7 +1157,7 @@ async fn cancellation_and_approval_stay_with_their_own_sessions() {
             let (mut a_controls, a_events) = sessions_rx.recv().await.unwrap();
             let first = send_prompt(&connection, &a, "first");
             let exercise = async {
-                let Some(SessionEngineControl::Command(SessionEngineCommand::Prompt(prompt))) = a_controls.recv().await else {
+                let Some(SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::SubmitPrompt(prompt)))) = a_controls.recv().await else {
                     panic!("expected first prompt")
                 };
                 a_events.send(SessionTransportEvent::QueuedPromptAccepted { prompt }).unwrap();
@@ -1175,7 +1175,7 @@ async fn cancellation_and_approval_stay_with_their_own_sessions() {
                 assert_eq!(busy.code, agent_client_protocol::ErrorCode::InvalidRequest);
                 let second = send_prompt(&connection, &b, "second");
                 let cancel = async {
-                    let Some(SessionEngineControl::Command(SessionEngineCommand::Prompt(prompt))) = b_controls.recv().await else {
+                    let Some(SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::SubmitPrompt(prompt)))) = b_controls.recv().await else {
                         panic!("expected second prompt")
                     };
                     let id = prompt.id.clone();

@@ -79,7 +79,7 @@ tools = true
         let (events, mut event_rx) = crate::session::runner::SessionTransportEventSender::channel();
         let lease = Lease(SessionEngineIngress::new(root.clone(), settings.manager.clone(), events.clone(), Publication::new(SessionView::new(Default::default())), control.clone(), runtime.clone(), std::sync::Weak::new()));
         let task = tokio::spawn(runtime::run(agent, transcript.clone(), settings, lease, None, control_rx, control.clone(), events.clone(), runtime.clone(), Default::default(), events));
-        control.send(SessionEngineControl::Command(SessionEngineCommand::Prompt(crate::user_content::UserMessageSubmission::new("initial", crate::user_content::UserMessageContent::from("initial"))))).unwrap();
+        control.send(SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::SubmitPrompt(crate::user_content::UserMessageSubmission::new("initial", crate::user_content::UserMessageContent::from("initial")))))).unwrap();
         loop {
             match event_rx.recv().await.unwrap() {
                 SessionTransportEvent::TurnFinished { .. } => break,
@@ -118,7 +118,7 @@ tools = true
         drop(child);
         let records = read_records(transcript.lock().unwrap().path()).unwrap();
         assert_eq!(runtime.swarm_snapshot(&sessions, &records).unwrap().members.len(), 1);
-        control.send(SessionEngineControl::Command(SessionEngineCommand::NewSession)).unwrap();
+        control.send(SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::NewSession))).unwrap();
         loop { match event_rx.recv().await.unwrap() {
             SessionTransportEvent::SessionStarted { session_id, .. } => { assert_ne!(session_id, root); break; }
             SessionTransportEvent::Error(error) => panic!("{}", error.message), _ => {}
@@ -127,7 +127,7 @@ tools = true
         assert!(runtime.enqueue_member_message(&sessions, &records, &root, "blocked").is_err());
         for message in ["after explicit resume", "after self resume"] {
             let previous_generation = runtime.swarm_generation(&root).unwrap();
-            control.send(SessionEngineControl::Command(SessionEngineCommand::ResumeSession(root.clone()))).unwrap();
+            control.send(SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::ResumeSession(root.clone())))).unwrap();
             loop { match event_rx.recv().await.unwrap() {
                 SessionTransportEvent::SessionResumed { session_id, .. } => { assert_eq!(session_id, root); break; }
                 SessionTransportEvent::Error(error) => panic!("{}", error.message), _ => {}

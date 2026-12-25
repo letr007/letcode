@@ -84,7 +84,6 @@ impl SessionHandle {
 
     pub(crate) fn submit(&self, command: SessionCommand) -> Result<(), SessionClosed> {
         let control = match command {
-            SessionCommand::SubmitPrompt(prompt) => return self.submit_prompt(prompt).map(|_| ()),
             SessionCommand::Interrupt => SessionEngineControl::Interrupt,
             command => {
                 SessionEngineControl::Command(SessionEngineCommand::from_session_command(command))
@@ -177,9 +176,9 @@ impl SessionHandle {
         &self,
         prompt: crate::user_content::UserMessageSubmission,
     ) -> Result<bool, SessionClosed> {
-        self.enqueue(SessionEngineControl::Command(SessionEngineCommand::Prompt(
-            prompt,
-        )))
+        self.enqueue(SessionEngineControl::Command(
+            SessionEngineCommand::Request(SessionCommand::SubmitPrompt(prompt)),
+        ))
     }
 
     fn send(&self, control: SessionEngineControl) -> Result<(), SessionClosed> {
@@ -268,8 +267,9 @@ impl SessionEngineIngress {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.handle().send(SessionEngineControl::Command(
             SessionEngineCommand::SelectHistoryEntry {
+                session_id,
                 entry_id,
-                reply: Some((session_id, tx)),
+                reply: tx,
             },
         ))?;
         rx.await.map_err(|_| SessionClosed)?

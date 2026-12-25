@@ -63,12 +63,12 @@ use crate::context_tree::{ContextNodeId, ContextTreeOp, ContextTreeState};
 use crate::context_view::{
     ContextBlock, ContextBlockId, ContextBlockKind, ContextBlockSource, ContextViewProjection,
 };
-use crate::tui::events::ToolPendingEvent;
-use crate::tui::surface;
-use crate::tui::{
+use crate::session::ToolPendingEvent;
+use crate::session::{
     AssistantDeltaEvent, ErrorEvent, PermissionRequestEvent, SessionEvent, ToolFinishedEvent,
     ToolOutcome, ToolStartedEvent, UserMessageEvent,
 };
+use crate::tui::surface;
 use ratatui::{
     Terminal,
     backend::TestBackend,
@@ -966,9 +966,9 @@ fn group_16_context_picker_renders_only_canonical_surviving_detail() {
         .expect("canonical runtime context");
     let mut state = TuiState::new("gpt-5.5", "gpt-5.5", "default");
     state.apply_event(SessionEvent::RuntimeContextUpdated(
-        crate::tui::events::RuntimeContextUpdatedEvent {
+        crate::session::RuntimeContextUpdatedEvent {
             context,
-            disposition: crate::tui::events::RuntimeContextDisposition::Advance,
+            disposition: crate::session::RuntimeContextDisposition::Advance,
         },
     ));
     let items = crate::tui::state::context_dialog_items(state.active_context());

@@ -32,7 +32,9 @@ fn idle_compact_reaches_engine_and_returns_to_completed() {
         assert!(matches!(
             engine.try_recv_control(),
             Ok(SessionEngineControl::Command(
-                crate::session::engine::SessionEngineCommand::Compact
+                crate::session::engine::SessionEngineCommand::Request(
+                    crate::session::SessionCommand::Compact
+                )
             ))
         ));
         assert!(runtime.session_turn_active);
@@ -71,7 +73,7 @@ fn idle_at_prefixed_prompt_reaches_engine_as_text() {
     assert!(matches!(
         engine.try_recv_control(),
         Ok(SessionEngineControl::Command(
-            crate::session::engine::SessionEngineCommand::Prompt(prompt)
+            crate::session::engine::SessionEngineCommand::Request(crate::session::SessionCommand::SubmitPrompt(prompt))
         )) if prompt.content.text == "@explorer inspect the workspace"
     ));
     assert!(runtime.session_turn_active);
@@ -183,7 +185,7 @@ fn input_waiting_for_a_setting_can_be_cancelled_before_a_turn_starts() {
     let mut events = ingress.handle().subscribe().unwrap().events;
     dispatch_command(
         &mut runtime,
-        RuntimeCommand::ToggleMcpServer("docs".into()),
+        SessionCommand::ToggleMcpServer("docs".into()),
         &ingress,
         true,
     );
@@ -192,7 +194,7 @@ fn input_waiting_for_a_setting_can_be_cancelled_before_a_turn_starts() {
         .handle_input_action(crate::tui::InputAction::Submit)
         .unwrap()
         .unwrap();
-    let RuntimeCommand::SubmitPrompt(prompt) = &command else {
+    let SessionCommand::SubmitPrompt(prompt) = &command else {
         panic!("prompt")
     };
     let id = prompt.id.clone();
@@ -214,7 +216,7 @@ fn input_waiting_for_a_setting_can_be_cancelled_before_a_turn_starts() {
         .handle_input_action(crate::tui::InputAction::RemoveLastQueuedPrompt)
         .unwrap()
         .unwrap();
-    assert_eq!(cancel, RuntimeCommand::CancelQueuedPrompt(id.clone()));
+    assert_eq!(cancel, SessionCommand::CancelQueuedPrompt(id.clone()));
     dispatch_command(&mut runtime, cancel, &ingress, true);
     for _ in 0..2 {
         engine.try_recv_control().unwrap();
@@ -259,7 +261,7 @@ fn idle_prompt_dispatch_shows_message_without_queue_marker() {
         .handle_input_action(crate::tui::InputAction::Submit)
         .expect("submit succeeds")
         .expect("prompt command");
-    let RuntimeCommand::SubmitPrompt(prompt) = &command else {
+    let SessionCommand::SubmitPrompt(prompt) = &command else {
         panic!("expected prompt command");
     };
     let submission_id = prompt.id.clone();
@@ -270,7 +272,7 @@ fn idle_prompt_dispatch_shows_message_without_queue_marker() {
     assert!(matches!(
         engine.try_recv_control(),
         Ok(SessionEngineControl::Command(
-            crate::session::engine::SessionEngineCommand::Prompt(submitted)
+            crate::session::engine::SessionEngineCommand::Request(crate::session::SessionCommand::SubmitPrompt(submitted))
         )) if submitted.id == submission_id
     ));
     assert!(runtime.queued_prompts.is_empty());
@@ -315,7 +317,7 @@ fn matching_user_message_event_does_not_duplicate_local_echo() {
         .handle_input_action(crate::tui::InputAction::Submit)
         .expect("submit succeeds")
         .expect("prompt command");
-    let RuntimeCommand::SubmitPrompt(prompt) = &command else {
+    let SessionCommand::SubmitPrompt(prompt) = &command else {
         panic!("expected prompt command");
     };
     let submitted_prompt = prompt.clone();
@@ -324,7 +326,7 @@ fn matching_user_message_event_does_not_duplicate_local_echo() {
     let _ = engine.try_recv_control();
 
     runtime.apply_session_transport_event(SessionTransportEvent::UserMessage(
-        crate::tui::UserMessageEvent::from_submission(submitted_prompt.clone()),
+        crate::session::UserMessageEvent::from_submission(submitted_prompt.clone()),
     ));
 
     assert_eq!(
@@ -367,7 +369,7 @@ fn different_submission_id_with_same_text_remains_visible() {
     let _ = engine.try_recv_control();
 
     runtime.apply_session_transport_event(SessionTransportEvent::UserMessage(
-        crate::tui::UserMessageEvent::new("same"),
+        crate::session::UserMessageEvent::new("same"),
     ));
 
     assert_eq!(
@@ -465,8 +467,8 @@ fn commands_stay_bound_to_the_displayed_instance_after_reopening_the_same_histor
         .unwrap();
     for command in [
         prompt,
-        RuntimeCommand::Interrupt,
-        RuntimeCommand::SetPermissionMode(crate::permission::PermissionMode::Safe),
+        SessionCommand::Interrupt,
+        SessionCommand::SetPermissionMode(crate::permission::PermissionMode::Safe),
     ] {
         dispatch_command(&mut runtime, command, &ingress, true);
     }

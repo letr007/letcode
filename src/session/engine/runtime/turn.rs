@@ -10,8 +10,8 @@ use crate::session::scheduler::{BoundaryRequest, TurnBoundaries, TurnUpdates};
 use crate::session::subscription::SessionTransportEventSender;
 use crate::session::tasks::delivery::{BackgroundCompletion, emit_dropped_child_terminals};
 use crate::session::{
-    ErrorEvent, RuntimeContextDisposition, RuntimeContextUpdatedEvent, SessionTransportEvent,
-    TurnOutcome,
+    ErrorEvent, RuntimeContextDisposition, RuntimeContextUpdatedEvent, SessionCommand,
+    SessionTransportEvent, TurnOutcome,
 };
 use crate::user_content::UserMessageSubmission;
 use anyhow::{Result, anyhow};
@@ -231,7 +231,7 @@ impl Runtime {
                                 self.peer.client().info().address.session_id,
                             );
                         }
-                        SessionEngineCommand::CancelShell { id } => {
+                        SessionEngineCommand::Request(SessionCommand::CancelShell { id }) => {
                             if let Err(error) = self.user_shells.cancel(&id) {
                                 let _ = self.events.send(SessionTransportEvent::Error(
                                     ErrorEvent::new(error.to_string()),
@@ -260,14 +260,16 @@ impl Runtime {
                                 }
                             }
                         }
-                        SessionEngineCommand::ViewChild {
+                        SessionEngineCommand::Request(SessionCommand::ViewChild {
                             navigation,
                             anchor_child_session_id,
-                        } => {
+                        }) => {
                             self.child_view
                                 .child(navigation, anchor_child_session_id.as_deref());
                         }
-                        SessionEngineCommand::ViewParent => self.child_view.parent(),
+                        SessionEngineCommand::Request(SessionCommand::ViewParent) => {
+                            self.child_view.parent()
+                        }
                         SessionEngineCommand::BackgroundSubagentCompleted {
                             generation,
                             launch_revision,
@@ -289,7 +291,7 @@ impl Runtime {
                         SessionEngineCommand::BackgroundShellCompleted { outcome } => {
                             self.deliveries.push(BackgroundCompletion::Shell(outcome));
                         }
-                        SessionEngineCommand::RenameSession(title) => {
+                        SessionEngineCommand::Request(SessionCommand::RenameSession(title)) => {
                             rename_during_turn(&self.transcript, &self.events, title);
                         }
                         command => self.commands.handle_active(command, &self.events),

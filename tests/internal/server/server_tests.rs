@@ -1100,7 +1100,9 @@ async fn attachments_prompt_dedup_and_settings_dispatch() {
 
     let cmd = harness.engine.recv_control().await.unwrap();
     match cmd {
-        SessionEngineControl::Command(SessionEngineCommand::Prompt(sub)) => {
+        SessionEngineControl::Command(SessionEngineCommand::Request(
+            crate::session::SessionCommand::SubmitPrompt(sub),
+        )) => {
             assert_eq!(sub.id, "sub-1");
             assert_eq!(sub.content.text, "check screenshot");
             assert_eq!(sub.content.attachments.len(), 1);
@@ -1126,23 +1128,25 @@ async fn attachments_prompt_dedup_and_settings_dispatch() {
 
     assert!(matches!(
         harness.engine.recv_control().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::SetModel(m)) if m == "openai/gpt-5"
+        SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::SetModel(m))) if m == "openai/gpt-5"
     ));
     assert!(matches!(
         harness.engine.recv_control().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::SetReasoningEffort(
-            ModelReasoningEffort::High
+        SessionEngineControl::Command(SessionEngineCommand::Request(
+            crate::session::SessionCommand::SetReasoningEffort(ModelReasoningEffort::High)
         ))
     ));
     assert!(matches!(
         harness.engine.recv_control().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::SetPermissionMode(
-            PermissionMode::Auto
+        SessionEngineControl::Command(SessionEngineCommand::Request(
+            crate::session::SessionCommand::SetPermissionMode(PermissionMode::Auto)
         ))
     ));
     assert!(matches!(
         harness.engine.recv_control().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::SetFastMode(Some(FastModeTier::Fast)))
+        SessionEngineControl::Command(SessionEngineCommand::Request(
+            crate::session::SessionCommand::SetFastMode(Some(FastModeTier::Fast))
+        ))
     ));
 }
 
@@ -1939,8 +1943,9 @@ async fn selecting_history_returns_the_committed_draft_with_fresh_attachment_tic
             .unwrap()
             .unwrap();
         let SessionEngineControl::Command(SessionEngineCommand::SelectHistoryEntry {
+            session_id,
             entry_id,
-            reply: Some((session_id, reply)),
+            reply,
         }) = command
         else {
             panic!("expected a history selection");
@@ -2000,7 +2005,7 @@ async fn selecting_history_returns_the_committed_draft_with_fresh_attachment_tic
         StatusCode::ACCEPTED
     );
     assert!(matches!(h.engine.recv_control().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::Prompt(prompt))
+        SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::SubmitPrompt(prompt)))
             if prompt.content.text == "edited"
                 && prompt.content.attachments == content.attachments
                 && prompt.content.selected_skills == ["review", "current"]
@@ -2201,9 +2206,9 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
     assert_eq!(set_fake.status(), StatusCode::ACCEPTED);
     assert!(matches!(
         h.engine.recv_control().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::SetFakeClient(Some(
-            crate::fake::FakeClient::Codex
-        )))
+        SessionEngineControl::Command(SessionEngineCommand::Request(
+            crate::session::SessionCommand::SetFakeClient(Some(crate::fake::FakeClient::Codex))
+        ))
     ));
 
     let clear_both = client
@@ -2216,11 +2221,15 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
     assert_eq!(clear_both.status(), StatusCode::ACCEPTED);
     assert!(matches!(
         h.engine.recv_control().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::SetFastMode(None))
+        SessionEngineControl::Command(SessionEngineCommand::Request(
+            crate::session::SessionCommand::SetFastMode(None)
+        ))
     ));
     assert!(matches!(
         h.engine.recv_control().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::SetFakeClient(None))
+        SessionEngineControl::Command(SessionEngineCommand::Request(
+            crate::session::SessionCommand::SetFakeClient(None)
+        ))
     ));
 
     let toggle_mcp = client
@@ -2233,7 +2242,7 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
     assert_eq!(toggle_mcp.status(), StatusCode::ACCEPTED);
     assert!(matches!(
         h.engine.recv_control().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::ToggleMcpServer(name)) if name == "docs"
+        SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::ToggleMcpServer(name))) if name == "docs"
     ));
 
     h.event_tx
@@ -2691,7 +2700,9 @@ async fn delete_session_selected_skills_mcp_tools_and_missing_history_404() {
         .unwrap();
     assert_eq!(prompt_resp.status(), StatusCode::ACCEPTED);
     match h.engine.recv_control().await.unwrap() {
-        SessionEngineControl::Command(SessionEngineCommand::Prompt(sub)) => {
+        SessionEngineControl::Command(SessionEngineCommand::Request(
+            crate::session::SessionCommand::SubmitPrompt(sub),
+        )) => {
             assert_eq!(sub.content.selected_skills, vec!["zh-tech-writing"]);
         }
         other => panic!("unexpected control: {other:?}"),
@@ -4324,11 +4335,11 @@ async fn multi_session_concurrency_and_cross_session_routing() {
 
     assert!(matches!(
         ctrl1.recv().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::Prompt(sub)) if sub.content.text == "hello s1"
+        SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::SubmitPrompt(sub))) if sub.content.text == "hello s1"
     ));
     assert!(matches!(
         ctrl2.recv().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::Prompt(sub)) if sub.content.text == "hello s2"
+        SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::SubmitPrompt(sub))) if sub.content.text == "hello s2"
     ));
 
     // Request permission in sess-1 while sess-2 is running and respond via global /v1/permissions/{id}.
@@ -5191,7 +5202,7 @@ async fn shell_api_runs_cancels_and_rejects_duplicate_ids() {
     assert_eq!(cancel.status(), StatusCode::ACCEPTED);
     assert!(matches!(
         harness.engine.recv_control().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::CancelShell { id }) if id == "shell-1"
+        SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::CancelShell { id })) if id == "shell-1"
     ));
 
     let _ = harness

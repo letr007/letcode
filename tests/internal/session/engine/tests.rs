@@ -1610,9 +1610,9 @@ base_url = "http://127.0.0.1:1"
             assert!(!original_events.is_closed());
             assert!(original.0.subagents.completed_result("old-run").is_some());
             ingress
-                .submit_transitional(SessionEngineCommand::ResumeSession(
+                .submit_transitional(SessionEngineCommand::Request(crate::session::SessionCommand::ResumeSession(
                     resumed_session_id.clone(),
-                ))
+                )))
                 .unwrap();
 
             let mut mode_index = None;
@@ -4118,9 +4118,9 @@ max_output_tokens = 4096
                 tokio::task::yield_now().await;
             };
             if let Some(cancel_active) = cancel_active {
-                let prompt = |id: &str| SessionEngineCommand::Prompt(
+                let prompt = |id: &str| SessionEngineCommand::Request(crate::session::SessionCommand::SubmitPrompt(
                     crate::user_content::UserMessageSubmission::new(id, id.into()),
-                );
+                ));
                 let peer = || SessionEngineCommand::PeerMessage(Arc::new(crate::peer::PeerMessage {
                     from: peer_address.clone(),
                     to: peer_address.clone(),
@@ -4255,9 +4255,9 @@ max_output_tokens = 4096
                 message: "peer input".into(),
             }));
             ingress.handle().withdraw_prompt("prompt-2".into()).await.unwrap();
-            let queued = |id: &str| SessionEngineCommand::Prompt(
+            let queued = |id: &str| SessionEngineCommand::Request(crate::session::SessionCommand::SubmitPrompt(
                 crate::user_content::UserMessageSubmission::new(id, crate::user_content::UserMessageContent::from(id)),
-            );
+            ));
             let commands = if peer_first {
                 [peer_input, queued("local input")]
             } else {

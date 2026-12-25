@@ -5,14 +5,14 @@
 //! terminal rendering layers (`transcript_render` / `transcript_ratatui` /
 //! `components::transcript`).
 
-use super::events::{
-    ErrorEvent, TodoSnapshotEvent, ToolFinishedEvent, ToolOutcome, ToolStartedEvent,
-    UserMessageEvent,
-};
 use super::timeline::{
     DelegationView, MessageRole, PermissionPromptStatus, Timeline, restored_tool_summary,
 };
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
+use crate::session::{
+    ErrorEvent, TodoSnapshotEvent, ToolFinishedEvent, ToolOutcome, ToolStartedEvent,
+    UserMessageEvent,
+};
 use crate::tool_format::format_tool_call;
 use crate::user_content::UserMessageSubmission;
 

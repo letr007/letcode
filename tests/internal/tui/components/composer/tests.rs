@@ -1,5 +1,5 @@
 use super::*;
-use crate::tui::{PermissionRequestEvent, SessionEvent};
+use crate::session::{PermissionRequestEvent, SessionEvent};
 use crate::user_content::UserAttachment;
 use ratatui::style::Color;
 use ratatui::{Terminal, backend::TestBackend};

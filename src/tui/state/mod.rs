@@ -1,9 +1,5 @@
 use super::components::layout::SIDEBAR_MIN_TERMINAL_WIDTH;
 use super::components::transcript::TranscriptRenderCache;
-use super::events::{
-    PermissionDecision, PermissionRequestEvent, PermissionResolutionEvent, SessionEvent,
-    TokenUsageEvent, ToolOutcome, UserMessageEvent,
-};
 use super::help::HelpState;
 use super::measure;
 use super::slash;
@@ -21,6 +17,10 @@ use crate::context_view::{
 };
 use crate::guidance::skills::SkillCard;
 use crate::runtime_context::RuntimeActiveContext;
+use crate::session::{
+    PermissionDecision, PermissionRequestEvent, PermissionResolutionEvent, SessionEvent,
+    TokenUsageEvent, ToolOutcome, UserMessageEvent,
+};
 use crate::tool::{QuestionOption, QuestionRequest, QuestionResponse, QuestionSpec};
 
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
@@ -680,7 +680,7 @@ impl ChildTranscriptState {
             && !text.is_empty()
         {
             self.timeline
-                .push_restored_assistant_text(crate::tui::events::AssistantDeltaEvent::new(text));
+                .push_restored_assistant_text(crate::session::AssistantDeltaEvent::new(text));
         }
         self.model = child_transcript_model(records);
         self.record_count = records.len();
@@ -3032,7 +3032,7 @@ impl TuiState {
         apply_runtime_context(
             &mut context,
             runtime_context,
-            crate::tui::events::RuntimeContextDisposition::ReplaceScope,
+            crate::session::RuntimeContextDisposition::ReplaceScope,
         );
         let latest_todo = restore_latest_todo_snapshot(records).map(|items| TodoView { items });
 
@@ -3128,7 +3128,7 @@ impl TuiState {
         apply_runtime_context(
             &mut context,
             runtime_context,
-            crate::tui::events::RuntimeContextDisposition::ReplaceScope,
+            crate::session::RuntimeContextDisposition::ReplaceScope,
         );
 
         if let Some(active) = self.child_timeline.as_mut()
@@ -3231,7 +3231,7 @@ impl TuiState {
         apply_runtime_context(
             &mut context,
             runtime_context,
-            crate::tui::events::RuntimeContextDisposition::ReplaceScope,
+            crate::session::RuntimeContextDisposition::ReplaceScope,
         );
         let child_state = ChildTranscriptState {
             session_id: records
@@ -3261,7 +3261,7 @@ impl TuiState {
         self.reproject_interaction_phase();
         rebuild_active_context_picker(
             self,
-            crate::tui::events::RuntimeContextDisposition::ReplaceScope,
+            crate::session::RuntimeContextDisposition::ReplaceScope,
         );
         Ok(())
     }
@@ -3433,7 +3433,7 @@ impl TuiState {
         apply_runtime_context(
             &mut self.context,
             runtime_context,
-            crate::tui::events::RuntimeContextDisposition::ReplaceScope,
+            crate::session::RuntimeContextDisposition::ReplaceScope,
         );
         self.restore_parent_timeline_view();
         Ok(())
@@ -3561,16 +3561,16 @@ impl TuiState {
         match event {
             SessionEvent::Notice(notice) => {
                 match notice.kind {
-                    crate::tui::events::NoticeKind::Info if viewing_child => {
+                    crate::session::NoticeKind::Info if viewing_child => {
                         self.show_toast(notice.message, ToastKind::Info);
                     }
-                    crate::tui::events::NoticeKind::RecoverableError => {
+                    crate::session::NoticeKind::RecoverableError => {
                         self.show_toast(
                             child_feedback_message(agent_name, child_session_id, &notice.message),
                             ToastKind::Error,
                         );
                     }
-                    crate::tui::events::NoticeKind::Info => {}
+                    crate::session::NoticeKind::Info => {}
                 }
                 return;
             }
@@ -3989,7 +3989,7 @@ impl TuiState {
                 self,
                 match event {
                     SessionEvent::RuntimeContextUpdated(update) => update.disposition,
-                    _ => crate::tui::events::RuntimeContextDisposition::Advance,
+                    _ => crate::session::RuntimeContextDisposition::Advance,
                 },
             );
         }

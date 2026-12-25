@@ -15,7 +15,6 @@
 pub(crate) mod assistant_fade;
 pub mod catalog;
 pub mod components;
-pub mod events;
 pub mod help;
 pub mod i18n;
 pub mod input;
@@ -51,19 +50,13 @@ pub(crate) mod transcript_read_model;
 pub mod transcript_render;
 
 #[allow(unused_imports)]
-pub use events::{
-    AssistantDeltaEvent, ErrorEvent, PermissionDecision, PermissionRequestEvent,
-    PermissionResolutionEvent, ReasoningDeltaEvent, ReasoningDoneEvent, SessionEvent,
-    ToolFinishedEvent, ToolOutcome, ToolStartedEvent, UserMessageEvent,
-};
-#[allow(unused_imports)]
 pub use input::{InputAction, apply_edit_action, map_key_event};
 #[allow(unused_imports)]
 pub use presentation::{PresentationPolicy, ToolPresentation};
 #[allow(unused_imports)]
 pub use render::render;
 #[allow(unused_imports)]
-pub use runtime::{RuntimeCommand, RuntimeDrawer, TuiRuntime, run_tui};
+pub use runtime::{RuntimeDrawer, TuiRuntime, run_tui};
 #[allow(unused_imports)]
 pub use state::{AppPhase, RetryNoticeState, SelectionAnchor, TextSelection, TuiState};
 #[allow(unused_imports)]

@@ -1,12 +1,12 @@
 use super::*;
 use crate::agent::{TodoItem, TodoStatus};
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
-use crate::tool::{QuestionOption, QuestionRequest, QuestionSpec};
-use crate::tui::components::layout::SIDEBAR_WIDTH;
-use crate::tui::events::{
+use crate::session::{
     ErrorEvent, NoticeEvent, NoticeKind, PermissionResolutionEvent, ProcessIssueEvent,
     RetryLifecycleEvent, SessionEvent, TodoSnapshotEvent, ToolCancelledEvent, ToolPendingEvent,
 };
+use crate::tool::{QuestionOption, QuestionRequest, QuestionSpec};
+use crate::tui::components::layout::SIDEBAR_WIDTH;
 
 #[test]
 fn toast_expires_after_its_default_display_duration() {
@@ -218,9 +218,9 @@ fn runtime_update(
     branch_id: &str,
     revision: u64,
     leaf: u64,
-    disposition: crate::tui::events::RuntimeContextDisposition,
-) -> crate::tui::events::RuntimeContextUpdatedEvent {
-    crate::tui::events::RuntimeContextUpdatedEvent {
+    disposition: crate::session::RuntimeContextDisposition,
+) -> crate::session::RuntimeContextUpdatedEvent {
+    crate::session::RuntimeContextUpdatedEvent {
         context: runtime_context(session_id, branch_id, revision, leaf),
         disposition,
     }
@@ -638,7 +638,7 @@ fn interrupted_event_cancels_active_tool() {
 #[test]
 fn unseen_late_tool_events_do_not_revive_parent_state_after_interrupt() {
     for late in [
-        SessionEvent::ToolFinished(crate::tui::events::ToolFinishedEvent::new(
+        SessionEvent::ToolFinished(crate::session::ToolFinishedEvent::new(
             "late-call",
             "fs__write",
             "fs__write completed",
@@ -689,7 +689,7 @@ fn unseen_late_tool_events_do_not_revive_child_state_after_interrupt() {
 
     state.apply_child_session_event(
         "child-session",
-        SessionEvent::ToolFinished(crate::tui::events::ToolFinishedEvent::new(
+        SessionEvent::ToolFinished(crate::session::ToolFinishedEvent::new(
             "late-call",
             "fs__write",
             "fs__write completed",
@@ -993,11 +993,7 @@ fn restore_parent_view_preserves_pending_permission() {
 fn child_permission_events_project_into_active_parent_subagent_card() {
     let mut state = TuiState::default();
     state.apply_event(SessionEvent::ToolStarted(
-        crate::tui::events::ToolStartedEvent::new(
-            "parent-call",
-            "agent__fixer",
-            "apply requested fix",
-        ),
+        crate::session::ToolStartedEvent::new("parent-call", "agent__fixer", "apply requested fix"),
     ));
 
     let mut request =
@@ -1219,7 +1215,7 @@ fn parent_retry_countdown_stays_live_until_retry_starts() {
     state.retry = Some(RetryNoticeState::from_lifecycle_at(retry, now));
     state.retry_toast_scope = Some(RetryToastScope::Parent);
     state.refresh_live_presentations(now);
-    state.apply_event(SessionEvent::Error(crate::tui::events::ErrorEvent::new(
+    state.apply_event(SessionEvent::Error(crate::session::ErrorEvent::new(
         "failed",
     )));
     assert!(state.toast().is_none());
@@ -1264,7 +1260,7 @@ fn child_retry_toast_clears_on_terminal_event() {
         "child-2",
         Some("explorer"),
         None,
-        SessionEvent::Error(crate::tui::events::ErrorEvent::new("failed")),
+        SessionEvent::Error(crate::session::ErrorEvent::new("failed")),
     );
     assert!(state.toast().is_none());
 }
@@ -1286,12 +1282,12 @@ fn terminal_events_seal_active_reasoning() {
     for terminal in [
         SessionEvent::Interrupted,
         SessionEvent::Done,
-        SessionEvent::Error(crate::tui::events::ErrorEvent::new("failed")),
+        SessionEvent::Error(crate::session::ErrorEvent::new("failed")),
     ] {
         let start = std::time::Instant::now() - std::time::Duration::from_millis(250);
         let mut state = TuiState::default();
         state.apply_event(SessionEvent::ReasoningDelta(
-            crate::tui::events::ReasoningDeltaEvent::at("reasoning-1", "working", start),
+            crate::session::ReasoningDeltaEvent::at("reasoning-1", "working", start),
         ));
         state.apply_event(terminal);
 
@@ -1310,7 +1306,7 @@ fn terminal_events_seal_active_reasoning() {
 
 #[test]
 fn stream_recovery_preserves_reasoning_and_tool_order() {
-    use crate::tui::events::{ReasoningDeltaEvent, ReasoningDoneEvent};
+    use crate::session::{ReasoningDeltaEvent, ReasoningDoneEvent};
     use crate::tui::timeline::{TimelineItem, ToolExecutionStatus};
 
     for (child_session_id, viewing_child) in
@@ -1416,7 +1412,7 @@ fn compaction_non_success_and_terminal_events_clear_pending() {
         SessionEvent::CompactionFailed,
         SessionEvent::Interrupted,
         SessionEvent::Done,
-        SessionEvent::Error(crate::tui::events::ErrorEvent::new("failed")),
+        SessionEvent::Error(crate::session::ErrorEvent::new("failed")),
     ];
     for terminal in terminals {
         let mut state = TuiState::default();

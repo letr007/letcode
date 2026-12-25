@@ -1,17 +1,8 @@
-//! Inbound commands from any frontend into the session backend.
-//!
-//! Keep this enum free of presentation types (no ratatui, no layout). CLI, TUI,
-//! and future GUI should all map user intent onto these variants.
-
 use crate::fast_mode::FastModeTier;
 use crate::permission::PermissionMode;
 use crate::request_builder::ModelReasoningEffort;
 use crate::user_content::UserMessageSubmission;
 
-/// A frontend request to mutate or query the active session.
-///
-/// This is the stable FE→BE command surface. TUI historically called the same
-/// shape `RuntimeCommand`; that name remains as a compatibility alias.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActiveTurnCommandDisposition {
     QueuePrompt,
@@ -80,50 +71,35 @@ pub enum SessionCommand {
     Interrupt,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CommandSchedule {
-    pub(crate) idle: bool,
-    pub(crate) active_turn: ActiveTurnCommandDisposition,
-}
-
 impl SessionCommand {
-    pub(crate) fn schedule(&self) -> CommandSchedule {
-        let (idle, active_turn) = match self {
-            Self::SubmitPrompt(_) => (false, ActiveTurnCommandDisposition::QueuePrompt),
-            Self::SubmitPromptFromHistory { .. } => (false, ActiveTurnCommandDisposition::Reject),
-            Self::ViewChild { .. } | Self::ViewParent => {
-                (true, ActiveTurnCommandDisposition::Immediate)
-            }
-            Self::CancelQueuedPrompt(_) | Self::RunShell { .. } | Self::CancelShell { .. } => {
-                (false, ActiveTurnCommandDisposition::Immediate)
-            }
+    pub(crate) fn active_turn_disposition(&self) -> ActiveTurnCommandDisposition {
+        use ActiveTurnCommandDisposition as Disposition;
+        match self {
+            Self::SubmitPrompt(_) => Disposition::QueuePrompt,
+            Self::Interrupt => Disposition::Interrupt,
+            Self::ViewChild { .. }
+            | Self::ViewParent
+            | Self::CancelQueuedPrompt(_)
+            | Self::RunShell { .. }
+            | Self::CancelShell { .. }
+            | Self::RenameSession(_) => Disposition::Immediate,
             Self::SetPermissionMode(_)
             | Self::ToggleFastMode
             | Self::SetFastMode(_)
             | Self::SetReasoningEffort(_)
-            | Self::SetFakeClient(_) => (true, ActiveTurnCommandDisposition::Defer),
-            Self::RenameSession(_) => (true, ActiveTurnCommandDisposition::Immediate),
-            Self::SetModel(_) | Self::SetExpertAllowedModels { .. } | Self::ToggleMcpServer(_) => {
-                (false, ActiveTurnCommandDisposition::Defer)
-            }
-            Self::Interrupt => (false, ActiveTurnCommandDisposition::Interrupt),
-            Self::Compact | Self::ResumeSession(_) | Self::NewSession => {
-                (false, ActiveTurnCommandDisposition::Reject)
-            }
-            Self::ShowHistoryTree
+            | Self::SetFakeClient(_)
+            | Self::SetModel(_)
+            | Self::SetExpertAllowedModels { .. }
+            | Self::ToggleMcpServer(_) => Disposition::Defer,
+            Self::Compact
+            | Self::ResumeSession(_)
+            | Self::NewSession
+            | Self::SubmitPromptFromHistory { .. }
+            | Self::ShowHistoryTree
             | Self::SelectHistoryEntry { .. }
             | Self::Undo
             | Self::Redo
-            | Self::NavigateHistory { .. } => (true, ActiveTurnCommandDisposition::Reject),
-        };
-        CommandSchedule { idle, active_turn }
-    }
-
-    pub(crate) fn active_turn_disposition(&self) -> ActiveTurnCommandDisposition {
-        self.schedule().active_turn
+            | Self::NavigateHistory { .. } => Disposition::Reject,
+        }
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/internal/session/command/tests.rs"]
-mod tests;

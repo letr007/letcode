@@ -16,7 +16,6 @@ mod list;
 mod manager;
 mod navigation;
 pub(crate) mod output;
-pub mod ports;
 mod query;
 mod queue;
 mod recorder;
@@ -65,7 +64,6 @@ pub(crate) use list::{
     SessionListItem, SessionListSubscription, SessionListUpdate, SessionScope, SessionStatus,
 };
 pub(crate) use manager::SessionManager;
-pub use ports::SessionCommandHandler;
 pub(crate) use query::{
     SessionMembers, SessionUserShell, SessionUserShellState, project_user_shells,
 };

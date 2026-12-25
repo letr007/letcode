@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::session::AssistantDeltaEvent;
 use crate::session::{SessionEvent, SessionTransportEvent};
-use crate::tui::events::AssistantDeltaEvent;
 
 pub(crate) const ASSISTANT_TYPEWRITER_INITIAL_RATE: f64 = 60.0;
 const ASSISTANT_TYPEWRITER_MIN_RATE: f64 = 24.0;

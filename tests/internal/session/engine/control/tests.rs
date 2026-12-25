@@ -6,22 +6,22 @@ async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
     let (control_tx, control_rx) = mpsc::unbounded_channel();
     control_tx
         .send(SessionEngineControl::Command(
-            SessionEngineCommand::SetModel("next".into()),
+            SessionEngineCommand::Request(SessionCommand::SetModel("next".into())),
         ))
         .expect("queue a setting change");
     control_tx
         .send(SessionEngineControl::Command(
-            SessionEngineCommand::ViewChild {
+            SessionEngineCommand::Request(SessionCommand::ViewChild {
                 navigation: crate::session::ChildNavigation::Next,
                 anchor_child_session_id: Some("child-1".into()),
-            },
+            }),
         ))
         .expect("queue a child view request");
     let mut queue = CommandQueue::new(control_rx);
 
     control_tx
         .send(SessionEngineControl::Command(
-            SessionEngineCommand::ViewParent,
+            SessionEngineCommand::Request(SessionCommand::ViewParent),
         ))
         .unwrap();
     let pending = std::future::pending::<()>();
@@ -39,9 +39,8 @@ async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
     ));
     let (reply, received) = tokio::sync::oneshot::channel();
     for command in [
-        SessionEngineCommand::Prompt(crate::user_content::UserMessageSubmission::new(
-            "queued",
-            "question".into(),
+        SessionEngineCommand::Request(SessionCommand::SubmitPrompt(
+            crate::user_content::UserMessageSubmission::new("queued", "question".into()),
         )),
         SessionEngineCommand::with_receipt(
             SessionCommand::CancelQueuedPrompt("queued".into()),
@@ -99,7 +98,7 @@ async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
     assert!(output.try_recv().is_err());
     assert!(matches!(
         queue.pending.pop_front(),
-        Some(SessionEngineCommand::SetModel(model)) if model == "next"
+        Some(SessionEngineCommand::Request(SessionCommand::SetModel(model))) if model == "next"
     ));
     assert!(queue.is_empty());
 }
@@ -211,9 +210,11 @@ fn discarding_peer_messages_keeps_local_prompts() {
     let mut queue = CommandQueue::new(rx);
     queue.pending = VecDeque::from([
         peer_message("before"),
-        SessionEngineCommand::Prompt(crate::user_content::UserMessageSubmission::new(
-            "local",
-            crate::user_content::UserMessageContent::from("local"),
+        SessionEngineCommand::Request(SessionCommand::SubmitPrompt(
+            crate::user_content::UserMessageSubmission::new(
+                "local",
+                crate::user_content::UserMessageContent::from("local"),
+            ),
         )),
         peer_message("after"),
     ]);
@@ -223,16 +224,18 @@ fn discarding_peer_messages_keeps_local_prompts() {
     assert_eq!(queue.pending.len(), 1);
     assert!(matches!(
         &queue.pending[0],
-        SessionEngineCommand::Prompt(prompt) if prompt.id == "local"
+        SessionEngineCommand::Request(SessionCommand::SubmitPrompt(prompt)) if prompt.id == "local"
     ));
 }
 
 #[tokio::test]
 async fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
     let prompt = |id: &str| {
-        SessionEngineCommand::Prompt(crate::user_content::UserMessageSubmission::new(
-            id,
-            crate::user_content::UserMessageContent::from(id),
+        SessionEngineCommand::Request(SessionCommand::SubmitPrompt(
+            crate::user_content::UserMessageSubmission::new(
+                id,
+                crate::user_content::UserMessageContent::from(id),
+            ),
         ))
     };
     let (tx, rx) = mpsc::unbounded_channel();
@@ -258,7 +261,7 @@ async fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
         .pending
         .drain(..)
         .filter_map(|command| match command {
-            SessionEngineCommand::Prompt(prompt) => Some(prompt.id),
+            SessionEngineCommand::Request(SessionCommand::SubmitPrompt(prompt)) => Some(prompt.id),
             SessionEngineCommand::PeerMessage(message) => Some(message.message.clone()),
             SessionEngineCommand::ConfigUpdate(crate::configuration::ConfigUpdate::Failed(
                 error,
@@ -301,7 +304,7 @@ async fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
     );
     assert!(matches!(
         queue.next_idle().await,
-        Some(IdleSessionOperation::Command(SessionEngineCommand::Prompt(prompt)))
+        Some(IdleSessionOperation::Command(SessionEngineCommand::Request(SessionCommand::SubmitPrompt(prompt))))
             if prompt.id == "second"
     ));
 }
@@ -312,7 +315,7 @@ async fn waiting_mcp_switch_keeps_shell_receipts_and_responds_to_stop() {
     let (tx, rx) = mpsc::unbounded_channel();
     let mut queue = CommandQueue::new(rx);
     tx.send(SessionEngineControl::Command(
-        SessionEngineCommand::ToggleMcpServer("docs".into()),
+        SessionEngineCommand::Request(SessionCommand::ToggleMcpServer("docs".into())),
     ))
     .unwrap();
     let (reply, received) = tokio::sync::oneshot::channel();
@@ -358,7 +361,7 @@ fn active_turn_rejects_history_navigation_and_session_replacement_without_parkin
             reply: None,
             prompt: crate::user_content::UserMessageSubmission::new("retry", "retry".into()),
         },
-        SessionEngineCommand::ShowHistoryTree,
+        SessionEngineCommand::Request(SessionCommand::ShowHistoryTree),
     ] {
         queue.handle_active(command, &events);
         assert!(matches!(
@@ -366,13 +369,13 @@ fn active_turn_rejects_history_navigation_and_session_replacement_without_parkin
             Ok(SessionTransportEvent::Error(error)) if error.message.contains("history navigation is unavailable")
         ));
     }
-    queue.handle_active(SessionEngineCommand::Undo, &events);
+    queue.handle_active(SessionEngineCommand::Request(SessionCommand::Undo), &events);
     assert!(matches!(
         output.try_recv(),
         Ok(SessionTransportEvent::Notice(notice)) if notice.message == "history navigation is unavailable while a turn is active"
     ));
     for command in [
-        SessionEngineCommand::NewSession,
+        SessionEngineCommand::Request(SessionCommand::NewSession),
         SessionEngineCommand::DeleteCurrentSession,
     ] {
         queue.handle_active(command, &events);
@@ -514,7 +517,7 @@ async fn manual_compaction_services_child_navigation_while_waiting() {
     tokio::spawn(async move {
         tokio::task::yield_now().await;
         let _ = control_tx.send(SessionEngineControl::Command(
-            SessionEngineCommand::ViewParent,
+            SessionEngineCommand::Request(SessionCommand::ViewParent),
         ));
         // Keep the channel open for the duration of the select.
         std::future::pending::<()>().await;
@@ -580,13 +583,12 @@ async fn active_settings_and_inputs_keep_their_order_across_turns() {
         let Some(IdleSessionOperation::Command(command)) = queue.next_idle().await else {
             panic!("expected queued command");
         };
-        let actual = match command {
-            SessionEngineCommand::Prompt(prompt) => {
-                assert_eq!(prompt.id, "prompt");
-                SessionCommand::SubmitPrompt(prompt)
-            }
-            other => session_engine_command_as_session_command(&other).unwrap(),
+        let SessionEngineCommand::Request(actual) = command else {
+            panic!("expected a session request");
         };
+        if let SessionCommand::SubmitPrompt(prompt) = &actual {
+            assert_eq!(prompt.id, "prompt");
+        }
         assert_eq!(actual, expected);
     }
     assert!(queue.is_empty());
@@ -612,7 +614,10 @@ async fn background_completion_leaves_the_queued_setting_notice_available() {
         queue.next_active(operation.as_mut(), None).await,
         ActiveSessionOperation::Command(SessionEngineCommand::BackgroundSubagentCompleted { .. })
     ));
-    queue.handle_active(SessionEngineCommand::ToggleFastMode, &events);
+    queue.handle_active(
+        SessionEngineCommand::Request(SessionCommand::ToggleFastMode),
+        &events,
+    );
     assert!(matches!(
         output.try_recv(), Ok(SessionTransportEvent::Notice(notice))
             if notice.message == "Change queued for after the current turn"
@@ -626,7 +631,9 @@ async fn shutdown_and_disconnect_precede_queued_commands_and_interrupts() {
             let setup = || {
                 let (tx, rx) = mpsc::unbounded_channel();
                 let mut queue = CommandQueue::new(rx);
-                queue.enqueue(SessionEngineCommand::SetModel("later".into()));
+                queue.enqueue(SessionEngineCommand::Request(SessionCommand::SetModel(
+                    "later".into(),
+                )));
                 if interrupt {
                     tx.send(SessionEngineControl::Interrupt).unwrap();
                 }

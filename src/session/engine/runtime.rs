@@ -1,6 +1,5 @@
 use super::control::{
     CommandQueue, IdleSessionOperation, SessionEngineCommand, SessionEngineControl,
-    session_engine_command_as_idle_session_command,
 };
 use super::{SessionEngineConfig, compaction, mcp, send_missing_api_key_error};
 use crate::agent::Agent;
@@ -15,8 +14,8 @@ use crate::session::subscription::SessionTransportEventSender;
 use crate::session::tasks::delivery::{BackgroundCompletion, Deliveries};
 use crate::session::tasks::{SessionShellTasks, UserShells, shutdown_shells};
 use crate::session::{
-    AgentRunner, ErrorEvent, NoticeEvent, NoticeId, SessionTransportEvent, TranscriptRecorder,
-    TurnOutcome,
+    AgentRunner, ErrorEvent, NoticeEvent, NoticeId, SessionCommand, SessionTransportEvent,
+    TranscriptRecorder, TurnOutcome,
 };
 use crate::subagent::SubagentPool;
 use crate::workspace::Workspace;
@@ -280,7 +279,7 @@ impl Runtime {
                     reply,
                 }) => {
                     let _ = reply.send(Ok(()));
-                    return Some(SessionEngineCommand::from_session_command(command));
+                    return Some(SessionEngineCommand::Request(command));
                 }
                 IdleSessionOperation::Command(command) => return Some(command),
             }
@@ -292,28 +291,30 @@ impl Runtime {
             self.agent.refresh_mcp_catalog();
             let applying = self.events.begin_idle(&command);
 
-            if let SessionEngineCommand::ConfigUpdate(update) = command {
-                self.apply_config(update);
-                continue;
-            }
-            if let SessionEngineCommand::RunShell { id, command, reply } = command {
-                if let Some((branch, revision)) = self.user_shells.accept(
-                    id,
-                    command,
-                    reply,
-                    self.workspace.root(),
-                    &self.transcript,
-                    &self.events,
-                    &self.control_tx,
-                    self.peer.client().info().address.session_id,
-                ) {
-                    self.agent.adopt_fork(branch, revision);
+            use SessionEngineCommand::Request;
+            let mut continuation = None;
+            let prompt = match command {
+                SessionEngineCommand::ConfigUpdate(update) => {
+                    self.apply_config(update);
+                    continue;
                 }
-                continue;
-            }
-            match &command {
-                SessionEngineCommand::CancelShell { id } => {
-                    if let Err(error) = self.user_shells.cancel(id) {
+                SessionEngineCommand::RunShell { id, command, reply } => {
+                    if let Some((branch, revision)) = self.user_shells.accept(
+                        id,
+                        command,
+                        reply,
+                        self.workspace.root(),
+                        &self.transcript,
+                        &self.events,
+                        &self.control_tx,
+                        self.peer.client().info().address.session_id,
+                    ) {
+                        self.agent.adopt_fork(branch, revision);
+                    }
+                    continue;
+                }
+                Request(SessionCommand::CancelShell { id }) => {
+                    if let Err(error) = self.user_shells.cancel(&id) {
                         let _ = self
                             .events
                             .send(SessionTransportEvent::Error(ErrorEvent::new(
@@ -326,7 +327,7 @@ impl Runtime {
                     if self.agent.session_id() == Some(session_id.as_str()) {
                         let result = self
                             .user_shells
-                            .finish(id)
+                            .finish(&id)
                             .await
                             .and_then(|()| self.agent.reload_runtime_snapshot_from_provider());
                         if let Err(error) = result {
@@ -339,110 +340,78 @@ impl Runtime {
                     }
                     continue;
                 }
-                _ => {}
-            }
 
-            if let SessionEngineCommand::SetExpertAllowedModels {
-                agent_name,
-                model_ids,
-                fallback_to_main,
-            } = &command
-            {
-                self.set_expert_models(agent_name, model_ids, *fallback_to_main);
-                continue;
-            }
-            if let SessionEngineCommand::SetModel(model) = command {
-                self.set_model(model);
-                continue;
-            }
-            if let SessionEngineCommand::SelectHistoryEntry {
-                entry_id,
-                reply: Some((session_id, reply)),
-            } = command
-            {
-                let result = crate::session::SessionCoordinator::navigate_entry(
-                    &mut self.agent,
-                    &self.transcript,
-                    &self.events,
-                    &session_id,
-                    Navigation::Select(entry_id),
-                );
-                if result.is_ok() {
-                    self.deliveries.discard(&self.model_shells);
+                Request(SessionCommand::SetExpertAllowedModels {
+                    agent_name,
+                    model_ids,
+                    fallback_to_main,
+                }) => {
+                    self.set_expert_models(&agent_name, &model_ids, fallback_to_main);
+                    continue;
                 }
-                let _ = reply.send(result);
-                continue;
-            }
-
-            if let Some(session_command) = session_engine_command_as_idle_session_command(&command)
-            {
-                if let SessionEngineCommand::ViewChild {
-                    navigation,
-                    anchor_child_session_id,
-                } = &command
-                {
-                    self.child_view
-                        .child(navigation.clone(), anchor_child_session_id.as_deref());
-                } else if matches!(command, SessionEngineCommand::ViewParent) {
-                    self.child_view.parent();
-                } else {
-                    let dispatch_result = crate::session::SessionCoordinator::dispatch_idle_command(
-                        session_command,
+                Request(SessionCommand::SetModel(model)) => {
+                    self.set_model(model);
+                    continue;
+                }
+                SessionEngineCommand::SelectHistoryEntry {
+                    session_id,
+                    entry_id,
+                    reply,
+                } => {
+                    let result = crate::session::SessionCoordinator::navigate_entry(
                         &mut self.agent,
                         &self.transcript,
                         &self.events,
-                        Some(self.config.sessions_dir.as_path()),
-                        &self.child_view.live_text,
+                        &session_id,
+                        Navigation::Select(entry_id),
                     );
-                    match dispatch_result {
-                        Ok(crate::session::coordinator::IdleDispatch::HistoryNavigated) => {
-                            self.deliveries.discard(&self.model_shells);
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            let _ =
-                                self.events
-                                    .send(SessionTransportEvent::Error(ErrorEvent::new(format!(
-                                        "failed to dispatch session command: {error}"
-                                    ))));
-                            continue;
-                        }
+                    if result.is_ok() {
+                        self.deliveries.discard(&self.model_shells);
                     }
+                    let _ = reply.send(result);
+                    continue;
                 }
-                continue;
-            }
 
-            if let SessionEngineCommand::BackgroundShellCompleted { outcome } = command {
-                if self.model_shells.should_deliver(&outcome) {
-                    self.commands
-                        .prioritize_completion(BackgroundCompletion::Shell(outcome));
+                Request(SessionCommand::ViewChild {
+                    navigation,
+                    anchor_child_session_id,
+                }) => {
+                    self.child_view
+                        .child(navigation, anchor_child_session_id.as_deref());
+                    continue;
                 }
-                continue;
-            }
+                Request(SessionCommand::ViewParent) => {
+                    self.child_view.parent();
+                    continue;
+                }
+                SessionEngineCommand::BackgroundShellCompleted { outcome } => {
+                    if self.model_shells.should_deliver(&outcome) {
+                        self.commands
+                            .prioritize_completion(BackgroundCompletion::Shell(outcome));
+                    }
+                    continue;
+                }
 
-            if let SessionEngineCommand::BackgroundSubagentCompleted {
-                generation,
-                launch_revision,
-                parent_session_id,
-                result,
-            } = command
-            {
-                if let Some(completion) = self.deliveries.subagent(
-                    &self.transcript,
-                    &self.subagents,
-                    &parent_session_id,
+                SessionEngineCommand::BackgroundSubagentCompleted {
                     generation,
                     launch_revision,
+                    parent_session_id,
                     result,
-                ) {
-                    self.commands.prioritize_completion(completion);
+                } => {
+                    if let Some(completion) = self.deliveries.subagent(
+                        &self.transcript,
+                        &self.subagents,
+                        &parent_session_id,
+                        generation,
+                        launch_revision,
+                        result,
+                    ) {
+                        self.commands.prioritize_completion(completion);
+                    }
+                    continue;
                 }
-                continue;
-            }
 
-            let mut continuation = None;
-            let prompt = match command {
-                SessionEngineCommand::ToggleMcpServer(server_name) => {
+                Request(SessionCommand::ToggleMcpServer(server_name)) => {
                     self.mcp.toggle(
                         &self.agent,
                         &self.events,
@@ -485,12 +454,7 @@ impl Runtime {
                         crate::user_content::UserMessageContent::from(message),
                     )
                 }
-                SessionEngineCommand::Prompt(prompt) => prompt,
-                SessionEngineCommand::RunShell { .. }
-                | SessionEngineCommand::CancelShell { .. }
-                | SessionEngineCommand::UserShellFinished { .. } => {
-                    unreachable!("user shell handled above")
-                }
+                Request(SessionCommand::SubmitPrompt(prompt)) => prompt,
                 SessionEngineCommand::SubmitPromptFromHistory {
                     target_entry_id,
                     prompt,
@@ -563,33 +527,7 @@ impl Runtime {
                         crate::user_content::UserMessageContent::default(),
                     )
                 }
-                SessionEngineCommand::BackgroundSubagentCompleted { .. } => {
-                    unreachable!("background completion was handled above")
-                }
-                SessionEngineCommand::BackgroundShellCompleted { .. } => {
-                    unreachable!("background shell completion was handled above")
-                }
-                SessionEngineCommand::IdleRequest { .. }
-                | SessionEngineCommand::ConfigUpdate(_)
-                | SessionEngineCommand::ShowHistoryTree
-                | SessionEngineCommand::Undo
-                | SessionEngineCommand::Redo
-                | SessionEngineCommand::NavigateHistory { .. }
-                | SessionEngineCommand::SelectHistoryEntry { .. }
-                | SessionEngineCommand::SetPermissionMode(_)
-                | SessionEngineCommand::SetModel(_)
-                | SessionEngineCommand::SetExpertAllowedModels { .. }
-                | SessionEngineCommand::SetFastMode(_)
-                | SessionEngineCommand::ToggleFastMode
-                | SessionEngineCommand::SetReasoningEffort(_)
-                | SessionEngineCommand::SetFakeClient(_)
-                | SessionEngineCommand::RenameSession(_)
-                | SessionEngineCommand::ViewChild { .. }
-                | SessionEngineCommand::ViewParent => {
-                    // Idle commands are handled above via SessionCoordinator.
-                    continue;
-                }
-                SessionEngineCommand::Compact => {
+                Request(SessionCommand::Compact) => {
                     let _ = self
                         .events
                         .send(SessionTransportEvent::ManualCompactionStarted);
@@ -630,7 +568,7 @@ impl Runtime {
                     continue;
                 }
 
-                SessionEngineCommand::ResumeSession(prefix) => {
+                Request(SessionCommand::ResumeSession(prefix)) => {
                     if let Err(error) = self.resume(&prefix).await {
                         if error.is::<crate::session::handle::SessionClosed>() {
                             break;
@@ -639,7 +577,8 @@ impl Runtime {
                     }
                     continue;
                 }
-                SessionEngineCommand::NewSession | SessionEngineCommand::DeleteCurrentSession => {
+                Request(SessionCommand::NewSession)
+                | SessionEngineCommand::DeleteCurrentSession => {
                     if let Err(error) = self
                         .new_session(matches!(
                             command,
@@ -653,6 +592,35 @@ impl Runtime {
                         self.report_error(error);
                     }
                     continue;
+                }
+                Request(session_command) => {
+                    let dispatch_result = crate::session::SessionCoordinator::dispatch_idle_command(
+                        session_command,
+                        &mut self.agent,
+                        &self.transcript,
+                        &self.events,
+                        Some(self.config.sessions_dir.as_path()),
+                        &self.child_view.live_text,
+                    );
+                    match dispatch_result {
+                        Ok(crate::session::coordinator::IdleDispatch::HistoryNavigated) => {
+                            self.deliveries.discard(&self.model_shells);
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            let _ =
+                                self.events
+                                    .send(SessionTransportEvent::Error(ErrorEvent::new(format!(
+                                        "failed to dispatch session command: {error}"
+                                    ))));
+                            continue;
+                        }
+                    }
+
+                    continue;
+                }
+                SessionEngineCommand::IdleRequest { .. } => {
+                    unreachable!("idle requests are accepted before dispatch")
                 }
             };
             let _ = self

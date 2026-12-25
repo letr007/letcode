@@ -9,12 +9,13 @@ use super::{
 use crate::{
     agent::{TodoItem, TodoStatus},
     event_store::{TranscriptEvent, TranscriptRecord},
+    session::{
+        AssistantDeltaEvent, ErrorEvent, PermissionRequestEvent, ReasoningDeltaEvent,
+        ReasoningDoneEvent, SessionEvent, TodoSnapshotEvent, ToolCancelledEvent, ToolFinishedEvent,
+        ToolOutcome, ToolStartedEvent, UserMessageEvent,
+    },
     tool::ToolResult,
     tui::{
-        AssistantDeltaEvent, ErrorEvent, PermissionRequestEvent, ReasoningDeltaEvent,
-        ReasoningDoneEvent, SessionEvent, ToolFinishedEvent, ToolOutcome, ToolStartedEvent,
-        UserMessageEvent,
-        events::{TodoSnapshotEvent, ToolCancelledEvent},
         measure::display_width,
         state::{ContextDetailTarget, TuiState},
         surface,

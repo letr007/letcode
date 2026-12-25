@@ -15,19 +15,20 @@ use crate::session::engine::{SessionEngineCommand, SessionEngineControl};
 use crate::session::restore::initial_session_metadata;
 use crate::session::runner::{ModelCatalogEntry, ModelCatalogReasoning, ModelCatalogUpdatedEvent};
 use crate::session::sync_recorder_branch;
+use crate::session::{
+    AssistantDeltaEvent, PermissionDecision, PermissionRequestEvent, PermissionResolutionEvent,
+    ReasoningDeltaEvent, ReasoningDoneEvent, SessionEvent, ToolFinishedEvent, ToolOutcome,
+    ToolStartedEvent, UserMessageEvent,
+};
+use crate::session::{ErrorEvent, NoticeEvent};
 use crate::session::{ErrorId, NoticeId, ProcessIssueEvent};
 use crate::session::{
     InteractionOutcome, PermissionResponse, SessionTransportEvent, TokenUsageEvent, TurnOutcome,
 };
-use crate::tui::events::{ErrorEvent, NoticeEvent};
 use crate::tui::help::HelpAction;
 use crate::tui::runtime::session_cleanup::{empty_session_path, remove_current_empty_session};
 use crate::tui::state::MAX_CACHED_CHILD_TIMELINES;
-use crate::tui::{
-    AppPhase, AssistantDeltaEvent, PermissionDecision, PermissionRequestEvent,
-    PermissionResolutionEvent, ReasoningDeltaEvent, ReasoningDoneEvent, SessionEvent, TimelineItem,
-    ToolFinishedEvent, ToolOutcome, ToolStartedEvent, UserMessageEvent,
-};
+use crate::tui::{AppPhase, TimelineItem};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
 use std::collections::{BTreeMap, HashMap};
@@ -1361,7 +1362,7 @@ fn mcp_toggle_is_deferred_while_a_turn_is_running() {
 
     assert_eq!(
         command,
-        Some(RuntimeCommand::ToggleMcpServer("docs".into()))
+        Some(SessionCommand::ToggleMcpServer("docs".into()))
     );
     assert!(!runtime.state().mcp_updating.contains("docs"));
 }
@@ -1392,7 +1393,7 @@ fn mcp_toggle_is_rejected_while_the_server_is_updating() {
 
     assert_eq!(
         first_command,
-        Some(RuntimeCommand::ToggleMcpServer("docs".into()))
+        Some(SessionCommand::ToggleMcpServer("docs".into()))
     );
     assert_eq!(second_command, None);
     assert!(runtime.state().mcp_updating.contains("docs"));
@@ -1498,7 +1499,7 @@ fn matching_child_stream_event_updates_child_view_without_touching_parent() {
         child_session_id: "child-session".into(),
         agent_name: None,
         parent_tool_call_id: None,
-        event: SessionEvent::AssistantDelta(crate::tui::events::AssistantDeltaEvent::new("hello")),
+        event: SessionEvent::AssistantDelta(crate::session::AssistantDeltaEvent::new("hello")),
     });
 
     assert!(runtime.state().timeline.items().is_empty());
@@ -1525,7 +1526,7 @@ fn non_matching_child_stream_event_does_not_mutate_current_view() {
         child_session_id: "other-child".into(),
         agent_name: None,
         parent_tool_call_id: None,
-        event: SessionEvent::AssistantDelta(crate::tui::events::AssistantDeltaEvent::new("hello")),
+        event: SessionEvent::AssistantDelta(crate::session::AssistantDeltaEvent::new("hello")),
     });
 
     assert!(runtime.state().timeline.items().is_empty());
@@ -1604,7 +1605,7 @@ fn agent_model_picker_multiselect_confirms_and_returns_to_agent_picker() {
 
     assert_eq!(
         command,
-        Some(RuntimeCommand::SetExpertAllowedModels {
+        Some(SessionCommand::SetExpertAllowedModels {
             fallback_to_main: None,
             agent_name: "explorer".into(),
             model_ids: Vec::new(),
@@ -1647,7 +1648,7 @@ fn historian_picker_discards_or_saves_the_fallback_separately_from_models() {
         let command = runtime.handle_input_action(action).unwrap();
         assert_eq!(
             command,
-            save.then(|| RuntimeCommand::SetExpertAllowedModels {
+            save.then(|| SessionCommand::SetExpertAllowedModels {
                 agent_name: "historian".into(),
                 model_ids: vec!["gpt-5.5".into()],
                 fallback_to_main: Some(false),
@@ -1941,7 +1942,7 @@ fn reasoning_shortcut_waits_for_backend_confirmation() {
         runtime
             .handle_input_action(InputAction::CycleReasoningEffort)
             .expect("reasoning shortcut succeeds"),
-        Some(RuntimeCommand::SetReasoningEffort(_))
+        Some(SessionCommand::SetReasoningEffort(_))
     ));
     assert_eq!(runtime.state().reasoning_effort_label, previous);
 }
@@ -1971,7 +1972,7 @@ fn queued_settings_keep_order_across_identical_changes_and_failures() {
             .ends_with("/permission safe → “next” → /permission auto → /config → /permission safe")
     );
     runtime.apply_session_transport_event(SessionTransportEvent::SettingChangeFailed {
-        command: RuntimeCommand::SetPermissionMode(PermissionMode::Safe),
+        command: SessionCommand::SetPermissionMode(PermissionMode::Safe),
     });
     runtime.apply_session_transport_event(SessionTransportEvent::QueueChanged(Arc::new(
         changes[1..].to_vec(),
@@ -2112,7 +2113,7 @@ fn double_escape_confirms_running_turn_interrupt() {
     let second = runtime
         .handle_input_action(InputAction::Interrupt)
         .expect("second interrupt returns command");
-    assert_eq!(second, Some(RuntimeCommand::Interrupt));
+    assert_eq!(second, Some(SessionCommand::Interrupt));
 
     runtime.apply_session_transport_event(SessionTransportEvent::ToolStarted(
         ToolStartedEvent::new("call-1", "shell__exec", "run ls"),
@@ -2121,7 +2122,7 @@ fn double_escape_confirms_running_turn_interrupt() {
     runtime.state.set_input("follow up");
     assert!(matches!(
         runtime.handle_input_action(InputAction::Submit).unwrap(),
-        Some(RuntimeCommand::SubmitPrompt(prompt)) if prompt.text() == "follow up"
+        Some(SessionCommand::SubmitPrompt(prompt)) if prompt.text() == "follow up"
     ));
     assert_eq!(runtime.queued_prompts.len(), 1);
 }
@@ -2148,14 +2149,14 @@ fn background_children_do_not_hold_parent_turn_open() {
         );
         assert_eq!(
             runtime.handle_input_action(InputAction::Interrupt).unwrap(),
-            Some(RuntimeCommand::Interrupt)
+            Some(SessionCommand::Interrupt)
         );
         assert!(!runtime.engine_turn_is_active());
 
         runtime.state.set_input("next prompt");
         assert!(matches!(
             runtime.handle_input_action(InputAction::Submit).unwrap(),
-            Some(RuntimeCommand::SubmitPrompt(prompt)) if prompt.text() == "next prompt"
+            Some(SessionCommand::SubmitPrompt(prompt)) if prompt.text() == "next prompt"
         ));
         assert!(runtime.queued_prompts.is_empty());
     }
@@ -2180,7 +2181,7 @@ fn failed_turn_releases_history_navigation_after_turn_finished() {
     runtime.state_mut().set_input("/tree");
     assert!(matches!(
         runtime.handle_input_action(InputAction::Submit).unwrap(),
-        Some(RuntimeCommand::ShowHistoryTree)
+        Some(SessionCommand::ShowHistoryTree)
     ));
 }
 
@@ -2232,7 +2233,7 @@ fn second_escape_stops_pacing_and_seals_reasoning_before_interrupt() {
     let second = runtime
         .handle_input_action(InputAction::Interrupt)
         .expect("second esc confirms");
-    assert_eq!(second, Some(RuntimeCommand::Interrupt));
+    assert_eq!(second, Some(SessionCommand::Interrupt));
 
     assert!(runtime.assistant_typewriters.is_empty());
     assert!(!timeline_has_streaming_reasoning(&runtime));
@@ -2264,7 +2265,7 @@ fn real_interrupted_after_second_escape_is_idempotent() {
     let second = runtime
         .handle_input_action(InputAction::Interrupt)
         .expect("second esc confirms");
-    assert_eq!(second, Some(RuntimeCommand::Interrupt));
+    assert_eq!(second, Some(SessionCommand::Interrupt));
 
     let items_before = runtime.state().timeline.items().len();
     let text_before = timeline_assistant_text(&runtime);
@@ -2294,7 +2295,7 @@ fn ctrl_c_arms_interrupt_confirmation_while_turn_is_running() {
     let second = runtime
         .handle_input_action(InputAction::Quit)
         .expect("second ctrl-c returns interrupt");
-    assert_eq!(second, Some(RuntimeCommand::Interrupt));
+    assert_eq!(second, Some(SessionCommand::Interrupt));
     assert!(!runtime.state().quit_requested);
 }
 
@@ -2371,7 +2372,7 @@ fn interrupt_confirmation_survives_tick() {
     let second = runtime
         .handle_input_action(InputAction::Interrupt)
         .expect("second interrupt still confirms");
-    assert_eq!(second, Some(RuntimeCommand::Interrupt));
+    assert_eq!(second, Some(SessionCommand::Interrupt));
 }
 
 #[test]
@@ -2397,7 +2398,7 @@ fn interrupt_uses_runner_active_after_non_terminal_error() {
     let second = runtime
         .handle_input_action(InputAction::Interrupt)
         .expect("second interrupt returns command");
-    assert_eq!(second, Some(RuntimeCommand::Interrupt));
+    assert_eq!(second, Some(SessionCommand::Interrupt));
 }
 
 #[test]
@@ -2503,7 +2504,7 @@ fn permission_prompt_requires_double_esc_to_interrupt() {
     runtime
         .state_mut()
         .apply_event(SessionEvent::PermissionRequested(
-            crate::tui::events::PermissionRequestEvent::new("call-1", "shell__exec", "run ls"),
+            crate::session::PermissionRequestEvent::new("call-1", "shell__exec", "run ls"),
         ));
 
     let first = runtime
@@ -2516,7 +2517,7 @@ fn permission_prompt_requires_double_esc_to_interrupt() {
     let second = runtime
         .handle_input_action(InputAction::Interrupt)
         .expect("second esc succeeds");
-    assert_eq!(second, Some(RuntimeCommand::Interrupt));
+    assert_eq!(second, Some(SessionCommand::Interrupt));
 }
 
 #[test]
@@ -2962,7 +2963,7 @@ fn child_view_navigation_and_read_only_actions_do_not_show_toasts() {
         runtime
             .handle_input_action(InputAction::ChildParent)
             .expect("return to parent"),
-        Some(RuntimeCommand::ViewParent)
+        Some(SessionCommand::ViewParent)
     );
     assert!(runtime.state().toast().is_none());
     assert!(!runtime.state().transcript_view.is_child());
@@ -3008,7 +3009,7 @@ fn running_turn_queues_plain_prompts() {
         .handle_input_action(InputAction::Submit)
         .expect("submit succeeds");
 
-    assert!(matches!(command, Some(RuntimeCommand::SubmitPrompt(_))));
+    assert!(matches!(command, Some(SessionCommand::SubmitPrompt(_))));
     assert!(runtime.state().input_buffer.is_empty());
     assert_eq!(runtime.state().phase, AppPhase::Running);
     assert_eq!(runtime.submitted_prompts(), &["follow up".to_string()]);
@@ -3061,7 +3062,7 @@ fn ctrl_backspace_removes_latest_queued_prompt_without_changing_draft_or_active_
         runtime
             .handle_input_action(action)
             .expect("remove succeeds"),
-        Some(RuntimeCommand::CancelQueuedPrompt(
+        Some(SessionCommand::CancelQueuedPrompt(
             submission_ids[2].clone()
         ))
     );
@@ -3197,7 +3198,7 @@ fn submitted_long_paste_is_restored_as_a_composer_token_from_history() {
     let command = runtime
         .handle_input_action(InputAction::Submit)
         .expect("submit succeeds");
-    assert!(matches!(command, Some(RuntimeCommand::SubmitPrompt(_))));
+    assert!(matches!(command, Some(SessionCommand::SubmitPrompt(_))));
 
     runtime
         .handle_input_action(InputAction::HistoryPrev)
@@ -3216,7 +3217,7 @@ fn submitted_long_paste_history_matches_trimmed_prompt_content() {
         .handle_input_action(InputAction::Submit)
         .expect("submit succeeds")
         .expect("submit command");
-    let RuntimeCommand::SubmitPrompt(prompt) = command else {
+    let SessionCommand::SubmitPrompt(prompt) = command else {
         panic!("expected prompt");
     };
     assert_eq!(prompt.content.text, "one\ntwo\nthree");
@@ -3238,7 +3239,7 @@ fn running_turn_preserves_selected_skills_in_queued_prompt() {
         .handle_input_action(InputAction::Submit)
         .expect("submit succeeds");
 
-    assert!(matches!(command, Some(RuntimeCommand::SubmitPrompt(_))));
+    assert!(matches!(command, Some(SessionCommand::SubmitPrompt(_))));
     assert_eq!(
         runtime.queued_prompts[0].content.selected_skills,
         vec!["rust-audit"]
@@ -3250,7 +3251,7 @@ fn running_turn_preserves_selected_skills_in_queued_prompt() {
 fn recalled_skill_submission_keeps_committed_material_through_edits_and_withdrawal() {
     let mut runtime = runtime();
     runtime.state_mut().add_composer_skill("review".into());
-    let Some(RuntimeCommand::SubmitPrompt(mut submitted)) =
+    let Some(SessionCommand::SubmitPrompt(mut submitted)) =
         runtime.handle_input_action(InputAction::Submit).unwrap()
     else {
         panic!("a skill alone is a prompt");
@@ -3277,7 +3278,7 @@ fn recalled_skill_submission_keeps_committed_material_through_edits_and_withdraw
     runtime.handle_input_action(InputAction::Undo).unwrap();
     assert_eq!(runtime.state().composer_content(), submitted.content);
     runtime.handle_input_action(InputAction::Redo).unwrap();
-    let Some(RuntimeCommand::SubmitPrompt(queued)) =
+    let Some(SessionCommand::SubmitPrompt(queued)) =
         runtime.handle_input_action(InputAction::Submit).unwrap()
     else {
         panic!("the edited prompt should be queued");
@@ -3291,7 +3292,7 @@ fn recalled_skill_submission_keeps_committed_material_through_edits_and_withdraw
         runtime
             .handle_input_action(InputAction::RemoveLastQueuedPrompt)
             .unwrap(),
-        Some(RuntimeCommand::CancelQueuedPrompt(queued.id.clone()))
+        Some(SessionCommand::CancelQueuedPrompt(queued.id.clone()))
     );
     runtime.apply_session_transport_event(SessionTransportEvent::PromptCancelled {
         submission_id: queued.id,
@@ -3312,7 +3313,7 @@ fn running_turn_queues_at_prefixed_prompts() {
         .handle_input_action(InputAction::Submit)
         .expect("submit succeeds");
 
-    assert!(matches!(command, Some(RuntimeCommand::SubmitPrompt(_))));
+    assert!(matches!(command, Some(SessionCommand::SubmitPrompt(_))));
     assert_eq!(runtime.queued_prompts.len(), 1);
     assert_eq!(
         runtime.queued_prompts[0].content.text,
@@ -3683,7 +3684,7 @@ fn session_transport_events_continue_updating_parent_timeline_while_viewing_chil
     );
 
     runtime.apply_session_transport_event(SessionTransportEvent::ToolStarted(
-        crate::tui::events::ToolStartedEvent {
+        crate::session::ToolStartedEvent {
             call_id: "call-1".into(),
             name: "shell__exec".into(),
             summary: "run ls".into(),
@@ -3729,7 +3730,7 @@ fn tree_dispatches_session_history_and_retired_branch_commands_are_invalid() {
         runtime
             .handle_input_action(InputAction::Submit)
             .expect("tree command"),
-        Some(RuntimeCommand::ShowHistoryTree)
+        Some(SessionCommand::ShowHistoryTree)
     );
 }
 
@@ -3746,7 +3747,7 @@ fn session_drafts_preserve_parent_input_edits_and_history_until_deletion() {
             b"notes",
         ));
     runtime.state_mut().add_composer_skill("review".into());
-    let Some(RuntimeCommand::SubmitPrompt(mut submitted)) =
+    let Some(SessionCommand::SubmitPrompt(mut submitted)) =
         runtime.handle_input_action(InputAction::Submit).unwrap()
     else {
         panic!()
@@ -3928,7 +3929,7 @@ fn history_navigation_keeps_live_tasks_and_child_questions_until_session_replace
     runtime.state_mut().set_input("/undo");
     assert_eq!(
         runtime.handle_input_action(InputAction::Submit).unwrap(),
-        Some(RuntimeCommand::Undo)
+        Some(SessionCommand::Undo)
     );
     let (tx, mut rx) = oneshot::channel();
     runtime.apply_session_transport_event(question_event(&runtime.manager, tx, Some("child")));
@@ -5881,7 +5882,7 @@ fn background_child_event_updates_cached_child_lifecycle() {
         child_session_id: "background-child".into(),
         agent_name: Some("fixer".into()),
         parent_tool_call_id: None,
-        event: SessionEvent::Error(crate::tui::events::ErrorEvent::new("failed")),
+        event: SessionEvent::Error(crate::session::ErrorEvent::new("failed")),
     });
 
     assert_eq!(runtime.state().phase, AppPhase::Idle);
@@ -5940,7 +5941,7 @@ fn evicted_child_summary_absorbs_later_terminal_events_without_rehydrating_timel
         child_session_id: "background-child-0".into(),
         agent_name: Some("fixer".into()),
         parent_tool_call_id: None,
-        event: SessionEvent::Error(crate::tui::events::ErrorEvent::new("failed")),
+        event: SessionEvent::Error(crate::session::ErrorEvent::new("failed")),
     });
 
     assert!(
@@ -5978,7 +5979,7 @@ fn background_child_terminal_preserves_parent_interrupt_confirmation() {
         runtime
             .handle_input_action(InputAction::Interrupt)
             .expect("child terminal does not reset parent confirmation"),
-        Some(RuntimeCommand::Interrupt)
+        Some(SessionCommand::Interrupt)
     );
 }
 
@@ -6088,12 +6089,10 @@ fn child_context_update_does_not_block_later_snapshot_growth() {
         child_session_id: "child-session".into(),
         agent_name: Some("explorer".into()),
         parent_tool_call_id: None,
-        event: SessionEvent::RuntimeContextUpdated(
-            crate::tui::events::RuntimeContextUpdatedEvent {
-                context: event_context("child-session", 2),
-                disposition: crate::tui::events::RuntimeContextDisposition::Advance,
-            },
-        ),
+        event: SessionEvent::RuntimeContextUpdated(crate::session::RuntimeContextUpdatedEvent {
+            context: event_context("child-session", 2),
+            disposition: crate::session::RuntimeContextDisposition::Advance,
+        }),
     });
 
     runtime.apply_session_transport_event(SessionTransportEvent::ChildSessionViewed {
@@ -6717,7 +6716,7 @@ fn child_command_toggles_between_child_and_parent_views() {
         .expect("submit /child in parent view");
     assert_eq!(
         cmd,
-        Some(RuntimeCommand::ViewChild {
+        Some(SessionCommand::ViewChild {
             navigation: crate::session::ChildNavigation::First,
             anchor_child_session_id: None,
         })
@@ -6740,7 +6739,7 @@ fn child_command_toggles_between_child_and_parent_views() {
     let cmd = runtime
         .handle_input_action(InputAction::Submit)
         .expect("submit /child in child view");
-    assert_eq!(cmd, Some(RuntimeCommand::ViewParent));
+    assert_eq!(cmd, Some(SessionCommand::ViewParent));
     assert!(!runtime.state().transcript_view.is_child());
 
     // Switch back to child view and test /child next
@@ -6760,7 +6759,7 @@ fn child_command_toggles_between_child_and_parent_views() {
         .expect("submit /child next");
     assert_eq!(
         cmd,
-        Some(RuntimeCommand::ViewChild {
+        Some(SessionCommand::ViewChild {
             navigation: crate::session::ChildNavigation::Next,
             anchor_child_session_id: None,
         })
@@ -6771,7 +6770,7 @@ fn child_command_toggles_between_child_and_parent_views() {
     let cmd = runtime
         .handle_input_action(InputAction::Submit)
         .expect("submit /child toggle to parent");
-    assert_eq!(cmd, Some(RuntimeCommand::ViewParent));
+    assert_eq!(cmd, Some(SessionCommand::ViewParent));
     assert!(!runtime.state().transcript_view.is_child());
 }
 
@@ -6890,7 +6889,7 @@ fn rename_command_opens_prefilled_dialog_and_submits_title() {
         runtime
             .handle_input_action(InputAction::DialogAccept)
             .expect("submit the title"),
-        Some(RuntimeCommand::RenameSession("New title".into()))
+        Some(SessionCommand::RenameSession("New title".into()))
     );
     assert!(!runtime.state().dialog_is_open());
 }
@@ -8330,14 +8329,14 @@ mod integration_tests {
             rx.try_recv().unwrap()
         };
 
-        runtime.apply_session_transport_event(dispatch(RuntimeCommand::ShowHistoryTree));
+        runtime.apply_session_transport_event(dispatch(SessionCommand::ShowHistoryTree));
         let dialog = runtime.state().dialog().unwrap();
         assert_eq!(dialog.kind, DialogKind::HistoryTree);
         assert_eq!(dialog.selected_item().unwrap().id, "entry-3");
         let command = runtime.handle_dialog_accept().unwrap().unwrap();
         assert_eq!(
             command,
-            RuntimeCommand::SelectHistoryEntry {
+            SessionCommand::SelectHistoryEntry {
                 entry_id: "entry-3".into()
             }
         );
@@ -8347,7 +8346,7 @@ mod integration_tests {
         )));
         assert_eq!(runtime.state().composer_content(), draft);
 
-        runtime.apply_session_transport_event(dispatch(RuntimeCommand::ShowHistoryTree));
+        runtime.apply_session_transport_event(dispatch(SessionCommand::ShowHistoryTree));
         let command = runtime.handle_dialog_accept().unwrap().unwrap();
         let resumed = dispatch(command);
         assert!(
@@ -8358,7 +8357,7 @@ mod integration_tests {
         runtime.handle_input_action(InputAction::Undo).unwrap();
         assert_eq!(runtime.state().composer_content(), draft);
 
-        runtime.apply_session_transport_event(dispatch(RuntimeCommand::ShowHistoryTree));
+        runtime.apply_session_transport_event(dispatch(SessionCommand::ShowHistoryTree));
         assert_eq!(
             runtime
                 .state()
@@ -8372,7 +8371,7 @@ mod integration_tests {
         let command = runtime.handle_dialog_accept().unwrap().unwrap();
         assert_eq!(
             command,
-            RuntimeCommand::SelectHistoryEntry {
+            SessionCommand::SelectHistoryEntry {
                 entry_id: "entry-2".into()
             }
         );
@@ -8595,7 +8594,7 @@ service_tier = true
         );
         runtime.state_mut().apply_child_session_event(
             "child-session",
-            SessionEvent::ToolPending(crate::tui::events::ToolPendingEvent::new(
+            SessionEvent::ToolPending(crate::session::ToolPendingEvent::new(
                 "child-call",
                 "fs__write",
             )),
@@ -8736,7 +8735,7 @@ service_tier = true
             child_session_id: child_session_id.clone(),
             agent_name: None,
             parent_tool_call_id: None,
-            event: SessionEvent::AssistantDelta(crate::tui::events::AssistantDeltaEvent::new(
+            event: SessionEvent::AssistantDelta(crate::session::AssistantDeltaEvent::new(
                 "partial stream",
             )),
         });
@@ -9233,13 +9232,13 @@ service_tier = true
             }
             let (mut engine, ingress, _egress) = SessionEngine::new();
             for command in [
-                RuntimeCommand::Undo,
-                RuntimeCommand::Redo,
-                RuntimeCommand::ShowHistoryTree,
-                RuntimeCommand::SelectHistoryEntry {
+                SessionCommand::Undo,
+                SessionCommand::Redo,
+                SessionCommand::ShowHistoryTree,
+                SessionCommand::SelectHistoryEntry {
                     entry_id: "entry-1".into(),
                 },
-                RuntimeCommand::NavigateHistory {
+                SessionCommand::NavigateHistory {
                     target_entry_id: "entry-1".into(),
                 },
             ] {
@@ -9288,7 +9287,9 @@ service_tier = true
         assert!(matches!(
             engine.try_recv_control(),
             Ok(SessionEngineControl::Command(
-                SessionEngineCommand::SetExpertAllowedModels { .. }
+                SessionEngineCommand::Request(
+                    crate::session::SessionCommand::SetExpertAllowedModels { .. }
+                )
             ))
         ));
         assert_eq!(
@@ -9326,7 +9327,7 @@ service_tier = true
             .expect("permission setting is dispatched");
         assert_eq!(
             command,
-            RuntimeCommand::SetPermissionMode(crate::permission::PermissionMode::Safe)
+            SessionCommand::SetPermissionMode(crate::permission::PermissionMode::Safe)
         );
 
         let (mut engine, ingress, published) = SessionEngine::new_published("parent");
@@ -9337,7 +9338,9 @@ service_tier = true
         assert!(matches!(
             engine.recv_control().await,
             Some(SessionEngineControl::Command(
-                SessionEngineCommand::SetPermissionMode(crate::permission::PermissionMode::Safe)
+                SessionEngineCommand::Request(crate::session::SessionCommand::SetPermissionMode(
+                    crate::permission::PermissionMode::Safe
+                ))
             ))
         ));
         assert_eq!(runtime.state().permission_mode_label, "default");
@@ -9410,7 +9413,7 @@ fn queued_prompts_are_submitted_once_and_confirmed_in_order() {
     let mut submitted = Vec::new();
     for text in ["first", "second", "third"] {
         runtime.state_mut().set_input(text);
-        let Some(RuntimeCommand::SubmitPrompt(prompt)) = runtime
+        let Some(SessionCommand::SubmitPrompt(prompt)) = runtime
             .handle_input_action(InputAction::Submit)
             .expect("submit succeeds")
         else {
@@ -9425,7 +9428,7 @@ fn queued_prompts_are_submitted_once_and_confirmed_in_order() {
         runtime
             .handle_input_action(InputAction::RemoveLastQueuedPrompt)
             .expect("cancel succeeds"),
-        Some(RuntimeCommand::CancelQueuedPrompt(submitted[2].id.clone())),
+        Some(SessionCommand::CancelQueuedPrompt(submitted[2].id.clone())),
     );
     runtime.apply_session_transport_event(SessionTransportEvent::PromptCancelled {
         submission_id: submitted[2].id.clone(),
@@ -9466,7 +9469,7 @@ fn interrupted_turn_preserves_unconsumed_local_prompts() {
     let mut runtime = runtime();
     runtime.apply_session_transport_event(SessionTransportEvent::TurnStarted);
     runtime.state_mut().set_input("next");
-    let Some(RuntimeCommand::SubmitPrompt(prompt)) = runtime
+    let Some(SessionCommand::SubmitPrompt(prompt)) = runtime
         .handle_input_action(InputAction::Submit)
         .expect("queue succeeds")
     else {
@@ -9509,7 +9512,7 @@ fn shell_prefix_submits_shell_command_and_history_restores_shell_mode() {
         .expect("shell command");
     assert!(matches!(
         command,
-        RuntimeCommand::RunShell { ref command, .. } if command == "echo hi"
+        SessionCommand::RunShell { ref command, .. } if command == "echo hi"
     ));
     assert!(!runtime.state().shell_mode);
     assert_eq!(runtime.state().input_buffer, "");
@@ -9555,7 +9558,7 @@ fn cancel_user_shell_targets_latest_shell_without_interrupting_the_model() {
         .handle_input_action(InputAction::CancelUserShell)
         .expect("cancel succeeds")
         .expect("cancel command");
-    assert!(matches!(command, RuntimeCommand::CancelShell { ref id } if id == "shell-2"));
+    assert!(matches!(command, SessionCommand::CancelShell { ref id } if id == "shell-2"));
     assert!(
         runtime
             .handle_input_action(InputAction::Interrupt)
@@ -9612,7 +9615,7 @@ fn user_shell_transport_events_drive_timeline_lifecycle() {
         runtime
             .handle_input_action(InputAction::CancelUserShell)
             .unwrap(),
-        Some(RuntimeCommand::CancelShell {
+        Some(SessionCommand::CancelShell {
             id: "shell-1".into()
         })
     );

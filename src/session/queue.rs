@@ -36,11 +36,19 @@ pub(crate) enum SessionSetting {
 
 impl SessionQueueItem {
     pub(super) fn pending(command: &SessionEngineCommand) -> Option<Self> {
-        use SessionEngineCommand as Command;
-        let change = match command {
-            Command::Prompt(prompt) => return Some(Self::Prompt(Arc::new(prompt.clone()))),
-            Command::PeerMessage(message) => return Some(Self::Peer(Arc::clone(message))),
-            Command::ConfigUpdate(ConfigUpdate::Snapshot(_)) => return Some(Self::Configuration),
+        use super::SessionCommand as Command;
+        let request = match command {
+            SessionEngineCommand::PeerMessage(message) => {
+                return Some(Self::Peer(Arc::clone(message)));
+            }
+            SessionEngineCommand::ConfigUpdate(ConfigUpdate::Snapshot(_)) => {
+                return Some(Self::Configuration);
+            }
+            SessionEngineCommand::Request(request) => request,
+            _ => return None,
+        };
+        let change = match request {
+            Command::SubmitPrompt(prompt) => return Some(Self::Prompt(Arc::new(prompt.clone()))),
             Command::SetModel(id) => SessionSetting::SetModel(id.clone()),
             Command::SetPermissionMode(mode) => SessionSetting::SetPermissionMode(*mode),
             Command::SetReasoningEffort(effort) => {

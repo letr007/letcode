@@ -94,7 +94,7 @@ impl TuiRuntime {
         Ok(Some(SubmittedCommand::LocalOnly))
     }
 
-    pub(super) fn show_session_delete_confirm(&mut self) -> Result<Option<RuntimeCommand>> {
+    pub(super) fn show_session_delete_confirm(&mut self) -> Result<Option<SessionCommand>> {
         let Some((session_id, label)) = self.state.dialog().and_then(|dialog| {
             if dialog.kind != DialogKind::SessionPicker {
                 return None;
@@ -347,7 +347,7 @@ impl TuiRuntime {
             .unwrap_or_else(|| dialog.selected.min(dialog.items.len().saturating_sub(1)));
     }
 
-    pub(super) fn handle_mcp_toggle(&mut self) -> Result<Option<RuntimeCommand>> {
+    pub(super) fn handle_mcp_toggle(&mut self) -> Result<Option<SessionCommand>> {
         let Some(server_name) = self
             .state
             .dialog()
@@ -364,7 +364,7 @@ impl TuiRuntime {
             );
             return Ok(None);
         }
-        Ok(Some(RuntimeCommand::ToggleMcpServer(server_name)))
+        Ok(Some(SessionCommand::ToggleMcpServer(server_name)))
     }
 }
 

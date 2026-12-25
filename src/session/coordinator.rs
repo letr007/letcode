@@ -1,8 +1,3 @@
-//! Session coordinator: grows into the home for session-owned command execution.
-//!
-//! Owns idle commands that do not start turns. The TUI still hosts the async
-//! control loop and delegates idle work here.
-
 #[cfg(test)]
 use std::cell::Cell;
 use std::path::Path;
@@ -32,11 +27,9 @@ pub enum IdleDispatch {
     Handled,
     /// History navigation committed successfully.
     HistoryNavigated,
-    /// Command requires turn execution or frontend-private orchestration.
     NotIdle,
 }
 
-/// Session-owned coordinator entry point for multi-frontend backends.
 #[derive(Debug, Default)]
 pub struct SessionCoordinator;
 
@@ -64,12 +57,6 @@ impl NavigationFailure {
 }
 
 impl SessionCoordinator {
-    /// Execute an idle session command, emitting [`SessionTransportEvent`]s for the
-    /// frontend bridge. Returns [`IdleDispatch::NotIdle`] when the command is
-    /// outside the current coordinator surface.
-    ///
-    /// `sessions_dir` is required for child/parent view commands; when `None`,
-    /// those commands resolve the directory from the live transcript path.
     pub(crate) fn dispatch_idle_command(
         command: SessionCommand,
         agent: &mut Agent,
@@ -465,54 +452,6 @@ impl SessionCoordinator {
         }
         Ok(draft)
     }
-
-    /// Whether this command is currently handled as idle work by the coordinator.
-    #[cfg(test)]
-    pub fn is_idle_command(command: &SessionCommand) -> bool {
-        command.schedule().idle
-    }
-
-    /// Exhaustive ownership table for migration tracking.
-    #[cfg(test)]
-    pub fn ownership(command: &SessionCommand) -> CommandOwnership {
-        match command {
-            SessionCommand::ShowHistoryTree
-            | SessionCommand::Undo
-            | SessionCommand::Redo
-            | SessionCommand::NavigateHistory { .. }
-            | SessionCommand::SelectHistoryEntry { .. }
-            | SessionCommand::SetPermissionMode(_)
-            | SessionCommand::ToggleFastMode
-            | SessionCommand::SetFastMode(_)
-            | SessionCommand::SetReasoningEffort(_)
-            | SessionCommand::SetFakeClient(_)
-            | SessionCommand::ViewParent
-            | SessionCommand::ViewChild { .. }
-            | SessionCommand::RenameSession(_) => CommandOwnership::IdleCoordinator,
-            SessionCommand::SubmitPrompt(_)
-            | SessionCommand::RunShell { .. }
-            | SessionCommand::CancelShell { .. }
-            | SessionCommand::SubmitPromptFromHistory { .. }
-            | SessionCommand::CancelQueuedPrompt(_)
-            | SessionCommand::Compact
-            | SessionCommand::SetModel(_)
-            | SessionCommand::SetExpertAllowedModels { .. }
-            | SessionCommand::ResumeSession(_)
-            | SessionCommand::NewSession
-            | SessionCommand::ToggleMcpServer(_)
-            | SessionCommand::Interrupt => CommandOwnership::FrontendHosted,
-        }
-    }
-}
-
-/// Where a [`SessionCommand`] is executed today.
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommandOwnership {
-    /// Fully handled by [`SessionCoordinator::dispatch_idle_command`].
-    IdleCoordinator,
-    /// Still executed by the session executor loop and/or CLI-specific paths.
-    FrontendHosted,
 }
 
 #[cfg(test)]

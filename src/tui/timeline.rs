@@ -1,8 +1,3 @@
-use super::events::{
-    AssistantDeltaEvent, ErrorEvent, PermissionDecision, PermissionRequestEvent,
-    PermissionResolutionEvent, ReasoningDeltaEvent, TodoSnapshotEvent, ToolFinishedEvent,
-    ToolOutcome, ToolOutputDeltaEvent, ToolPendingEvent, ToolStartedEvent, UserMessageEvent,
-};
 #[cfg(test)]
 use crate::agent::{ConversationMessage, ConversationRole};
 use crate::agent::{
@@ -10,6 +5,11 @@ use crate::agent::{
     subagent_tool_name_for_agent_name,
 };
 use crate::event_store::TranscriptRecord;
+use crate::session::{
+    AssistantDeltaEvent, ErrorEvent, PermissionDecision, PermissionRequestEvent,
+    PermissionResolutionEvent, ReasoningDeltaEvent, TodoSnapshotEvent, ToolFinishedEvent,
+    ToolOutcome, ToolOutputDeltaEvent, ToolPendingEvent, ToolStartedEvent, UserMessageEvent,
+};
 use crate::user_content::UserAttachment;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -1160,7 +1160,7 @@ impl Timeline {
         }
     }
 
-    pub fn finalize_reasoning(&mut self, event: crate::tui::events::ReasoningDoneEvent) {
+    pub fn finalize_reasoning(&mut self, event: crate::session::ReasoningDoneEvent) {
         if let Some(index) = self.active_reasoning_index(&event.item_id) {
             if let TimelineItem::Reasoning(reasoning) = &mut self.items[index] {
                 reasoning.text = event.text.clone();
